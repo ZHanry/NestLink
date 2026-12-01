@@ -150,6 +150,8 @@ impl log::Log for NegotiationLog {
 
 #[derive(Default)]
 struct CaptureFacts {
+    prepare_calls: AtomicUsize,
+    prepare_request_calls: AtomicUsize,
     prepared: AtomicBool,
     starts: AtomicUsize,
     frames: AtomicUsize,
@@ -288,7 +290,7 @@ impl BrowserHostCaptureProvider for Provider {
         self.2
     }
     fn supports_input(&self) -> bool {
-        self.3.is_some() || self.4.is_some()
+        self.3.as_ref().is_some_and(|data| data.supports_input()) || self.4.is_some()
     }
     fn supports_files(&self) -> bool {
         self.3.is_some()
@@ -325,6 +327,7 @@ impl BrowserHostCaptureProvider for Provider {
         >,
     > {
         Box::pin(async move {
+            self.0.prepare_calls.fetch_add(1, Ordering::AcqRel);
             let binding = nestlink_app_core::browser_host_binding(request_id, permit)?;
             self.prepare_request(&binding, &permit.claims().permissions, cancel)
                 .await
@@ -342,6 +345,7 @@ impl BrowserHostCaptureProvider for Provider {
                 + 'a,
         >,
     > {
+        self.0.prepare_request_calls.fetch_add(1, Ordering::AcqRel);
         let facts = self.0.clone();
         let profile = self.1;
         let with_audio = self.2;
@@ -591,7 +595,7 @@ fn load_assets(root: &std::path::Path) -> Result<Assets> {
 async fn run() -> Result {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if !(3..=8).contains(&arguments.len()) {
-        return Err("usage: fixture <production-static-site> <new-evidence-directory> <loopback-https-origin> [smoke|1080p30] [duration-seconds] [audio] [owned-data] [multi-display]".into());
+        return Err("usage: fixture <production-static-site> <new-evidence-directory> <loopback-https-origin> [smoke|1080p30] [duration-seconds] [audio] [owned-data] [multi-display] [files-only]".into());
     }
     let profile_name = arguments
         .get(3)
@@ -629,8 +633,10 @@ async fn run() -> Result {
     let mut with_audio = false;
     let mut with_data = false;
     let mut with_multidisplay = false;
+    let mut files_only = false;
     for flag in arguments.iter().skip(5).map(|value| value.to_str()) {
         match flag {
+            Some("files-only") if !files_only => files_only = true,
             Some("audio") if !with_audio => with_audio = true,
             Some("owned-data") if !with_data => with_data = true,
             Some("multi-display") if !with_multidisplay => with_multidisplay = true,
@@ -640,6 +646,7 @@ async fn run() -> Result {
     if with_multidisplay && (profile_name != "smoke" || with_audio || with_data) {
         return Err("multi-display requires smoke without audio or owned-data".into());
     }
+    if files_only && (!with_data || with_audio || with_multidisplay) { return Err("files-only requires owned-data without media".into()); }
     let mut permissions = vec![Permission::View as i32];
     if with_audio {
         permissions.push(Permission::Audio as i32);
@@ -654,6 +661,7 @@ async fn run() -> Result {
     if with_multidisplay {
         permissions.push(Permission::Input as i32);
     }
+    if files_only { permissions = vec![Permission::FileRead as i32, Permission::FileWrite as i32]; }
     permissions.sort_unstable();
     // The space lifecycle crosses the production 30 requests / 60 seconds
     // window before media starts. Reserve that management setup time in the
@@ -664,7 +672,7 @@ async fn run() -> Result {
     let evidence = PathBuf::from(&arguments[1]);
     std::fs::create_dir(&evidence)?;
     let owned_data = with_data
-        .then(|| owned_data::OwnedData::new(&evidence))
+        .then(|| owned_data::OwnedData::new(&evidence, files_only))
         .transpose()?;
     let owned_multidisplay = with_multidisplay
         .then(|| multidisplay::OwnedMultiDisplay::new(&evidence))
@@ -834,6 +842,7 @@ async fn run() -> Result {
         let installation = Arc::new(DeviceIdentity::generate());
         let mut capabilities = vec!["host".into(), "vp8".into()];
         if with_audio { capabilities.push("opus".into()); }
+        if files_only { capabilities.push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.into()); }
         let platform = match std::env::consts::OS {
             "windows" => "windows",
             "linux" => "linux-x11",
@@ -841,19 +850,37 @@ async fn run() -> Result {
         };
         sdk.enroll(&installation, "Owned synthetic media fixture".into(), platform.into(), capabilities, "direct_only".into()).await?;
         let ready = json!({"scope":"Ephemeral local development fixture; synthetic owned pixels, real Core/WebRTC/VP8", "origin":browser_origin, "native_management_origin":origin, "browser_backend_origin":browser_backend_origin, "deployment_id":deployment_id, "permit_issuer":URL_SAFE_NO_PAD.encode(permit_issuer), "username":"fixture-admin", "password":password, "host_device_id":installation.device_id,
-            "capture_profile":{"name":profile_name,"width":profile.width,"height":profile.height,"fps":profile.fps,"duration_seconds":duration_seconds,"lifetime_seconds":lifetime.as_secs(),"management_rate_window_seconds":management_rate_window_seconds,"with_audio":with_audio},
+            "files_only":files_only, "capture_profile":{"name":profile_name,"width":profile.width,"height":profile.height,"fps":profile.fps,"duration_seconds":duration_seconds,"lifetime_seconds":lifetime.as_secs(),"management_rate_window_seconds":management_rate_window_seconds,"with_audio":with_audio},
             "edge_namespace":{"management_hostname":"manage.example.test","nodes":edge_nodes},
             "relay_attributes":{"node":{"id":relay_id,"name":relay_name}},
             "owned_data":owned_data.as_ref().map(|data| data.descriptor()),
             "owned_multidisplay":owned_multidisplay.as_ref().map(|multi| multi.descriptor())});
         std::fs::write(evidence.join("ready.json"), serde_json::to_vec_pretty(&ready)?)?;
         let deadline = probe_started + lifetime;
+        let mut cancelled_request = None;
+        if files_only {
+            let pending = loop {
+                if Instant::now() >= deadline || evidence.join("stop.request").exists() { return Err("no cancellation request".into()); }
+                if let Some(request) = sdk.pending_remote().await?.into_iter().find(|request| request.host_device_id == installation.device_id) { break request; }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            };
+            if !matches_owned_permissions(&pending.permissions, &permissions) || pending.paths != vec![Path::Direct as i32] { return Err("pending cancel request has unexpected authority".into()); }
+            std::fs::write(evidence.join("cancel-pending.json"), serde_json::to_vec(&json!({"id":pending.id}))?)?;
+            loop {
+                let current = sdk.remote(&pending.id).await?;
+                if current.status == "revoked" && current.lease_sequence == 0 { break; }
+                if current.status != "pending" || Instant::now() >= deadline || evidence.join("stop.request").exists() { return Err("pending request was not revoked without a lease".into()); }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            cancelled_request = Some(pending.id);
+        }
         let request = loop {
             if Instant::now() >= deadline || evidence.join("stop.request").exists() { return Err("no fixture request before shutdown".into()); }
             if let Some(request) = sdk.pending_remote().await?.into_iter().find(|request| request.host_device_id == installation.device_id) { break request; }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         if !matches_owned_permissions(&request.permissions, &permissions) || request.paths != vec![Path::Direct as i32] { return Err("fixture only approves its exact owned media/direct request".into()); }
+        let approved_id = request.id.clone();
         sdk.approve(&installation, &request, ApprovalChoice { approved: true, permissions: permissions.clone(), paths: vec![Path::Direct as i32] }).await?;
         // Mirror the product's automatic pre-lease host preparation.
         let approved = sdk.remote(&request.id).await?;
@@ -892,7 +919,7 @@ async fn run() -> Result {
                 result = &mut display_offer_rx, if !display_offer_received => {
                     display_offer_received = true;
                     if let Ok(offer) = result {
-                        if offer.displays != owned_displays(profile, with_multidisplay) {
+                        if files_only || offer.displays != owned_displays(profile, with_multidisplay) {
                             cancel_tx.send_replace(true);
                             continue;
                         }
@@ -912,7 +939,7 @@ async fn run() -> Result {
                         }))?;
                         writeln!(output)?;
                         display_approval_tx.send_replace(Some(approval));
-                    } else { cancel_tx.send_replace(true); }
+                    } else if !files_only { cancel_tx.send_replace(true); }
                 }
                 result = &mut ready_rx, if !readiness_received => {
                     readiness_received = true;
@@ -947,6 +974,8 @@ async fn run() -> Result {
                     "elapsed_ms":peer.elapsed_ms
                 }))
             })),
+            "files_only":files_only,"approved_permissions":permissions,"approved_id":approved_id,"cancelled_request":cancelled_request,
+            "prepare_calls":facts.prepare_calls.load(Ordering::Acquire),"prepare_request_calls":facts.prepare_request_calls.load(Ordering::Acquire),
             "capture_prepared":facts.prepared.load(Ordering::Acquire),
             "capture_starts":facts.starts.load(Ordering::Acquire),
             "capture_frames":facts.frames.load(Ordering::Acquire),
@@ -971,7 +1000,12 @@ async fn run() -> Result {
         {
             return Err("owned multi-display selection/input did not exercise and clean its exact sources".into());
         }
-        if !host_connected || cleanup_failed || facts.starts.load(Ordering::Acquire) != 1 || !facts.reset.load(Ordering::Acquire) || !audio_clean { return Err("native host did not connect and clean up its owned media sources".into()); }
+        let capture_correct = if files_only {
+            facts.prepare_calls.load(Ordering::Acquire) == 0 && facts.prepare_request_calls.load(Ordering::Acquire) == 0 && facts.starts.load(Ordering::Acquire) == 0 && facts.frames.load(Ordering::Acquire) == 0 && facts.audio_chunks.load(Ordering::Acquire) == 0
+        } else {
+            facts.starts.load(Ordering::Acquire) == 1 && facts.reset.load(Ordering::Acquire)
+        };
+        if !host_connected || cleanup_failed || !capture_correct || !audio_clean { return Err("native host did not connect and clean up its exact authorized resources".into()); }
         Ok::<(), Box<dyn Error + Send + Sync>>(())
     }.await;
     // Keep management available for the production UI's revoke and device

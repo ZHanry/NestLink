@@ -478,6 +478,51 @@ def validate_receipts(browser, host, data, database, exit_codes, expected_browse
     return failures
 
 
+def validate_file_receipts(browser, host, data, database, exit_codes, expected_browser_product):
+    """Require both ends of the independent file session to agree."""
+    failures = []
+
+    def require(condition, name):
+        if not condition:
+            failures.append("file-session-" + name)
+
+    require(exit_codes == {"browser": 0, "native": 0}, "exit")
+    require(browser.get("passed") is True and browser.get("error") is None
+            and browser.get("api_failures") == [] and browser.get("page_errors") == [], "browser")
+    require(browser.get("browser_product") == expected_browser_product
+            and browser.get("browser_product_verified") is True, "browser-product")
+    require(browser.get("permit_response_observer", {}).get("passed") is True, "actual-permit")
+    require(host.get("connected") is True and host.get("cleanup_failed") is False
+            and host.get("files_only") is True and host.get("approved_permissions") == [4, 5], "native-grant")
+    for field in ("prepare_calls", "prepare_request_calls", "capture_starts", "capture_frames", "audio_chunks"):
+        require(type(host.get(field)) is int and host[field] == 0, field)
+    for field in ("capture_prepared", "capture_reset", "audio_enabled", "audio_reset"):
+        require(host.get(field) is False, field)
+    owned = browser.get("owned_data", {})
+    for field in ("passed", "files_only", "upload_acknowledged_by_actual_ui", "private_stage_removed",
+                  "panel_close_revoked_approvals", "owned_saved_file_removed", "browser_storage_lock_released",
+                  "download_observers_closed"):
+        require(owned.get(field) is True, field)
+    negotiated = owned.get("negotiated", {})
+    require(negotiated == {"peers": 1, "sctp": "connected", "transceivers": 0, "tracks": 0,
+                           "screen_visible": False, "media_sdp": False, "data_sdp": True}, "sctp-only")
+    cancelled, active = owned.get("cancelled_before_approval"), owned.get("revoked_session")
+    require(isinstance(active, str) and active == host.get("approved_id") and isinstance(cancelled, str)
+            and cancelled == host.get("cancelled_request") and active != cancelled, "request-binding")
+    permits = browser.get("initial_permits", [])
+    require(len(permits) == 1 and permits[0].get("session_id") == active, "single-permit")
+    revoked = [event.get("path") for event in browser.get("successful_revocations", [])]
+    require(revoked == [f"/api/v3/remote/{cancelled}", f"/api/v3/remote/{active}"], "exact-revocations")
+    require(data.get("passed") is True and data.get("files_exact") is True and data.get("files_only") is True
+            and data.get("input_unused") is True and data.get("input_events") == []
+            and data.get("owned_sandbox_removed") is True, "host-files")
+    require(owned.get("browser_saved_file_after_exit") == data.get("source")
+            and data.get("uploaded", {}).get("bytes", 0) > 0, "hash-readback")
+    for field in ("servers_joined", "verified_owned_tempdir", "owned_temporary_database_removed"):
+        require(database.get(field) is True, field)
+    return failures
+
+
 def command(arguments, *, input_bytes=None):
     result = subprocess.run(arguments, input=input_bytes, capture_output=True, timeout=20, check=False)
     if result.returncode:
@@ -644,6 +689,9 @@ def run(args):
              "browser_product": args.browser_product,
              "exit_codes": {}, "validation_failures": [], "cleanup": {}, "error": None}
 
+    if args.files_only:
+        facts["scope"] = "Independent production file session, real SCTP and temporary file roots in the hosted browser lab"
+
     def interrupted(_number, _frame):
         raise InterruptedError("GitHub integration cancellation requested")
 
@@ -698,7 +746,8 @@ def run(args):
             listener.bind(("127.0.0.1", 0))
             origin = f"https://127.0.0.1:{listener.getsockname()[1]}"
         tls = make_tls(private, origin, args.browser_product)
-        native = spawn("native", [fixture, site, private / "native", origin, "smoke", "36", "audio", "owned-data"], env)
+        device_flags = ["owned-data", "files-only"] if args.files_only else ["audio", "owned-data"]
+        native = spawn("native", [fixture, site, private / "native", origin, "smoke", "36", *device_flags], env)
         ready = wait_ready(private / "native" / "ready.json", native)
         if ready.get("origin") != origin or not ready.get("scope", "").startswith("Ephemeral local development fixture"):
             raise ValueError("Native readiness did not match this owned integration")
@@ -722,7 +771,7 @@ def run(args):
             "--tools", tools, "--executable", chrome, "--engine", "firefox" if args.browser_product == "firefox" else "chrome", "--tls", private / "tls.json",
             "--browser-product", args.browser_product,
             "--expected-browser-version", browser_source["version"] if args.browser_product == "firefox" else "runner-stable",
-            "--owned-data", "true", "--upload-fixture", private / "selected-upload.bin",
+            "--owned-data", "true", "--files-only", str(args.files_only).lower(), "--upload-fixture", private / "selected-upload.bin",
             "--download-directory", private / "received"], env)
         # Includes the space lifecycle's deliberate production rate-window
         # pacing; individual business, media and cleanup deadlines are unchanged.
@@ -766,7 +815,8 @@ def run(args):
             receipts = [read_json(private / folder / filename) for folder, filename in (
                 ("probe", "browser-report.json"), ("native", "host-result.json"),
                 ("native", "data-result.json"), ("native", "database-cleanup.json"))]
-            facts["validation_failures"].extend(validate_receipts(
+            validate = validate_file_receipts if args.files_only else validate_receipts
+            facts["validation_failures"].extend(validate(
                 *receipts, facts["exit_codes"], expected_browser_product=args.browser_product))
             if receipts[0].get("executable_sha256") != facts.get("browser_source", {}).get("executable_sha256"):
                 facts["validation_failures"].append("browser-executable-source")
@@ -803,6 +853,7 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--browser-executable", "--chrome", dest="chrome", required=True)
     parser.add_argument("--browser-product", choices=("chrome", "edge", "firefox"), default="chrome")
+    parser.add_argument("--files-only", action="store_true", help="Use an independent file-only native host and no media")
     parser.add_argument("--browser-source", help="Verified official Firefox archive/executable receipt")
     return run(parser.parse_args())
 

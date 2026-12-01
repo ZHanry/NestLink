@@ -132,6 +132,8 @@ struct Monitors {
     write: FileWriteMonitor,
 }
 pub struct OwnedData {
+    files_only: bool,
+    input_devices_created: AtomicUsize,
     scratch: Mutex<Option<tempfile::TempDir>>,
     source: PathBuf,
     receiving: PathBuf,
@@ -144,7 +146,7 @@ pub struct OwnedData {
 impl OwnedData {
     /// The fixture CLI explicitly opts into this owned sandbox. No caller can
     /// nominate a desktop device, ambient file root or installed state path.
-    pub fn new(evidence: &Path) -> io::Result<Arc<Self>> {
+    pub fn new(evidence: &Path, files_only: bool) -> io::Result<Arc<Self>> {
         let scratch = tempfile::Builder::new()
             .prefix("nestlink-owned-data-")
             .tempdir()?;
@@ -159,6 +161,8 @@ impl OwnedData {
             .write(true)
             .open(evidence.join("input-records.jsonl"))?;
         Ok(Arc::new(Self {
+            files_only,
+            input_devices_created: AtomicUsize::new(0),
             scratch: Mutex::new(Some(scratch)),
             source,
             receiving,
@@ -185,13 +189,17 @@ impl OwnedData {
             "upload":{"filename":UPLOAD_NAME,"bytes":upload.len(),"sha256":hash(&upload)},
             "expected_text":EXPECTED_TEXT,"user_desktop_or_files_accessed":false})
     }
+    pub fn supports_input(&self) -> bool { !self.files_only }
     pub fn input_device(&self) -> OwnedInput {
+        self.input_devices_created.fetch_add(1, Ordering::AcqRel);
         OwnedInput(self.input.clone())
     }
     pub fn prepare(self: &Arc<Self>, permit: &VerifiedPermit) -> io::Result<HostDataFactory> {
         let claims = permit.claims();
-        if claims.paths != vec![WirePath::Direct as i32]
-            || ![
+        let permissions_valid = if self.files_only {
+            super::matches_owned_permissions(&claims.permissions, &[Permission::FileRead as i32, Permission::FileWrite as i32])
+        } else {
+            [
                 Permission::View,
                 Permission::Input,
                 Permission::FileRead,
@@ -199,8 +207,8 @@ impl OwnedData {
             ]
             .iter()
             .all(|permission| claims.permissions.contains(&(*permission as i32)))
-            || claims.permissions.iter().any(|permission| {
-                ![
+            && claims.permissions.iter().all(|permission| {
+                [
                     Permission::View as i32,
                     Permission::Audio as i32,
                     Permission::Input as i32,
@@ -209,7 +217,8 @@ impl OwnedData {
                 ]
                 .contains(permission)
             })
-        {
+        };
+        if claims.paths != vec![WirePath::Direct as i32] || !permissions_valid {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "owned data permission set differs",
@@ -335,10 +344,10 @@ impl OwnedData {
         let files_exact = source == payload(false)
             && uploaded.as_deref() == Some(payload(true).as_slice())
             && entries == 1;
+        let input_unused = self.input_devices_created.load(Ordering::Acquire) == 0 && state.events.is_empty() && !self.input.dropped.load(Ordering::Acquire) && self.input.resets.load(Ordering::Acquire) == 0;
         let success = host_cleanup_succeeded
             && workers_clean
-            && input_clean
-            && input_exercised
+            && (if self.files_only { input_unused } else { input_clean && input_exercised })
             && files_exact
             && self.owner_dropped.load(Ordering::Acquire);
         let scratch_path = lock(&self.scratch)
@@ -358,7 +367,7 @@ impl OwnedData {
             false
         };
         let result = json!({"scope":"Real Web UI input and SCTP files using only owned recording/tempfile devices",
-            "passed":success && removed,"input_events":state.events,"held_buttons":state.held.len(),
+            "passed":success && removed,"files_only":self.files_only,"input_unused":input_unused,"input_events":state.events,"held_buttons":state.held.len(),
             "input_resets":self.input.resets.load(Ordering::Acquire),"input_device_dropped":self.input.dropped.load(Ordering::Acquire),
             "input_exercised":input_exercised,"workers":worker_facts,"files_exact":files_exact,
             "source":{"bytes":source.len(),"sha256":hash(&source)},

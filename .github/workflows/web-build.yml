@@ -296,11 +296,30 @@ jobs:
             --browser-source "${{ steps.firefox.outputs.source }}" \
             --tools "$RUNNER_TEMP/nestlink-browser-tools/node_modules/puppeteer-core" \
             --output "$RUNNER_TEMP/nestlink-browser-native-evidence"
+      - name: Exercise independent file sessions without capture or input
+        run: |
+          python3 scripts/refactor-browser-native-run.py --files-only \
+            --site "$RUNNER_TEMP/nestlink-web-dist" \
+            --fixture "$CARGO_TARGET_DIR/release/nestlink-browser-native-host-fixture" \
+            --caddy "$RUNNER_TEMP/nestlink-browser-caddy/caddy" \
+            --browser-executable "${{ steps.chrome.outputs.path || steps.edge.outputs.path || steps.firefox.outputs.path }}" \
+            --browser-product "${{ matrix.browser }}" \
+            --browser-source "${{ steps.firefox.outputs.source }}" \
+            --tools "$RUNNER_TEMP/nestlink-browser-tools/node_modules/puppeteer-core" \
+            --output "$RUNNER_TEMP/nestlink-browser-file-evidence"
       - name: Upload sanitized integration evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: nestlink-browser-native-evidence-${{ matrix.browser }}
           path: ${{ runner.temp }}/nestlink-browser-native-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload file-only integration evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nestlink-browser-file-evidence-${{ matrix.browser }}
+          path: ${{ runner.temp }}/nestlink-browser-file-evidence/
           if-no-files-found: warn
           retention-days: 14

@@ -342,6 +342,13 @@ async function main() {
     await page.locator('#password').fill(ready.password);
     await page.locator('.entry-panel button.primary').click();
     await page.waitForSelector('button.record', { visible: true });
+    if ((ready.files_only === true) !== (args['files-only'] === 'true')) throw new Error('Fixture and browser file modes disagree');
+    if (ready.files_only === true) {
+      report.scope = 'Production file-only Web UI, real native Core and temporary file roots';
+      await ownedData.filesOnly(page, ready, args, report);
+      report.passed = true;
+      return;
+    }
     // A second page shares browser cookies but owns a different SDK login.
     // Its logout must not replace or revoke this page's bearer session, nor
     // the native host's login. The first page must still establish and renew

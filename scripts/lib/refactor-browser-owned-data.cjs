@@ -317,6 +317,15 @@ async function exercise(page, ready, args, report) {
       hit_is_summary_or_child: hit === summary || summary.contains(hit) };
   });
   if (!data.panel_before.open) await page.locator('.remote-data-panel > summary').click({ timeout: 5000 });
+  await transferFiles(page, ready, args, data);
+  await page.locator(operationCenter).click();
+  await page.waitForFunction(() =>
+    document.querySelector('[aria-controls="remote-operation-center"]')?.getAttribute('aria-expanded') === 'false' &&
+    !document.querySelector('#remote-operation-center'));
+  data.operation_center_closed_through_ui = true;
+}
+
+async function transferFiles(page, ready, args, data) {
   data.stage = 'waiting-for-data-readiness';
   await page.waitForFunction(() => ['连接已验证', 'Connection verified'].some(label =>
     document.querySelector('.remote-data-state')?.textContent.includes(label)));
@@ -397,11 +406,71 @@ async function exercise(page, ready, args, report) {
   data.transport_after = await dataTransport(page);
   check(data.transport_after.length === 1 && data.transport_after[0].sctp_state === 'connected',
     'The real SCTP transport did not remain connected after input and file transfer');
-  await page.locator(operationCenter).click();
-  await page.waitForFunction(() =>
-    document.querySelector('[aria-controls="remote-operation-center"]')?.getAttribute('aria-expanded') === 'false' &&
-    !document.querySelector('#remote-operation-center'));
-  data.operation_center_closed_through_ui = true;
+}
+
+async function filesOnly(page, ready, args, report) {
+  check(ready.files_only === true && owned(ready, args), 'Dedicated file host mode is required');
+  const data = report.owned_data = { requested: true, files_only: true, passed: false };
+  await page.locator('.desktop-directory button.record').click();
+  await page.locator('.desktop-detail .session-mode button:nth-child(2)').click();
+  check(await page.$eval('.desktop-detail .session-mode button:nth-child(2)', button => button.getAttribute('aria-pressed') === 'true'),
+    'The registered host must advertise the independent file entry');
+  const fields = '.desktop-detail .access-fields';
+  check(await page.$eval(fields + ' label:nth-of-type(3) input', input => input.checked), 'File mode must offer read-only by default');
+  await page.locator(fields + ' label:nth-of-type(4) input').click();
+  await page.select(fields + ' label:nth-of-type(7) select', 'direct_only');
+  const native = path.dirname(path.resolve(args.ready));
+  await page.locator('.desktop-detail-actions > button.primary').click();
+  const pending = path.join(native, 'cancel-pending.json');
+  const deadline = performance.now() + 20000;
+  while (!fs.existsSync(pending) && performance.now() < deadline) await sleep(25);
+  check(fs.existsSync(pending), 'Host did not observe the first pending file request');
+  const cancelled = JSON.parse(fs.readFileSync(pending)).id;
+  const revoke = id => page.waitForResponse(response => response.request().method() === 'DELETE'
+    && new URL(response.url()).pathname === '/api/v3/remote/' + id && response.status() === 204);
+  const cancelResponse = revoke(cancelled);
+  await page.locator('.remote-actions button.danger').click();
+  await cancelResponse;
+  await page.waitForFunction(() => !document.querySelector('.retry-cleanup-slot button')
+    && document.querySelector('.remote-footer > button.primary')?.disabled === false);
+  check(await page.evaluate(() => window.__nativeProbePeers.length === 0), 'Cancelling before approval created a peer');
+  data.cancelled_before_approval = cancelled;
+  await page.locator('.remote-footer > button.primary').click();
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('.file-session-stage .remote-data-panel');
+    return panel?.open && panel.querySelector('.remote-data-approvals input')?.disabled === false;
+  }, { timeout: 30000 });
+  const session = await page.evaluate(() => {
+    const peers = window.__nativeProbePeers;
+    const peer = peers[0];
+    return {
+      peers: peers.length, sctp: peer?.sctp?.state, transceivers: peer?.getTransceivers().length,
+      tracks: document.querySelector('#remote-view-video')?.srcObject?.getTracks().length,
+      screen_visible: document.querySelector('.remote-stage')?.getBoundingClientRect().height > 0,
+      media_sdp: [peer?.localDescription, peer?.remoteDescription].some(description => /^m=(audio|video) /m.test(description?.sdp || '')),
+      data_sdp: [peer?.localDescription, peer?.remoteDescription].every(description => /^m=application /m.test(description?.sdp || ''))
+    };
+  });
+  check(session.peers === 1 && session.sctp === 'connected' && session.transceivers === 0 && session.tracks === 0
+    && !session.screen_visible && !session.media_sdp && session.data_sdp, 'The independent session must negotiate only SCTP');
+  data.negotiated = session;
+  await transferFiles(page, ready, args, data);
+  const permitDeadline = performance.now() + 8000;
+  while (!report.initial_permits.length && performance.now() < permitDeadline) await sleep(25);
+  check(report.initial_permits.length === 1, 'Exactly one approved permit required after the first cancelled request');
+  const active = report.initial_permits[0].session_id;
+  check(active !== cancelled && typeof active === 'string', 'The new permit must belong to a fresh file request');
+  const stopResponse = revoke(active);
+  await page.locator('.remote-actions button.danger').click();
+  await stopResponse;
+  await page.waitForFunction(() => window.__nativeProbePeers.every(peer => peer.connectionState === 'closed')
+    && !document.querySelector('.retry-cleanup-slot button') && document.querySelector('.remote-actions button.danger')?.disabled === true);
+  await page.waitForFunction(async () => !(await navigator.locks.query()).held.some(lock => lock.name === 'nestlink-private-v15'));
+  check(!(await privateFiles(page)).length, 'A revoked file session retained browser storage');
+  check(!report.successful_revocations.some(response => response.path.startsWith('/api/v3/devices/')), 'Session cleanup revoked the controller');
+  data.revoked_session = active;
+  data.browser_storage_lock_released = true;
+  data.passed = true;
 }
 
 async function holdTerminalKey(page, ready, args, report) {
@@ -476,4 +545,4 @@ async function cleanupAfterBrowser(ready, args, report) {
   data.owned_saved_file_removed = true;
 }
 
-module.exports = { createPage, install, request, exercise, holdTerminalKey, disconnect, cleanupAfterBrowser, closeObservations };
+module.exports = { createPage, install, request, exercise, filesOnly, holdTerminalKey, disconnect, cleanupAfterBrowser, closeObservations };
