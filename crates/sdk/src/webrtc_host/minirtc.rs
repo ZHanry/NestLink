@@ -76,6 +76,7 @@ impl MiniHost {
         expected: &watch::Receiver<Option<Path>>,
         path_authority: watch::Receiver<bool>,
         permits: watch::Receiver<VerifiedPermit>,
+        diagnostics: PeerDiagnosticRecorder,
     ) -> Result<Self, WebRtcHostError> {
         let p = permit.claims();
         let direct = p.paths.contains(&(Path::Direct as i32));
@@ -265,7 +266,17 @@ impl MiniHost {
             }
             .await;
             live.store(false, Ordering::Release);
-            if run.is_err() {
+            if let Err(error) = run {
+                use WebRtcHostDiagnosticReason as Reason;
+                let (reason, kind) = match error {
+                    WebRtcHostError::Io(error) => (Reason::MiniRtcPollFailed, Some(error.kind())),
+                    WebRtcHostError::TurnBinding => (Reason::MiniRtcSelectedPairChanged, None),
+                    WebRtcHostError::Closed => (Reason::MiniRtcStateClosed, None),
+                    WebRtcHostError::Permit => (Reason::MiniRtcControlRejected, None),
+                    WebRtcHostError::BusinessDataChannel => (Reason::MiniRtcDataRejected, None),
+                    _ => (Reason::MiniRtcEventRejected, None),
+                };
+                diagnostics.record(reason, kind);
                 state.send_replace(RTCPeerConnectionState::Failed);
                 cancel.send_replace(true);
             }

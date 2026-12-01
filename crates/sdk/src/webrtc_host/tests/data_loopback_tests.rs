@@ -1206,6 +1206,7 @@ async fn run_proved_data_rpcs(activate_setup: bool) -> TestResult {
             pair.host.pending_data_channels.clone(),
             pair.host.cancel_tx.clone(),
             Some(factory),
+            pair.host.diagnostics.clone(),
         )
         .await?
         .ok_or_else(|| io::Error::other("data permissions did not start a runtime"))?;
@@ -1245,6 +1246,7 @@ async fn run_proved_data_rpcs(activate_setup: bool) -> TestResult {
             incoming,
             port,
             binding,
+            PeerDiagnosticRecorder::default(),
         ));
     }
 

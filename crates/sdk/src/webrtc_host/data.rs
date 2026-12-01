@@ -1,5 +1,5 @@
 //! Proved, permission-scoped WebRTC data channel owners.
-use super::{HostChannel, WebRtcHostError, ensure_live};
+use super::{HostChannel, PeerDiagnosticRecorder, WebRtcHostDiagnosticReason, WebRtcHostError, ensure_live};
 use bytes::Bytes;
 use nestlink_identity::VerifiedPermit;
 use nestlink_protocol::{
@@ -171,6 +171,7 @@ pub(super) struct HostDataRuntime {
 }
 
 impl HostDataRuntime {
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn start(
         peer: Arc<RTCPeerConnection>,
         lease: LeaseControl,
@@ -179,6 +180,7 @@ impl HostDataRuntime {
         pending: Arc<Mutex<HashMap<WebRtcDataChannel, PendingDataChannel>>>,
         cancel: watch::Sender<bool>,
         mut factory: Option<HostDataFactory>,
+        diagnostics: PeerDiagnosticRecorder,
     ) -> Result<Option<Self>, WebRtcHostError> {
         let kinds = authorized_channels(&proved_permit);
         if kinds.is_empty() {
@@ -217,6 +219,7 @@ impl HostDataRuntime {
                 incoming,
                 port,
                 binding,
+                diagnostics.clone(),
             ));
         }
 
@@ -394,6 +397,7 @@ pub(super) fn permit_digest(permit: &VerifiedPermit) -> Result<[u8; 32], WebRtcH
     Ok(permit.digest())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_data_worker(
     peer: Arc<RTCPeerConnection>,
     cancel: watch::Sender<bool>,
@@ -402,8 +406,10 @@ pub(super) fn spawn_data_worker(
     mut incoming: mpsc::Receiver<Vec<u8>>,
     mut port: ExternalDataChannelPort,
     binding: WebRtcDataBinding,
+    diagnostics: PeerDiagnosticRecorder,
 ) -> JoinHandle<Result<(), RemoteError>> {
     let channel = channel.into();
+    let kind = binding.channel();
     tokio::spawn(async move {
         let result = async {
             let mut fragmenter = WebRtcDataFragmenter::new(binding.clone());
@@ -471,7 +477,13 @@ pub(super) fn spawn_data_worker(
         }
         .await;
 
-        if result.is_err() {
+        if let Err(error) = &result {
+            let cause = match error {
+                RemoteError::Io(error) | RemoteError::Cleanup(error) => error.kind(),
+                RemoteError::Authorization(_) => io::ErrorKind::InvalidData,
+                RemoteError::Stopped => io::ErrorKind::Interrupted,
+            };
+            diagnostics.record(WebRtcHostDiagnosticReason::DataWorkerFailed(kind), Some(cause));
             cancel.send_replace(true);
             let _ = peer.close().await;
         }

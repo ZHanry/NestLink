@@ -243,6 +243,13 @@ pub enum WebRtcHostDiagnosticReason {
     PeerGuardStopChannelClosed,
     VideoWorkerFailed,
     AudioWorkerFailed,
+    DataWorkerFailed(WebRtcDataChannel),
+    MiniRtcPollFailed,
+    MiniRtcSelectedPairChanged,
+    MiniRtcStateClosed,
+    MiniRtcControlRejected,
+    MiniRtcDataRejected,
+    MiniRtcEventRejected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1144,6 +1151,7 @@ impl WebRtcHostPeer {
                     &selected_path_rx,
                     path_authority_tx.subscribe(),
                     permit_rx.clone(),
+                    diagnostics.clone(),
                 )
                 .await?,
             )
@@ -2692,6 +2700,7 @@ impl WebRtcHostPeer {
             self.pending_data_channels.clone(),
             self.cancel_tx.clone(),
             media.data_factory.take(),
+            self.diagnostics.clone(),
         )
         .await
         {

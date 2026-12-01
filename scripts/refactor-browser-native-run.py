@@ -519,8 +519,9 @@ def validate_file_receipts(browser, host, data, database, exit_codes, expected_b
     require(data.get("passed") is True and data.get("files_exact") is True and data.get("files_only") is True
             and data.get("input_unused") is True and data.get("input_events") == []
             and data.get("owned_sandbox_removed") is True, "host-files")
+    uploaded = data.get("uploaded")
     require(owned.get("browser_saved_file_after_exit") == data.get("source")
-            and data.get("uploaded", {}).get("bytes", 0) > 0, "hash-readback")
+            and isinstance(uploaded, dict) and uploaded.get("bytes", 0) > 0, "hash-readback")
     for field in ("servers_joined", "verified_owned_tempdir", "owned_temporary_database_removed"):
         require(database.get(field) is True, field)
     return failures
