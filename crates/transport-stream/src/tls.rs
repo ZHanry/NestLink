@@ -13,7 +13,17 @@ use std::sync::Arc;
 /// Public HTTPS/WSS authority verification, separate from installation-key
 /// pinning inside a relay. Keep the bundled roots on the patched 1.x line.
 pub fn public_client_config() -> Result<ClientConfig, Error> {
-    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    public_client_config_with_roots(std::iter::empty())
+}
+
+/// Extend the public trust store with administrator-installed certificate authorities.
+pub fn public_client_config_with_roots(
+    additional: impl IntoIterator<Item = CertificateDer<'static>>,
+) -> Result<ClientConfig, Error> {
+    let mut roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for certificate in additional {
+        roots.add(certificate)?;
+    }
     Ok(
         ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_safe_default_protocol_versions()?

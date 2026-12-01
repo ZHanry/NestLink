@@ -171,7 +171,19 @@ impl NetworkPathManager {
         Ok(interfaces)
     }
     pub fn bind_udp(&self, address: SocketAddr) -> io::Result<UdpSocket> {
-        let mut address = address;
+        Ok(self.bind_socket(address, socket2::Type::DGRAM, socket2::Protocol::UDP)?.into())
+    }
+    /// Create an unconnected TCP socket on the same selected interface as ICE.
+    pub fn bind_tcp(&self, address: SocketAddr) -> io::Result<tokio::net::TcpSocket> {
+        let socket = self.bind_socket(address, socket2::Type::STREAM, socket2::Protocol::TCP)?;
+        Ok(tokio::net::TcpSocket::from_std_stream(socket.into()))
+    }
+    fn bind_socket(
+        &self,
+        mut address: SocketAddr,
+        kind: socket2::Type,
+        protocol: socket2::Protocol,
+    ) -> io::Result<socket2::Socket> {
         if let Some(interface) = &self.selected {
             if address.ip().is_unspecified() {
                 address.set_ip(
@@ -200,14 +212,16 @@ impl NetworkPathManager {
             } else {
                 socket2::Domain::IPV6
             },
-            socket2::Type::DGRAM,
-            Some(socket2::Protocol::UDP),
+            kind,
+            Some(protocol),
         )?;
         if address.is_ipv6() {
             socket.set_only_v6(true)?;
         }
         #[cfg(windows)]
-        super::windows::configure_media_datagrams(&socket)?;
+        if kind == socket2::Type::DGRAM {
+            super::windows::configure_media_datagrams(&socket)?;
+        }
         #[cfg(windows)]
         if let Some(interface) = &self.selected {
             super::windows::bind_media_interface(&socket, interface.index, address.is_ipv6())?;
@@ -224,7 +238,7 @@ impl NetworkPathManager {
             self.validate_bound(address)?;
         }
         socket.set_nonblocking(true)?;
-        Ok(socket.into())
+        Ok(socket)
     }
 }
 

@@ -16,7 +16,15 @@
       "snapshot_sha256": "e95ac0211aed55d10125c08e287346d6103dc25254e620fafd7f8cb407e25640",
       "file_count": 64,
       "name": "webrtc-ice",
-      "directory": "webrtc-ice"
+      "directory": "webrtc-ice",
+      "local_overlay": {
+        "path": "third-party/webrtc-ice",
+        "files": {
+          "UPSTREAM.md": "d949822a10c8650a504ba4b397e4c3708747deb23216d9f8c98a3b477dcf804c",
+          "src/agent/agent_gather.rs": "ce66e64854602350db6ea2ae7144228bd2890b886444371ba572b5e8983572f1",
+          "src/udp_network.rs": "3fbb8e1e5486023e0b487791b7a35f3454489f4e390dccaba2eb1ba104d6c43a"
+        }
+      }
     },
     "leptos_macro@0.8.19": {
       "version": "0.8.19",

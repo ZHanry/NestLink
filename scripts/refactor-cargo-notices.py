@@ -288,22 +288,42 @@ def collect(root, metadata, destination):
         portable(name)
         source = item.get('source')
         record = {'name': item['name'], 'version': item['version'], 'source': source, 'license_declared': item.get('license'), 'license_file_declared': item.get('license_file'), 'authors_declared': item.get('authors', []), 'repository_declared': item.get('repository'), 'files': [], 'attribution_files': []}
-        if source and source.startswith('git+'):
+        is_ice_overlay = source is None and item['name'] == 'webrtc-ice'
+        if is_ice_overlay or source and source.startswith('git+'):
             policy = json.loads((root / 'config/dependency-forks.json').read_text(encoding='utf-8'))
             expected_source = 'git+' + policy['repository'] + '?branch=' + policy['branch'] + '#' + policy['commit']
-            require(source == expected_source, 'Unreviewed Cargo Git source')
+            require(is_ice_overlay or source == expected_source, 'Unreviewed Cargo Git source')
             require(item['id'] not in workspace, 'A dependency fork cannot be first-party')
             review = dependency_fork_review(policy, item['name'], item['version'])
             package_root = Path(item['manifest_path']).parent.resolve()
-            require(package_root.name == review['directory'], 'Dependency fork directory differs')
+            baseline = dependency_fork_source(root, item['name'], item['version']) if is_ice_overlay else package_root
+            require(baseline.name == review['directory'], 'Dependency fork directory differs')
             snapshot = hashlib.sha256()
-            files = sorted((path for path in package_root.rglob('*') if path.is_file()), key=lambda path: path.relative_to(package_root).as_posix())
+            files = sorted((path for path in baseline.rglob('*') if path.is_file()), key=lambda path: path.relative_to(baseline).as_posix())
             require(len(files) == review['file_count'], 'Dependency fork source inventory differs')
             for path in files:
-                relative = path.relative_to(package_root).as_posix()
-                local_file(package_root, relative, 256 * 1024 * 1024)
+                relative = path.relative_to(baseline).as_posix()
+                local_file(baseline, relative, 256 * 1024 * 1024)
                 snapshot.update((relative + '\0' + digest(path) + '\n').encode())
             require(snapshot.hexdigest() == review['snapshot_sha256'], 'Dependency fork source bytes differ')
+            if is_ice_overlay:
+                overlay = review['local_overlay']
+                require(overlay['path'] == 'third-party/webrtc-ice' and package_root == root / overlay['path'], 'ICE overlay source path differs')
+                expected = {path.relative_to(baseline).as_posix(): digest(path) for path in files}
+                require(set(overlay['files']) <= set(expected), 'ICE overlay edits must reference reviewed files')
+                expected.update(overlay['files'])
+                actual = {}
+                for path in package_root.rglob('*'):
+                    relative = path.relative_to(package_root).as_posix()
+                    info = path.lstat()
+                    require(not (getattr(info, 'st_file_attributes', 0) & 0x400) and (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)), 'ICE overlay contains a linked file')
+                    if stat.S_ISREG(info.st_mode):
+                        actual[relative] = digest(local_file(package_root, relative))
+                require(actual == expected, 'ICE overlay source bytes differ')
+                files = [package_root / relative for relative in sorted(actual)]
+                record['local_source_path'] = overlay['path']
+                record['reviewed_local_changes'] = overlay['files']
+
             if item['name'] in REVIEWED_LOCAL_FORKS:
                 provenance, attribution = reviewed_local_fork(package_root.parent, package_root, item, external=True)
                 record['upstream_archive_sha256'] = provenance['archive_sha256']

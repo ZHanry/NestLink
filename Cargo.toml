@@ -37,7 +37,7 @@ members = [
     "apps/privileged",
     "xtask",
 ]
-exclude = ["third-party/fast-socks5", "third-party/mdns-sd"]
+exclude = ["third-party/fast-socks5", "third-party/mdns-sd", "third-party/webrtc-ice"]
 resolver = "3"
 
 [workspace.package]
@@ -124,7 +124,7 @@ webrtc = "=0.14.0"
 dtls = { version = "=0.13.0", git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
 turn = { version = "=0.17.2", git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
 turn-client = { package = "turn", version = "=0.11.0", git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
-webrtc-ice = { git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
+webrtc-ice = { path = "third-party/webrtc-ice" }
 leptos_macro = { git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
 tachys = { git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
 objc2-foundation = { git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }

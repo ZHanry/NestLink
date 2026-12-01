@@ -4837,7 +4837,6 @@ dependencies = [
 [[package]]
 name = "webrtc-ice"
 version = "0.14.0"
-source = "git+https://github.com/ZHanry/NestLink-dependencies.git?branch=main#c4cf95eda3c244eff429c73b0d933ff2f18745b4"
 dependencies = [
  "arc-swap",
  "async-trait",

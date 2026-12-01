@@ -72,3 +72,4 @@ packaging/notices/amf-1.5.3-LICENSE.txt -text
 # generic extension rules so those cannot normalize archive-bound JSON/text.
 third-party/fast-socks5/** -text
 third-party/mdns-sd/** -text
+third-party/webrtc-ice/** -text

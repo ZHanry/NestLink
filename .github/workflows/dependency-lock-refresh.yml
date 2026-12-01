@@ -67,7 +67,7 @@ jobs:
           patches = parsed['patch']['crates-io']
           assert 'dtls' not in patches, 'Already patched: review a new derivation workflow'
           expected = {'git': 'https://github.com/ZHanry/NestLink-dependencies.git', 'branch': 'main'}
-          assert patches['webrtc-ice'] == expected
+          assert patches['turn-client']['git'] == expected['git'] and patches['turn-client']['branch'] == expected['branch']
           anchor = '[patch.crates-io]\n'
           assert text.count(anchor) == 1
           entry = 'dtls = { version = "=0.13.0", git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }\n'
@@ -79,7 +79,7 @@ jobs:
           output = pathlib.Path(os.environ['EVIDENCE'])
           commands = {}
           try:
-              command = ['cargo', 'update', '--manifest-path', os.environ['MANIFEST_PATH'], '-p', 'webrtc-ice', '--precise', os.environ['EXPECTED_DEPENDENCY']]
+              command = ['cargo', 'update', '--manifest-path', os.environ['MANIFEST_PATH'], '-p', 'turn@0.11.0', '--precise', os.environ['EXPECTED_DEPENDENCY']]
               result = subprocess.run(command, check=False)
               commands['update'] = {'argv': command, 'return_code': result.returncode}
               if result.returncode != 0:
@@ -121,7 +121,7 @@ jobs:
               assertions.update({
                   'crypto_bigint_exactly_0_7_6': len(dependencies) == 1 and dependencies[0]['version'] == '0.7.6',
                   'dtls_exact_reviewed_source': len(dtls) == 1 and dtls[0]['version'] == '0.13.0' and dtls[0].get('source') == required_source,
-                  'ice_exact_reviewed_source': len(ice) == 1 and ice[0].get('source') == required_source,
+                  'ice_exact_reviewed_source': len(ice) == 1 and ice[0]['version'] == '0.14.0' and 'source' not in ice[0],
                   'all_forks_same_reviewed_commit': all(item.get('source') == required_source for item in packages if item.get('source', '').startswith('git+https://github.com/ZHanry/NestLink-dependencies.git?branch=main#')),
                   'both_cargo_commands_succeeded': all(commands.get(key, {}).get('return_code') == 0 for key in ('update', 'metadata')),
                   'metadata_v1_json': isinstance(metadata, dict) and metadata.get('version') == 1,
