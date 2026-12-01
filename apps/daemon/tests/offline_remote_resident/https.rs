@@ -504,10 +504,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn provisioning_429_backs_off_and_preserves_cooldown_for_the_next_case() -> Result {
-        const LIMIT: &[u8] = b"quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed";
+        const LIMIT: &[u8] =
+            b"quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed";
         assert!(reported_registration_limit(LIMIT));
         assert!(!reported_registration_limit(b"SDK returned status 429"));
-        assert!(!reported_registration_limit(b"quick tunnel provisioning failed with status 403: denied"));
+        assert!(!reported_registration_limit(
+            b"quick tunnel provisioning failed with status 403: denied"
+        ));
         let mut next = None;
         let mut starts = Vec::new();
         let result = prepare_with_retry(&mut next, |_| {
