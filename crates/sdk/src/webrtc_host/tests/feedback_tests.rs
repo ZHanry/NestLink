@@ -18,6 +18,7 @@ async fn authenticated_rtcp_reduces_rate_for_this_video_and_requests_keyframes()
     let permit = test_permit(&controller, &host_identity)?;
     let (host, _video, _, sender) =
         make_peer_with_mdns(&permit, false, MulticastDnsMode::Disabled).await?;
+    let sender = sender.ok_or_else(|| io::Error::other("missing permitted video sender"))?;
     let browser = make_browser_peer().await?;
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let keyframe = Arc::new(AtomicBool::new(false));
