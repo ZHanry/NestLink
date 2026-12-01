@@ -1,7 +1,7 @@
 use super::AddressPolicy;
 use nestlink_traversal::stun;
-use std::{io, net::SocketAddr, time::Duration};
-use tokio::{net::UdpSocket, time::Instant};
+use std::{io, net::SocketAddr};
+use tokio::net::UdpSocket;
 
 /// Probe every configured server from the socket that ICE and QUIC will use.
 /// Only a response to that server's own transaction can supply the mapping.
@@ -10,44 +10,14 @@ pub(super) async fn discover(
     servers: &[SocketAddr],
     policy: &AddressPolicy,
 ) -> io::Result<Option<SocketAddr>> {
-    let local = socket.local_addr()?;
     let socket = UdpSocket::from_std(socket)?;
-    let pending: Vec<_> = servers
-        .iter()
-        .map(|&server| (server, stun::transaction()))
-        .collect();
-    let mut bytes = [0; stun::MAXIMUM + 1];
-    for wait_ms in [250, 500, 750] {
-        let until = Instant::now() + Duration::from_millis(wait_ms);
-        for (server, transaction) in &pending {
-            let request = stun::request(transaction);
-            // An unreachable server does not invalidate another server's reply.
-            let _ = socket.send_to(&request, server).await;
-        }
-        while Instant::now() < until {
-            let (count, source) = tokio::select! { biased;
-                _ = tokio::time::sleep_until(until) => break,
-                received = socket.recv_from(&mut bytes) => match received {
-                    Ok(packet) => packet,
-                    Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset) => continue,
-                    Err(error) => return Err(error),
-                },
-            };
-            if let Some((_, transaction)) = pending.iter().find(|(server, _)| *server == source)
-                && let Ok(observed) = stun::mapped_address(&bytes[..count], transaction)
-                && observed.is_ipv4() == local.is_ipv4()
-                && policy.allows(observed.ip())
-            {
-                return Ok(Some(observed));
-            }
-        }
-    }
-    Ok(None)
+    stun::discover(&socket, servers, |ip| policy.allows(ip)).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn secondary_stun_maps_the_original_socket_and_ignores_stale_responses()

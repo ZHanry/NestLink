@@ -156,6 +156,55 @@ pub fn mapped_address(bytes: &[u8], transaction: &[u8; 12]) -> io::Result<Socket
     result.ok_or_else(invalid)
 }
 
+/// Probe up to four configured authorities from one already routed UDP socket.
+/// Require the exact source, transaction and address family before returning a mapping.
+pub async fn discover(
+    socket: &tokio::net::UdpSocket,
+    servers: &[SocketAddr],
+    allows: impl Fn(IpAddr) -> bool,
+) -> io::Result<Option<SocketAddr>> {
+    use std::time::Duration;
+    use tokio::time::Instant;
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    if servers.len() > 4 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "too many STUN servers"));
+    }
+    let local = socket.local_addr()?;
+    let pending: Vec<_> = servers
+        .iter()
+        .map(|&server| (server, transaction()))
+        .collect();
+    let mut bytes = [0; MAXIMUM + 1];
+    for wait_ms in [250, 500, 750] {
+        let until = Instant::now() + Duration::from_millis(wait_ms);
+        for (server, transaction) in &pending {
+            let request = request(transaction);
+            // An unreachable server does not invalidate another server's reply.
+            let _ = socket.send_to(&request, server).await;
+        }
+        while Instant::now() < until {
+            let (count, source) = tokio::select! { biased;
+                _ = tokio::time::sleep_until(until) => break,
+                received = socket.recv_from(&mut bytes) => match received {
+                    Ok(packet) => packet,
+                    Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset) => continue,
+                    Err(error) => return Err(error),
+                },
+            };
+            if let Some((_, transaction)) = pending.iter().find(|(server, _)| *server == source)
+                && let Ok(observed) = mapped_address(&bytes[..count], transaction)
+                && observed.is_ipv4() == local.is_ipv4()
+                && allows(observed.ip())
+            {
+                return Ok(Some(observed));
+            }
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

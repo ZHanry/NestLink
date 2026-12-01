@@ -13,6 +13,7 @@ use nestlink_storage::Store;
 use std::{net::SocketAddr, path::PathBuf};
 use zeroize::Zeroizing;
 
+mod stun_check;
 mod turn_node;
 
 #[derive(Parser)]
@@ -34,6 +35,9 @@ enum Command {
         listen: SocketAddr,
         #[arg(long)]
         allow_loopback_http: bool,
+        /// Administrator-operated UDP STUN endpoint. Repeat for up to four endpoints.
+        #[arg(long = "stun-server")]
+        stun_servers: Vec<SocketAddr>,
     },
     /// Run only the explicitly initialized deployment of the current installation.
     InstalledControl {
@@ -134,6 +138,9 @@ enum Command {
         listen: SocketAddr,
         #[arg(long)]
         allow_loopback_http: bool,
+        /// Administrator-operated UDP STUN endpoint. Repeat for up to four endpoints.
+        #[arg(long = "stun-server")]
+        stun_servers: Vec<SocketAddr>,
     },
     /// Create the first administrator; password is read from a private file.
     Bootstrap {
@@ -234,6 +241,11 @@ enum Command {
         #[arg(long)]
         internal_software_media_candidate: Option<PathBuf>,
     },
+    /// Check each configured STUN endpoint from this machine.
+    CheckStun {
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Run bounded STUN address discovery; this grants no forwarding allocation.
     Stun {
         #[arg(long, default_value = "0.0.0.0:28744")]
@@ -269,6 +281,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             management_origin,
             listen,
             allow_loopback_http,
+            stun_servers,
         } => {
             let startup = nestlink_local_ipc::maintenance::InstallationStartup::acquire(
                 &std::env::current_exe()?,
@@ -283,6 +296,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 management_origin,
                 listen,
                 allow_loopback_http,
+                stun_servers,
             }
         }
         Command::InstalledControl {
@@ -566,6 +580,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             management_origin,
             listen,
             allow_loopback_http,
+            stun_servers,
         } => {
             match nestlink_platform_security::new_private_directory(&directory) {
                 Ok(()) => {}
@@ -591,7 +606,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 permit_key_file: "permit.key".into(),
                 management_origin,
                 allow_loopback_http,
-                stun_servers: Vec::new(),
+                stun_servers,
                 allow_pcp_mapping: false,
             };
             config.validate()?;
@@ -697,6 +712,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "Deployment {} restored offline. Sign in again, verify the deployment configuration, and review device and service approvals; start control explicitly after reviewing server.toml.",
                 backup.deployment_id
             );
+        }
+        Command::CheckStun { config } => {
+            stun_check::run(ServerConfig::load(&config)?.stun_servers).await?;
         }
         Command::Stun { listen } => {
             let socket = tokio::net::UdpSocket::bind(listen).await?;

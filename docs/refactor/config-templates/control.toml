@@ -9,5 +9,8 @@ management_origin = "https://control.example.com"
 allow_loopback_http = false
 
 # Up to four numeric public unicast SocketAddr values of your own STUN service.
+# Example after replacing the documentation addresses with your own endpoints:
+# stun_servers = ["203.0.113.10:28744", "[2001:db8::2]:28744"]
+# Check from this machine: nestlink-server check-stun --config /etc/nestlink/server.toml
 # Empty disables deployment-supplied discovery; no public service is built in.
 stun_servers = []
