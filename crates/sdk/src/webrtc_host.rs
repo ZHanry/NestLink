@@ -3518,7 +3518,7 @@ async fn make_peer_with_configuration(
         let filter = paths.clone();
         settings.set_ip_filter(Box::new(move |address| filter.allows_ip(address)));
     }
-    ephemeral.set_turn_stream_factory(turn_stream::factory(Arc::clone(&paths))?);
+    ephemeral.set_turn_stream_factory(turn_stream::factory(Arc::clone(&paths)));
     ephemeral.set_socket_factory(Arc::new(move |address| paths.bind_udp(address)));
     settings.set_udp_network(webrtc::ice::udp_network::UDPNetwork::Ephemeral(ephemeral));
 
