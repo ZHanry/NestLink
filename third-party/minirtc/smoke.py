@@ -33,10 +33,10 @@ send = export("send", c.c_int, handle, c.c_char_p, buf, size)
 close = export("close", None, handle)
 
 
-def make(local, other, endpoint, offerer):
+def make(local, other, endpoint, offerer, *, video=None):
     config = dict(local_id=local, remote_id=other, session_id="12345678",
                   endpoint=endpoint, offerer=offerer, fps=30, turn_mode=0,
-                  send_video=endpoint == "browser", send_audio=False,
+                  send_video=(endpoint == "browser") if video is None else video, send_audio=False,
                   receive_video=False, receive_audio=False,
                   channels=["nestlink-control-v1", "nestlink-file-read-v1"],
                   ice=dict(version=1, id="1234", expires_at=int(time.time()) + 600, servers=[]))
@@ -74,48 +74,53 @@ def signal(to, raw):
     assert remote(to, encoded, len(encoded)) == 0
 
 
-peers = []
-try:
-    browser = make("host", "controller", "browser", True)
-    peers.append(browser)
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        event = take(browser)
-        if event and event[0] == 1:
-            offer = json.loads(event[2])
-            if offer["type"] == "offer":
-                assert "H264/90000" in offer["sdp"] and "m=application " in offer["sdp"]
-                break
-        time.sleep(.01)
-    else:
-        raise TimeoutError("no real browser offer")
-    close(peers.pop())
-    answerer = make("controller", "host", "native", False)
-    peers.append(answerer)
-    offerer = make("host", "controller", "native", True)
-    peers.append(offerer)
-    content = secrets.token_bytes(8192)
-    sent = False
-    ready = set()
-    deadline = time.monotonic() + 40
-    while time.monotonic() < deadline:
-        for peer, other in ((offerer, answerer), (answerer, offerer)):
-            event = take(peer)
-            if not event:
-                continue
-            kind, label, payload = event
-            if kind == 1:
-                signal(other, payload)
-            elif kind == 2 and payload == b"\x01":
-                ready.add(peer)
-            elif kind == 3 and peer == answerer and label == b"nestlink-file-read-v1":
-                assert hashlib.sha256(payload).digest() == hashlib.sha256(content).digest()
-                print("MiniRTC native encrypted file data and browser host offer passed")
-                sys.exit(0)
-        if len(ready) == 2 and not sent:
-            sent = send(offerer, b"nestlink-file-read-v1", content, len(content)) == 0
-        time.sleep(.005)
-    raise TimeoutError("native two-peer data delivery did not complete")
-finally:
-    for peer in reversed(peers):
-        close(peer)
+def exercise():
+    peers = []
+    try:
+        browser = make("host", "controller", "browser", True)
+        peers.append(browser)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            event = take(browser)
+            if event and event[0] == 1:
+                offer = json.loads(event[2])
+                if offer["type"] == "offer":
+                    assert "H264/90000" in offer["sdp"] and "m=application " in offer["sdp"]
+                    break
+            time.sleep(.01)
+        else:
+            raise TimeoutError("no real browser offer")
+        close(peers.pop())
+        answerer = make("controller", "host", "native", False)
+        peers.append(answerer)
+        offerer = make("host", "controller", "native", True)
+        peers.append(offerer)
+        content = secrets.token_bytes(8192)
+        sent = False
+        ready = set()
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            for peer, other in ((offerer, answerer), (answerer, offerer)):
+                event = take(peer)
+                if not event:
+                    continue
+                kind, label, payload = event
+                if kind == 1:
+                    signal(other, payload)
+                elif kind == 2 and payload == b"\x01":
+                    ready.add(peer)
+                elif kind == 3 and peer == answerer and label == b"nestlink-file-read-v1":
+                    assert hashlib.sha256(payload).digest() == hashlib.sha256(content).digest()
+                    print("MiniRTC native encrypted file data and browser host offer passed")
+                    return
+            if len(ready) == 2 and not sent:
+                sent = send(offerer, b"nestlink-file-read-v1", content, len(content)) == 0
+            time.sleep(.005)
+        raise TimeoutError("native two-peer data delivery did not complete")
+    finally:
+        for peer in reversed(peers):
+            close(peer)
+
+
+if __name__ == "__main__":
+    exercise()
