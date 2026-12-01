@@ -5,6 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 pub const VERSION: u32 = 1;
 pub const CAPABILITY: &str = "native-ice-quic-v1";
+pub const MINIRTC_CAPABILITY: &str = "minirtc-native-v1";
 fn invalid() -> ContractError {
     ContractError::new(ErrorCode::InvalidMessage, "invalid native ICE parameters")
 }

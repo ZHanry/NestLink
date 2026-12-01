@@ -187,6 +187,7 @@ impl Store {
                         value.as_str(),
                         nestlink_protocol::media::H264_CAPABILITY
                             | nestlink_protocol::files::FILE_SESSION_CAPABILITY
+                            | nestlink_protocol::native_ice::MINIRTC_CAPABILITY
                     ),
                     _ => false,
                 };
@@ -1099,6 +1100,15 @@ impl Store {
         {
             required_capabilities.push(nestlink_protocol::native_ice::CAPABILITY.into());
         }
+        let minirtc = nestlink_protocol::native_ice::MINIRTC_CAPABILITY;
+        if c.platform == "windows"
+            && h.platform == "windows"
+            && view.paths.contains(&(Path::Direct as i32))
+            && c.capabilities.iter().any(|feature| feature == minirtc)
+            && h.capabilities.iter().any(|feature| feature == minirtc)
+        {
+            required_capabilities.push(minirtc.into());
+        }
         if self.is_browser_controller(&view.controller_device_id)? {
             let features: Option<String> = self.connection.query_row(
                 "SELECT protocol_features FROM browser_host_readiness WHERE request_id=?1 AND connection_generation=?2 AND ready_until>?3",
@@ -1236,10 +1246,11 @@ impl Store {
         id: &str,
         now: u64,
     ) -> Result<DeviceRecord, StorageError> {
-        let row:Option<(String,Vec<u8>,String,String)>=self.connection.query_row("SELECT d.account_id,x.public_key,x.capabilities_json,x.path_mode FROM devices d JOIN device_details x ON x.device_id=d.id JOIN accounts a ON a.id=d.account_id WHERE d.id=?1 AND d.revoked=0 AND a.disabled=0 AND (d.expires_at IS NULL OR d.expires_at>?2)",params![id,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-        let (account, key, capabilities, mode) = row.ok_or(StorageError::Forbidden)?;
+        let row:Option<(String,Vec<u8>,String,String,String)>=self.connection.query_row("SELECT d.account_id,x.public_key,x.capabilities_json,x.path_mode,x.platform FROM devices d JOIN device_details x ON x.device_id=d.id JOIN accounts a ON a.id=d.account_id WHERE d.id=?1 AND d.revoked=0 AND a.disabled=0 AND (d.expires_at IS NULL OR d.expires_at>?2)",params![id,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+        let (account, key, capabilities, mode, platform) = row.ok_or(StorageError::Forbidden)?;
         Ok(DeviceRecord {
             account,
+            platform,
             public_key: key
                 .try_into()
                 .map_err(|_| StorageError::Invalid("invalid stored key"))?,
@@ -1281,6 +1292,7 @@ impl Store {
     }
 }
 pub(crate) struct DeviceRecord {
+    platform: String,
     pub(crate) account: String,
     pub(crate) public_key: [u8; 32],
     pub(crate) capabilities: Vec<String>,
