@@ -1624,24 +1624,31 @@ mod wasm {
             let window = web_sys::window().ok_or(PeerError::BrowserUnavailable)?;
             let peer = RtcPeerConnection::new_with_configuration(&configuration)
                 .map_err(|_| PeerError::BrowserUnavailable)?;
-            let transceiver = RtcRtpTransceiverInit::new();
-            transceiver.set_direction(RtcRtpTransceiverDirection::Recvonly);
-            if permit
-                .claims()
-                .permissions
-                .contains(&(Permission::Audio as i32))
-            {
-                peer.add_transceiver_with_str_and_init("audio", &transceiver);
-            }
-            if permit
-                .claims()
-                .permissions
-                .contains(&(Permission::View as i32))
-            {
-                peer.add_transceiver_with_str_and_init("video", &transceiver);
+            let host_offers = nestlink_protocol::ice::host_offers(permit.claims());
+            if !host_offers {
+                let transceiver = RtcRtpTransceiverInit::new();
+                transceiver.set_direction(RtcRtpTransceiverDirection::Recvonly);
+                if permit
+                    .claims()
+                    .permissions
+                    .contains(&(Permission::Audio as i32))
+                {
+                    peer.add_transceiver_with_str_and_init("audio", &transceiver);
+                }
+                if permit
+                    .claims()
+                    .permissions
+                    .contains(&(Permission::View as i32))
+                {
+                    peer.add_transceiver_with_str_and_init("video", &transceiver);
+                }
             }
             let control_options = RtcDataChannelInit::new();
             control_options.set_ordered(true);
+            if host_offers {
+                control_options.set_negotiated(true);
+                control_options.set_id(0);
+            }
             let control_channel = peer
                 .create_data_channel_with_data_channel_dict(WEBRTC_CONTROL_LABEL, &control_options);
             control_channel.set_binary_type(RtcDataChannelType::Arraybuffer);
@@ -2127,6 +2134,77 @@ mod wasm {
             self.track_handler = Some(handler);
         }
 
+        /// Start negotiation with the offerer role assigned by the signed permit.
+        pub async fn begin_negotiation(&mut self, timeout_ms: u32) -> Result<(), PeerError> {
+            if nestlink_protocol::ice::host_offers(self.permit.claims()) {
+                self.ensure_live()?;
+                if self.offer_published {
+                    return Err(PeerError::OfferRequired);
+                }
+                // The legacy controller creates its own offer. The MiniRTC host
+                // creates the offer; the same poll loop verifies it before answering.
+                self.offer_published = true;
+                Ok(())
+            } else {
+                self.create_and_publish_offer(timeout_ms).await
+            }
+        }
+
+        async fn answer_host_offer(&mut self, signal: &SignalPayload, deadline: f64) -> Result<(), PeerError> {
+            let description = signal.description.as_ref().ok_or(PeerError::SignalRejected)?;
+            if description.kind != "offer" || description.in_reply_to_sequence.is_some()
+                || signal.description_sequence() <= self.remote_answer_sequence
+            {
+                return Err(PeerError::SignalRejected);
+            }
+            let has_view = self.permit.claims().permissions.contains(&(Permission::View as i32));
+            let has_audio = self.permit.claims().permissions.contains(&(Permission::Audio as i32));
+            let lines: Vec<_> = description.sdp.lines().filter(|line| line.starts_with("m=")).collect();
+            if lines.len() != 1 + usize::from(has_view) + usize::from(has_audio)
+                || lines.iter().filter(|line| line.starts_with("m=application ")).count() != 1
+                || lines.iter().filter(|line| line.starts_with("m=video ")).count() != usize::from(has_view)
+                || lines.iter().filter(|line| line.starts_with("m=audio ")).count() != usize::from(has_audio)
+            {
+                return Err(PeerError::SignalRejected);
+            }
+            let remote = rtc_description(description, self.permit.claims())?;
+            self.await_bounded(async {
+                JsFuture::from(self.peer.set_remote_description(&remote)).await.map_err(|_| PeerError::BrowserOperation)
+            }, deadline).await?;
+            self.diagnostics.signal(ConnectionStage::RemoteDescriptionSet, signal);
+            let generation = if self.remote_answer_sequence == 0 {
+                self.network_generation
+            } else {
+                next_network_generation(self.network_generation)?
+            };
+            self.remote_answer_sequence = signal.description_sequence();
+            self.remote_ice.reset();
+            self.apply_remote_ice(signal).await?;
+            let answer = self.await_bounded(async {
+                JsFuture::from(self.peer.create_answer()).await.map_err(|_| PeerError::BrowserOperation)
+            }, deadline).await?;
+            let answer = rtc_session_description_init(answer, RtcSdpType::Answer).map_err(|_| PeerError::BrowserOperation)?;
+            restrict_local_description(&answer, self.permit.claims())?;
+            if has_view {
+                let answer_sdp = answer.get_sdp().ok_or(PeerError::BrowserOperation)?;
+                nestlink_protocol::webrtc::video::validate_answer(&description.sdp, &answer_sdp)
+                    .map_err(|_| PeerError::CodecUnavailable)?;
+            }
+            self.await_bounded(async {
+                JsFuture::from(self.peer.set_local_description(&answer)).await.map_err(|_| PeerError::BrowserOperation)
+            }, deadline).await?;
+            self.diagnostics.mark(ConnectionStage::LocalDescriptionSet);
+            if !self.trickle_enabled() {
+                self.wait_for_ice_gathering(deadline).await?;
+            }
+            let local = self.peer.local_description().ok_or(PeerError::BrowserOperation)?;
+            let answer = web_description(Some(signal.description_sequence()), local.sdp(), self.permit.claims())?;
+            self.publish_description(answer, generation, deadline).await?;
+            self.remote_answer_set = true;
+            self.input_state.borrow_mut().scroll_supported = description.sdp.lines().any(|l| l == "a=nestlink-scroll:120");
+            Ok(())
+        }
+
         /// Gathers and publishes a signed SDP offer. The browser controller is
         /// offer-only; host answering remains the responsibility of the real host.
         pub async fn create_and_publish_offer(&mut self, timeout_ms: u32) -> Result<(), PeerError> {
@@ -2165,7 +2243,7 @@ mod wasm {
                 .peer
                 .local_description()
                 .ok_or(PeerError::BrowserOperation)?;
-            let description = web_description("offer", local.sdp(), self.permit.claims())?;
+            let description = web_description(None, local.sdp(), self.permit.claims())?;
             let network_generation = self.network_generation;
             self.publish_description(description, network_generation, deadline)
                 .await?;
@@ -2211,6 +2289,13 @@ mod wasm {
                 self.refresh_turn_credentials(next_generation, true, deadline)
                     .await?;
             }
+            if nestlink_protocol::ice::host_offers(self.permit.claims()) {
+                // A host restart must advance its signed description. No browser
+                // offer can reverse roles or reuse the previous candidate pair.
+                self.remote_answer_set = false;
+                self.authority.borrow_mut().path.turn_bound = false;
+                return Ok(());
+            }
             let options = RtcOfferOptions::new();
             options.set_ice_restart(true);
             let offer = self
@@ -2243,7 +2328,7 @@ mod wasm {
                 .peer
                 .local_description()
                 .ok_or(PeerError::BrowserOperation)?;
-            let description = web_description("offer", local.sdp(), self.permit.claims())?;
+            let description = web_description(None, local.sdp(), self.permit.claims())?;
             self.publish_description(description, next_generation, deadline)
                 .await?;
             self.remote_answer_set = false;
@@ -2302,6 +2387,22 @@ mod wasm {
                     .clone()
                     .description
                     .ok_or(PeerError::UnsupportedTrickleSignal)?;
+                if nestlink_protocol::ice::host_offers(self.permit.claims()) {
+                    if description.kind != "offer" {
+                        return Err(PeerError::SignalRejected);
+                    }
+                    self.diagnostics.signal(ConnectionStage::SignalConsumed, &signal);
+                    if self.remote_answer_sequence == signal.description_sequence() {
+                        self.apply_remote_ice(&signal).await?;
+                        if self.remote_answer_set {
+                            saw_answer = true;
+                        }
+                    } else {
+                        self.answer_host_offer(&signal, deadline).await?;
+                        saw_answer = true;
+                    }
+                    continue;
+                }
                 if description.kind != "answer" {
                     return Err(PeerError::AnswerRequired);
                 }
@@ -2325,8 +2426,10 @@ mod wasm {
                     .peer
                     .local_description()
                     .ok_or(PeerError::SignalRejected)?;
-                nestlink_protocol::webrtc::video::validate_answer(&local.sdp(), &description.sdp)
-                    .map_err(|_| PeerError::CodecUnavailable)?;
+                if self.permit.claims().permissions.contains(&(Permission::View as i32)) {
+                    nestlink_protocol::webrtc::video::validate_answer(&local.sdp(), &description.sdp)
+                        .map_err(|_| PeerError::CodecUnavailable)?;
+                }
                 self.input_state.borrow_mut().scroll_supported = description
                     .sdp
                     .lines()
@@ -4098,7 +4201,7 @@ mod wasm {
     }
 
     fn web_description(
-        kind: &str,
+        in_reply_to_sequence: Option<u64>,
         sdp: String,
         claims: &PermitClaims,
     ) -> Result<WebRtcDescription, PeerError> {
@@ -4115,10 +4218,10 @@ mod wasm {
             .ok_or(PeerError::SignalRejected)?
             .map_err(|_| PeerError::SignalRejected)?;
         let description = WebRtcDescription {
-            kind: kind.into(),
+            kind: if in_reply_to_sequence.is_some() { "answer" } else { "offer" }.into(),
             sdp,
             dtls_sha256: fingerprint,
-            in_reply_to_sequence: None,
+            in_reply_to_sequence,
         };
         description
             .validate(claims)

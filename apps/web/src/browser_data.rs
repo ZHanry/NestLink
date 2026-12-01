@@ -169,6 +169,11 @@ impl BrowserDataChannels {
             let kind = binding.channel();
             let options = RtcDataChannelInit::new();
             options.set_ordered(true);
+            if nestlink_protocol::ice::host_offers(claims) {
+                // Stable SCTP streams agreed by both endpoints of this dialect.
+                options.set_negotiated(true);
+                options.set_id((kind as u16) * 2);
+            }
             let channel = peer.create_data_channel_with_data_channel_dict(kind.label(), &options);
             channel.set_binary_type(RtcDataChannelType::Arraybuffer);
             let stream = Rc::new(Stream {

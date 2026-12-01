@@ -124,18 +124,28 @@ impl Store {
         }
         let payload = &view.submission.payload;
         let tx = self.connection.transaction()?;
+        let (offerer, answerer) = if nestlink_protocol::ice::host_offers(&permit) {
+            (&permit.host_device_id, &permit.controller_device_id)
+        } else {
+            (&permit.controller_device_id, &permit.host_device_id)
+        };
+        if payload.description.as_ref().is_some_and(|sdp| sdp.kind == "offer")
+            && &view.submission.device_id != offerer
+        {
+            return Err(StorageError::Forbidden);
+        }
         if let Some(answer) = payload
             .description
             .as_ref()
             .filter(|description| description.kind == "answer")
         {
-            if view.submission.device_id != permit.host_device_id {
+            if &view.submission.device_id != answerer {
                 return Err(StorageError::Forbidden);
             }
             let offer_json: Option<String> = tx
                 .query_row(
                     "SELECT signal_json FROM remote_signals WHERE session_id=?1 AND device_id=?2",
-                    params![id, permit.controller_device_id],
+                    params![id, offerer],
                     |row| row.get(0),
                 )
                 .optional()?;
@@ -151,7 +161,9 @@ impl Store {
                     description.kind == "offer"
                         && answer.in_reply_to_sequence == Some(current_offer.description_sequence())
                 });
-            if offer_view.submission.device_id != permit.controller_device_id || !is_current_offer {
+            if &offer_view.submission.device_id != offerer || !is_current_offer
+                || current_offer.connection_generation != payload.connection_generation
+            {
                 return Err(StorageError::Conflict);
             }
         }

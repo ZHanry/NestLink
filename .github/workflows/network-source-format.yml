@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_revision:
-        description: Exact main revision to format into a reviewable patch
+        description: Exact revision on main or the dispatched branch to format into a reviewable patch
         required: true
         type: string
 
@@ -35,7 +35,8 @@ jobs:
           assert re.fullmatch('[0-9a-f]{40}', expected)
           assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
           assert expected == subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-          subprocess.run(['git', 'merge-base', '--is-ancestor', expected, 'origin/main'], check=True)
+          if expected != os.environ['GITHUB_SHA']:
+              subprocess.run(['git', 'merge-base', '--is-ancestor', expected, 'origin/main'], check=True)
           assert subprocess.check_output(['git', 'status', '--porcelain=v1', '--untracked-files=all']) == b''
           output = pathlib.Path(os.environ['RUNNER_TEMP']) / 'network-source-format'
           output.mkdir()

@@ -3,7 +3,7 @@ use nestlink_protocol::api::BrowserHostReadinessSubmission;
 
 #[test]
 fn signed_setup_features_get_a_bounded_setup_then_normal_dual_signed_renewal() -> Result {
-    use nestlink_protocol::ice::{SETUP_CAPABILITY, TRICKLE_CAPABILITY, readiness_payload};
+    use nestlink_protocol::ice::{HOST_OFFER_CAPABILITY, SETUP_CAPABILITY, TRICKLE_CAPABILITY, readiness_payload};
     for (path_mode, paths) in [
         ("direct_only", vec![1]),
         ("direct_preferred", vec![1, 2]),
@@ -26,7 +26,7 @@ fn signed_setup_features_get_a_bounded_setup_then_normal_dual_signed_renewal() -
             &controller,
             &browser_key,
             1000,
-            &[SETUP_CAPABILITY, TRICKLE_CAPABILITY],
+            &[SETUP_CAPABILITY, TRICKLE_CAPABILITY, HOST_OFFER_CAPABILITY],
             "direct_preferred",
         )?;
         let request = store.create_remote(
@@ -55,7 +55,10 @@ fn signed_setup_features_get_a_bounded_setup_then_normal_dual_signed_renewal() -
         )?;
         let mut proof =
             store.browser_host_readiness_transcript(&host_account, &request.id, 1003)?;
-        let features = vec![SETUP_CAPABILITY.to_owned(), TRICKLE_CAPABILITY.to_owned()];
+        let mut features = vec![SETUP_CAPABILITY.to_owned(), TRICKLE_CAPABILITY.to_owned()];
+        if path_mode == "direct_preferred" {
+            features.push(HOST_OFFER_CAPABILITY.to_owned());
+        }
         // A v0.6 signature must never authorize server-injected features.
         assert!(
             store
@@ -93,6 +96,7 @@ fn signed_setup_features_get_a_bounded_setup_then_normal_dual_signed_renewal() -
         ));
         assert_eq!(store.remote(&controller, &request.id)?.lease_sequence, 0);
         let setup = store.initial_permit(&controller, &request.id, 1004)?;
+        assert_eq!(nestlink_protocol::ice::host_offers(&setup), path_mode == "direct_preferred");
         assert!(setup.is_setup());
         assert_eq!(setup.expires_at_unix_ms - setup.issued_at_unix_ms, 30_000);
         assert!(

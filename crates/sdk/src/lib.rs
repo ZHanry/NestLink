@@ -816,6 +816,15 @@ impl Sdk {
         local: &DeviceIdentity,
         view: &RemoteView,
     ) -> Result<(), SdkError> {
+        self.mark_browser_host_ready_with_engine(local, view, false).await
+    }
+
+    pub async fn mark_browser_host_ready_with_engine(
+        &self,
+        local: &DeviceIdentity,
+        view: &RemoteView,
+        host_offer_available: bool,
+    ) -> Result<(), SdkError> {
         if view.host_device_id != local.device_id
             || view.status != "approved"
             || view.lease_sequence != 0
@@ -829,7 +838,7 @@ impl Sdk {
             .take(2)
             .filter_map(|v| v.parse().ok())
             .collect();
-        let protocol_features = if version.as_slice() >= [0, 7].as_slice() {
+        let mut protocol_features = if version.as_slice() >= [0, 7].as_slice() {
             vec![
                 nestlink_protocol::ice::TRICKLE_CAPABILITY.into(),
                 nestlink_protocol::ice::SETUP_CAPABILITY.into(),
@@ -837,6 +846,9 @@ impl Sdk {
         } else {
             Vec::new()
         };
+        if host_offer_available && version.as_slice() >= [1, 0].as_slice() {
+            protocol_features.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
+        }
         let proof = DeviceActionClaims {
             schema_version: SCHEMA_VERSION,
             action: DeviceAction::PrepareBrowserHost as i32,
@@ -1030,6 +1042,11 @@ impl Sdk {
             if !descriptor.capabilities.iter().any(|value| value == feature) {
                 descriptor.capabilities.push(feature.into());
             }
+        }
+        if self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1)
+            && !descriptor.capabilities.iter().any(|value| value == nestlink_protocol::ice::HOST_OFFER_CAPABILITY)
+        {
+            descriptor.capabilities.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
         }
         let path = format!("{}/features", resource("devices", &installation.device_id)?);
         self.enroll_descriptor(installation, descriptor, &path)

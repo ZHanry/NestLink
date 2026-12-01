@@ -181,6 +181,7 @@ impl Store {
                         value.as_str(),
                         nestlink_protocol::ice::SETUP_CAPABILITY
                             | nestlink_protocol::ice::TRICKLE_CAPABILITY
+                            | nestlink_protocol::ice::HOST_OFFER_CAPABILITY
                     ),
                     "windows" => matches!(
                         value.as_str(),
@@ -1110,12 +1111,15 @@ impl Store {
             for feature in [
                 nestlink_protocol::ice::TRICKLE_CAPABILITY,
                 nestlink_protocol::ice::SETUP_CAPABILITY,
+                nestlink_protocol::ice::HOST_OFFER_CAPABILITY,
             ] {
                 // Direct checks start with the initial SDP. Relay forwarding
                 // stays closed until both complete candidate snapshots have
                 // been bound by the two endpoint signatures.
                 if features.iter().any(|value| value == feature)
                     && c.capabilities.iter().any(|value| value == feature)
+                    && (feature != nestlink_protocol::ice::HOST_OFFER_CAPABILITY ||
+                        required_capabilities.iter().any(|value| value == nestlink_protocol::ice::TRICKLE_CAPABILITY))
                 {
                     required_capabilities.push(feature.into());
                 }

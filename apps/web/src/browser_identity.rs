@@ -115,7 +115,10 @@ async fn ensure_registered(
             .map(str::parse::<u32>)
             .collect::<Result<Vec<_>, _>>()
             .is_ok_and(|parts| parts.as_slice() >= [0, 7].as_slice());
-        if server_has_features
+        let host_offer_supported = sdk.health().version.split('.').next()
+            .and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1);
+        let needs_host_offer = host_offer_supported && !entry.device.capabilities.iter().any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY);
+        if needs_host_offer || server_has_features
             && [
                 nestlink_protocol::ice::SETUP_CAPABILITY,
                 nestlink_protocol::ice::TRICKLE_CAPABILITY,
@@ -138,17 +141,21 @@ async fn ensure_registered(
     // A second tab can finish enrollment between the list call and POST. The
     // Web Lock serializes this origin's tabs, while this read-after-error also
     // keeps recovery safe if a browser loses its lock service mid-request.
+    let mut features = vec![
+        "controller".into(),
+        "vp8".into(),
+        nestlink_protocol::ice::TRICKLE_CAPABILITY.into(),
+        nestlink_protocol::ice::SETUP_CAPABILITY.into(),
+    ];
+    if sdk.health().version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1) {
+        features.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
+    }
     let enrolled = sdk
         .enroll(
             identity,
             "NestLink Web controller".into(),
             "web".into(),
-            vec![
-                "controller".into(),
-                "vp8".into(),
-                nestlink_protocol::ice::TRICKLE_CAPABILITY.into(),
-                nestlink_protocol::ice::SETUP_CAPABILITY.into(),
-            ],
+            features,
             "direct_preferred".into(),
         )
         .await;

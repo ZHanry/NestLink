@@ -1154,7 +1154,7 @@ async fn run_session(
         "权限已批准，正在与设备协商连接…",
         "Access approved. Negotiating the connection…",
     ));
-    peer.create_and_publish_offer(12_000)
+    peer.begin_negotiation(12_000)
         .await
         .map_err(|problem| diagnosed_connection_error(&peer, problem, mode))?;
     receive_answer(&run, &mut peer).await?;
