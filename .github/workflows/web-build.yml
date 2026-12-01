@@ -25,6 +25,9 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/web-build.yml"
+      - ".github/workflows/minirtc-windows.yml"
+      - "scripts/acceptance/minirtc*"
+      - "third-party/minirtc/**"
   pull_request:
     paths:
       - "apps/web/**"
@@ -49,6 +52,9 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/web-build.yml"
+      - ".github/workflows/minirtc-windows.yml"
+      - "scripts/acceptance/minirtc*"
+      - "third-party/minirtc/**"
   workflow_dispatch:
 
 permissions:
@@ -167,6 +173,13 @@ jobs:
         with:
           name: nestlink-web-dist
           path: apps/web/dist/
+          if-no-files-found: error
+      - name: Bind the release site to its actual checkout for Windows product checks
+        run: python3 scripts/acceptance/minirtc_inputs.py record apps/web/dist "$RUNNER_TEMP/web-binding.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nestlink-web-dist-binding
+          path: ${{ runner.temp }}/web-binding.json
           if-no-files-found: error
 
   browser-native:

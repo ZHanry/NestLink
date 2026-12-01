@@ -715,7 +715,7 @@ def run(args):
                                    env=env, start_new_session=not windows)
         if windows:
             import win32job
-            job = win32job.CreateJobObject(None, "")
+            job = win32job.CreateJobObject(None, None)
             try:
                 limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
                 limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE

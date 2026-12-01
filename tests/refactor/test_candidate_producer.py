@@ -434,7 +434,11 @@ class CandidateTests(unittest.TestCase):
         self.assertNotIn("contents: write", workflow)
         # Exercise the binary DLL shipped by this producer with the real SDK
         # peers. The normal quality matrix continues to run before packaging.
-        self.assertEqual(re.findall(r"^\s*(cargo test[^\n]+)$", workflow, re.MULTILINE), [
+        check = "scripts/acceptance/minirtc-product.ps1"
+        self.assertIn("./" + check + " -RuntimeDirectory", workflow)
+        product = (ROOT / check).read_text(encoding="utf-8")
+        self.assertIn("--files-only --require-minirtc-host-offer", product)
+        self.assertEqual(re.findall(r"^\s*(cargo test[^\n]+)$", product, re.MULTILINE), [
             "cargo test --release --locked --target $env:RUST_TARGET -p nestlink-sdk --test native_session "
             "-- --ignored --exact packaged_minirtc_native_endpoints_prove_and_exchange_authorized_frames --nocapture"
         ])

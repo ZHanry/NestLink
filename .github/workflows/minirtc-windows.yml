@@ -2,6 +2,17 @@ name: Build and exercise the Windows MiniRTC transport
 
 on:
   workflow_dispatch:
+    inputs:
+      product_checks:
+        type: boolean
+        default: false
+        description: Run the authorized native SDK and production Web checks
+      reuse_dll_run_id:
+        type: string
+        description: Successful exact-source MiniRTC run to reuse instead of rebuilding the DLL
+      web_run_id:
+        type: string
+        description: Exact-source production Web build to use (automatically selected if empty)
   workflow_call:
   push:
     branches: [main]
@@ -10,17 +21,27 @@ on:
       - 'crates/media-codec/src/minirtc.rs'
       - 'crates/sdk/src/webrtc_host/minirtc.rs'
       - '.github/workflows/minirtc-windows.yml'
+      - 'scripts/acceptance/minirtc*'
+      - 'crates/sdk/src/native/**'
+      - 'crates/sdk/src/native.rs'
+      - 'crates/sdk/tests/native_session.rs'
   pull_request:
     paths:
       - 'third-party/minirtc/**'
       - 'crates/media-codec/src/minirtc.rs'
       - 'crates/sdk/src/webrtc_host/minirtc.rs'
       - '.github/workflows/minirtc-windows.yml'
+      - 'scripts/acceptance/minirtc*'
+      - 'crates/sdk/src/native/**'
+      - 'crates/sdk/src/native.rs'
+      - 'crates/sdk/tests/native_session.rs'
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
+    if: ${{ !inputs.reuse_dll_run_id }}
     runs-on: windows-2025
     timeout-minutes: 180
     env:
@@ -110,3 +131,86 @@ jobs:
           name: nestlink-minirtc-windows-x64
           path: out/
           if-no-files-found: error
+
+  product-artifacts:
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.reuse_dll_run_id)) && (github.event_name == 'pull_request' || inputs.product_checks || inputs.reuse_dll_run_id || inputs.web_run_id) }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      dll_run: ${{ steps.producers.outputs.dll_run }}
+      web_run: ${{ steps.producers.outputs.web_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: producers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOOKUP_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          LOOKUP_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          DLL_RUN: ${{ inputs.reuse_dll_run_id }}
+          WEB_RUN: ${{ inputs.web_run_id }}
+        run: python3 scripts/acceptance/minirtc_inputs.py select
+
+  product:
+    if: ${{ !cancelled() && needs.product-artifacts.result == 'success' }}
+    needs: product-artifacts
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      RUST_TARGET: x86_64-pc-windows-msvc
+      CARGO_INCREMENTAL: '0'
+      DLL_RUN: ${{ needs.product-artifacts.outputs.dll_run }}
+      WEB_RUN: ${{ needs.product-artifacts.outputs.web_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.DLL_RUN }}
+          name: nestlink-minirtc-windows-x64
+          path: ${{ runner.temp }}/product-minirtc
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.WEB_RUN }}
+          name: nestlink-web-dist
+          path: ${{ runner.temp }}/product-web
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.WEB_RUN }}
+          name: nestlink-web-dist-binding
+          path: ${{ runner.temp }}/product-binding
+      - name: Check the producer identity and exact Web bytes before building the SDK
+        shell: pwsh
+        run: |
+          python scripts/acceptance/minirtc_inputs.py verify "$env:RUNNER_TEMP/product-web" "$env:RUNNER_TEMP/product-binding/web-binding.json" "$env:RUNNER_TEMP/product-minirtc/origin.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP/product-rust" >> $env:GITHUB_ENV
+          "NESTLINK_CODEC_PREFIX=$env:RUNNER_TEMP/product-codecs/$env:RUST_TARGET" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: '1.96.0'
+      - id: msys
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
+        with:
+          msystem: MSYS
+          install: make perl diffutils gawk sed grep coreutils nasm
+          cache: false
+      - name: Build pinned codecs for the SDK fixture
+        shell: pwsh
+        run: python -B scripts/refactor-native-codecs.py build --target $env:RUST_TARGET --cache-dir "$env:RUNNER_TEMP/codec-sources" --work-dir "$env:RUNNER_TEMP/product-codecs" --msys-bin "${{ steps.msys.outputs.msys2-location }}/usr/bin" --nasm "${{ steps.msys.outputs.msys2-location }}/usr/bin/nasm.exe" --jobs 4
+      - name: Run native MiniRTC and its authenticated fallback, then the production Web file client
+        shell: pwsh
+        run: ./scripts/acceptance/minirtc-product.ps1 -RuntimeDirectory "$env:RUNNER_TEMP/product-minirtc" -SiteDirectory "$env:RUNNER_TEMP/product-web" -EvidenceDirectory "$env:RUNNER_TEMP/minirtc-product-evidence"
+      - name: Preserve Windows product-session evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-minirtc-product-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/minirtc-product-evidence
+          if-no-files-found: warn

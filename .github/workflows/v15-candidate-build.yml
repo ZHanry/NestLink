@@ -199,47 +199,20 @@ jobs:
               compiler = next(pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe" for key in ("ProgramFiles(x86)", "ProgramFiles") if (pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe").is_file())
               collect += ["--iscc", str(compiler), "--minirtc", str(scratch / "candidate-minirtc")]
           subprocess.run(collect, check=True, timeout=900)
-      - name: Exchange files over the packaged Windows MiniRTC transport through the product SDK
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $deps = Join-Path $env:CARGO_TARGET_DIR "$env:RUST_TARGET/release/deps"
-          $runtime = Join-Path $env:RUNNER_TEMP "candidate-minirtc/install/bin"
-          if (!(Test-Path -LiteralPath (Join-Path $runtime 'nestlink_minirtc.dll'))) { throw 'MiniRTC runtime missing' }
-          Get-ChildItem -LiteralPath $runtime -Filter '*.dll' -File | Copy-Item -Destination $deps
-          cargo test --release --locked --target $env:RUST_TARGET -p nestlink-sdk --test native_session -- --ignored --exact packaged_minirtc_native_endpoints_prove_and_exchange_authorized_frames --nocapture
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - if: runner.os == 'Windows'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: rc-development-part-web-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate-web
-      - name: Exercise the production Web client against the Windows SDK and packaged MiniRTC host
+      - name: Exercise the packaged SDK peers and the production Web client
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $scratch = $env:RUNNER_TEMP
-          $dir = Join-Path $scratch 'minirtc-product-browser'
-          New-Item -ItemType Directory -Path $dir | Out-Null
-          $site = New-Item -ItemType Directory -Path (Join-Path $dir 'site')
+          $site = New-Item -ItemType Directory -Path "$scratch/candidate-web-site"
           tar -xf "$scratch/candidate-web/files/NestLink-candidate-web.tar.gz" -C $site.FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $release = Join-Path $env:CARGO_TARGET_DIR "$env:RUST_TARGET/release"
-          cargo build --release --locked --target $env:RUST_TARGET --manifest-path scripts/fixtures/browser-native-host/Cargo.toml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Get-ChildItem -LiteralPath "$scratch/candidate-minirtc/install/bin" -Filter '*.dll' -File | Copy-Item -Destination $release
-          $archive = Join-Path $dir 'caddy.zip'
-          curl.exe --fail --silent --show-error --location --retry 3 --output $archive https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_windows_amd64.zip
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '0a1edc0b799512051c57071ce0e798d3f2cf67dc98171366f1d2b326072e3b06') { throw 'TLS proxy archive checksum differs' }
-          Expand-Archive -LiteralPath $archive -DestinationPath $dir
-          python -m pip install pywin32==311
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm install --prefix $dir --ignore-scripts --no-audit --no-fund --package-lock=false puppeteer-core@25.14.0
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $chrome = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
-          python scripts/refactor-browser-native-run.py --files-only --require-minirtc-host-offer --site $site.FullName --fixture "$release/nestlink-browser-native-host-fixture.exe" --caddy "$dir/caddy.exe" --browser-executable $chrome --tools "$dir/node_modules/puppeteer-core" --output "$scratch/minirtc-product-evidence"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/acceptance/minirtc-product.ps1 -RuntimeDirectory "$scratch/candidate-minirtc" -SiteDirectory $site.FullName -EvidenceDirectory "$scratch/minirtc-product-evidence"
       - name: Retain Windows signed browser session evidence
         if: runner.os == 'Windows' && !cancelled()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
