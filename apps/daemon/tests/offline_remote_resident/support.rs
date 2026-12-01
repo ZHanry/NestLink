@@ -806,11 +806,14 @@ impl Fixture {
             Some((socket, origin)) => (socket.listen(128)?, origin, None),
             None => {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-                let (child, origin) = https::start(listener.local_addr()?, area)
-                    .await
-                    .map_err(|error| {
-                        io::Error::other(format!("resident fixture public-PKI HTTPS startup: {error}"))
-                    })?;
+                let (child, origin) =
+                    https::start(listener.local_addr()?, area)
+                        .await
+                        .map_err(|error| {
+                            io::Error::other(format!(
+                                "resident fixture public-PKI HTTPS startup: {error}"
+                            ))
+                        })?;
                 (listener, origin, Some(child))
             }
         };
