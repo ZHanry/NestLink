@@ -551,7 +551,18 @@ async fn resident_tls_original_http_consume_real_pixels_files_rebuild_and_ipc_ex
 async fn management_commands_fence_delivery_before_success_or_failed_http_and_never_rearm() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let platform = Platform::new(temporary.path()).await?;
+    let mut platform = Platform::new(temporary.path()).await?;
+    let mut ingress = support::ManagementIngress::start(temporary.path(), &mut platform).await?;
+    let result = exercise_management_cases(temporary.path(), &platform, &mut ingress).await;
+    platform.shutdown().await;
+    result
+}
+
+async fn exercise_management_cases(
+    directory: &Path,
+    platform: &Platform,
+    ingress: &mut support::ManagementIngress,
+) -> Result {
     let cases = [
         (json!({"command":"policy"}), "policy", true),
         (
@@ -578,18 +589,28 @@ async fn management_commands_fence_delivery_before_success_or_failed_http_and_ne
         (json!({"command":"policy"}), "command_failed", false),
         (json!({"command":"recover"}), "command_failed", false),
     ];
+    let mut spaces = std::collections::HashSet::new();
+    let mut sessions = std::collections::HashSet::new();
     for (index, (mut command, event, restore)) in cases.into_iter().enumerate() {
         eprintln!("original management fence case={index} response={event} restore={restore}");
-        let area = temporary.path().join(format!("case-{index}"));
+        let area = directory.join(format!("case-{index}"));
         std::fs::create_dir(&area)?;
-        let mut fixture = Fixture::new(&area, &platform).await.map_err(|error| {
+        let mut fixture = ingress.fixture(&area, platform).await.map_err(|error| {
             io::Error::other(format!(
                 "original management fence case={index} setup: {error}"
             ))
         })?;
+        assert!(
+            spaces.insert(fixture.space.clone()),
+            "reused management space"
+        );
+        assert!(
+            sessions.insert(fixture.session.clone()),
+            "reused management session"
+        );
         let peer = peer("quic")?;
-        let mut source = Resident::spawn(&platform, &fixture, false, "quic", peer).await?;
-        let mut host = Resident::spawn(&platform, &fixture, true, "quic", peer).await?;
+        let mut source = Resident::spawn(platform, &fixture, false, "quic", peer).await?;
+        let mut host = Resident::spawn(platform, &fixture, true, "quic", peer).await?;
         let bundle = activate(&mut source, &mut host, &fixture).await?;
         if command["bundle_id"] == "this" {
             command["bundle_id"] = json!(bundle);
@@ -629,9 +650,9 @@ async fn management_commands_fence_delivery_before_success_or_failed_http_and_ne
             .await?;
         source.finish(false).await?;
         host.finish(false).await?;
-        fixture.finish().await?;
+        ingress.finish_case(fixture).await?;
+        eprintln!("original management fence case={index} server_released=true");
     }
-    platform.shutdown().await;
     Ok(())
 }
 

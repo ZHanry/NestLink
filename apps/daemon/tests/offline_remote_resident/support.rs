@@ -697,9 +697,59 @@ pub struct Fixture {
     router: axum::Router,
     address: std::net::SocketAddr,
     server: Option<Server>,
-    _tunnel: Child,
+    tunnel: Option<Child>,
     pub gate: watch::Sender<bool>,
     pub requests: Arc<AtomicUsize>,
+}
+
+/// Only the eight sequential management-fence subcases share this transport.
+/// The Platform owns/reaps its child, including on test failure or unwinding.
+pub struct ManagementIngress {
+    origin: String,
+    address: std::net::SocketAddr,
+    reservation: Option<tokio::net::TcpSocket>,
+}
+
+impl ManagementIngress {
+    fn reserve(address: std::net::SocketAddr) -> io::Result<tokio::net::TcpSocket> {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        #[cfg(unix)]
+        socket.set_reuseaddr(true)?;
+        socket.bind(address)?;
+        Ok(socket)
+    }
+
+    pub async fn start(area: &Path, owner: &mut Platform) -> Result<Self> {
+        let socket = Self::reserve(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let address = socket.local_addr()?;
+        let (tunnel, origin) = https::start(address, area).await?;
+        owner.children.push(tunnel);
+        Ok(Self {
+            origin,
+            address,
+            reservation: Some(socket),
+        })
+    }
+
+    pub async fn fixture(&mut self, area: &Path, platform: &Platform) -> Result<Fixture> {
+        let socket = self
+            .reservation
+            .take()
+            .ok_or("previous management case is still active")?;
+        Fixture::build(area, platform, Some((socket, self.origin.clone()))).await
+    }
+
+    pub async fn finish_case(&mut self, mut fixture: Fixture) -> Result {
+        if fixture.address != self.address || fixture.tunnel.is_some() || self.reservation.is_some()
+        {
+            return Err(io::Error::other("unexpected management case owner").into());
+        }
+        fixture.stop_server().await?;
+        // Binding proves the previous server released the port. Holding it
+        // without listening prevents requests from queuing between cases.
+        self.reservation = Some(Self::reserve(self.address)?);
+        Ok(())
+    }
 }
 fn fixture_setup_diagnostic(stage: &'static str, error: &(dyn std::error::Error + 'static)) {
     let sdk = error.downcast_ref::<nestlink_sdk::SdkError>();
@@ -715,6 +765,14 @@ fn fixture_setup_diagnostic(stage: &'static str, error: &(dyn std::error::Error 
 }
 impl Fixture {
     pub async fn new(area: &Path, platform: &Platform) -> Result<Self> {
+        Self::build(area, platform, None).await
+    }
+
+    async fn build(
+        area: &Path,
+        platform: &Platform,
+        ingress: Option<(tokio::net::TcpSocket, String)>,
+    ) -> Result<Self> {
         let deployment = random_id();
         let signer = PermitSigner::generate();
         let issuer = signer.public_key();
@@ -744,13 +802,19 @@ impl Fixture {
             sessions: sessions.clone(),
             setup: setup.clone(),
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let (listener, origin, tunnel) = match ingress {
+            Some((socket, origin)) => (socket.listen(128)?, origin, None),
+            None => {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+                let (child, origin) = https::start(listener.local_addr()?, area)
+                    .await
+                    .map_err(|error| {
+                        io::Error::other(format!("resident fixture public-PKI HTTPS startup: {error}"))
+                    })?;
+                (listener, origin, Some(child))
+            }
+        };
         let address = listener.local_addr()?;
-        let (tunnel, origin) = https::start(address, area).await.map_err(|error| {
-            io::Error::other(format!(
-                "resident fixture public-PKI HTTPS startup: {error}"
-            ))
-        })?;
         let app = nestlink_server::router(nestlink_server::AppState::new(
             store,
             VaultKey::from_bytes(nestlink_auth::random_bytes()),
@@ -975,15 +1039,19 @@ impl Fixture {
             router,
             address,
             server: Some(server),
-            _tunnel: tunnel,
+            tunnel,
             gate,
             requests,
         })
     }
-    pub async fn offline(&mut self) -> Result {
+    async fn stop_server(&mut self) -> Result {
         if let Some(server) = self.server.take() {
             server.stop().await?;
         }
+        Ok(())
+    }
+    pub async fn offline(&mut self) -> Result {
+        self.stop_server().await?;
         drop(
             tokio::net::TcpListener::bind(self.address)
                 .await
@@ -1002,10 +1070,12 @@ impl Fixture {
     }
     pub async fn finish(mut self) -> Result {
         self.offline().await?;
-        if self._tunnel.try_wait()?.is_none() {
-            self._tunnel.kill().await?;
+        if let Some(mut tunnel) = self.tunnel.take() {
+            if tunnel.try_wait()?.is_none() {
+                tunnel.kill().await?;
+            }
+            tunnel.wait().await?;
         }
-        let _ = self._tunnel.wait().await?;
         Ok(())
     }
 }
