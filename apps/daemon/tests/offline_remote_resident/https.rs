@@ -18,13 +18,16 @@ use std::{
 // This is an external fixture preparation failure, before any SDK login or
 // product assertion. Keep it distinct from registration, TLS and SDK failures.
 #[derive(Debug)]
-struct DnsReadinessTimeout(String);
+struct DnsReadinessTimeout {
+    windows: usize,
+    observation: String,
+}
 impl std::fmt::Display for DnsReadinessTimeout {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
             "temporary public-PKI HTTPS fixture DNS was not ready: {}",
-            self.0
+            self.observation
         )
     }
 }
@@ -53,6 +56,12 @@ fn cooldown(attempt: usize) -> Duration {
     Duration::from_secs(seconds + u64::from(std::process::id() % 11))
 }
 
+const MAX_ATTEMPTS: usize = 3;
+
+fn dns_windows(attempt: usize) -> usize {
+    (MAX_ATTEMPTS + 1 - attempt).min(2)
+}
+
 fn setup_diagnostic(message: std::fmt::Arguments<'_>) {
     // libtest hides eprintln! output for successful tests. Write the original
     // preparation failures directly so a recovered fixture still retains them.
@@ -67,7 +76,6 @@ where
     F: FnMut(usize) -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    const MAX_ATTEMPTS: usize = 3;
     let mut attempt = 1;
     loop {
         if let Some(when) = *next_start {
@@ -76,21 +84,22 @@ where
         *next_start = Some(tokio::time::Instant::now() + Duration::from_secs(5));
         let result = prepare(attempt).await;
         let Err(error) = &result else { return result };
-        let category = if error.is::<RegistrationRateLimited>() {
+        let (category, windows) = if error.is::<RegistrationRateLimited>() {
             *next_start = Some(tokio::time::Instant::now() + cooldown(attempt));
-            "registration_http_429"
-        } else if error.is::<DnsReadinessTimeout>() {
-            "system_dns_before_product_setup"
+            ("registration_http_429", 1)
+        } else if let Some(dns) = error.downcast_ref::<DnsReadinessTimeout>() {
+            ("system_dns_before_product_setup", dns.windows)
         } else {
             return result;
         };
-        if attempt == MAX_ATTEMPTS {
+        let completed = attempt + windows - 1;
+        if completed >= MAX_ATTEMPTS {
             return result;
         }
         setup_diagnostic(format_args!(
-            "original_https_fixture_retry completed_attempt={attempt} maximum_attempts={MAX_ATTEMPTS} category={category} reason={error}"
+            "original_https_fixture_retry completed_attempt={completed} maximum_attempts={MAX_ATTEMPTS} category={category} reason={error}"
         ));
-        attempt += 1;
+        attempt = completed + 1;
     }
 }
 
@@ -383,7 +392,13 @@ async fn start_once(
     let hostname = origin
         .strip_prefix("https://")
         .ok_or_else(|| io::Error::other("temporary HTTPS origin is not HTTPS"))?;
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // A freshly registered name may still be propagating when the first minute
+    // expires. Keep its actual connection alive for a second available window,
+    // without spending another registration or extending the total DNS budget.
+    let windows = dns_windows(attempt);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60 * windows as u64);
+    let mut lookups = 0_u32;
+    let mut last = None;
     loop {
         if child.try_wait()?.is_some() {
             return Err(io::Error::other(
@@ -391,28 +406,46 @@ async fn start_once(
             )
             .into());
         }
-        let resolved =
-            tokio::time::timeout_at(deadline.into(), tokio::net::lookup_host((hostname, 443)))
-                .await;
-        let diagnostic = match resolved {
-            Ok(Ok(mut addresses)) => {
-                if addresses.next().is_some() {
-                    break;
-                }
-                "system resolver returned no public HTTPS address".to_owned()
-            }
-            Ok(Err(error)) => error.to_string(),
-            Err(error) => error.to_string(),
-        };
-        if Instant::now() >= deadline {
-            // Reap this unusable external fixture before another can start.
-            // Cleanup failure is not a DNS preparation failure and is not retried.
+        if tokio::time::Instant::now() >= deadline {
             child.kill().await.map_err(|error| {
                 io::Error::other(format!("unready HTTPS fixture cleanup failed: {error}"))
             })?;
-            return Err(DnsReadinessTimeout(diagnostic).into());
+            return Err(DnsReadinessTimeout {
+                windows,
+                observation: format!(
+                    "queries={lookups} windows={windows} last_completed={}",
+                    last.as_deref().unwrap_or("none")
+                ),
+            }
+            .into());
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        lookups += 1;
+        match tokio::time::timeout_at(deadline, tokio::net::lookup_host((hostname, 443))).await {
+            Ok(Ok(addresses)) => {
+                let (mut ipv4, mut ipv6) = (false, false);
+                for address in addresses {
+                    ipv4 |= address.is_ipv4();
+                    ipv6 |= address.is_ipv6();
+                }
+                if ipv4 || ipv6 {
+                    setup_diagnostic(format_args!(
+                        "original_https_fixture_resolved queries={lookups} ipv4={ipv4} ipv6={ipv6}"
+                    ));
+                    break;
+                }
+                last = Some("no addresses".to_owned());
+            }
+            Ok(Err(error)) => {
+                last = Some(format!(
+                    "kind={:?} os={:?} error={error}",
+                    error.kind(),
+                    error.raw_os_error()
+                ));
+            }
+            Err(_) => {}
+        }
+        let interval = Duration::from_secs(u64::from(lookups.min(5)));
+        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + interval)).await;
     }
     diagnostic.complete = true;
     setup_diagnostic(format_args!(
@@ -474,10 +507,16 @@ mod tests {
         let mut attempts = Vec::new();
         let result = prepare_with_retry(&mut None, |attempt| {
             attempts.push(attempt);
-            std::future::ready(Err::<(), _>(DnsReadinessTimeout("not ready".into()).into()))
+            std::future::ready(Err::<(), _>(
+                DnsReadinessTimeout {
+                    windows: dns_windows(attempt),
+                    observation: "not ready".into(),
+                }
+                .into(),
+            ))
         })
         .await;
-        assert_eq!(attempts, [1, 2, 3]);
+        assert_eq!(attempts, [1, 3]);
         let Err(error) = result else {
             return Err(io::Error::other("unready DNS preparation returned success").into());
         };
@@ -493,11 +532,15 @@ mod tests {
             std::future::ready(if attempt == 3 {
                 Ok("prepared origin")
             } else {
-                Err(DnsReadinessTimeout("not ready".into()).into())
+                Err(DnsReadinessTimeout {
+                    windows: dns_windows(attempt),
+                    observation: "not ready".into(),
+                }
+                .into())
             })
         })
         .await;
-        assert_eq!(attempts, [1, 2, 3]);
+        assert_eq!(attempts, [1, 3]);
         assert_eq!(result?, "prepared origin");
         Ok(())
     }
@@ -528,6 +571,22 @@ mod tests {
         })
         .await?;
         assert!(ready - starts[2] >= cooldown(3));
+        let mut mixed = Vec::new();
+        let result = prepare_with_retry(&mut None, |attempt| {
+            mixed.push(attempt);
+            std::future::ready::<Result<()>>(if attempt == 1 {
+                Err(RegistrationRateLimited.into())
+            } else {
+                Err(DnsReadinessTimeout {
+                    windows: dns_windows(attempt),
+                    observation: "not ready".into(),
+                }
+                .into())
+            })
+        })
+        .await;
+        assert!(result.is_err_and(|e| e.is::<DnsReadinessTimeout>()));
+        assert_eq!(mixed, [1, 2]);
         Ok(())
     }
 
