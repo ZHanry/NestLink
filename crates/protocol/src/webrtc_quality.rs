@@ -1,5 +1,5 @@
 //! Optional display-mode controls on the proved, ordered WebRTC control channel.
-use crate::{ContractError, PermitClaims, Permission};
+use crate::{ContractError, Permission, PermitClaims};
 use serde::{Deserialize, Serialize};
 
 pub const CAPABILITY: &str = "webrtc-video-settings-v1";
@@ -7,11 +7,18 @@ pub const MAGIC: &[u8; 4] = b"NLQ1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum VideoQuality { Low, Balanced, High }
+pub enum VideoQuality {
+    Low,
+    Balanced,
+    High,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct VideoSettings { pub quality: VideoQuality, pub fps: u8 }
+pub struct VideoSettings {
+    pub quality: VideoQuality,
+    pub fps: u8,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -29,26 +36,74 @@ mod tests {
     #[test]
     fn exact_permit_binding_and_bounded_presets() {
         let permit = PermitClaims {
-            session_id: "interactive".into(), connection_generation: 3, lease_sequence: 6,
+            session_id: "interactive".into(),
+            connection_generation: 3,
+            lease_sequence: 6,
             permissions: vec![Permission::View as i32],
-            required_capabilities: vec![crate::ice::HOST_OFFER_CAPABILITY.into(), CAPABILITY.into()],
+            required_capabilities: vec![
+                crate::ice::HOST_OFFER_CAPABILITY.into(),
+                CAPABILITY.into(),
+            ],
             ..Default::default()
         };
         for fps in [15, 30, 60] {
-            let settings = VideoSettings { quality: VideoQuality::Balanced, fps };
+            let settings = VideoSettings {
+                quality: VideoQuality::Balanced,
+                fps,
+            };
             let message = Message::new(&permit, 3, Operation::Set { settings });
-            assert_eq!(Message::decode(&message.encode(&permit).unwrap()).unwrap(), message);
+            assert_eq!(
+                Message::decode(&message.encode(&permit).unwrap()).unwrap(),
+                message
+            );
             for wrong in [
-                PermitClaims { connection_generation: 4, ..permit.clone() },
-                PermitClaims { lease_sequence: 7, ..permit.clone() },
-                PermitClaims { session_id: "other".into(), ..permit.clone() },
-                PermitClaims { permissions: vec![Permission::FileRead as i32], ..permit.clone() },
-                PermitClaims { required_capabilities: vec![CAPABILITY.into()], ..permit.clone() },
-                PermitClaims { required_capabilities: vec![crate::ice::HOST_OFFER_CAPABILITY.into()], ..permit.clone() },
-            ] { assert!(!message.valid_for(&wrong)); }
+                PermitClaims {
+                    connection_generation: 4,
+                    ..permit.clone()
+                },
+                PermitClaims {
+                    lease_sequence: 7,
+                    ..permit.clone()
+                },
+                PermitClaims {
+                    session_id: "other".into(),
+                    ..permit.clone()
+                },
+                PermitClaims {
+                    permissions: vec![Permission::FileRead as i32],
+                    ..permit.clone()
+                },
+                PermitClaims {
+                    required_capabilities: vec![CAPABILITY.into()],
+                    ..permit.clone()
+                },
+                PermitClaims {
+                    required_capabilities: vec![crate::ice::HOST_OFFER_CAPABILITY.into()],
+                    ..permit.clone()
+                },
+            ] {
+                assert!(!message.valid_for(&wrong));
+            }
         }
-        assert!(Message::new(&permit, 1, Operation::Set { settings: VideoSettings { quality: VideoQuality::Low, fps: 255 } }).encode(&permit).is_err());
-        assert!(Message::new(&permit, 0, Operation::Query).encode(&permit).is_err());
+        assert!(
+            Message::new(
+                &permit,
+                1,
+                Operation::Set {
+                    settings: VideoSettings {
+                        quality: VideoQuality::Low,
+                        fps: 255
+                    }
+                }
+            )
+            .encode(&permit)
+            .is_err()
+        );
+        assert!(
+            Message::new(&permit, 0, Operation::Query)
+                .encode(&permit)
+                .is_err()
+        );
         assert!(Message::decode(&[0; 513]).is_err());
     }
 }
@@ -65,33 +120,54 @@ pub struct Message {
 
 pub fn supported(permit: &PermitClaims) -> bool {
     permit.permissions.contains(&(Permission::View as i32))
-        && permit.required_capabilities.iter().any(|feature| feature == CAPABILITY)
+        && permit
+            .required_capabilities
+            .iter()
+            .any(|feature| feature == CAPABILITY)
         && crate::ice::host_offers(permit)
 }
 
 impl Message {
     pub fn new(permit: &PermitClaims, request_id: u64, operation: Operation) -> Self {
-        Self { session_id: permit.session_id.clone(), connection_generation: permit.connection_generation,
-            lease_sequence: permit.lease_sequence, request_id, operation }
+        Self {
+            session_id: permit.session_id.clone(),
+            connection_generation: permit.connection_generation,
+            lease_sequence: permit.lease_sequence,
+            request_id,
+            operation,
+        }
     }
     pub fn valid_for(&self, permit: &PermitClaims) -> bool {
-        supported(permit) && self.session_id == permit.session_id && self.connection_generation == permit.connection_generation
-            && self.lease_sequence == permit.lease_sequence && self.request_id > 0
+        supported(permit)
+            && self.session_id == permit.session_id
+            && self.connection_generation == permit.connection_generation
+            && self.lease_sequence == permit.lease_sequence
+            && self.request_id > 0
             && match self.operation {
-                Operation::Set { settings } | Operation::Applied { settings } => matches!(settings.fps, 15 | 30 | 60),
+                Operation::Set { settings } | Operation::Applied { settings } => {
+                    matches!(settings.fps, 15 | 30 | 60)
+                }
                 Operation::Available { maximum_fps } => (1..=60).contains(&maximum_fps),
                 _ => true,
             }
     }
     pub fn encode(&self, permit: &PermitClaims) -> Result<Vec<u8>, ContractError> {
-        if !self.valid_for(permit) { return Err(super::invalid("invalid video settings binding")); }
+        if !self.valid_for(permit) {
+            return Err(super::invalid("invalid video settings binding"));
+        }
         let mut out = MAGIC.to_vec();
-        serde_json::to_writer(&mut out, self).map_err(|_| super::invalid("invalid video settings"))?;
-        if out.len() > 512 { return Err(super::invalid("oversized video settings")); }
+        serde_json::to_writer(&mut out, self)
+            .map_err(|_| super::invalid("invalid video settings"))?;
+        if out.len() > 512 {
+            return Err(super::invalid("oversized video settings"));
+        }
         Ok(out)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, ContractError> {
-        if bytes.len() > 512 || !bytes.starts_with(MAGIC) { return Err(super::invalid("invalid video settings frame")); }
-        serde_json::from_slice(&bytes[MAGIC.len()..]).map_err(|_| super::invalid("invalid video settings"))
+        if bytes.len() > 512 || !bytes.starts_with(MAGIC) {
+            return Err(super::invalid("invalid video settings frame"));
+        }
+        serde_json::from_slice(&bytes[MAGIC.len()..])
+            .map_err(|_| super::invalid("invalid video settings"))
     }
 }

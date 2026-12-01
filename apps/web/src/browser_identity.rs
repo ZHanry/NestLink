@@ -123,8 +123,18 @@ async fn ensure_registered(
             .and_then(|v| v.parse::<u32>().ok())
             .is_some_and(|major| major >= 1);
         let needs_media_features = host_offer_supported
-            && [nestlink_protocol::ice::HOST_OFFER_CAPABILITY, nestlink_protocol::webrtc::quality::CAPABILITY]
-                .iter().any(|feature| !entry.device.capabilities.iter().any(|value| value == feature));
+            && [
+                nestlink_protocol::ice::HOST_OFFER_CAPABILITY,
+                nestlink_protocol::webrtc::quality::CAPABILITY,
+            ]
+            .iter()
+            .any(|feature| {
+                !entry
+                    .device
+                    .capabilities
+                    .iter()
+                    .any(|value| value == feature)
+            });
         if needs_media_features
             || server_has_features
                 && [

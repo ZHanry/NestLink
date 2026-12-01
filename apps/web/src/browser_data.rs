@@ -273,11 +273,14 @@ impl BrowserDataChannels {
     /// Only report a usable file session once every granted file channel is
     /// open on the currently authenticated peer and authorized path.
     pub fn file_streams_ready(&self) -> bool {
-        !self.0.streams.is_empty() && self.0.streams.iter().all(|stream| {
-            matches!(stream.kind, WebRtcDataChannel::FileRead | WebRtcDataChannel::FileWrite)
-                && stream.channel.ready_state() == RtcDataChannelState::Open
-                && self.0.check(stream).is_ok()
-        })
+        !self.0.streams.is_empty()
+            && self.0.streams.iter().all(|stream| {
+                matches!(
+                    stream.kind,
+                    WebRtcDataChannel::FileRead | WebRtcDataChannel::FileWrite
+                ) && stream.channel.ready_state() == RtcDataChannelState::Open
+                    && self.0.check(stream).is_ok()
+            })
     }
 
     pub fn has(&self, kind: WebRtcDataChannel) -> bool {

@@ -23,7 +23,8 @@ pub struct ControlAttempt {
 impl ControlAttempt {
     pub fn approved(request: &crate::api::RemoteView) -> Option<Self> {
         let control = [crate::Permission::View, crate::Permission::Input]
-            .iter().all(|permission| request.permissions.contains(&(*permission as i32)));
+            .iter()
+            .all(|permission| request.permissions.contains(&(*permission as i32)));
         (control && request.status == "approved").then(|| Self {
             request_sha256: request_hash(&request.id),
             connection_generation: request.connection_generation,

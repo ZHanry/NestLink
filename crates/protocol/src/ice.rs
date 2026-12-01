@@ -23,7 +23,10 @@ pub fn readiness_payload(generation: u64, features: &[String]) -> Result<Vec<u8>
         || features.iter().enumerate().any(|(i, feature)| {
             !matches!(
                 feature.as_str(),
-                TRICKLE_CAPABILITY | SETUP_CAPABILITY | HOST_OFFER_CAPABILITY | crate::webrtc::quality::CAPABILITY
+                TRICKLE_CAPABILITY
+                    | SETUP_CAPABILITY
+                    | HOST_OFFER_CAPABILITY
+                    | crate::webrtc::quality::CAPABILITY
             ) || features[..i].contains(feature)
         })
     {
@@ -34,7 +37,13 @@ pub fn readiness_payload(generation: u64, features: &[String]) -> Result<Vec<u8>
     {
         return Err(invalid());
     }
-    if features.iter().any(|v| v == crate::webrtc::quality::CAPABILITY) && !features.iter().any(|v| v == HOST_OFFER_CAPABILITY) { return Err(invalid()); }
+    if features
+        .iter()
+        .any(|v| v == crate::webrtc::quality::CAPABILITY)
+        && !features.iter().any(|v| v == HOST_OFFER_CAPABILITY)
+    {
+        return Err(invalid());
+    }
     if features.is_empty() {
         return Ok(generation.to_be_bytes().to_vec());
     }

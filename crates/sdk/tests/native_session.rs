@@ -140,7 +140,11 @@ async fn exercise_coordinator(minirtc: bool) -> Result {
     let permit = controller_sdk.permit(&request.id).await?;
     let engine = nestlink_protocol::native_ice::MINIRTC_CAPABILITY;
     assert_eq!(
-        permit.claims().required_capabilities.iter().any(|cap| cap == engine),
+        permit
+            .claims()
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == engine),
         minirtc
     );
     let mut capabilities = vec!["vp8".into()];
@@ -264,7 +268,10 @@ async fn exercise_coordinator(minirtc: bool) -> Result {
         (&host_session, host_session.control.path_observation()),
     ] {
         if minirtc {
-            assert_eq!(session.candidate.transport, nestlink_protocol::api::Transport::WebRtc);
+            assert_eq!(
+                session.candidate.transport,
+                nestlink_protocol::api::Transport::WebRtc
+            );
             assert!(observation.is_none());
             continue;
         }
@@ -339,8 +346,21 @@ async fn exercise_coordinator(minirtc: bool) -> Result {
             .map_err(|error| format!("native ICE peer close shutdown: {error}"))??;
     // A network-change close is explicitly retryable. The peer learns that
     // its transport was lost; it has not received an authority revocation.
-    assert_eq!(host_report.reason, if minirtc { StopReason::Revoked } else { StopReason::TransportLost });
-    assert!(host_session.channels.send(nestlink_transport_stream::Channel::FileRead, &bytes).await.is_err());
+    assert_eq!(
+        host_report.reason,
+        if minirtc {
+            StopReason::Revoked
+        } else {
+            StopReason::TransportLost
+        }
+    );
+    assert!(
+        host_session
+            .channels
+            .send(nestlink_transport_stream::Channel::FileRead, &bytes)
+            .await
+            .is_err()
+    );
     for observation in &observations {
         assert!(observation.snapshot().stopped);
         assert_eq!(observation.snapshot().rtt, None);

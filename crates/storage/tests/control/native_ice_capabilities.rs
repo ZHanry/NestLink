@@ -105,7 +105,11 @@ fn native_ice_requires_both_signed_device_capabilities_and_direct_permission_and
             let initial = store.initial_permit(&controller_account, &request.id, 1002)?;
             let negotiated = controller_supports && host_supports && path == Path::Direct;
             let expected = if negotiated {
-                vec!["vp8".to_owned(), CAPABILITY.into(), nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into()]
+                vec![
+                    "vp8".to_owned(),
+                    CAPABILITY.into(),
+                    nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into(),
+                ]
             } else {
                 vec!["vp8".to_owned()]
             };

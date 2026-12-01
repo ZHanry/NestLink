@@ -181,7 +181,8 @@ impl Store {
                         value.as_str(),
                         nestlink_protocol::ice::SETUP_CAPABILITY
                             | nestlink_protocol::ice::TRICKLE_CAPABILITY
-                            | nestlink_protocol::ice::HOST_OFFER_CAPABILITY | nestlink_protocol::webrtc::quality::CAPABILITY
+                            | nestlink_protocol::ice::HOST_OFFER_CAPABILITY
+                            | nestlink_protocol::webrtc::quality::CAPABILITY
                     ),
                     "windows" => matches!(
                         value.as_str(),
@@ -1118,7 +1119,9 @@ impl Store {
                 .map(|json| serde_json::from_str(&json))
                 .transpose()?
                 .unwrap_or_default();
-            use nestlink_protocol::ice::{HOST_OFFER_CAPABILITY, SETUP_CAPABILITY, TRICKLE_CAPABILITY};
+            use nestlink_protocol::ice::{
+                HOST_OFFER_CAPABILITY, SETUP_CAPABILITY, TRICKLE_CAPABILITY,
+            };
             let both_support = |feature: &str| {
                 features.iter().any(|value| value == feature)
                     && c.capabilities.iter().any(|value| value == feature)
@@ -1132,10 +1135,19 @@ impl Store {
             // deployments that offer TURNS through the compatible host engine.
             if both_support(HOST_OFFER_CAPABILITY)
                 && both_support(TRICKLE_CAPABILITY)
-                && !self.browser_session_uses_turn_tls(&actor.account_id, &view.paths, now.saturating_mul(1000))?
+                && !self.browser_session_uses_turn_tls(
+                    &actor.account_id,
+                    &view.paths,
+                    now.saturating_mul(1000),
+                )?
             {
                 required_capabilities.push(HOST_OFFER_CAPABILITY.into());
-                if view.permissions.contains(&(Permission::View as i32)) && both_support(nestlink_protocol::webrtc::quality::CAPABILITY) { required_capabilities.push(nestlink_protocol::webrtc::quality::CAPABILITY.into()); }
+                if view.permissions.contains(&(Permission::View as i32))
+                    && both_support(nestlink_protocol::webrtc::quality::CAPABILITY)
+                {
+                    required_capabilities
+                        .push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
+                }
             }
         }
         if sequence > 1 {

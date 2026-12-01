@@ -357,7 +357,9 @@ async fn execute(
             Page::PathLimits => Patch::PathLimits(read(sdk.path_limits(), fence).await?),
             Page::RelayQuota => Patch::RelayQuota(read(sdk.relay_quota(), fence).await?),
             Page::RelayUsage => Patch::RelayUsage(read(sdk.relay_usage(), fence).await?),
-            Page::NativeDiscovery => Patch::NativeDiscovery(read(sdk.native_discovery_config(), fence).await?),
+            Page::NativeDiscovery => {
+                Patch::NativeDiscovery(read(sdk.native_discovery_config(), fence).await?)
+            }
             Page::Nodes => Patch::Nodes(read(sdk.nodes(), fence).await?),
             Page::AuditRetention => {
                 Patch::AuditRetention(read(sdk.audit_retention(), fence).await?)
@@ -428,7 +430,9 @@ async fn execute(
         } => patches.push(Patch::Audit(
             read(sdk.audit_page(after_sequence, limit), fence).await?,
         )),
-        Action::LoadTurnEndpoints { node_id } => patches.push(Patch::TurnEndpoints(read(sdk.turn_endpoints(&node_id), fence).await?)),
+        Action::LoadTurnEndpoints { node_id } => patches.push(Patch::TurnEndpoints(
+            read(sdk.turn_endpoints(&node_id), fence).await?,
+        )),
         Action::LoadNodeUsage {
             node_id,
             after_generation,

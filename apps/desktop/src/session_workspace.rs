@@ -29,10 +29,16 @@ impl DesktopApp {
                     && session.connection_generation == target.connection_generation
             })
         });
-        let request = session.and_then(|session| crate::remote::native_session_request(
-            snapshot, &session.request_id, session.connection_generation));
-        let files_only = request.is_some_and(|request|
-            nestlink_protocol::files::file_session_permission(&request.permissions).is_some());
+        let request = session.and_then(|session| {
+            crate::remote::native_session_request(
+                snapshot,
+                &session.request_id,
+                session.connection_generation,
+            )
+        });
+        let files_only = request.is_some_and(|request| {
+            nestlink_protocol::files::file_session_permission(&request.permissions).is_some()
+        });
         let mut action = RemoteViewportAction::None;
         egui::Panel::top("session-toolbar")
             .exact_size(62.)
@@ -286,10 +292,12 @@ impl DesktopApp {
 
         if files_only {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("remote-files-only").show(ui, |ui| {
-                    ui.heading(self.t("文件传输", "File transfer"));
-                    self.session_files_panel(ui, snapshot);
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt("remote-files-only")
+                    .show(ui, |ui| {
+                        ui.heading(self.t("文件传输", "File transfer"));
+                        self.session_files_panel(ui, snapshot);
+                    });
             });
             return action;
         }

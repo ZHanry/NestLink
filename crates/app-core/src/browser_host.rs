@@ -1064,8 +1064,11 @@ fn validate_host_claims(
             capability.as_str(),
             "vp8" | "webrtc-trickle-v1" | "setup-budget-v1"
         ) || (supported_audio && capability == "opus")
-            || (matches!(capability.as_str(), nestlink_protocol::ice::HOST_OFFER_CAPABILITY | nestlink_protocol::webrtc::quality::CAPABILITY)
-                && nestlink_sdk::webrtc_host::minirtc_host_available()))
+            || (matches!(
+                capability.as_str(),
+                nestlink_protocol::ice::HOST_OFFER_CAPABILITY
+                    | nestlink_protocol::webrtc::quality::CAPABILITY
+            ) && nestlink_sdk::webrtc_host::minirtc_host_available()))
     }) {
         return Err(BrowserHostError::UnsupportedPermission);
     }

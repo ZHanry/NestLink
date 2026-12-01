@@ -1,8 +1,8 @@
 //! Restricted VP8/H.264/Opus WebRTC profile and bounded peer control messages.
-#[path = "webrtc_video.rs"]
-pub mod video;
 #[path = "webrtc_quality.rs"]
 pub mod quality;
+#[path = "webrtc_video.rs"]
+pub mod video;
 use crate::{ContractError, ErrorCode, Permission, PermitClaims, SCHEMA_VERSION};
 use std::collections::BTreeSet;
 
@@ -265,7 +265,11 @@ pub fn restrict_permitted_sdp(sdp: &str, claims: &PermitClaims) -> Result<String
     restrict_sdp_profile(sdp, &claims.permissions, crate::ice::host_offers(claims))
 }
 
-fn restrict_sdp_profile(sdp: &str, permissions: &[i32], minirtc: bool) -> Result<String, ContractError> {
+fn restrict_sdp_profile(
+    sdp: &str,
+    permissions: &[i32],
+    minirtc: bool,
+) -> Result<String, ContractError> {
     if sdp.len() > 65_536 || sdp.contains('\0') {
         return Err(invalid("invalid SDP budget"));
     }
@@ -297,7 +301,11 @@ pub fn validate_permitted_sdp(sdp: &str, claims: &PermitClaims) -> Result<(), Co
     validate_sdp_profile(sdp, &claims.permissions, crate::ice::host_offers(claims))
 }
 
-fn validate_sdp_profile(sdp: &str, permissions: &[i32], minirtc: bool) -> Result<(), ContractError> {
+fn validate_sdp_profile(
+    sdp: &str,
+    permissions: &[i32],
+    minirtc: bool,
+) -> Result<(), ContractError> {
     let restricted = restrict_sdp_profile(sdp, permissions, minirtc)?;
     if restricted.lines().eq(sdp.lines()) {
         Ok(())
@@ -372,7 +380,9 @@ fn filter_section(
             {
                 primary.insert(payload);
             }
-            if minirtc && permission == Permission::View && mapping.eq_ignore_ascii_case("av1/90000")
+            if minirtc
+                && permission == Permission::View
+                && mapping.eq_ignore_ascii_case("av1/90000")
                 && fields[3..].contains(&payload)
                 && video::av1_level(formats.get(payload).copied().unwrap_or("")).is_some()
             {

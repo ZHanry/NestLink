@@ -18,7 +18,9 @@ pub(super) enum HostChannel {
 }
 
 impl From<Arc<RTCDataChannel>> for HostChannel {
-    fn from(value: Arc<RTCDataChannel>) -> Self { Self::WebRtc(value) }
+    fn from(value: Arc<RTCDataChannel>) -> Self {
+        Self::WebRtc(value)
+    }
 }
 
 impl HostChannel {
@@ -26,19 +28,23 @@ impl HostChannel {
         match self {
             Self::WebRtc(channel) => channel.ready_state(),
             #[cfg(windows)]
-            Self::MiniRtc { connected, .. } =>
+            Self::MiniRtc { connected, .. } => {
                 if connected.load(std::sync::atomic::Ordering::Acquire) {
                     RTCDataChannelState::Open
                 } else {
                     RTCDataChannelState::Connecting
-                },
+                }
+            }
         }
     }
     pub(super) fn is_reliable_control(&self) -> bool {
         match self {
-            Self::WebRtc(channel) => channel.label() == super::WEBRTC_CONTROL_LABEL
-                && channel.ordered() && channel.max_retransmits().is_none()
-                && channel.max_packet_lifetime().is_none(),
+            Self::WebRtc(channel) => {
+                channel.label() == super::WEBRTC_CONTROL_LABEL
+                    && channel.ordered()
+                    && channel.max_retransmits().is_none()
+                    && channel.max_packet_lifetime().is_none()
+            }
             #[cfg(windows)]
             Self::MiniRtc { label, .. } => *label == super::WEBRTC_CONTROL_LABEL,
         }
@@ -47,7 +53,14 @@ impl HostChannel {
         match self {
             Self::WebRtc(channel) => Ok(channel.send(payload).await?),
             #[cfg(windows)]
-            Self::MiniRtc { link, label, path_authority, cancelled, permits, .. } => {
+            Self::MiniRtc {
+                link,
+                label,
+                path_authority,
+                cancelled,
+                permits,
+                ..
+            } => {
                 super::ensure_live(&permits.borrow())?;
                 if *cancelled.borrow() || !*path_authority.borrow() {
                     return Err(WebRtcHostError::Closed);

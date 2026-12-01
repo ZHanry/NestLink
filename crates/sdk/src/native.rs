@@ -1165,9 +1165,17 @@ impl NativeEndpoint {
         let relay_allowed = options.local_paths.contains(Path::Relay)
             && self.permit.claims().paths.contains(&(Path::Relay as i32));
         #[cfg(windows)]
-        if direct_allowed && relay_node_id.is_none() && routes.is_empty() && pcp_gateway.is_none()
+        if direct_allowed
+            && relay_node_id.is_none()
+            && routes.is_empty()
+            && pcp_gateway.is_none()
             && self.network_direct.is_none()
-            && self.permit.claims().required_capabilities.iter().any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
+            && self
+                .permit
+                .claims()
+                .required_capabilities
+                .iter()
+                .any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
             && crate::webrtc_host::minirtc_host_available()
         {
             let deadline = tokio::time::Instant::from_std(self.authorization_deadline)
@@ -1179,7 +1187,16 @@ impl NativeEndpoint {
             };
             match attempt {
                 Ok(Ok(Some(connection))) => {
-                    return self.authorize_candidate(sdk, local, options, media.as_ref(), connection, cancel).await;
+                    return self
+                        .authorize_candidate(
+                            sdk,
+                            local,
+                            options,
+                            media.as_ref(),
+                            connection,
+                            cancel,
+                        )
+                        .await;
                 }
                 Ok(Err(error)) => return Err(error),
                 Ok(Ok(None)) | Err(_) => self.check()?,
@@ -1492,24 +1509,26 @@ impl NativeEndpoint {
                 }
             }
         };
-        self.authorize_candidate(sdk, local, options, media.as_ref(), connection, cancel).await
+        self.authorize_candidate(sdk, local, options, media.as_ref(), connection, cancel)
+            .await
     }
 
-    async fn authorize_candidate(&self, sdk: &Sdk, local: &DeviceIdentity, options: NativeSessionOptions,
-            media: Option<&NativeMediaEvidence>, connection: NativeConnection, mut cancel: watch::Receiver<bool>)
-            -> Result<NativeSession, SessionEstablishError> {
+    async fn authorize_candidate(
+        &self,
+        sdk: &Sdk,
+        local: &DeviceIdentity,
+        options: NativeSessionOptions,
+        media: Option<&NativeMediaEvidence>,
+        connection: NativeConnection,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<NativeSession, SessionEstablishError> {
         self.check()?;
-        self.ensure_current_permit(sdk, local, cancel.clone()).await?;
+        self.ensure_current_permit(sdk, local, cancel.clone())
+            .await?;
         let clock = RuntimeClock::default();
         let request_started_ms = clock.monotonic_ms();
         let sample = clock.sample().map_err(nestlink_remote::RemoteError::from)?;
-        let binding = session_binding(
-            &self.permit,
-            options,
-            media,
-            self.role,
-            sample.unix_ms,
-        )?;
+        let binding = session_binding(&self.permit, options, media, self.role, sample.unix_ms)?;
         let path = connection.candidate.path();
         let session = Session::activate(
             self.permit.clone(),

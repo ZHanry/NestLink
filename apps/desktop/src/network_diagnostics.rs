@@ -88,12 +88,14 @@ impl Recorder {
         let session = snapshot.native_session.data.as_deref()?;
         let hash = request_hash(&session.request_id);
         let generation = session.connection_generation;
-        let position = self.control_attempts.iter().position(|attempt|
-            attempt.request_sha256 == hash && attempt.connection_generation == generation);
+        let position = self.control_attempts.iter().position(|attempt| {
+            attempt.request_sha256 == hash && attempt.connection_generation == generation
+        });
         if let Some(index) = position {
             return self.control_attempts.get_mut(index);
         }
-        let request = crate::remote::native_session_request(snapshot, &session.request_id, generation)?;
+        let request =
+            crate::remote::native_session_request(snapshot, &session.request_id, generation)?;
         if snapshot.installation.as_ref()?.device_id != request.controller_device_id {
             return None;
         }
@@ -107,7 +109,8 @@ impl Recorder {
 
     pub(super) fn interactive(&mut self, snapshot: &Snapshot) {
         if let Some(attempt) = self.control_attempt(snapshot)
-            && attempt.first_verified_path.is_some() && !attempt.interactive_ready
+            && attempt.first_verified_path.is_some()
+            && !attempt.interactive_ready
         {
             attempt.interactive_ready = true;
             self.dirty = true;
@@ -115,15 +118,21 @@ impl Recorder {
     }
 
     fn observe_at(&mut self, snapshot: &Snapshot, connected: bool, now: Instant) {
-        if connected && let Some(session) = snapshot.native_session.data.as_deref()
+        if connected
+            && let Some(session) = snapshot.native_session.data.as_deref()
             && let Some(attempt) = self.control_attempt(snapshot)
         {
             if session.status == NativeSessionStatus::Connected
-                && let Some(path) = session.path.and_then(|value| nestlink_protocol::Path::try_from(value).ok())
+                && let Some(path) = session
+                    .path
+                    .and_then(|value| nestlink_protocol::Path::try_from(value).ok())
             {
                 attempt.verified(path);
             }
-            attempt.stopped |= matches!(session.status, NativeSessionStatus::Stopped | NativeSessionStatus::Failed);
+            attempt.stopped |= matches!(
+                session.status,
+                NativeSessionStatus::Stopped | NativeSessionStatus::Failed
+            );
         }
         let Some((state, quality, terminal)) = projection(snapshot, connected) else {
             return;

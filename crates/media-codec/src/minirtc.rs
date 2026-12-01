@@ -66,12 +66,16 @@ impl Api {
         // function signatures below match the shipped C header, and the library
         // remains loaded through the lifetime of its workers and callbacks.
         unsafe {
-            let library = Library::load_with_flags(&path, 0x100 | 0x800)
-                .map_err(io::Error::other)?;
-            let version = library.get::<unsafe extern "C" fn() -> u32>(b"nl_rtc_abi\0")
+            let library =
+                Library::load_with_flags(&path, 0x100 | 0x800).map_err(io::Error::other)?;
+            let version = library
+                .get::<unsafe extern "C" fn() -> u32>(b"nl_rtc_abi\0")
                 .map_err(io::Error::other)?;
             if version() != 1 {
-                return Err(io::Error::new(io::ErrorKind::Unsupported, "MiniRTC ABI version"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "MiniRTC ABI version",
+                ));
             }
             Ok(Self {
                 open: *library.get(b"nl_rtc_open\0").map_err(io::Error::other)?,
@@ -80,9 +84,15 @@ impl Api {
                 poll: *library.get(b"nl_rtc_poll\0").map_err(io::Error::other)?,
                 send: *library.get(b"nl_rtc_send\0").map_err(io::Error::other)?,
                 video: *library.get(b"nl_rtc_video\0").map_err(io::Error::other)?,
-                video_bgra: *library.get(b"nl_rtc_video_bgra\0").map_err(io::Error::other)?,
-                keyframe: *library.get(b"nl_rtc_keyframe\0").map_err(io::Error::other)?,
-                video_settings: *library.get(b"nl_rtc_video_settings\0").map_err(io::Error::other)?,
+                video_bgra: *library
+                    .get(b"nl_rtc_video_bgra\0")
+                    .map_err(io::Error::other)?,
+                keyframe: *library
+                    .get(b"nl_rtc_keyframe\0")
+                    .map_err(io::Error::other)?,
+                video_settings: *library
+                    .get(b"nl_rtc_video_settings\0")
+                    .map_err(io::Error::other)?,
                 audio: *library.get(b"nl_rtc_audio\0").map_err(io::Error::other)?,
                 close: *library.get(b"nl_rtc_close\0").map_err(io::Error::other)?,
                 _library: library,
@@ -94,16 +104,26 @@ impl Api {
 fn api() -> io::Result<&'static Api> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| Api::load().map_err(|e| e.to_string()))
-        .as_ref().map_err(|e| io::Error::other(e.clone()))
+        .as_ref()
+        .map_err(|e| io::Error::other(e.clone()))
 }
 
-pub fn available() -> bool { api().is_ok() }
+pub fn available() -> bool {
+    api().is_ok()
+}
 
 pub enum Event {
     Signal(Vec<u8>),
     State(u8),
-    Data { label: String, payload: Vec<u8> },
-    Video { width: u32, height: u32, nv12: Vec<u8> },
+    Data {
+        label: String,
+        payload: Vec<u8>,
+    },
+    Video {
+        width: u32,
+        height: u32,
+        nv12: Vec<u8>,
+    },
     Audio(Vec<u8>),
     Stats(Vec<u8>),
 }
@@ -125,9 +145,14 @@ impl Peer {
         let api = api()?;
         // SAFETY: config is borrowed until the function returns. MiniRTC copies it.
         let handle = unsafe { (api.open)(config.as_ptr(), config.len()) };
-        let peer = Self { api, handle: NonNull::new(handle).ok_or_else(error)? };
+        let peer = Self {
+            api,
+            handle: NonNull::new(handle).ok_or_else(error)?,
+        };
         // SAFETY: valid, unique handle on its owner thread.
-        if unsafe { (api.start)(peer.handle.as_ptr()) } != 0 { return Err(error()); }
+        if unsafe { (api.start)(peer.handle.as_ptr()) } != 0 {
+            return Err(error());
+        }
         Ok(peer)
     }
 
@@ -136,20 +161,36 @@ impl Peer {
         let ptr = self.handle.as_ptr();
         // SAFETY: the ABI accepts a null output buffer for the size probe.
         let status = unsafe { (self.api.poll)(ptr, &mut header, std::ptr::null_mut(), 0) };
-        if status == 0 { return Ok(None); }
-        if status != 2 || header.bytes == 0 || header.bytes > 32 * 1024 * 1024 { return Err(error()); }
+        if status == 0 {
+            return Ok(None);
+        }
+        if status != 2 || header.bytes == 0 || header.bytes > 32 * 1024 * 1024 {
+            return Err(error());
+        }
         let mut bytes = vec![0; header.bytes as usize];
         // SAFETY: the worker is the sole consumer; the probed entry stays queued.
         if unsafe { (self.api.poll)(ptr, &mut header, bytes.as_mut_ptr(), bytes.len()) } != 1 {
             return Err(error());
         }
-        let label_len = header.source.0.iter().position(|b| *b == 0).ok_or_else(error)?;
+        let label_len = header
+            .source
+            .0
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or_else(error)?;
         let label = std::str::from_utf8(&header.source.0[..label_len]).map_err(io::Error::other)?;
         let event = match header.kind {
             1 => Event::Signal(bytes),
             2 if bytes.len() == 1 => Event::State(bytes[0]),
-            3 => Event::Data { label: label.to_owned(), payload: bytes },
-            4 => Event::Video { width: header.width, height: header.height, nv12: bytes },
+            3 => Event::Data {
+                label: label.to_owned(),
+                payload: bytes,
+            },
+            4 => Event::Video {
+                width: header.width,
+                height: header.height,
+                nv12: bytes,
+            },
             5 => Event::Audio(bytes),
             6 => Event::Stats(bytes),
             _ => return Err(error()),
@@ -169,31 +210,49 @@ impl Transport {
     pub fn open(config: zeroize::Zeroizing<Vec<u8>>) -> io::Result<Self> {
         let (requests, pending) = mpsc::sync_channel::<Work>(8);
         let (report, ready) = mpsc::channel();
-        let worker = thread::Builder::new().name("nestlink-minirtc".into()).spawn(move || {
-            let peer = Peer::open(&config);
-            drop(config);
-            match peer {
-                Ok(peer) => {
-                    if report.send(Ok(())).is_ok() {
-                        for op in pending { op(&peer); }
+        let worker = thread::Builder::new()
+            .name("nestlink-minirtc".into())
+            .spawn(move || {
+                let peer = Peer::open(&config);
+                drop(config);
+                match peer {
+                    Ok(peer) => {
+                        if report.send(Ok(())).is_ok() {
+                            for op in pending {
+                                op(&peer);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = report.send(Err(e));
                     }
                 }
-                Err(e) => { let _ = report.send(Err(e)); }
-            }
-        })?;
-        let transport = Self { requests: Some(requests), worker: Some(worker) };
+            })?;
+        let transport = Self {
+            requests: Some(requests),
+            worker: Some(worker),
+        };
         ready.recv().map_err(io::Error::other)??;
         Ok(transport)
     }
 
-    fn call<T: Send + 'static>(&self, operation: impl FnOnce(&Peer) -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    fn call<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Peer) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
         let (reply, receiver) = mpsc::channel();
-        self.requests.as_ref().ok_or_else(error)?
-            .send(Box::new(move |p| { let _ = reply.send(operation(p)); }))
+        self.requests
+            .as_ref()
+            .ok_or_else(error)?
+            .send(Box::new(move |p| {
+                let _ = reply.send(operation(p));
+            }))
             .map_err(|_| error())?;
         receiver.recv().map_err(io::Error::other)?
     }
-    pub fn poll(&self) -> io::Result<Option<Event>> { self.call(Peer::poll) }
+    pub fn poll(&self) -> io::Result<Option<Event>> {
+        self.call(Peer::poll)
+    }
     pub fn accept_verified_signal(&self, signal: Vec<u8>) -> io::Result<()> {
         self.call(move |p| {
             // SAFETY: all ABI operations run within the unique peer worker and buffers
@@ -203,30 +262,54 @@ impl Transport {
     }
     pub fn send(&self, label: &str, bytes: Vec<u8>) -> io::Result<()> {
         let source = CString::new(label).map_err(io::Error::other)?;
-        self.call(move |p| checked(unsafe {
-            (p.api.send)(p.handle.as_ptr(), source.as_ptr(), bytes.as_ptr(), bytes.len())
-        }))
+        self.call(move |p| {
+            checked(unsafe {
+                (p.api.send)(
+                    p.handle.as_ptr(),
+                    source.as_ptr(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                )
+            })
+        })
     }
     pub fn video(&self, width: u32, height: u32, nv12: Vec<u8>) -> io::Result<()> {
-        self.call(move |p| checked(unsafe {
-            (p.api.video)(p.handle.as_ptr(), width, height, nv12.as_ptr(), nv12.len())
-        }))
+        self.call(move |p| {
+            checked(unsafe {
+                (p.api.video)(p.handle.as_ptr(), width, height, nv12.as_ptr(), nv12.len())
+            })
+        })
     }
     pub fn audio(&self, pcm: Vec<u8>) -> io::Result<()> {
-        self.call(move |p| checked(unsafe {
-            (p.api.audio)(p.handle.as_ptr(), pcm.as_ptr(), pcm.len())
-        }))
+        self.call(move |p| {
+            checked(unsafe { (p.api.audio)(p.handle.as_ptr(), pcm.as_ptr(), pcm.len()) })
+        })
     }
-    pub fn video_bgra(&self, width: u32, height: u32, pixels: zeroize::Zeroizing<Vec<u8>>) -> io::Result<()> {
-        self.call(move |p| checked(unsafe {
-            (p.api.video_bgra)(p.handle.as_ptr(), width, height, pixels.as_ptr(), pixels.len())
-        }))
+    pub fn video_bgra(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: zeroize::Zeroizing<Vec<u8>>,
+    ) -> io::Result<()> {
+        self.call(move |p| {
+            checked(unsafe {
+                (p.api.video_bgra)(
+                    p.handle.as_ptr(),
+                    width,
+                    height,
+                    pixels.as_ptr(),
+                    pixels.len(),
+                )
+            })
+        })
     }
     pub fn keyframe(&self) -> io::Result<()> {
         self.call(|p| checked(unsafe { (p.api.keyframe)(p.handle.as_ptr()) }))
     }
     pub fn video_settings(&self, quality: i32, fps: i32, preference: i32) -> io::Result<()> {
-        self.call(move |p| checked(unsafe { (p.api.video_settings)(p.handle.as_ptr(), quality, fps, preference) }))
+        self.call(move |p| {
+            checked(unsafe { (p.api.video_settings)(p.handle.as_ptr(), quality, fps, preference) })
+        })
     }
 }
 
@@ -237,6 +320,8 @@ fn checked(status: i32) -> io::Result<()> {
 impl Drop for Transport {
     fn drop(&mut self) {
         self.requests.take();
-        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }

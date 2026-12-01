@@ -8,11 +8,11 @@
 
 mod channel;
 use channel::HostChannel;
-#[cfg(windows)]
-mod minirtc;
 mod data;
 mod ingress;
 mod input;
+#[cfg(windows)]
+mod minirtc;
 #[cfg(any(windows, test))]
 mod network;
 pub use ingress::{IceIngressCounters, IceIngressSnapshot, SocketDiagnostic, SocketSnapshot};
@@ -38,7 +38,9 @@ pub fn minirtc_host_available() -> bool {
                 .is_ok_and(|paths| paths.selected.is_none())
     }
     #[cfg(not(windows))]
-    { false }
+    {
+        false
+    }
 }
 
 use super::{DeviceIdentity, Sdk, SdkError, SignalCursor, TurnCredentials};
@@ -1108,25 +1110,55 @@ impl WebRtcHostPeer {
         let display_authorized = Arc::new(AtomicBool::new(false));
 
         let handlers = PeerHandlerMessages {
-                proof_messages: proof_tx,
-                input_messages: input_tx,
-                display_messages: display_tx,
-                proof_complete: proof_complete.clone(),
-                business_data_proof_complete: business_data_proof_complete.clone(),
-                display_authorized: display_authorized.clone(),
-                input_authorized: fresh
-                    .claims()
-                    .permissions
-                    .contains(&(Permission::Input as i32)),
-            };
+            proof_messages: proof_tx,
+            input_messages: input_tx,
+            display_messages: display_tx,
+            proof_complete: proof_complete.clone(),
+            business_data_proof_complete: business_data_proof_complete.clone(),
+            display_authorized: display_authorized.clone(),
+            input_authorized: fresh
+                .claims()
+                .permissions
+                .contains(&(Permission::Input as i32)),
+        };
         #[cfg(windows)]
-        let mini = if fresh.claims().required_capabilities.iter().any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY) {
-            if !minirtc_host_available() { return Err(WebRtcHostError::Permit); }
-            Some(minirtc::MiniHost::open(&fresh, &stun_urls, turn_credentials.as_ref(), handlers.clone(),
-                &control, &pending_data_channels, &state_tx, &cancel_tx, &selected_path_rx,
-                path_authority_tx.subscribe(), permit_rx.clone()).await?)
-        } else { None };
-        install_peer_handlers(&peer, &control, &pending_data_channels, &cancel_tx, &state_tx, &permit_rx, handlers);
+        let mini = if fresh
+            .claims()
+            .required_capabilities
+            .iter()
+            .any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY)
+        {
+            if !minirtc_host_available() {
+                return Err(WebRtcHostError::Permit);
+            }
+            Some(
+                minirtc::MiniHost::open(
+                    &fresh,
+                    &stun_urls,
+                    turn_credentials.as_ref(),
+                    handlers.clone(),
+                    &control,
+                    &pending_data_channels,
+                    &state_tx,
+                    &cancel_tx,
+                    &selected_path_rx,
+                    path_authority_tx.subscribe(),
+                    permit_rx.clone(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        install_peer_handlers(
+            &peer,
+            &control,
+            &pending_data_channels,
+            &cancel_tx,
+            &state_tx,
+            &permit_rx,
+            handlers,
+        );
         let lifecycle_stop = setup.lifecycle.stop.clone();
         let stop_monitor = spawn_peer_guard(PeerGuardWorker {
             peer: peer.clone(),
@@ -1202,7 +1234,9 @@ impl WebRtcHostPeer {
 
     pub fn connection_state(&self) -> RTCPeerConnectionState {
         #[cfg(windows)]
-        if self.mini.is_some() { return *self.state_rx.borrow(); }
+        if self.mini.is_some() {
+            return *self.state_rx.borrow();
+        }
         self.peer.connection_state()
     }
 
@@ -1250,7 +1284,9 @@ impl WebRtcHostPeer {
         let permit = self.current_permit();
         ensure_live(&permit)?;
         #[cfg(windows)]
-        if self.mini.is_some() { return self.advance_minirtc(sdk, installation).await; }
+        if self.mini.is_some() {
+            return self.advance_minirtc(sdk, installation).await;
+        }
         let signals = sdk
             .peer_signals(installation, &permit, &mut self.cursor)
             .await?;
@@ -2622,7 +2658,11 @@ impl WebRtcHostPeer {
             return Err(error);
         }
         if let Some(preflight) = self.video_preflight {
-            let actual = media.video.as_ref().ok_or(WebRtcHostError::Permit)?.selection();
+            let actual = media
+                .video
+                .as_ref()
+                .ok_or(WebRtcHostError::Permit)?
+                .selection();
             if actual.display.source != preflight.source
                 || actual.epoch.connection != preflight.connection_generation
                 || actual.codec.width != preflight.config.width
@@ -2658,8 +2698,13 @@ impl WebRtcHostPeer {
             }
         };
         self.data_runtime = data_runtime;
-        self.display_authorized
-            .store(media.video.as_ref().is_some_and(|video| video.catalog.is_some()), Ordering::Release);
+        self.display_authorized.store(
+            media
+                .video
+                .as_ref()
+                .is_some_and(|video| video.catalog.is_some()),
+            Ordering::Release,
+        );
         self.media = Some(media);
         self.publish_input_permit(&permit)?;
         self.proof_complete.store(true, Ordering::Release);
@@ -2838,7 +2883,11 @@ impl WebRtcHostPeer {
         permit: &VerifiedPermit,
     ) -> Result<(), WebRtcHostError> {
         let (catalog, displays) = {
-            let video = self.media.as_ref().and_then(|media| media.video.as_ref()).ok_or(WebRtcHostError::Permit)?;
+            let video = self
+                .media
+                .as_ref()
+                .and_then(|media| media.video.as_ref())
+                .ok_or(WebRtcHostError::Permit)?;
             (
                 video.catalog.clone().ok_or(WebRtcHostError::Permit)?,
                 video.displays.clone(),
@@ -3560,7 +3609,11 @@ async fn make_peer_with_configuration(
         "nestlink-video".into(),
         permit.claims().session_id.clone(),
     ));
-    let video_sender = if permit.claims().permissions.contains(&(Permission::View as i32)) {
+    let video_sender = if permit
+        .claims()
+        .permissions
+        .contains(&(Permission::View as i32))
+    {
         Some(peer.add_track(video_track.clone()).await?)
     } else {
         None
@@ -4834,7 +4887,10 @@ fn validate_offer(offer: &SignalPayload, permit: &VerifiedPermit) -> Result<(), 
     validate_track_counts(&description.sdp, claims)
 }
 
-fn validate_track_counts(sdp: &str, claims: &nestlink_protocol::PermitClaims) -> Result<(), WebRtcHostError> {
+fn validate_track_counts(
+    sdp: &str,
+    claims: &nestlink_protocol::PermitClaims,
+) -> Result<(), WebRtcHostError> {
     let mut video = 0;
     let mut audio = 0;
     let mut application = 0;
@@ -4852,8 +4908,11 @@ fn validate_track_counts(sdp: &str, claims: &nestlink_protocol::PermitClaims) ->
     }
     let needs_audio = claims.permissions.contains(&(Permission::Audio as i32));
     let needs_video = claims.permissions.contains(&(Permission::View as i32));
-    if (!needs_video && nestlink_protocol::files::file_session_permission(&claims.permissions).is_none())
-        || video != usize::from(needs_video) || audio != usize::from(needs_audio) || application != 1
+    if (!needs_video
+        && nestlink_protocol::files::file_session_permission(&claims.permissions).is_none())
+        || video != usize::from(needs_video)
+        || audio != usize::from(needs_audio)
+        || application != 1
     {
         return Err(WebRtcHostError::InvalidOffer);
     }
@@ -4914,7 +4973,9 @@ fn ensure_media_sources(
     let claims = permit.claims();
     let Some(video) = &media.video else {
         if nestlink_protocol::files::file_session_permission(&claims.permissions).is_some()
-            && media.audio.is_none() && media.input.is_none() && media.data_factory.is_some()
+            && media.audio.is_none()
+            && media.input.is_none()
+            && media.data_factory.is_some()
         {
             return Ok(());
         }

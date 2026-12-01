@@ -31,13 +31,19 @@ async fn managed_tls() -> io::Result<Arc<rustls::ClientConfig>> {
                 .read_to_end(&mut pem)
                 .await?;
             if pem.len() > 256 * 1024 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "TURN trust file is too large"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "TURN trust file is too large",
+                ));
             }
             let roots = CertificateDer::pem_slice_iter(&pem)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(io::Error::other)?;
             if roots.is_empty() {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "TURN trust file has no certificates"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "TURN trust file has no certificates",
+                ));
             }
             roots
         }
@@ -47,7 +53,10 @@ async fn managed_tls() -> io::Result<Arc<rustls::ClientConfig>> {
     Ok(Arc::new(tls))
 }
 
-fn factory_with_tls(paths: Arc<NetworkPathManager>, tls: Option<Arc<rustls::ClientConfig>>) -> TurnStreamFactory {
+fn factory_with_tls(
+    paths: Arc<NetworkPathManager>,
+    tls: Option<Arc<rustls::ClientConfig>>,
+) -> TurnStreamFactory {
     Arc::new(move |host, port, secure| {
         let paths = Arc::clone(&paths);
         let tls = tls.clone();
@@ -64,12 +73,15 @@ fn factory_with_tls(paths: Arc<NetworkPathManager>, tls: Option<Arc<rustls::Clie
                         None => managed_tls().await?,
                     };
                     let name = ServerName::try_from(host).map_err(io::Error::other)?;
-                    let stream = tokio_rustls::TlsConnector::from(tls).connect(name, stream).await?;
+                    let stream = tokio_rustls::TlsConnector::from(tls)
+                        .connect(name, stream)
+                        .await?;
                     Ok(Arc::new(StreamConn::new(stream, local, peer)) as TurnStream)
                 } else {
                     Ok(Arc::new(StreamConn::new(stream, local, peer)) as TurnStream)
                 }
-            }).await?
+            })
+            .await?
         })
     })
 }
@@ -85,7 +97,8 @@ async fn connect(paths: &NetworkPathManager, host: &str, port: u16) -> io::Resul
         let result = async {
             let socket = paths.bind_tcp(wildcard)?;
             timeout(Duration::from_millis(1200), socket.connect(peer)).await?
-        }.await;
+        }
+        .await;
         match result {
             Ok(stream) => return Ok(stream),
             Err(error) => last = error,
@@ -171,7 +184,8 @@ impl<S: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static> Conn for StreamC
     async fn close(&self) -> ConnResult<()> {
         self.closed.send_replace(true);
         timeout(Duration::from_secs(2), self.writer.lock().await.shutdown())
-            .await.map_err(io::Error::from)??;
+            .await
+            .map_err(io::Error::from)??;
         Ok(())
     }
     fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {

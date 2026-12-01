@@ -816,7 +816,8 @@ impl Sdk {
         local: &DeviceIdentity,
         view: &RemoteView,
     ) -> Result<(), SdkError> {
-        self.mark_browser_host_ready_with_engine(local, view, false).await
+        self.mark_browser_host_ready_with_engine(local, view, false)
+            .await
     }
 
     pub async fn mark_browser_host_ready_with_engine(
@@ -848,7 +849,12 @@ impl Sdk {
         };
         if host_offer_available && version.as_slice() >= [1, 0].as_slice() {
             protocol_features.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
-            if view.permissions.contains(&(nestlink_protocol::Permission::View as i32)) { protocol_features.push(nestlink_protocol::webrtc::quality::CAPABILITY.into()); }
+            if view
+                .permissions
+                .contains(&(nestlink_protocol::Permission::View as i32))
+            {
+                protocol_features.push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
+            }
         }
         let proof = DeviceActionClaims {
             schema_version: SCHEMA_VERSION,
@@ -994,9 +1000,18 @@ impl Sdk {
         let capabilities = {
             let mut capabilities = capabilities;
             #[cfg(windows)]
-            if platform == "windows" && self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 1)
+            if platform == "windows"
+                && self
+                    .health
+                    .version
+                    .split('.')
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .is_some_and(|v| v >= 1)
                 && webrtc_host::minirtc_host_available()
-                && !capabilities.iter().any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
+                && !capabilities
+                    .iter()
+                    .any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
             {
                 capabilities.push(nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into());
             }
@@ -1012,9 +1027,17 @@ impl Sdk {
                 capabilities.push(nestlink_protocol::native_ice::CAPABILITY.into());
             }
             if platform == "windows"
-                && self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1)
+                && self
+                    .health
+                    .version
+                    .split('.')
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .is_some_and(|major| major >= 1)
                 && capabilities.iter().any(|value| value == "host")
-                && !capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY)
+                && !capabilities
+                    .iter()
+                    .any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY)
             {
                 capabilities.push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.into());
             }
@@ -1051,14 +1074,34 @@ impl Sdk {
                 descriptor.capabilities.push(feature.into());
             }
         }
-        if self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1)
-            && !descriptor.capabilities.iter().any(|value| value == nestlink_protocol::ice::HOST_OFFER_CAPABILITY)
+        if self
+            .health
+            .version
+            .split('.')
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|major| major >= 1)
+            && !descriptor
+                .capabilities
+                .iter()
+                .any(|value| value == nestlink_protocol::ice::HOST_OFFER_CAPABILITY)
         {
-            descriptor.capabilities.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
+            descriptor
+                .capabilities
+                .push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
         }
-        if descriptor.capabilities.iter().any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY)
-            && !descriptor.capabilities.iter().any(|v| v == nestlink_protocol::webrtc::quality::CAPABILITY) {
-            descriptor.capabilities.push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
+        if descriptor
+            .capabilities
+            .iter()
+            .any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY)
+            && !descriptor
+                .capabilities
+                .iter()
+                .any(|v| v == nestlink_protocol::webrtc::quality::CAPABILITY)
+        {
+            descriptor
+                .capabilities
+                .push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
         }
         let path = format!("{}/features", resource("devices", &installation.device_id)?);
         self.enroll_descriptor(installation, descriptor, &path)
@@ -1087,26 +1130,56 @@ impl Sdk {
         #[cfg(windows)]
         if descriptor.platform == "windows" && descriptor.id == installation.device_id {
             let count = descriptor.capabilities.len();
-            if self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 1)
+            if self
+                .health
+                .version
+                .split('.')
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|v| v >= 1)
                 && webrtc_host::minirtc_host_available()
-                && !descriptor.capabilities.iter().any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
+                && !descriptor
+                    .capabilities
+                    .iter()
+                    .any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
             {
-                descriptor.capabilities.push(nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into());
+                descriptor
+                    .capabilities
+                    .push(nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into());
             }
-            if self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1)
+            if self
+                .health
+                .version
+                .split('.')
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|major| major >= 1)
                 && descriptor.capabilities.iter().any(|value| value == "host")
-                && !descriptor.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY)
+                && !descriptor
+                    .capabilities
+                    .iter()
+                    .any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY)
             {
-                descriptor.capabilities.push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.into());
+                descriptor
+                    .capabilities
+                    .push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.into());
             }
-            if !descriptor.capabilities.iter().any(|value| value == nestlink_protocol::media::H264_CAPABILITY)
-                && tokio::task::spawn_blocking(nestlink_media_codec::h264_hardware_available).await.unwrap_or(false)
+            if !descriptor
+                .capabilities
+                .iter()
+                .any(|value| value == nestlink_protocol::media::H264_CAPABILITY)
+                && tokio::task::spawn_blocking(nestlink_media_codec::h264_hardware_available)
+                    .await
+                    .unwrap_or(false)
             {
-                descriptor.capabilities.push(nestlink_protocol::media::H264_CAPABILITY.into());
+                descriptor
+                    .capabilities
+                    .push(nestlink_protocol::media::H264_CAPABILITY.into());
             }
             if descriptor.capabilities.len() != count {
                 let path = format!("{}/features", resource("devices", &installation.device_id)?);
-                self.enroll_descriptor(installation, descriptor, &path).await?;
+                self.enroll_descriptor(installation, descriptor, &path)
+                    .await?;
                 return Ok(true);
             }
         }

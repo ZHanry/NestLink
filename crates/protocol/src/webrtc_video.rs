@@ -14,7 +14,11 @@ pub enum VideoFormat {
 pub(super) fn av1_level(parameters: &str) -> Option<u8> {
     let mut level = 5;
     let mut seen = std::collections::BTreeSet::new();
-    for parameter in parameters.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+    for parameter in parameters
+        .split(';')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         let (name, value) = parameter.split_once('=')?;
         let name = name.trim();
         if !seen.insert(name) {
@@ -24,7 +28,9 @@ pub(super) fn av1_level(parameters: &str) -> Option<u8> {
             ("profile" | "tier", "0") => {}
             ("level-idx", value) => {
                 level = value.parse().ok()?;
-                if level > 14 { return None; }
+                if level > 14 {
+                    return None;
+                }
             }
             _ => return None,
         }
@@ -39,10 +45,13 @@ enum RtpVideoFormat {
 }
 
 pub fn offered_formats(sdp: &str) -> Result<Vec<(u8, VideoFormat)>, ContractError> {
-    Ok(rtp_formats(sdp)?.into_iter().filter_map(|(pt, format)| match format {
-        RtpVideoFormat::Legacy(format) => Some((pt, format)),
-        RtpVideoFormat::Av1(_) => None,
-    }).collect())
+    Ok(rtp_formats(sdp)?
+        .into_iter()
+        .filter_map(|(pt, format)| match format {
+            RtpVideoFormat::Legacy(format) => Some((pt, format)),
+            RtpVideoFormat::Av1(_) => None,
+        })
+        .collect())
 }
 
 /// Read the already validated, signed description without rewriting it.
@@ -124,21 +133,28 @@ fn validate_formats(offer: &str, answer: &str, minirtc: bool) -> Result<(), Cont
     let answered = rtp_formats(answer)?;
     // One AV1 and one H.264 format let the sender fall back if its AV1 encoder
     // cannot initialize. Both payloads must be accepted by the receiver.
-    let valid_count = answered.len() == 1 || (minirtc && answered.len() == 2
-        && answered.iter().any(|(_, format)| matches!(format, Av1(_)))
-        && answered.iter().any(|(_, format)| matches!(format, Legacy(VideoFormat::H264(_)))));
-    if !valid_count || !answered.iter().all(|(payload, actual)| {
-        offered.iter().any(|(proposed_payload, proposed)| {
-            payload == proposed_payload && match (*proposed, *actual) {
-                (Av1(maximum), Av1(level)) => minirtc && level <= maximum,
-                (Legacy(VideoFormat::Vp8), Legacy(VideoFormat::Vp8)) => !minirtc,
-                (Legacy(VideoFormat::H264(maximum)), Legacy(VideoFormat::H264(value))) => {
-                    maximum.profile == value.profile && value.level_idc <= maximum.level_idc
-                }
-                _ => false,
-            }
+    let valid_count = answered.len() == 1
+        || (minirtc
+            && answered.len() == 2
+            && answered.iter().any(|(_, format)| matches!(format, Av1(_)))
+            && answered
+                .iter()
+                .any(|(_, format)| matches!(format, Legacy(VideoFormat::H264(_)))));
+    if !valid_count
+        || !answered.iter().all(|(payload, actual)| {
+            offered.iter().any(|(proposed_payload, proposed)| {
+                payload == proposed_payload
+                    && match (*proposed, *actual) {
+                        (Av1(maximum), Av1(level)) => minirtc && level <= maximum,
+                        (Legacy(VideoFormat::Vp8), Legacy(VideoFormat::Vp8)) => !minirtc,
+                        (Legacy(VideoFormat::H264(maximum)), Legacy(VideoFormat::H264(value))) => {
+                            maximum.profile == value.profile && value.level_idc <= maximum.level_idc
+                        }
+                        _ => false,
+                    }
+            })
         })
-    }) {
+    {
         return Err(invalid(
             "video answer exceeds offered payload/profile/level",
         ));
@@ -289,8 +305,18 @@ mod tests {
         let accepted = offer.replace("level-idx=14", "level-idx=5");
         assert!(validate_minirtc_answer(offer, &accepted).is_ok());
         assert!(validate_answer(offer, &accepted).is_err());
-        assert!(validate_minirtc_answer(offer, &accepted.replace("SAVPF 96 102", "SAVPF 102")).is_ok());
-        assert!(validate_minirtc_answer(offer, &accepted.replace("SAVPF 96 102", "SAVPF 96").replace("profile=0", "profile=2")).is_err());
+        assert!(
+            validate_minirtc_answer(offer, &accepted.replace("SAVPF 96 102", "SAVPF 102")).is_ok()
+        );
+        assert!(
+            validate_minirtc_answer(
+                offer,
+                &accepted
+                    .replace("SAVPF 96 102", "SAVPF 96")
+                    .replace("profile=0", "profile=2")
+            )
+            .is_err()
+        );
         assert!(validate_minirtc_answer(&accepted, offer).is_err());
     }
 
