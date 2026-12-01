@@ -390,6 +390,7 @@ pub enum SessionEstablishError {
 }
 
 /// Local permissions and transports accepted by this endpoint.
+#[derive(Clone)]
 pub struct NativeSessionOptions {
     pub granted_permissions: Vec<Permission>,
     pub supported_capabilities: Vec<String>,
@@ -1187,16 +1188,26 @@ impl NativeEndpoint {
             };
             match attempt {
                 Ok(Ok(Some(connection))) => {
-                    return self
-                        .authorize_candidate(
-                            sdk,
-                            local,
-                            options,
-                            media.as_ref(),
-                            connection,
-                            cancel,
-                        )
-                        .await;
+                    // A selected ICE pair alone does not mean the peer chose
+                    // this carrier. A new signed legacy candidate declaration
+                    // retires the half-open stream before business is exposed.
+                    let mut peer_cancel = cancel.clone();
+                    let proof = self.authorize_candidate(
+                        sdk, local, options.clone(), media.as_ref(), connection, cancel.clone(),
+                    );
+                    tokio::select! {
+                        biased;
+                        fallback = self.wait_for_peer_candidates(sdk, local, &mut peer_cancel) => { fallback?; }
+                        result = proof => match result {
+                            Err(SessionEstablishError::Remote(nestlink_remote::RemoteError::Io(error)))
+                                if matches!(error.kind(), std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+                                    | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected
+                                    | std::io::ErrorKind::ConnectionAborted) => (),
+                            other => return other,
+                        }
+                    }
+                    self.check()?;
                 }
                 Ok(Err(error)) => return Err(error),
                 Ok(Ok(None)) | Err(_) => self.check()?,

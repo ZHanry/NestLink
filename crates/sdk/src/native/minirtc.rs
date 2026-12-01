@@ -78,7 +78,7 @@ fn wire_error(error: impl std::fmt::Display) -> SessionEstablishError {
 /// The selected address must be explicitly permitted by local network policy.
 /// libnice repeats the same component candidates in its video/data sections.
 /// Keep exactly one copy of each permitted address line after the stream metadata.
-fn admitted_sdp(sdp: &str, allows: impl Fn(IpAddr) -> bool) -> Result<(String, BTreeSet<IpAddr>), SessionEstablishError> {
+fn admitted_sdp(sdp: &str, allows: impl Fn(IpAddr) -> bool) -> Result<(String, BTreeSet<SocketAddr>), SessionEstablishError> {
     let mut attributes = Vec::new();
     let mut candidates = Vec::new();
     let mut addresses = BTreeSet::new();
@@ -89,10 +89,10 @@ fn admitted_sdp(sdp: &str, allows: impl Fn(IpAddr) -> bool) -> Result<(String, B
             if fields.len() < 8 || fields[1] != "1" || !matches!(fields[7], "host" | "srflx")
                 || fields[6] != "typ" { continue; }
             let Some(ip) = fields[4].parse::<IpAddr>().ok().filter(|ip| allows(*ip)) else { continue };
-            if fields[5].parse::<u16>().ok().is_none_or(|port| port == 0) { continue; }
+            let Some(port) = fields[5].parse::<u16>().ok().filter(|port| *port != 0) else { continue };
             if !candidates.contains(&line) && candidates.len() < CANDIDATE_COUNT as usize {
                 candidates.push(line);
-                addresses.insert(ip);
+                addresses.insert(SocketAddr::new(ip, port));
             }
         } else if let Some(address) = line.strip_prefix("c=IN IP4 ") {
             attributes.push(if address.parse().is_ok_and(&allows) { line } else { "c=IN IP4 0.0.0.0" });
@@ -196,9 +196,13 @@ pub(super) async fn connect(endpoint: &NativeEndpoint, sdk: &Sdk, identity: &Dev
             }
         }
         if connected && local_sequence.is_some() && let (Some((here, there)), Some(generation)) = (pair, peer_generation) {
-            if !safe_peer_address(here.ip()) || !peer_candidates.contains(&there.ip()) || !endpoint.address_policy.allows(there.ip()) {
+            if !safe_peer_address(here.ip()) || !endpoint.address_policy.allows(there.ip()) {
                 return Err(SessionEstablishError::Binding);
             }
+            // A peer-reflexive port can differ behind a NAT. This ABI supplies
+            // no signed binding for that extra port; use the other authenticated
+            // ICE carrier instead of opening application traffic on it.
+            if !peer_candidates.contains(&there) { return Ok(None); }
             let authorization = serde_json::to_vec(&json!({"type":"authorize_pair","local":here.to_string(),"remote":there.to_string()})).map_err(wire_error)?;
             link.accept_verified_signal(authorization).map_err(wire_error)?;
             let candidate = Candidate { address: there, kind: match there.ip() {
