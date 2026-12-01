@@ -11,6 +11,8 @@ use nestlink_protocol::native_media_format::{
 };
 use nestlink_remote::input::InputLayout;
 use serde::{Deserialize, Serialize};
+#[path = "native_displays/quality.rs"]
+mod quality;
 
 const DISPLAY_SEND_BUDGET: Duration = Duration::from_secs(2);
 const DISPLAY_HANDSHAKE_BUDGET: Duration = Duration::from_secs(10);
@@ -36,8 +38,11 @@ pub struct NativeDisplayState {
     pub pending: Option<NativeDisplayRequest>,
     pub format_epoch: u64,
     pub format_sha256: [u8; 32],
+    #[serde(default)]
+    pub video_settings: Option<nestlink_protocol::native_quality::NativeVideoSettingsState>,
 }
 struct State {
+    quality: quality::Transaction,
     execution_generation: u64,
     view: NativeDisplayState,
     candidates: Option<(DisplayCatalogKey, Vec<DisplayDescriptor>)>,
@@ -96,6 +101,7 @@ impl NativeDisplayRoute {
             sender: channels.sender(),
             order: AsyncMutex::new(()),
             state: Mutex::new(State {
+                quality: Default::default(),
                 execution_generation: 0,
                 view: NativeDisplayState {
                     is_host: key.host_view_authorized,
@@ -109,6 +115,7 @@ impl NativeDisplayRoute {
                     pending: None,
                     format_epoch: 0,
                     format_sha256: [0; 32],
+                    video_settings: None,
                 },
                 candidates: None,
                 system_approved: false,
@@ -267,6 +274,10 @@ impl NativeDisplayRoute {
                     return Ok(());
                 }
                 return Err(error);
+            }
+            if payload.starts_with(nestlink_protocol::native_quality::MAGIC) {
+                self.receive_quality(&payload)?;
+                continue;
             }
             let negotiated = self
                 .lease
@@ -1268,12 +1279,9 @@ impl CoreHandle {
         binding: &NativeSessionBinding,
     ) -> io::Result<NativeDisplayState> {
         let route = self.display_route(binding)?;
-        let view = route
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("display state poisoned"))?
-            .view
-            .clone();
+        let mut state = route.state.lock().map_err(|_| io::Error::other("display state poisoned"))?;
+        state.expire_quality();
+        let view = state.view.clone();
         route.check()?;
         Ok(view)
     }

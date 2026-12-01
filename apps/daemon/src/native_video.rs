@@ -13,6 +13,9 @@ use nestlink_app_core::{
     NativeSessionBinding as SessionIdentity, NativeVideoBinding, NativeVideoError,
 };
 use nestlink_media_codec::{VideoCodec, VideoConfig, VideoEncoder, VideoQuality};
+#[path = "native_video_settings.rs"]
+mod manual_settings;
+use manual_settings::ManualVideoSettings;
 use nestlink_remote::input::InputDevice;
 use nestlink_remote::video::{
     CaptureDevice, Display, HostEncodeStep, HostFrame, HostVideoConfig, RawFrame, VideoController,
@@ -1029,6 +1032,7 @@ fn stream_capture<D: CaptureDevice>(
     let mut first_deadline = origin + FIRST_FRAME_TIMEOUT;
     let mut next_frame = origin;
     let mut quality = VideoQuality::new(FPS, BITRATE_KBPS, origin);
+    let mut manual = ManualVideoSettings::default();
     let outcome = (|| {
         loop {
             if *stop.borrow() || !is_current_session(core, identity) {
@@ -1104,7 +1108,7 @@ fn stream_capture<D: CaptureDevice>(
                     return (controller, StreamExit::CaptureFailed);
                 }
                 let mut execution_format = None;
-                let config = if let Some(formats) = formats {
+                let config = if let Some(ref formats) = formats {
                     let codec = match codec_kind {
                         VideoCodec::H264Baseline => nestlink_protocol::media_format::Codec::H264,
                         VideoCodec::Vp8 => nestlink_protocol::media_format::Codec::Vp8,
@@ -1234,9 +1238,41 @@ fn stream_capture<D: CaptureDevice>(
                     }
                 };
                 owner_output_seen = false;
+                let maximum_fps = if negotiated_target || owner_encoding || encoder.as_ref().is_some_and(VideoEncoder::hardware) { config.fps } else { config.fps.min(FPS) };
+                manual = ManualVideoSettings::for_source(config, (binding.width, binding.height), maximum_fps, formats.as_ref(), execution_format);
+                if !manual.choices.is_empty() {
+                    let options = manual.choices.iter().map(|(settings, _)| *settings).collect();
+                    if runtime.block_on(core.advertise_native_video_settings(identity, selection, options)).is_err() {
+                        return (controller, StreamExit::TransportFailed);
+                    }
+                }
                 active = Some(binding);
                 selected_since = Instant::now();
                 first_deadline = selected_since + FIRST_FRAME_TIMEOUT;
+            }
+            if !manual.choices.is_empty() && state.video_settings.is_some()
+                && let Ok(Some((id, settings))) = core.take_native_video_settings(identity, selection) {
+                let bitrate = manual.bitrate(settings.quality);
+                let applied = match manual.target(settings) {
+                    Some(Some(target)) => {
+                        // Sealed encoders require replacement and a verified
+                        // first AU. Only send Applied after the new target
+                        // has been confirmed by the receiver and delivered.
+                        manual.awaiting_frame = Some((id, target));
+                        manual.signed_ceiling = Some(target);
+                        true
+                    }
+                    Some(None) if owner_encoding => controller.host_set_bitrate(bitrate).is_ok(),
+                    Some(None) => encoder.as_mut().is_some_and(|encoder| encoder.set_bitrate(bitrate).is_ok()),
+                    None => false,
+                };
+                if applied {
+                    quality = VideoQuality::new(u32::from(settings.fps), bitrate, Instant::now());
+                    next_frame = Instant::now();
+                }
+                if manual.awaiting_frame.is_none() && runtime.block_on(core.finish_native_video_settings(identity, selection, id, applied)).is_err() {
+                    return (controller, StreamExit::TransportFailed);
+                }
             }
             let keyframe =
                 match runtime.block_on(core.native_video_keyframe_needed(identity, binding)) {
@@ -1497,8 +1533,14 @@ fn stream_capture<D: CaptureDevice>(
             {
                 return (controller, StreamExit::TransportFailed);
             }
+            if let Some((id, target)) = manual.awaiting_frame && actual == target && sent.is_ok() {
+                if runtime.block_on(core.finish_native_video_settings(identity, selection, id, true)).is_err() {
+                    return (controller, StreamExit::TransportFailed);
+                }
+                manual.awaiting_frame = None;
+            }
             let hardware = current_encoder.hardware();
-            let changed = match observe_quality(
+            let changed = if manual.awaiting_frame.is_some() { None } else { match observe_quality(
                 core,
                 identity,
                 binding,
@@ -1508,13 +1550,13 @@ fn stream_capture<D: CaptureDevice>(
             ) {
                 Ok(changed) => changed,
                 Err(_) => return (controller, StreamExit::SessionEnded),
-            };
+            } };
             if negotiated_target && actual.codec == nestlink_protocol::media_format::Codec::H264 {
                 let approved = match core.native_video_formats(identity) {
                     Ok(Some(formats)) => formats,
                     _ => return (controller, StreamExit::SessionEnded),
                 };
-                let next = match nestlink_media_session::select_h264_display_budget(
+                let next = if let Some((_, target)) = manual.awaiting_frame { target } else { match nestlink_media_session::select_h264_display_budget(
                     &approved,
                     actual,
                     (binding.width, binding.height),
@@ -1523,7 +1565,12 @@ fn stream_capture<D: CaptureDevice>(
                 ) {
                     Ok(next) => next,
                     Err(_) => return (controller, StreamExit::CaptureFailed),
-                };
+                } };
+                // The existing adaptive selector can return the smallest
+                // signed fallback when congestion drops below every mode.
+                // Keep that fallback inside the last manual ceiling.
+                let next = if let Some(ceiling) = manual.signed_ceiling
+                    && (next.frame_rate.numerator > ceiling.frame_rate.numerator || next.max_kbps > ceiling.max_kbps) { ceiling } else { next };
                 if next != actual {
                     let next_config = match nestlink_media_session::h264_display_config(
                         next,

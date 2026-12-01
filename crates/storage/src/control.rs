@@ -187,6 +187,7 @@ impl Store {
                     "windows" => matches!(
                         value.as_str(),
                         nestlink_protocol::media::H264_CAPABILITY
+                            | nestlink_protocol::native_quality::CAPABILITY
                             | nestlink_protocol::files::FILE_SESSION_CAPABILITY
                             | nestlink_protocol::native_ice::MINIRTC_CAPABILITY
                     ),
@@ -1041,6 +1042,11 @@ impl Store {
                 (0, Vec::new(), Vec::new())
             };
         let mut required_capabilities = vec!["vp8".to_owned()];
+        if c.platform == "windows" && h.platform == "windows" && view.permissions.contains(&(Permission::View as i32))
+            && [&c, &h].iter().all(|endpoint| endpoint.capabilities.iter().any(|v| v == nestlink_protocol::native_quality::CAPABILITY))
+        {
+            required_capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into());
+        }
         if !self.is_browser_controller(&view.controller_device_id)?
             && !self.is_browser_controller(&view.host_device_id)?
             && c.capabilities
