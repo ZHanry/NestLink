@@ -6,7 +6,7 @@ use nestlink_traversal::turn_stream::read_frame;
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf},
     net::{TcpStream, lookup_host},
     sync::{Mutex, watch},
     time::timeout,
@@ -16,13 +16,20 @@ use webrtc::{
     util::{Conn, Result as ConnResult},
 };
 
-pub(super) fn factory(paths: Arc<NetworkPathManager>) -> io::Result<TurnStreamFactory> {
+pub(super) fn factory(paths: Arc<NetworkPathManager>) -> TurnStreamFactory {
+    factory_with_tls(paths, None)
+}
+
+async fn managed_tls() -> io::Result<Arc<rustls::ClientConfig>> {
     let roots = match std::env::var_os("NESTLINK_TURN_CA_FILE") {
         None => Vec::new(),
         Some(path) => {
-            use std::io::Read;
             let mut pem = Vec::new();
-            std::fs::File::open(path)?.take(256 * 1024 + 1).read_to_end(&mut pem)?;
+            tokio::fs::File::open(path)
+                .await?
+                .take(256 * 1024 + 1)
+                .read_to_end(&mut pem)
+                .await?;
             if pem.len() > 256 * 1024 {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "TURN trust file is too large"));
             }
@@ -37,13 +44,13 @@ pub(super) fn factory(paths: Arc<NetworkPathManager>) -> io::Result<TurnStreamFa
     };
     let tls = nestlink_transport_stream::tls::public_client_config_with_roots(roots)
         .map_err(io::Error::other)?;
-    Ok(factory_with_tls(paths, Arc::new(tls)))
+    Ok(Arc::new(tls))
 }
 
-fn factory_with_tls(paths: Arc<NetworkPathManager>, tls: Arc<rustls::ClientConfig>) -> TurnStreamFactory {
+fn factory_with_tls(paths: Arc<NetworkPathManager>, tls: Option<Arc<rustls::ClientConfig>>) -> TurnStreamFactory {
     Arc::new(move |host, port, secure| {
         let paths = Arc::clone(&paths);
-        let tls = Arc::clone(&tls);
+        let tls = tls.clone();
         Box::pin(async move {
             timeout(Duration::from_secs(5), async {
                 let stream = connect(&paths, &host, port).await?;
@@ -52,6 +59,10 @@ fn factory_with_tls(paths: Arc<NetworkPathManager>, tls: Arc<rustls::ClientConfi
                 paths.validate_bound(local)?;
                 stream.set_nodelay(true)?;
                 if secure {
+                    let tls = match tls {
+                        Some(tls) => tls,
+                        None => managed_tls().await?,
+                    };
                     let name = ServerName::try_from(host).map_err(io::Error::other)?;
                     let stream = tokio_rustls::TlsConnector::from(tls).connect(name, stream).await?;
                     Ok(Arc::new(StreamConn::new(stream, local, peer)) as TurnStream)
@@ -134,7 +145,10 @@ impl<S: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static> Conn for StreamC
         let result = tokio::select! {
             biased;
             _ = closed.wait_for(|closed| *closed) => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
-            result = timeout(Duration::from_secs(2), writer.write_all(bytes)) => {
+            result = timeout(Duration::from_secs(2), async {
+                writer.write_all(bytes).await?;
+                writer.flush().await
+            }) => {
                 result.map_err(io::Error::from).and_then(|written| written)
             }
         };

@@ -92,13 +92,13 @@ async fn real_relay(secure: bool) -> TestResult {
     let paths = Arc::new(NetworkPathManager::new(RoutePolicy::System)?);
     if secure {
         let untrusted = Arc::new(nestlink_transport_stream::tls::public_client_config()?);
-        assert!(factory_with_tls(Arc::clone(&paths), untrusted)("localhost".into(), port, true).await.is_err());
-        assert!(factory_with_tls(Arc::clone(&paths), Arc::clone(&client_tls))("127.0.0.1".into(), port, true).await.is_err());
+        assert!(factory_with_tls(Arc::clone(&paths), Some(untrusted))("localhost".into(), port, true).await.is_err());
+        assert!(factory_with_tls(Arc::clone(&paths), Some(Arc::clone(&client_tls)))("127.0.0.1".into(), port, true).await.is_err());
         assert_eq!(auth.active_allocations(), 0);
     }
     let mut network = EphemeralUDP::default();
     network.set_socket_factory(Arc::new(|_| Err(io::ErrorKind::PermissionDenied.into())));
-    network.set_turn_stream_factory(factory_with_tls(paths, client_tls));
+    network.set_turn_stream_factory(factory_with_tls(paths, Some(client_tls)));
     let relay = gather(AgentConfig {
         urls: vec![Url { scheme: if secure { SchemeType::Turns } else { SchemeType::Turn },
             proto: ProtoType::Tcp, host: "localhost".into(), port,
