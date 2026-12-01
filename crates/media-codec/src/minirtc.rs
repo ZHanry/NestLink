@@ -164,13 +164,17 @@ impl Peer {
         if status == 0 {
             return Ok(None);
         }
+        if status < 0 {
+            return Err(status_error(status));
+        }
         if status != 2 || header.bytes == 0 || header.bytes > 32 * 1024 * 1024 {
             return Err(error());
         }
         let mut bytes = vec![0; header.bytes as usize];
         // SAFETY: the worker is the sole consumer; the probed entry stays queued.
-        if unsafe { (self.api.poll)(ptr, &mut header, bytes.as_mut_ptr(), bytes.len()) } != 1 {
-            return Err(error());
+        let status = unsafe { (self.api.poll)(ptr, &mut header, bytes.as_mut_ptr(), bytes.len()) };
+        if status != 1 {
+            return Err(status_error(status));
         }
         let label_len = header
             .source
@@ -314,7 +318,15 @@ impl Transport {
 }
 
 fn checked(status: i32) -> io::Result<()> {
-    if status == 0 { Ok(()) } else { Err(error()) }
+    if status == 0 { Ok(()) } else { Err(status_error(status)) }
+}
+
+fn status_error(status: i32) -> io::Error {
+    if status == -2 {
+        io::Error::new(io::ErrorKind::PermissionDenied, "MiniRTC selected path changed")
+    } else {
+        error()
+    }
 }
 
 impl Drop for Transport {

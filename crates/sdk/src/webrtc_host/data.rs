@@ -466,10 +466,12 @@ pub(super) fn spawn_data_worker(
                             }
                             ensure_live(&permit.borrow().clone())
                                 .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error.to_string()))?;
-                            channel
-                                .send(&Bytes::from(fragment))
-                                .await
-                                .map_err(|error| io::Error::other(error.to_string()))?;
+                            channel.send(&Bytes::from(fragment)).await.map_err(|error| match error {
+                                WebRtcHostError::Io(error) => error,
+                                WebRtcHostError::Permit => io::Error::new(io::ErrorKind::PermissionDenied, "business channel permit denied"),
+                                WebRtcHostError::Closed => io::Error::new(io::ErrorKind::BrokenPipe, "business channel closed"),
+                                other => io::Error::other(other.to_string()),
+                            })?;
                         }
                     }
                 }
@@ -478,12 +480,13 @@ pub(super) fn spawn_data_worker(
         .await;
 
         if let Err(error) = &result {
-            let cause = match error {
-                RemoteError::Io(error) | RemoteError::Cleanup(error) => error.kind(),
-                RemoteError::Authorization(_) => io::ErrorKind::InvalidData,
-                RemoteError::Stopped => io::ErrorKind::Interrupted,
+            use WebRtcHostDiagnosticReason as Reason;
+            let (reason, cause) = match error {
+                RemoteError::Io(error) | RemoteError::Cleanup(error) => (Reason::DataWorkerFailed(kind), Some(error.kind())),
+                RemoteError::Authorization(e) => (Reason::DataContractRejected(kind, e.code), None),
+                RemoteError::Stopped => (Reason::DataWorkerFailed(kind), Some(io::ErrorKind::Interrupted)),
             };
-            diagnostics.record(WebRtcHostDiagnosticReason::DataWorkerFailed(kind), Some(cause));
+            diagnostics.record(reason, cause);
             cancel.send_replace(true);
             let _ = peer.close().await;
         }
