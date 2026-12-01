@@ -171,8 +171,8 @@ impl Store {
             || new.public_key != old.public_key
             || new.path_mode != old.path_mode
             || old.capabilities.iter().any(|value| {
-                let may_withdraw =
-                    old.platform == "windows" && value == nestlink_protocol::native_quality::CAPABILITY;
+                let may_withdraw = old.platform == "windows"
+                    && value == nestlink_protocol::native_quality::CAPABILITY;
                 !may_withdraw && !new.capabilities.contains(value)
             })
             || new.capabilities.iter().any(|value| {

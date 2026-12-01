@@ -24,18 +24,26 @@ pub(crate) struct RenewingSetupCatalog {
 #[cfg(any(target_arch = "wasm32", test))]
 impl RenewingSetupCatalog {
     pub(crate) fn push(&mut self, bytes: Vec<u8>) -> Result<(), PeerError> {
-        if self.frames.len() >= DISPLAY_COUNT_MAX + 2 || bytes.len() > MAX_PENDING_CATALOG_BYTES.saturating_sub(self.total) {
+        if self.frames.len() >= DISPLAY_COUNT_MAX + 2
+            || bytes.len() > MAX_PENDING_CATALOG_BYTES.saturating_sub(self.total)
+        {
             return Err(PeerError::SignalRejected);
         }
         self.total += bytes.len();
         self.frames.push(bytes);
         Ok(())
     }
-    pub(crate) fn verify(self, running: &nestlink_protocol::PermitClaims) -> Result<VecDeque<WebRtcDisplayControl>, PeerError> {
-        if running.lease_sequence != 2 || running.is_setup() { return Err(PeerError::SignalRejected); }
+    pub(crate) fn verify(
+        self,
+        running: &nestlink_protocol::PermitClaims,
+    ) -> Result<VecDeque<WebRtcDisplayControl>, PeerError> {
+        if running.lease_sequence != 2 || running.is_setup() {
+            return Err(PeerError::SignalRejected);
+        }
         let mut pending = PendingDisplayCatalog::default();
         for bytes in self.frames {
-            let message = WebRtcDisplayControl::decode_validated(&bytes, running).map_err(|_| PeerError::SignalRejected)?;
+            let message = WebRtcDisplayControl::decode_validated(&bytes, running)
+                .map_err(|_| PeerError::SignalRejected)?;
             pending.push(message, bytes.len())?;
         }
         Ok(pending.take())
@@ -409,23 +417,53 @@ mod tests {
         let mut running = public_permit_claims()?;
         running.lease_sequence = 2;
         let displays = displays();
-        let key = catalog_key(&running.session_id, running.connection_generation, 1, &displays)?;
+        let key = catalog_key(
+            &running.session_id,
+            running.connection_generation,
+            1,
+            &displays,
+        )?;
         let wrap = |message| WebRtcDisplayControl {
-            schema_version: running.schema_version, session_id: running.session_id.clone(),
-            connection_generation: running.connection_generation, lease_sequence: 2, message,
+            schema_version: running.schema_version,
+            session_id: running.session_id.clone(),
+            connection_generation: running.connection_generation,
+            lease_sequence: 2,
+            message,
         };
-        let bytes = wrap(DisplayEnvelope::CatalogBegin { catalog: key.clone(), count: displays.len() as u8 }).encode_validated(&running)?;
+        let bytes = wrap(DisplayEnvelope::CatalogBegin {
+            catalog: key.clone(),
+            count: displays.len() as u8,
+        })
+        .encode_validated(&running)?;
         let mut staged = RenewingSetupCatalog::default();
         staged.push(bytes.clone())?;
-        assert!(staged.verify(&nestlink_protocol::PermitClaims { lease_sequence: 1, ..running.clone() }).is_err());
+        assert!(
+            staged
+                .verify(&nestlink_protocol::PermitClaims {
+                    lease_sequence: 1,
+                    ..running.clone()
+                })
+                .is_err()
+        );
         let mut staged = RenewingSetupCatalog::default();
         staged.push(bytes.clone())?;
-        assert!(staged.verify(&nestlink_protocol::PermitClaims { connection_generation: running.connection_generation + 1, ..running.clone() }).is_err());
+        assert!(
+            staged
+                .verify(&nestlink_protocol::PermitClaims {
+                    connection_generation: running.connection_generation + 1,
+                    ..running.clone()
+                })
+                .is_err()
+        );
         let mut staged = RenewingSetupCatalog::default();
         staged.push(bytes)?;
         assert_eq!(staged.verify(&running)?.len(), 1);
         let mut staged = RenewingSetupCatalog::default();
-        let select = wrap(DisplayEnvelope::Select { catalog: key, sequence: 1, source: displays[0].source });
+        let select = wrap(DisplayEnvelope::Select {
+            catalog: key,
+            sequence: 1,
+            source: displays[0].source,
+        });
         staged.push(select.encode_validated(&running)?)?;
         assert!(staged.verify(&running).is_err());
         let mut staged = RenewingSetupCatalog::default();

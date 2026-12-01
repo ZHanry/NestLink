@@ -163,7 +163,10 @@ fn native_media_refresh_preserves_roles_and_revocation_and_can_withdraw_quality(
         identity.sign_action(&store.registration_transcript(&actor, &submission, 1002)?)?,
     );
     let mut dropped_role = submission.clone();
-    dropped_role.device.capabilities.retain(|value| value != "host");
+    dropped_role
+        .device
+        .capabilities
+        .retain(|value| value != "host");
     dropped_role.signature = URL_SAFE_NO_PAD.encode(
         identity.sign_action(&store.registration_transcript(&actor, &dropped_role, 1002)?)?,
     );
