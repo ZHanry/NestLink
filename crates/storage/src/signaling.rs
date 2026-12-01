@@ -129,7 +129,10 @@ impl Store {
         } else {
             (&permit.controller_device_id, &permit.host_device_id)
         };
-        if payload.description.as_ref().is_some_and(|sdp| sdp.kind == "offer")
+        if payload
+            .description
+            .as_ref()
+            .is_some_and(|sdp| sdp.kind == "offer")
             && &view.submission.device_id != offerer
         {
             return Err(StorageError::Forbidden);
@@ -161,7 +164,8 @@ impl Store {
                     description.kind == "offer"
                         && answer.in_reply_to_sequence == Some(current_offer.description_sequence())
                 });
-            if &offer_view.submission.device_id != offerer || !is_current_offer
+            if &offer_view.submission.device_id != offerer
+                || !is_current_offer
                 || current_offer.connection_generation != payload.connection_generation
             {
                 return Err(StorageError::Conflict);

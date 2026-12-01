@@ -680,7 +680,11 @@ pub fn theme_choice(
         rect.min + egui::vec2(5., 5.),
         rect.max - egui::vec2(5., 34.),
     );
-    let palette = if mode == 1 { &tokens.dark } else { &tokens.light };
+    let palette = if mode == 1 {
+        &tokens.dark
+    } else {
+        &tokens.light
+    };
     ui.painter()
         .rect_filled(preview, 6., crate::theme::color(&palette.canvas));
     if mode == 2 {

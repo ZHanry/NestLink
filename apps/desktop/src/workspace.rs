@@ -206,7 +206,14 @@ impl DesktopApp {
                     (1, "深色", "Dark"),
                     (2, "跟随系统", "System"),
                 ] {
-                    if widgets::theme_choice(ui, &self.tokens, self.t(zh, en), index, current == index).clicked()
+                    if widgets::theme_choice(
+                        ui,
+                        &self.tokens,
+                        self.t(zh, en),
+                        index,
+                        current == index,
+                    )
+                    .clicked()
                     {
                         self.workspace.preferences.follow_system = index == 2;
                         self.dark = if index == 2 {
@@ -433,11 +440,8 @@ impl DesktopApp {
             });
             story.add_space(68.);
             story.label(
-                RichText::new(self.t(
-                    "远程工作台",
-                    "Remote workspace",
-                ))
-                .font(crate::theme::heading_font(33.)),
+                RichText::new(self.t("远程工作台", "Remote workspace"))
+                    .font(crate::theme::heading_font(33.)),
             );
             story.add_space(16.);
             story.scope(|ui| {

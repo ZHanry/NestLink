@@ -351,7 +351,10 @@ fn native_status_and_expanded_navigation_fit_supported_window_sizes() {
 fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
     let mut snapshot = enrolled_snapshot();
     let hosts = Arc::get_mut(snapshot.devices.data.as_mut().unwrap()).unwrap();
-    hosts[1].device.capabilities.push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.to_owned());
+    hosts[1]
+        .device
+        .capabilities
+        .push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.to_owned());
     let host_id = hosts[1].device.id.clone();
     let mut workspace = Workspace::new(snapshot);
     let size = egui::vec2(1280., 900.);
@@ -380,11 +383,24 @@ fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
     workspace.click(size, "请求文件传输");
     let scope = std::iter::from_fn(|| workspace.app.bridge.layout_submission())
         .find_map(|(_, command)| match command {
-            Command::Submit { action: Action::RequestRemote { host_device_id, permissions, .. } } if host_device_id == host_id => Some(permissions),
+            Command::Submit {
+                action:
+                    Action::RequestRemote {
+                        host_device_id,
+                        permissions,
+                        ..
+                    },
+            } if host_device_id == host_id => Some(permissions),
             _ => None,
-        }).expect("file entry submitted an actual request for the selected host");
-    assert_eq!(scope, vec![nestlink_protocol::Permission::FileRead as i32, nestlink_protocol::Permission::FileWrite as i32]);
-
+        })
+        .expect("file entry submitted an actual request for the selected host");
+    assert_eq!(
+        scope,
+        vec![
+            nestlink_protocol::Permission::FileRead as i32,
+            nestlink_protocol::Permission::FileWrite as i32
+        ]
+    );
 }
 
 #[test]

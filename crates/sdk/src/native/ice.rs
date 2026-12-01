@@ -326,22 +326,20 @@ impl Preparation {
         let (username_fragment, password) = agent.get_local_user_credentials().await;
         let base = &candidates[0];
         let candidate = match self.external {
-            Some(mapped) if self.owner.mapping.is_none() => {
-                CandidateServerReflexiveConfig {
-                    base_config: CandidateBaseConfig {
-                        network: "udp".into(),
-                        address: mapped.ip().to_string(),
-                        port: mapped.port(),
-                        component: base.component(),
-                        ..Default::default()
-                    },
-                    rel_addr: base.address(),
-                    rel_port: base.port(),
-                }
-                .new_candidate_server_reflexive()
-                .map_err(|_| DialError::Setup)?
-                .marshal()
+            Some(mapped) if self.owner.mapping.is_none() => CandidateServerReflexiveConfig {
+                base_config: CandidateBaseConfig {
+                    network: "udp".into(),
+                    address: mapped.ip().to_string(),
+                    port: mapped.port(),
+                    component: base.component(),
+                    ..Default::default()
+                },
+                rel_addr: base.address(),
+                rel_port: base.port(),
             }
+            .new_candidate_server_reflexive()
+            .map_err(|_| DialError::Setup)?
+            .marshal(),
             _ => base.marshal(),
         };
         let parameters = NativeIceParameters {

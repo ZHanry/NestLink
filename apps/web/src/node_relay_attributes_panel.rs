@@ -167,7 +167,9 @@ pub(super) fn TurnEndpointsPanel(
     on_cleanup(move || cleanup.store(false, Ordering::Release));
     let read = Callback::new(move |()| {
         let Some(sdk) = api.get_value() else { return };
-        if busy.get_untracked() { return; }
+        if busy.get_untracked() {
+            return;
+        }
         let session = session_revision.get_untracked();
         let id = node.get_value();
         let alive = alive.clone();
@@ -175,13 +177,20 @@ pub(super) fn TurnEndpointsPanel(
         problem.set(String::new());
         endpoints.set(None);
         spawn_local(async move {
-            let current = || alive.load(Ordering::Acquire) && session_revision.try_get_untracked() == Some(session);
+            let current = || {
+                alive.load(Ordering::Acquire)
+                    && session_revision.try_get_untracked() == Some(session)
+            };
             let result = {
                 let client = sdk.lock().await;
-                if !current() { return; }
+                if !current() {
+                    return;
+                }
                 client.turn_endpoints(&id).await
             };
-            if !current() { return; }
+            if !current() {
+                return;
+            }
             busy.set(false);
             match result {
                 Ok(view) => endpoints.set(Some((view.revision, view.config.endpoints))),

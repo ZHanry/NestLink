@@ -66,9 +66,11 @@ impl DesktopApp {
         let Some(host_device_id) = self.remote.host_device_id.clone() else {
             return;
         };
-        let host = snapshot.devices.data.as_ref().and_then(|devices| {
-            devices.iter().find(|view| view.device.id == host_device_id)
-        });
+        let host = snapshot
+            .devices
+            .data
+            .as_ref()
+            .and_then(|devices| devices.iter().find(|view| view.device.id == host_device_id));
         let Some(permissions) = self.remote.request_permissions(host) else {
             return;
         };

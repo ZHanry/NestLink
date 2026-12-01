@@ -247,7 +247,9 @@ impl Store {
             if let Ok(node) = self.turn_node(&id, now_ms)
                 && let Ok((_, config)) = self.turn_config(&id)
                 && !config.endpoints.is_empty()
-                && self.reserve_turn_capacity(account, &id, node.maximum, now_ms).is_ok()
+                && self
+                    .reserve_turn_capacity(account, &id, node.maximum, now_ms)
+                    .is_ok()
             {
                 return Ok(Some((id, config)));
             }
@@ -264,9 +266,14 @@ impl Store {
         if !paths.contains(&(Path::Relay as i32)) {
             return Ok(false);
         }
-        Ok(self.preferred_turn_node(account, now_ms)?.is_some_and(|(_, config)| {
-            config.endpoints.iter().any(|endpoint| endpoint.starts_with("turns:"))
-        }))
+        Ok(self
+            .preferred_turn_node(account, now_ms)?
+            .is_some_and(|(_, config)| {
+                config
+                    .endpoints
+                    .iter()
+                    .any(|endpoint| endpoint.starts_with("turns:"))
+            }))
     }
 
     pub fn turn_credentials(
@@ -355,7 +362,8 @@ impl Store {
                 params![session,request.device_id,now_ms], |r|r.get(0)).optional()?;
             match peer {
                 Some(id) => id,
-                None => self.preferred_turn_node(&actor.account_id, now_ms)?
+                None => self
+                    .preferred_turn_node(&actor.account_id, now_ms)?
                     .map(|(node_id, _)| node_id)
                     .ok_or(StorageError::RateLimited)?,
             }

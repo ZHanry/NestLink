@@ -262,9 +262,13 @@ async fn ordinary_quic_file_session_proves_both_peers_without_media_authority() 
     assert!(host.claim_channel(Channel::Audio).is_err());
     assert!(host.claim_channel(Channel::FileRead).is_err());
     let mut file = host.claim_channel(Channel::FileWrite)?;
-    controller.send(Channel::FileWrite, b"approved file bytes").await?;
+    controller
+        .send(Channel::FileWrite, b"approved file bytes")
+        .await?;
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(2), file.receive()).await??.payload,
+        tokio::time::timeout(Duration::from_secs(2), file.receive())
+            .await??
+            .payload,
         b"approved file bytes"
     );
     host_owner.send_replace(Some(StopReason::Revoked));

@@ -140,10 +140,15 @@ fn browser_tls_fallback_depends_on_granted_path_and_managed_turn_scheme() -> Res
     let current = f.s.turn_endpoints(&f.admin, &f.node_id, NOW)?;
     let mut config = current.config;
     config.endpoints = vec!["turn:turn.example.test:443?transport=tcp".into()];
-    f.s.set_turn_endpoints(&f.admin, &f.node_id, TurnEndpointsUpdate {
-        expected_revision: current.revision,
-        config,
-    }, NOW)?;
+    f.s.set_turn_endpoints(
+        &f.admin,
+        &f.node_id,
+        TurnEndpointsUpdate {
+            expected_revision: current.revision,
+            config,
+        },
+        NOW,
+    )?;
     assert!(!f.s.browser_session_uses_turn_tls(&f.admin.account_id, &[relay], NOW)?);
     Ok(())
 }

@@ -83,7 +83,13 @@ impl RemoteForm {
             return Some(selected(&self.permissions));
         }
         let host = host?;
-        if host.revoked || !host.device.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY) {
+        if host.revoked
+            || !host
+                .device
+                .capabilities
+                .iter()
+                .any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY)
+        {
             return None;
         }
         let [read, write] = self.file_directions;
@@ -988,10 +994,16 @@ impl DesktopApp {
         match self.remote.tab {
             RemoteTab::Devices => self.remote_device_picker(ui, snapshot),
             RemoteTab::Files => {
-                if self.file_panel.session().is_some_and(|session| session.read || session.write) {
-                    egui::ScrollArea::vertical().id_salt("remote-workspace-files").show(ui, |ui| {
-                        self.session_files_panel(ui, snapshot);
-                    });
+                if self
+                    .file_panel
+                    .session()
+                    .is_some_and(|session| session.read || session.write)
+                {
+                    egui::ScrollArea::vertical()
+                        .id_salt("remote-workspace-files")
+                        .show(ui, |ui| {
+                            self.session_files_panel(ui, snapshot);
+                        });
                 } else {
                     self.remote_device_picker(ui, snapshot);
                 }
@@ -1999,7 +2011,8 @@ impl DesktopApp {
             self.remote_password_offer_panel(ui, snapshot, request, busy);
         }
         if is_host && request.status == "pending" && request_is_current {
-            let files_only = nestlink_protocol::files::file_session_permission(&request.permissions).is_some();
+            let files_only =
+                nestlink_protocol::files::file_session_permission(&request.permissions).is_some();
             let scope_loaded = files_only || snapshot.selected_media_scope.data.is_some();
             if !files_only
                 && let Some(Some(scope)) = snapshot.selected_media_scope.data.as_deref()
@@ -2079,7 +2092,9 @@ impl DesktopApp {
                         .add_enabled(
                             !busy
                                 && scope_loaded
-                                && (draft.permissions[0] || (files_only && (draft.permissions[3] || draft.permissions[4])))
+                                && (draft.permissions[0]
+                                    || (files_only
+                                        && (draft.permissions[3] || draft.permissions[4])))
                                 && !draft.paths.is_empty(),
                             egui::Button::new(if self.english {
                                 "Approve selected permissions"
@@ -2321,11 +2336,17 @@ pub(super) fn native_session_request<'a>(
     generation: u64,
 ) -> Option<&'a RemoteView> {
     let local = &snapshot.installation.as_ref()?.device_id;
-    snapshot.selected_request.data.as_deref().into_iter()
+    snapshot
+        .selected_request
+        .data
+        .as_deref()
+        .into_iter()
         .chain(snapshot.requests.data.as_deref().into_iter().flatten())
         .find(|request| request.id == id && request.connection_generation == generation)
-        .filter(|request| request.status == "approved"
-            && (local == &request.host_device_id || local == &request.controller_device_id))
+        .filter(|request| {
+            request.status == "approved"
+                && (local == &request.host_device_id || local == &request.controller_device_id)
+        })
 }
 
 pub(super) fn incoming_requests(snapshot: &Snapshot) -> impl Iterator<Item = &RemoteView> {
@@ -2468,7 +2489,8 @@ fn browser_permissions_supported(permissions: &[i32]) -> bool {
             && std::env::var_os("WAYLAND_DISPLAY").is_none()
             && std::env::var_os("DISPLAY").is_some());
     (permissions.contains(&(Permission::View as i32))
-        || (supports_files && nestlink_protocol::files::file_session_permission(permissions).is_some()))
+        || (supports_files
+            && nestlink_protocol::files::file_session_permission(permissions).is_some()))
         && permissions.iter().all(|permission| {
             *permission == Permission::View as i32
                 || (supports_input_audio
@@ -2547,17 +2569,30 @@ mod tests {
 
     #[test]
     fn file_entry_requires_a_capable_host_and_only_sends_selected_file_permissions() {
-        let capable = device(HOST_ID, &["host", nestlink_protocol::files::FILE_SESSION_CAPABILITY], false);
+        let capable = device(
+            HOST_ID,
+            &["host", nestlink_protocol::files::FILE_SESSION_CAPABILITY],
+            false,
+        );
         let mut form = RemoteForm {
             tab: RemoteTab::Files,
             permissions: [true; 7],
             ..RemoteForm::default()
         };
         assert_eq!(form.request_permissions(None), None);
-        assert_eq!(form.request_permissions(Some(&device(HOST_ID, &["host"], false))), None);
-        assert_eq!(form.request_permissions(Some(&capable)), Some(vec![Permission::FileRead as i32]));
+        assert_eq!(
+            form.request_permissions(Some(&device(HOST_ID, &["host"], false))),
+            None
+        );
+        assert_eq!(
+            form.request_permissions(Some(&capable)),
+            Some(vec![Permission::FileRead as i32])
+        );
         form.file_directions = [false, true];
-        assert_eq!(form.request_permissions(Some(&capable)), Some(vec![Permission::FileWrite as i32]));
+        assert_eq!(
+            form.request_permissions(Some(&capable)),
+            Some(vec![Permission::FileWrite as i32])
+        );
         form.file_directions = [false; 2];
         assert_eq!(form.request_permissions(Some(&capable)), None);
     }

@@ -169,7 +169,10 @@ pub async fn discover(
         return Ok(None);
     }
     if servers.len() > 4 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "too many STUN servers"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "too many STUN servers",
+        ));
     }
     let local = socket.local_addr()?;
     let pending: Vec<_> = servers

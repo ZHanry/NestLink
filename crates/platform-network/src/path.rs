@@ -171,7 +171,9 @@ impl NetworkPathManager {
         Ok(interfaces)
     }
     pub fn bind_udp(&self, address: SocketAddr) -> io::Result<UdpSocket> {
-        Ok(self.bind_socket(address, socket2::Type::DGRAM, socket2::Protocol::UDP)?.into())
+        Ok(self
+            .bind_socket(address, socket2::Type::DGRAM, socket2::Protocol::UDP)?
+            .into())
     }
     /// Create an unconnected TCP socket on the same selected interface as ICE.
     pub fn bind_tcp(&self, address: SocketAddr) -> io::Result<tokio::net::TcpSocket> {

@@ -874,9 +874,15 @@ impl super::DesktopApp {
             connection_generation: session.connection_generation,
         });
         let request = session.and_then(|session| {
-            crate::remote::native_session_request(snapshot, &session.request_id, session.connection_generation)
+            crate::remote::native_session_request(
+                snapshot,
+                &session.request_id,
+                session.connection_generation,
+            )
         });
-        let file_only = request.is_some_and(|request| nestlink_protocol::files::file_session_permission(&request.permissions).is_some());
+        let file_only = request.is_some_and(|request| {
+            nestlink_protocol::files::file_session_permission(&request.permissions).is_some()
+        });
         let files =
             runtime_id
                 .zip(binding.clone())
@@ -885,7 +891,10 @@ impl super::DesktopApp {
                     binding,
                     generation: snapshot.generation,
                     runtime_id,
-                    is_host: snapshot.installation.as_ref().is_some_and(|local| local.device_id == request.host_device_id),
+                    is_host: snapshot
+                        .installation
+                        .as_ref()
+                        .is_some_and(|local| local.device_id == request.host_device_id),
                     read: request
                         .permissions
                         .contains(&(nestlink_protocol::Permission::FileRead as i32)),
@@ -900,9 +909,11 @@ impl super::DesktopApp {
             self.file_submission = None;
         }
         self.clipboard_panel
-            .reconcile(binding.filter(|_| !file_only).map(|binding| super::clipboard::ClipboardSession {
-                binding,
-                generation: snapshot.generation,
+            .reconcile(binding.filter(|_| !file_only).map(|binding| {
+                super::clipboard::ClipboardSession {
+                    binding,
+                    generation: snapshot.generation,
+                }
             }));
     }
     fn send_recovery_command(

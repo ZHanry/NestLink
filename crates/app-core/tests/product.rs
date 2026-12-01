@@ -135,9 +135,15 @@ async fn real_sdk_accounts_devices_policy_nodes_audit_and_role_rejection() -> Re
             .iter()
             .any(|v| v.node.id == node_id)
     );
-    success(handle.submit(Action::Load { page: Page::NativeDiscovery })?).await?;
+    success(handle.submit(Action::Load {
+        page: Page::NativeDiscovery,
+    })?)
+    .await?;
     assert!(handle.snapshot().native_discovery.data.is_some());
-    success(handle.submit(Action::LoadTurnEndpoints { node_id: node_id.clone() })?).await?;
+    success(handle.submit(Action::LoadTurnEndpoints {
+        node_id: node_id.clone(),
+    })?)
+    .await?;
     let snapshot = handle.snapshot();
     let endpoints = snapshot.turn_endpoints.data.as_ref().unwrap();
     assert_eq!(endpoints.node_id, node_id);

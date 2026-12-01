@@ -188,8 +188,17 @@ struct Record {
 
 impl Record {
     fn matches_filter(&self, query: &str) -> bool {
-        query.is_empty() || [&self.title, &self.id, &self.detail.chinese, &self.detail.english,
-            &self.status.chinese, &self.status.english].iter().any(|field| field.to_lowercase().contains(query))
+        query.is_empty()
+            || [
+                &self.title,
+                &self.id,
+                &self.detail.chinese,
+                &self.detail.english,
+                &self.status.chinese,
+                &self.status.english,
+            ]
+            .iter()
+            .any(|field| field.to_lowercase().contains(query))
     }
 }
 
@@ -317,7 +326,12 @@ fn App() -> impl IntoView {
     let record_query = RwSignal::new(String::new());
     let visible_records = Memo::new(move |_| {
         let query = record_query.get().trim().to_lowercase();
-        rows.with(|rows| rows.iter().filter(|record| record.matches_filter(&query)).cloned().collect::<Vec<_>>())
+        rows.with(|rows| {
+            rows.iter()
+                .filter(|record| record.matches_filter(&query))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     });
     let audit_page = RwSignal::new(None::<AuditPageInfo>);
     let empty_text = RwSignal::new(UiCopy::new(
@@ -1599,7 +1613,9 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|view| Record {
-                        file_session: view.device.capabilities.iter().any(|capability| capability == nestlink_protocol::files::FILE_SESSION_CAPABILITY),
+                        file_session: view.device.capabilities.iter().any(|capability| {
+                            capability == nestlink_protocol::files::FILE_SESSION_CAPABILITY
+                        }),
                         connectable: !view.revoked
                             && view
                                 .device
@@ -1720,14 +1736,16 @@ async fn load_records(
                             UiCopy::new("等待节点", "Waiting for node")
                         },
                         kind: "node",
-                        is_relay_node: !view.revoked && view
-                            .node
-                            .roles
-                            .contains(&(nestlink_protocol::NodeRole::NodeRelay as i32)),
-                        is_edge_node: !view.revoked && view
-                            .node
-                            .roles
-                            .contains(&(nestlink_protocol::NodeRole::NodeEdge as i32)),
+                        is_relay_node: !view.revoked
+                            && view
+                                .node
+                                .roles
+                                .contains(&(nestlink_protocol::NodeRole::NodeRelay as i32)),
+                        is_edge_node: !view.revoked
+                            && view
+                                .node
+                                .roles
+                                .contains(&(nestlink_protocol::NodeRole::NodeEdge as i32)),
                         connectable: false,
                         file_session: false,
                     })

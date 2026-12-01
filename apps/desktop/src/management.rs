@@ -708,11 +708,17 @@ impl DesktopApp {
         widgets::notice(ui, self.t("节点可用不代表会话已经使用中继。连接路径仅在会话完成路径选择后显示。", "Node availability does not mean a session is relayed. The actual path is shown after session path selection."));
         widgets::section(ui, &snapshot.nodes, self.english);
         if snapshot.principal.as_ref().is_some_and(|p| p.is_admin) {
-            if snapshot.turn_endpoints.loading.is_some() || snapshot.turn_endpoints.error.is_some() {
+            if snapshot.turn_endpoints.loading.is_some() || snapshot.turn_endpoints.error.is_some()
+            {
                 widgets::section(ui, &snapshot.turn_endpoints, self.english);
             }
             if let Some(endpoints) = &snapshot.turn_endpoints.data
-                && let Some(node) = snapshot.nodes.data.as_deref().and_then(|nodes| nodes.iter().find(|node| !node.revoked && node.node.id == endpoints.node_id)) {
+                && let Some(node) = snapshot.nodes.data.as_deref().and_then(|nodes| {
+                    nodes
+                        .iter()
+                        .find(|node| !node.revoked && node.node.id == endpoints.node_id)
+                })
+            {
                 widgets::surface(ui).show(ui, |ui| {
                     ui.strong(format!("{} · TURN · {}", node.node.name, endpoints.revision));
                     if endpoints.config.endpoints.is_empty() {
@@ -847,12 +853,25 @@ impl DesktopApp {
                         ));
                     }
                 });
-                if !view.revoked && view.node.roles.contains(&(nestlink_protocol::NodeRole::NodeRelay as i32))
+                if !view.revoked
+                    && view
+                        .node
+                        .roles
+                        .contains(&(nestlink_protocol::NodeRole::NodeRelay as i32))
                     && snapshot.principal.as_ref().is_some_and(|p| p.is_admin)
-                    && ui.add_enabled(snapshot.turn_endpoints.loading.is_none(),
-                        egui::Button::new(self.t("读取 TURN 端点", "Read TURN endpoints"))).clicked()
+                    && ui
+                        .add_enabled(
+                            snapshot.turn_endpoints.loading.is_none(),
+                            egui::Button::new(self.t("读取 TURN 端点", "Read TURN endpoints")),
+                        )
+                        .clicked()
                 {
-                    self.action(snapshot, Action::LoadTurnEndpoints { node_id: view.node.id.clone() });
+                    self.action(
+                        snapshot,
+                        Action::LoadTurnEndpoints {
+                            node_id: view.node.id.clone(),
+                        },
+                    );
                 }
                 ui.add(
                     egui::Label::new(egui::RichText::new(&view.node.id).small().monospace())

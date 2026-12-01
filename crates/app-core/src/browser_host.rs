@@ -394,7 +394,8 @@ pub async fn run_browser_host(
                 connection_generation: request.connection_generation,
             }
         };
-        let files_only = nestlink_protocol::files::file_session_permission(&request.permissions).is_some();
+        let files_only =
+            nestlink_protocol::files::file_session_permission(&request.permissions).is_some();
         let (mut capture, displays) = if files_only {
             if !config.supports_files() {
                 return Err(BrowserHostError::UnsupportedPermission);
@@ -515,8 +516,11 @@ pub async fn run_browser_host(
         } else {
             ensure_not_cancelled(&cancel)?;
             sdk.mark_browser_host_ready_with_engine(
-                &installation, &request, nestlink_sdk::webrtc_host::minirtc_host_available(),
-            ).await?;
+                &installation,
+                &request,
+                nestlink_sdk::webrtc_host::minirtc_host_available(),
+            )
+            .await?;
             diagnostic_stage = BrowserHostDiagnosticStage::FetchHostPermit;
             config.report(BrowserHostDiagnostic {
                 request_sha256,
@@ -664,25 +668,28 @@ pub async fn run_browser_host(
             lifecycle: SessionLifecycle::new(stop_rx),
         };
         let media_permit = permit.clone();
-        let video_preflight = capture.as_ref().and_then(|(prepared, approval)| {
-            prepared.video_parameters.map(|(fps, bitrate_kbps)| {
-                let display = prepared
-                    .displays
-                    .iter()
-                    .find(|display| display.source == approval.initial_source)
-                    .ok_or(BrowserHostError::SessionBinding)?;
-                Ok::<_, BrowserHostError>(nestlink_sdk::webrtc_host::HostVideoPreflight {
-                    source: display.source,
-                    connection_generation: claims.connection_generation,
-                    config: nestlink_media_codec::VideoConfig {
-                        width: display.width,
-                        height: display.height,
-                        fps,
-                        bitrate_kbps,
-                    },
+        let video_preflight = capture
+            .as_ref()
+            .and_then(|(prepared, approval)| {
+                prepared.video_parameters.map(|(fps, bitrate_kbps)| {
+                    let display = prepared
+                        .displays
+                        .iter()
+                        .find(|display| display.source == approval.initial_source)
+                        .ok_or(BrowserHostError::SessionBinding)?;
+                    Ok::<_, BrowserHostError>(nestlink_sdk::webrtc_host::HostVideoPreflight {
+                        source: display.source,
+                        connection_generation: claims.connection_generation,
+                        config: nestlink_media_codec::VideoConfig {
+                            width: display.width,
+                            height: display.height,
+                            fps,
+                            bitrate_kbps,
+                        },
+                    })
                 })
             })
-        }).transpose()?;
+            .transpose()?;
         let factory = move |lease| {
             if let Some((prepared, approval)) = capture {
                 let mut media = (prepared.factory)(approval, lease, media_permit)?;
@@ -691,7 +698,9 @@ pub async fn run_browser_host(
                 }
                 Ok(media)
             } else {
-                Ok(HostMediaSources::files_only(prepared_data.ok_or(WebRtcHostError::Permit)?))
+                Ok(HostMediaSources::files_only(
+                    prepared_data.ok_or(WebRtcHostError::Permit)?,
+                ))
             }
         };
         diagnostic_stage = BrowserHostDiagnosticStage::CreatePeer;
@@ -1102,7 +1111,11 @@ fn session_binding(permit: &VerifiedPermit) -> Result<SessionBinding, BrowserHos
             .filter(|capability| {
                 matches!(
                     capability.as_str(),
-                    "vp8" | "opus" | "webrtc-trickle-v1" | "setup-budget-v1" | nestlink_protocol::ice::HOST_OFFER_CAPABILITY
+                    "vp8"
+                        | "opus"
+                        | "webrtc-trickle-v1"
+                        | "setup-budget-v1"
+                        | nestlink_protocol::ice::HOST_OFFER_CAPABILITY
                 )
             })
             .cloned()
@@ -1374,7 +1387,9 @@ mod tests {
             vec![Permission::FileRead as i32, Permission::FileWrite as i32],
         ] {
             claims.permissions = permissions;
-            assert!(validate_host_claims(&claims, &installation, false, false, true, false).is_ok());
+            assert!(
+                validate_host_claims(&claims, &installation, false, false, true, false).is_ok()
+            );
             assert!(validate_host_claims(&claims, &installation, true, true, false, true).is_err());
             claims.permissions.push(Permission::Input as i32);
             assert!(validate_host_claims(&claims, &installation, true, true, true, true).is_err());

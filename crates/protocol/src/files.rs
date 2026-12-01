@@ -7,8 +7,12 @@ pub fn file_session_permission(permissions: &[i32]) -> Option<crate::Permission>
     match permissions {
         [first] if *first == FileRead as i32 => Some(FileRead),
         [first] if *first == FileWrite as i32 => Some(FileWrite),
-        [a, b] if (*a == FileRead as i32 && *b == FileWrite as i32)
-            || (*b == FileRead as i32 && *a == FileWrite as i32) => Some(FileRead),
+        [a, b]
+            if (*a == FileRead as i32 && *b == FileWrite as i32)
+                || (*b == FileRead as i32 && *a == FileWrite as i32) =>
+        {
+            Some(FileRead)
+        }
         _ => None,
     }
 }

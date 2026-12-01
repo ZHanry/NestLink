@@ -20,7 +20,8 @@ pub fn public_client_config() -> Result<ClientConfig, Error> {
 pub fn public_client_config_with_roots(
     additional: impl IntoIterator<Item = CertificateDer<'static>>,
 ) -> Result<ClientConfig, Error> {
-    let mut roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut roots =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     for certificate in additional {
         roots.add(certificate)?;
     }

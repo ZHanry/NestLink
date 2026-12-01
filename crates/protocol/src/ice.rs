@@ -7,7 +7,10 @@ pub const TRICKLE_CAPABILITY: &str = "webrtc-trickle-v1";
 pub const HOST_OFFER_CAPABILITY: &str = "minirtc-host-offer-v1";
 
 pub fn host_offers(permit: &PermitClaims) -> bool {
-    permit.required_capabilities.iter().any(|value| value == HOST_OFFER_CAPABILITY)
+    permit
+        .required_capabilities
+        .iter()
+        .any(|value| value == HOST_OFFER_CAPABILITY)
 }
 
 pub const SETUP_CAPABILITY: &str = "setup-budget-v1";
@@ -18,8 +21,10 @@ pub const SETUP_BUDGET_MS: u64 = 30_000;
 pub fn readiness_payload(generation: u64, features: &[String]) -> Result<Vec<u8>, ContractError> {
     if features.len() > 3
         || features.iter().enumerate().any(|(i, feature)| {
-            !matches!(feature.as_str(), TRICKLE_CAPABILITY | SETUP_CAPABILITY | HOST_OFFER_CAPABILITY)
-                || features[..i].contains(feature)
+            !matches!(
+                feature.as_str(),
+                TRICKLE_CAPABILITY | SETUP_CAPABILITY | HOST_OFFER_CAPABILITY
+            ) || features[..i].contains(feature)
         })
     {
         return Err(invalid());

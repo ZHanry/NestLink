@@ -23,8 +23,14 @@ impl RequestedPermissions {
             (!self.files_only && self.input, Permission::Input),
             (self.file_read, Permission::FileRead),
             (self.file_write, Permission::FileWrite),
-            (!self.files_only && self.clipboard_read, Permission::ClipboardRead),
-            (!self.files_only && self.clipboard_write, Permission::ClipboardWrite),
+            (
+                !self.files_only && self.clipboard_read,
+                Permission::ClipboardRead,
+            ),
+            (
+                !self.files_only && self.clipboard_write,
+                Permission::ClipboardWrite,
+            ),
         ]
         .into_iter()
         .filter_map(|(enabled, capability)| enabled.then_some(capability as i32))
@@ -89,8 +95,11 @@ mod tests {
     #[test]
     fn file_mode_never_carries_permissions_from_a_desktop_request() {
         let mut access = RequestedPermissions {
-            files_only: true, input: true, audio: true,
-            clipboard_read: true, clipboard_write: true,
+            files_only: true,
+            input: true,
+            audio: true,
+            clipboard_read: true,
+            clipboard_write: true,
             ..Default::default()
         };
         assert!(!access.valid());
@@ -98,7 +107,10 @@ mod tests {
         access.file_read = true;
         assert_eq!(access.scope(), [Permission::FileRead as i32]);
         access.file_write = true;
-        assert_eq!(access.scope(), [Permission::FileRead as i32, Permission::FileWrite as i32]);
+        assert_eq!(
+            access.scope(),
+            [Permission::FileRead as i32, Permission::FileWrite as i32]
+        );
         access.file_read = false;
         assert_eq!(access.scope(), [Permission::FileWrite as i32]);
         assert!(access.valid());

@@ -115,22 +115,33 @@ async fn ensure_registered(
             .map(str::parse::<u32>)
             .collect::<Result<Vec<_>, _>>()
             .is_ok_and(|parts| parts.as_slice() >= [0, 7].as_slice());
-        let host_offer_supported = sdk.health().version.split('.').next()
-            .and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1);
-        let needs_host_offer = host_offer_supported && !entry.device.capabilities.iter().any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY);
-        if needs_host_offer || server_has_features
-            && [
-                nestlink_protocol::ice::SETUP_CAPABILITY,
-                nestlink_protocol::ice::TRICKLE_CAPABILITY,
-            ]
-            .iter()
-            .any(|feature| {
-                !entry
-                    .device
-                    .capabilities
-                    .iter()
-                    .any(|value| value == feature)
-            })
+        let host_offer_supported = sdk
+            .health()
+            .version
+            .split('.')
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|major| major >= 1);
+        let needs_host_offer = host_offer_supported
+            && !entry
+                .device
+                .capabilities
+                .iter()
+                .any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY);
+        if needs_host_offer
+            || server_has_features
+                && [
+                    nestlink_protocol::ice::SETUP_CAPABILITY,
+                    nestlink_protocol::ice::TRICKLE_CAPABILITY,
+                ]
+                .iter()
+                .any(|feature| {
+                    !entry
+                        .device
+                        .capabilities
+                        .iter()
+                        .any(|value| value == feature)
+                })
         {
             sdk.refresh_browser_features(identity, entry.device.clone())
                 .await?;
@@ -147,7 +158,14 @@ async fn ensure_registered(
         nestlink_protocol::ice::TRICKLE_CAPABILITY.into(),
         nestlink_protocol::ice::SETUP_CAPABILITY.into(),
     ];
-    if sdk.health().version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1) {
+    if sdk
+        .health()
+        .version
+        .split('.')
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|major| major >= 1)
+    {
         features.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
     }
     let enrolled = sdk
