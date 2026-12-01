@@ -33,12 +33,18 @@ def metadata(path):
 
 
 def license_files(source):
-    for level in (source, *[p for p in sorted(source.glob("*")) if p.is_dir() and p.name != ".git"]):
+    roots = [source, *[p for p in sorted(source.iterdir()) if p.is_dir() and p.name != ".git"]]
+    terms = set()
+    for level in roots:
+        # REUSE projects such as GLib point COPYING at LICENSES/LGPL-*.txt.
+        # Windows archive extraction need not preserve that upstream symlink.
+        for folder in (level / "LICENSES", level / "LICENCES"):
+            if folder.is_dir():
+                terms.update(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in {"", ".txt", ".md", ".rst"})
         for p in sorted(level.glob("*")):
-            if p.is_file() and p.name.casefold().split(".")[0] in {
-                "license", "licence", "copying", "copyright", "notice", "patents", "copying-lesser"
-            }:
-                yield p
+            if p.is_file() and re.fullmatch(r"(?:licen[sc]e|copying|copyright|notices?|patents)(?:[-._].+)?", p.name, re.I):
+                terms.add(p)
+    return sorted(terms)
 
 
 def source_archives(directory):
