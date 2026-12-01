@@ -402,11 +402,12 @@ impl DesktopApp {
                 "{}: {}",
                 self.t("实际编码", "Actual codec"),
                 match observed.codec {
+                    0 => "VP8",
                     1 => "H.264 Baseline",
                     2 => "HEVC Main8",
                     3 => "HEVC Main10",
                     4 => "VP9 RGB444",
-                    _ => "VP8",
+                    _ => self.t("未知", "Unknown"),
                 }
             ));
             ui.label(format!(
@@ -433,7 +434,7 @@ impl DesktopApp {
                 .button(self.t("复制脱敏诊断", "Copy redacted diagnostics"))
                 .clicked()
             {
-                let report = serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "codec": match observed.codec { 1 => "h264-baseline", 2 => "hevc-main8", 3 => "hevc-main10", 4 => "vp9-rgb444", _ => "vp8" }, "hardware_decode_observed": observed.hardware,
+                let report = serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "codec": match observed.codec { 0 => "vp8", 1 => "h264-baseline", 2 => "hevc-main8", 3 => "hevc-main10", 4 => "vp9-rgb444", _ => "unknown" }, "hardware_decode_observed": observed.hardware,
                                         "texture_upload_fps": observed.fps.filter(|_| observed.latest.elapsed() < Duration::from_secs(2)), "sample_age_ms": observed.latest.elapsed().as_millis(), "width": observed.layout.1, "height": observed.layout.2,
                                         "presentation": "cpu-bgra-texture-upload", "network_rtt_ms": null, "end_to_end_latency_ms": null});
                 if let Ok(text) = serde_json::to_string_pretty(&report) {

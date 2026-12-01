@@ -793,6 +793,19 @@ async fn serve_requests(
                         },
                     }
                 }
+                Command::SetNativeVideoSettings {
+                    binding,
+                    selection,
+                    settings,
+                } => match core.set_native_video_settings(&binding, &selection, settings).await {
+                    Ok(state) => Reply::NativeDisplays {
+                        binding,
+                        state: Some(state),
+                    },
+                    Err(_) => Reply::Rejected {
+                        reason: Rejection::Invalid,
+                    },
+                },
                 Command::OpenNativeVideo {
                     request_id,
                     connection_generation,

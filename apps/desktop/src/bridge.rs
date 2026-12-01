@@ -8,6 +8,7 @@ use nestlink_app_ipc::{
     Client, NativeInputClient, NativeVideoBinding, NativeVideoMessage, VideoClient,
     wire::{Command, ExitResult, Reply, Response, SensitiveReply},
 };
+use nestlink_protocol::{native_quality::Status as QualityStatus, webrtc::quality::VideoSettings};
 use std::{
     collections::VecDeque,
     io,
@@ -176,6 +177,7 @@ struct InputRelease {
 struct DisplayMailbox {
     state: Option<NativeDisplayState>,
     local_pending: Option<NativeDisplayRequest>,
+    queued_quality: Option<(u64, nestlink_app_core::DisplaySelection)>,
 }
 type SharedDisplays = Arc<Mutex<DisplayMailbox>>;
 struct NativeMediaContext {
@@ -419,6 +421,11 @@ impl Bridge {
         if mailbox.local_pending.is_some() {
             state.pending = mailbox.local_pending.clone();
         }
+        if let Some(quality) = state.video_settings.as_mut()
+            && mailbox.queued_quality.as_ref().is_some_and(|(_, selection)| selection == &quality.selection)
+        {
+            quality.status = QualityStatus::Waiting;
+        }
         let snapshot = self.snapshot();
         let session = snapshot.native_session.data.as_ref()?;
         if session.status != nestlink_app_core::NativeSessionStatus::Connected
@@ -430,6 +437,46 @@ impl Bridge {
             return None;
         }
         Some(state)
+    }
+    pub fn set_native_video_settings(
+        &self,
+        generation: u64,
+        selection: &nestlink_app_core::DisplaySelection,
+        settings: VideoSettings,
+    ) -> bool {
+        let view = self.snapshot();
+        if view.generation != generation || !view.native_session.data.as_ref().is_some_and(|session| {
+            session.status == nestlink_app_core::NativeSessionStatus::Connected
+                && session.request_id == selection.catalog.request_id
+                && session.connection_generation == selection.catalog.connection_generation
+        }) {
+            return false;
+        }
+        let Ok(mut mailbox) = self.displays.lock() else { return false };
+        let Some(state) = mailbox.state.as_ref() else { return false };
+        if mailbox.local_pending.is_some() || mailbox.queued_quality.is_some() || state.is_host
+            || state.pending.is_some() || !state.catalog_acknowledged
+            || state.catalog.as_ref() != Some(&selection.catalog)
+            || state.selected.as_ref() != Some(selection)
+            || !state.approved_sources.contains(&selection.source)
+            || !state.video_settings.as_ref().is_some_and(|quality| {
+                quality.selection == *selection && quality.status != QualityStatus::Waiting
+                    && quality.options.contains(&settings)
+            })
+        {
+            return false;
+        }
+        let command = Command::SetNativeVideoSettings {
+            binding: NativeSessionBinding {
+                request_id: selection.catalog.request_id.clone(),
+                connection_generation: selection.catalog.connection_generation,
+            },
+            selection: selection.clone(),
+            settings,
+        };
+        let Some(id) = self.submit_tracked(generation, command) else { return false };
+        mailbox.queued_quality = Some((id, selection.clone()));
+        true
     }
     pub fn select_native_display(&self, generation: u64, source: u32) -> bool {
         let Some(state) = self.native_displays() else {
@@ -886,6 +933,14 @@ async fn run(
                 .request(command.generation, command.command)
                 .await
                 .map_err(io::Error::other)?;
+            if let Ok(mut mailbox) = displays.lock()
+                && mailbox.queued_quality.as_ref().is_some_and(|(id, _)| *id == command.submission_id)
+            {
+                if let Reply::NativeDisplays { state, .. } = &response.result {
+                    mailbox.state = state.clone();
+                }
+                mailbox.queued_quality = None;
+            }
             if apply(
                 response,
                 Some(command.submission_id),
@@ -1919,14 +1974,7 @@ mod video_bridge_tests {
         ))
     }
 
-    #[test]
-    fn video_target_requires_the_exact_confirmed_catalogue_source_and_epoch() -> TestResult {
-        let mut current = connected_snapshot();
-        current.generation = 7;
-        let snapshot = Arc::new(Mutex::new(Arc::new(current)));
-        let runtime = Arc::new(Mutex::new(Some(RUNTIME_ID.into())));
-        let displays = Arc::new(Mutex::new(DisplayMailbox::default()));
-        assert!(video_target(&snapshot, &runtime, true, &displays).is_none());
+    fn controller_display() -> NativeDisplayState {
         let key = nestlink_app_core::DisplayCatalogKey {
             request_id: REQUEST_ID.into(),
             connection_generation: 9,
@@ -1940,7 +1988,7 @@ mod video_bridge_tests {
             layout_epoch: 2,
             input_epoch: 2,
         };
-        displays.lock().map_err(|_| "fixture poisoned")?.state = Some(NativeDisplayState {
+        NativeDisplayState {
             format_epoch: 0,
             format_sha256: [0; 32],
             is_host: false,
@@ -1952,7 +2000,65 @@ mod video_bridge_tests {
             catalog_acknowledged: true,
             selected: Some(selected),
             pending: None,
+            video_settings: None,
+        }
+    }
+
+    #[test]
+    fn native_video_settings_send_only_advertised_options_for_the_visible_selection() -> TestResult {
+        use nestlink_protocol::{native_quality::NativeVideoSettingsState, webrtc::quality::VideoQuality};
+
+        let mut snapshot = connected_snapshot();
+        snapshot.generation = 7;
+        let mut bridge = Bridge::for_layout(snapshot);
+        bridge.layout_enable_commands();
+        let mut state = controller_display();
+        let selected = state.selected.clone().ok_or("no selection")?;
+        let low = VideoSettings { quality: VideoQuality::Low, fps: 15 };
+        let unsupported = VideoSettings { quality: VideoQuality::High, fps: 60 };
+        let publish = |state: &NativeDisplayState| -> TestResult {
+            bridge.displays.lock().map_err(|_| "fixture poisoned")?.state = Some(state.clone());
+            Ok(())
+        };
+        publish(&state)?;
+        assert!(!bridge.set_native_video_settings(7, &selected, low));
+        state.video_settings = Some(NativeVideoSettingsState {
+            selection: selected.clone(),
+            options: vec![low],
+            confirmed: None,
+            status: QualityStatus::Waiting,
         });
+        publish(&state)?;
+        assert!(!bridge.set_native_video_settings(7, &selected, low));
+        state.video_settings.as_mut().ok_or("no settings")?.status = QualityStatus::Unconfirmed;
+        publish(&state)?;
+        let mut stale = selected.clone();
+        stale.layout_epoch += 1;
+        assert!(!bridge.set_native_video_settings(7, &stale, low));
+        assert!(!bridge.set_native_video_settings(6, &selected, low));
+        assert!(!bridge.set_native_video_settings(7, &selected, unsupported));
+        assert!(bridge.layout_submission().is_none());
+        assert!(bridge.set_native_video_settings(7, &selected, low));
+        assert!(!bridge.set_native_video_settings(7, &selected, low));
+        let visible = bridge.native_displays().and_then(|s| s.video_settings).ok_or("no visible settings")?;
+        assert_eq!(visible.status, QualityStatus::Waiting);
+        assert_eq!(visible.confirmed, None);
+        assert!(matches!(bridge.layout_submission(), Some((_, Command::SetNativeVideoSettings { binding, selection, settings }))
+            if binding.request_id == REQUEST_ID && binding.connection_generation == 9 && selection == selected && settings == low));
+        Ok(())
+    }
+
+    #[test]
+    fn video_target_requires_the_exact_confirmed_catalogue_source_and_epoch() -> TestResult {
+        let mut current = connected_snapshot();
+        current.generation = 7;
+        let snapshot = Arc::new(Mutex::new(Arc::new(current)));
+        let runtime = Arc::new(Mutex::new(Some(RUNTIME_ID.into())));
+        let displays = Arc::new(Mutex::new(DisplayMailbox::default()));
+        assert!(video_target(&snapshot, &runtime, true, &displays).is_none());
+        let state = controller_display();
+        let key = state.catalog.clone().ok_or("no catalog")?;
+        displays.lock().map_err(|_| "fixture poisoned")?.state = Some(state);
         let target =
             video_target(&snapshot, &runtime, true, &displays).ok_or("missing confirmed target")?;
         assert_eq!((target.source, target.layout_epoch), (77, 2));

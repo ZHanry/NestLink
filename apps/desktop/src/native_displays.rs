@@ -1,6 +1,10 @@
 use crate::DesktopApp;
 use eframe::egui;
-use nestlink_app_core::{NativeSessionStatus, Snapshot};
+use nestlink_app_core::{NativeDisplayState, NativeSessionStatus, Snapshot};
+use nestlink_protocol::{
+    native_quality::Status,
+    webrtc::quality::{VideoQuality, VideoSettings},
+};
 
 impl DesktopApp {
     pub(crate) fn native_display_panel(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
@@ -77,6 +81,56 @@ impl DesktopApp {
                     ui.label(self.t("正在切换屏幕…", "Switching display…"));
                 }
             });
+            self.native_quality_panel(ui, snapshot.generation, &state);
+        }
+    }
+
+    fn native_quality_panel(&self, ui: &mut egui::Ui, generation: u64, state: &NativeDisplayState) {
+        let Some(quality) = state.video_settings.as_ref() else { return };
+        if !state.catalog_acknowledged || state.selected.as_ref() != Some(&quality.selection)
+            || !state.approved_sources.contains(&quality.selection.source)
+        {
+            return;
+        }
+        ui.add_space(8.);
+        ui.strong(self.t("画质与帧率", "Video quality and frame rate"));
+        let label = |settings: VideoSettings| {
+            let name = match settings.quality {
+                VideoQuality::Low => self.t("流畅", "Low"),
+                VideoQuality::Balanced => self.t("均衡", "Balanced"),
+                VideoQuality::High => self.t("高清", "High"),
+            };
+            format!("{} · {} fps", name, settings.fps)
+        };
+        if let Some(confirmed) = quality.confirmed {
+            ui.label(format!("{} · {}", self.t("主机上次确认", "Last confirmed by host"), label(confirmed)));
+        }
+        let enabled = state.pending.is_none() && quality.status != Status::Waiting && !quality.options.is_empty();
+        let mut selected = None;
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.menu_button(self.t("选择画质与帧率", "Choose video settings"), |ui| {
+                for &option in &quality.options {
+                    if ui.selectable_label(quality.confirmed == Some(option), label(option)).clicked() {
+                        selected = Some(option);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if let Some(settings) = selected
+            && !self.bridge.set_native_video_settings(generation, &quality.selection, settings)
+        {
+            ui.colored_label(ui.visuals().error_fg_color, self.t("未能提交画质设置，请重试。", "Could not submit video settings. Try again."));
+        }
+        let status = match quality.status {
+            Status::Waiting => Some(self.t("正在等待主机确认…", "Waiting for host confirmation…")),
+            Status::Rejected => Some(self.t("主机已拒绝本次设置，可重新选择。", "The host rejected the change. Choose a setting to retry.")),
+            Status::Unconfirmed => Some(self.t("未收到主机确认，可重新选择。", "No host confirmation arrived. Choose a setting to retry.")),
+            _ if quality.options.is_empty() => Some(self.t("当前屏幕没有可用档位。", "No presets are available for this display.")),
+            _ => None,
+        };
+        if let Some(message) = status {
+            ui.small(message);
         }
     }
 }
