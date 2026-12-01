@@ -4,7 +4,7 @@ use crate::{Api, RemoteTarget, SdkHandle, remote_access::{AccessFields, Requeste
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use nestlink_auth::Secret;
-use nestlink_protocol::diagnostics::{ConnectionFailure, ConnectionStage, ConnectionTimeline};
+use nestlink_protocol::diagnostics::{ConnectionFailure, ConnectionStage, ConnectionTimeline, ControlAttempt};
 use nestlink_protocol::webrtc_data::WebRtcDataChannel;
 use nestlink_protocol::api::{RemotePasswordView, RemoteRequest, RemoteView};
 use nestlink_sdk::DeviceIdentity;
@@ -48,6 +48,7 @@ fn retained_count() -> usize {
 }
 #[derive(Clone)]
 struct RemoteDiagnosticSnapshot {
+    control_attempt: Option<ControlAttempt>,
     preflight: ConnectionTimeline,
     peer: Option<ConnectionTimeline>,
     receiver: Option<MediaStatistics>,
@@ -60,6 +61,7 @@ fn export_media_diagnostic(snapshot: Option<RemoteDiagnosticSnapshot>) -> Result
         "request_sha256": snapshot.preflight.request_sha256, "receiver": snapshot.receiver,
         "controller_preflight_timeline": snapshot.preflight,
         "controller_timeline": snapshot.peer,
+        "control_attempts": snapshot.control_attempt.into_iter().collect::<Vec<_>>(),
         "measurement": "receiver counter deltas; not end-to-end input latency",
         "hardware_decoder": null,
     });
@@ -175,6 +177,7 @@ struct RemoteRun {
     sdk: SdkHandle,
     id: String,
     diagnostics: BrowserConnectionDiagnostics,
+    control_attempt: RefCell<Option<ControlAttempt>>,
     cancelled: Cell<bool>,
     run_finished: Cell<bool>,
     cleanup_busy: Cell<bool>,
@@ -193,6 +196,7 @@ struct RemoteRun {
 impl RemoteRun {
     fn diagnostic_snapshot(&self, receiver: Option<MediaStatistics>) -> RemoteDiagnosticSnapshot {
         RemoteDiagnosticSnapshot {
+            control_attempt: self.control_attempt.borrow().clone(),
             preflight: self.diagnostics.snapshot(),
             peer: self
                 .peer
@@ -564,6 +568,7 @@ pub fn RemotePanel(
             sdk,
             id: request_id,
             diagnostics,
+            control_attempt: RefCell::new(None),
             cancelled: Cell::new(false),
             run_finished: Cell::new(false),
             cleanup_busy: Cell::new(false),
@@ -621,6 +626,9 @@ pub fn RemotePanel(
             )
             .await;
             run.run_finished.set(true);
+            if let Some(attempt) = run.control_attempt.borrow_mut().as_mut() {
+                attempt.stopped = true;
+            }
             let was_cancelled = run.cancelled.get();
             if was_cancelled {
                 run.diagnostics.failure(ConnectionFailure::Cancelled);
@@ -1084,7 +1092,10 @@ async fn run_session(
             managed_request(&run, async { run.sdk.lock().await.remote(&run.id).await }).await?;
         run.check()?;
         match view.status.as_str() {
-            "approved" => break,
+            "approved" => {
+                *run.control_attempt.borrow_mut() = ControlAttempt::approved(&view);
+                break;
+            }
             "pending" => TimeoutFuture::new(400).await,
             _ => {
                 run.diagnostics.failure(ConnectionFailure::ApprovalRejected);
@@ -1179,6 +1190,13 @@ async fn run_session(
     peer.complete_endpoint_proof()
         .await
         .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
+    if let Some(attempt) = run.control_attempt.borrow_mut().as_mut() {
+        match path {
+            SelectedPath::Direct => attempt.verified(nestlink_protocol::Path::Direct),
+            SelectedPath::Relay => attempt.verified(nestlink_protocol::Path::Relay),
+            SelectedPath::Mixed => {}
+        }
+    }
     let mut selected_display = if requested.files_only {
         None
     } else {
@@ -1356,6 +1374,12 @@ async fn run_session(
         {
             if let Some(cancel) = run.peer.borrow().as_ref() {
                 cancel.observe_video_progress();
+            }
+            if input_capture.is_some() && !run.input_paused.get()
+                && peer.input_sender().is_ok()
+                && let Some(attempt) = run.control_attempt.borrow_mut().as_mut()
+            {
+                attempt.interactive_ready = true;
             }
             ui.picture(true);
             ui.status(session_status(path, true, requested.files_only));

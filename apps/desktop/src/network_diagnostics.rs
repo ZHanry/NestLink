@@ -1,7 +1,7 @@
 //! Read-only history of the existing Core projection. Never serialize a whole
 //! Snapshot: it also contains account data, device names and local consent.
 use nestlink_app_core::{NativeSessionStatus, Snapshot};
-use nestlink_protocol::diagnostics::{TIMELINE_EVENT_LIMIT, request_hash};
+use nestlink_protocol::diagnostics::{ControlAttempt, TIMELINE_EVENT_LIMIT, request_hash};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -14,6 +14,7 @@ const FILE_LIMIT: usize = 256 * 1024;
 #[derive(Default)]
 pub(super) struct Recorder {
     events: VecDeque<Value>,
+    control_attempts: VecDeque<ControlAttempt>,
     last_state: Option<Value>,
     last_sample: Option<Instant>,
     last_write: Option<Instant>,
@@ -83,7 +84,47 @@ impl Recorder {
         self.flush(directory);
     }
 
+    fn control_attempt(&mut self, snapshot: &Snapshot) -> Option<&mut ControlAttempt> {
+        let session = snapshot.native_session.data.as_deref()?;
+        let hash = request_hash(&session.request_id);
+        let generation = session.connection_generation;
+        let position = self.control_attempts.iter().position(|attempt|
+            attempt.request_sha256 == hash && attempt.connection_generation == generation);
+        if let Some(index) = position {
+            return self.control_attempts.get_mut(index);
+        }
+        let request = crate::remote::native_session_request(snapshot, &session.request_id, generation)?;
+        if snapshot.installation.as_ref()?.device_id != request.controller_device_id {
+            return None;
+        }
+        let attempt = ControlAttempt::approved(request)?;
+        if self.control_attempts.len() >= TIMELINE_EVENT_LIMIT {
+            self.control_attempts.pop_front();
+        }
+        self.control_attempts.push_back(attempt);
+        self.control_attempts.back_mut()
+    }
+
+    pub(super) fn interactive(&mut self, snapshot: &Snapshot) {
+        if let Some(attempt) = self.control_attempt(snapshot)
+            && attempt.first_verified_path.is_some() && !attempt.interactive_ready
+        {
+            attempt.interactive_ready = true;
+            self.dirty = true;
+        }
+    }
+
     fn observe_at(&mut self, snapshot: &Snapshot, connected: bool, now: Instant) {
+        if connected && let Some(session) = snapshot.native_session.data.as_deref()
+            && let Some(attempt) = self.control_attempt(snapshot)
+        {
+            if session.status == NativeSessionStatus::Connected
+                && let Some(path) = session.path.and_then(|value| nestlink_protocol::Path::try_from(value).ok())
+            {
+                attempt.verified(path);
+            }
+            attempt.stopped |= matches!(session.status, NativeSessionStatus::Stopped | NativeSessionStatus::Failed);
+        }
         let Some((state, quality, terminal)) = projection(snapshot, connected) else {
             return;
         };
@@ -124,7 +165,7 @@ impl Recorder {
         json!({
             "schema_version":1,"version":env!("CARGO_PKG_VERSION"),
             "source":"desktop_observation_of_original_core_session",
-            "scope":"native_connection_history",
+            "scope":"native_connection_history","control_attempts":self.control_attempts,
             "events":self.events,"dropped_events":self.dropped,
             "latest_terminal":self.latest_terminal,"persistence_error":self.persistence_error,
             "semantics":{

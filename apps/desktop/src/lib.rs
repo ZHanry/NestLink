@@ -593,6 +593,9 @@ impl DesktopApp {
             let control_ready = input.is_some()
                 && self.video_image_ready()
                 && self.video_status == VideoStatus::Streaming;
+            if connected && self.connected && control_ready {
+                self.network_diagnostics.interactive(snapshot);
+            }
             let control_was_enabled = self.native_control_enabled;
             let mut toggle_control = false;
             let control_width = ui.available_width();

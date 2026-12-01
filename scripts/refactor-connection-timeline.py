@@ -229,6 +229,49 @@ def correlate(controller, host_records, server_records):
                             "First decode/video progress are sampled observations, not input-to-display latency or compositor presentation."]}
 
 
+def control_rates(reports):
+    """Aggregate controller exports by approved request and connection generation."""
+    attempts = {}
+    for report in reports:
+        rows = report.get("control_attempts") if isinstance(report, dict) else None
+        if not isinstance(rows, list) or len(rows) > 128:
+            raise ValueError("expected an RC1 controller export with at most 128 control attempts")
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("malformed control attempt")
+            key = fingerprint(row.get("request_sha256")), row.get("connection_generation")
+            if not integer(key[1]) or not key[1]:
+                raise ValueError("invalid control generation")
+            flags = ("direct_allowed", "relay_allowed", "interactive_ready", "stopped")
+            if any(type(row.get(field)) is not bool for field in flags):
+                raise ValueError("missing control observation")
+            direct, relay, ready, stopped = (row[field] for field in flags)
+            path = row.get("first_verified_path")
+            allowed = ([None] + (["direct"] if direct else []) + (["relay"] if relay else []))
+            if not (direct or relay) or path not in allowed or (ready and path is None):
+                raise ValueError("path observation differs from control authorization")
+            before = attempts.get(key)
+            if before:
+                if (before[:2] != (direct, relay) or
+                        (path and before[2] and path != before[2])):
+                    raise ValueError("conflicting duplicate control attempt")
+                path, ready, stopped = path or before[2], ready or before[3], stopped or before[4]
+            attempts[key] = direct, relay, path, ready, stopped
+    finished = [row for row in attempts.values() if row[3] or row[4]]
+    def rate(eligible, succeeded):
+        numerator = sum(succeeded(row) for row in eligible)
+        return {"successful": numerator, "attempted": len(eligible),
+                "percent": round(100 * numerator / len(eligible), 2) if eligible else None}
+    return {
+        "unique_approved_control_attempts": len(attempts),
+        "unresolved": len(attempts) - len(finished),
+        "direct": rate([row for row in finished if row[0]], lambda row: row[2] == "direct"),
+        "relay_only": rate([row for row in finished if row[1] and not row[0]], lambda row: row[2] == "relay"),
+        "automatic_relay_selected": sum(row[0] and row[1] and row[2] == "relay" for row in finished),
+        "interactive": rate(finished, lambda row: row[3]),
+    }
+
+
 def read(path):
     if path.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("input exceeds 16 MiB")
@@ -237,13 +280,22 @@ def read(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("controller", "host", "server", "output"):
-        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--control-attempts", type=Path, nargs="+", metavar="EXPORT")
+    for name in ("controller", "host", "server"):
+        parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
-    controller = json.loads(read(args.controller))
-    host = [json.loads(line) for line in read(args.host).splitlines() if line.strip()]
-    server = [json.loads(line) for line in read(args.server).splitlines() if line.strip()]
-    report = correlate(controller, host, server)
+    if args.control_attempts:
+        if any((args.controller, args.host, args.server)) or len(args.control_attempts) > 4096:
+            parser.error("use up to 4096 controller exports for one cohort")
+        report = control_rates(json.loads(read(path)) for path in args.control_attempts)
+    else:
+        if not all((args.controller, args.host, args.server)):
+            parser.error("supply --controller, --host, --server or --control-attempts")
+        controller = json.loads(read(args.controller))
+        host = [json.loads(line) for line in read(args.host).splitlines() if line.strip()]
+        server = [json.loads(line) for line in read(args.server).splitlines() if line.strip()]
+        report = correlate(controller, host, server)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, ensure_ascii=False, indent=2)
         stream.write("\n")

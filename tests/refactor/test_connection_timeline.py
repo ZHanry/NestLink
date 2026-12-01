@@ -24,6 +24,25 @@ class ConnectionTimelineTests(unittest.TestCase):
         self.server = [dict(event="connection_timeline", request_sha256=self.request, connection_generation=9,
                            sender_device_sha256=self.local, stage="SignalAccepted", unix_ms=1, **self.signal)]
 
+    def test_control_rates_keep_forced_relay_and_interactive_denominators_separate(self):
+        first = dict(request_sha256=self.request, connection_generation=1, direct_allowed=True,
+                     relay_allowed=True, first_verified_path=None, interactive_ready=False, stopped=False)
+        rows = [first, dict(first, first_verified_path="relay", interactive_ready=True),
+                dict(first, connection_generation=2, first_verified_path="direct", stopped=True),
+                dict(first, connection_generation=3, direct_allowed=False, first_verified_path="relay", stopped=True),
+                dict(first, connection_generation=4, direct_allowed=False, stopped=True),
+                dict(first, connection_generation=5)]
+        rates = timeline.control_rates([{"control_attempts": rows}, {"control_attempts": [first]}])
+        self.assertEqual((rates["unique_approved_control_attempts"], rates["unresolved"]), (5, 1))
+        self.assertEqual(rates["direct"], {"successful": 1, "attempted": 2, "percent": 50.0})
+        self.assertEqual(rates["relay_only"], {"successful": 1, "attempted": 2, "percent": 50.0})
+        self.assertEqual(rates["interactive"], {"successful": 1, "attempted": 4, "percent": 25.0})
+        self.assertEqual(rates["automatic_relay_selected"], 1)
+        self.assertIsNone(timeline.control_rates([])["interactive"]["percent"])
+        for conflict in (dict(first, direct_allowed=False), dict(first, first_verified_path="direct")):
+            with self.assertRaises(ValueError):
+                timeline.control_rates([{"control_attempts": [rows[1], conflict]}])
+
     def test_exact_identity_and_sequences_join_even_with_unsynchronized_clocks(self):
         report = timeline.correlate(self.trace, self.host, self.server)
         self.assertTrue(report["signals"][0]["recipient_consumption_observed"])

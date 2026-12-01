@@ -7,6 +7,45 @@ use std::collections::VecDeque;
 
 pub const TIMELINE_EVENT_LIMIT: usize = 128;
 
+/// One locally observed, approved control attempt. A recovered generation
+/// starts its own observation. No device address or input event is retained.
+#[derive(Clone, Debug, Serialize)]
+pub struct ControlAttempt {
+    pub request_sha256: String,
+    pub connection_generation: u64,
+    pub direct_allowed: bool,
+    pub relay_allowed: bool,
+    pub first_verified_path: Option<&'static str>,
+    pub interactive_ready: bool,
+    pub stopped: bool,
+}
+
+impl ControlAttempt {
+    pub fn approved(request: &crate::api::RemoteView) -> Option<Self> {
+        let control = [crate::Permission::View, crate::Permission::Input]
+            .iter().all(|permission| request.permissions.contains(&(*permission as i32)));
+        (control && request.status == "approved").then(|| Self {
+            request_sha256: request_hash(&request.id),
+            connection_generation: request.connection_generation,
+            direct_allowed: request.paths.contains(&(crate::Path::Direct as i32)),
+            relay_allowed: request.paths.contains(&(crate::Path::Relay as i32)),
+            first_verified_path: None,
+            interactive_ready: false,
+            stopped: false,
+        })
+    }
+
+    pub fn verified(&mut self, path: crate::Path) {
+        if self.first_verified_path.is_none() {
+            self.first_verified_path = match path {
+                crate::Path::Direct if self.direct_allowed => Some("direct"),
+                crate::Path::Relay if self.relay_allowed => Some("relay"),
+                _ => None,
+            };
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionStage {
