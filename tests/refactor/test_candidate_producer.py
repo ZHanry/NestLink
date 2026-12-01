@@ -244,6 +244,31 @@ class CandidateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "x86 PE32"):
                     P.setup_candidate(payload, output, role, P.VERSION, "owned-fixture-ISCC")
 
+    def test_minirtc_runtime_and_source_must_match_this_build(self):
+        source = self.root / "engine"
+        upstream = P.read_json(ROOT / "third-party/minirtc/UPSTREAM.json")
+        dll = "install/bin/nestlink_minirtc.dll"
+        files = {
+            dll: self.pe_fixture(machine=0x8664, magic=0x020b),
+            P.MINIRTC_SOURCE: b"owned fixture corresponding sources",
+            "UPSTREAM.json": json.dumps(upstream).encode(),
+            "LICENSE": b"owned license fixture", "THIRD_PARTY_NOTICES.md": b"owned notice fixture",
+        }
+        origin = {"source_revision": SOURCE, "upstream_revision": upstream["revision"],
+                  "run_id": 123, "run_attempt": 2, "runner_environment": "github-hosted", "files": {}}
+        for name, content in files.items():
+            path = self.write(source / name, content)
+            origin["files"][name] = {"bytes": len(content), "sha256": P.digest(path)}
+        self.write(source / "origin.json", origin)
+        staged, evidence = self.root / "payload", self.root / "proof"
+        P.stage_minirtc(source, staged, evidence, self.value)
+        self.assertEqual((staged / "minirtc/runtime/nestlink_minirtc.dll").read_bytes(), files[dll])
+        self.assertEqual((evidence / P.MINIRTC_SOURCE).read_bytes(), files[P.MINIRTC_SOURCE])
+        origin["source_revision"] = "2" * 40
+        self.write(source / "origin.json", origin)
+        with self.assertRaisesRegex(ValueError, "different source"):
+            P.stage_minirtc(source, self.root / "stale", self.root / "stale-proof", self.value)
+
     def test_original_command_owner_retains_exit_code_for_installation_diagnostics(self):
         output = self.root / "candidate-command.log"
         command = [sys.executable, "-c", "import sys; print('owned-candidate-output'); sys.exit(7)"]

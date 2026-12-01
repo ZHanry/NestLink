@@ -15,4 +15,6 @@
 
 ## 制品和验收
 
+Windows 两种安装器将可替换的 MiniRTC DLL 和随附许可安装到应用目录。与 DLL 配套的源码、上游版本、文件摘要和构建来源放在下载附件 `NestLink-candidate-licenses.tar.gz` 的 `minirtc/` 目录。GitHub Actions 对安装和重装后的 DLL 做字节核对，并从实际安装目录加载。
+
 同源候选清单记录 Windows 安装器、Web、Linux 服务与 OCI 的长度和 SHA-256。公开标签、制品和运行证据以 GitHub Release 附件为准。真实外网直连率、物理 GPU/HDR、输入到显示延迟和 24 小时长稳按各自实测披露。历史失败与待验项可在 `rc-acceptance-status.json` 和[历史验收记录](network-rewrite/RELEASE-0.8.0-RC.md)中查阅。候选不进入生产自动更新。

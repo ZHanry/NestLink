@@ -80,6 +80,10 @@ EVIDENCE = {
        for name in ("oci-x64", "oci-arm64")},
 }
 EVIDENCE["windows-x64"].add("windows-candidate-installation.json")
+MINIRTC_NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "UPSTREAM.json")
+MINIRTC_SOURCE = "minirtc-corresponding-source.tar.gz"
+EVIDENCE["windows-x64"].update({"minirtc-origin.json", MINIRTC_SOURCE,
+                                 *("minirtc-" + name for name in MINIRTC_NOTICES)})
 SIGNING = {"windows": "not-configured", "linux_update": "not-configured", "oci": "not-configured"}
 require = TOOLS.require
 digest = TOOLS.digest
@@ -348,6 +352,45 @@ def candidate_readme(value):
             "Server deployment initialization is an explicit operator action.\n")
 
 
+def stage_minirtc(root, destination, evidence, value):
+    """Admit the replaceable runtime and corresponding source from this exact candidate run."""
+    require(root is not None, "The Windows candidate requires the MiniRTC build artifact")
+    root = root.resolve(strict=True)
+    origin = read_json(TOOLS.artifact(root, "origin.json"))
+    upstream = read_json(ROOT / "third-party/minirtc/UPSTREAM.json")
+    require(origin["source_revision"] == value["source_revision"]
+            and origin["upstream_revision"] == upstream["revision"]
+            and str(origin["run_id"]) == str(value["run_id"])
+            and str(origin["run_attempt"]) == str(value["run_attempt"])
+            and origin["runner_environment"] == "github-hosted",
+            "MiniRTC was built from a different source, upstream or candidate run")
+    metadata = origin["files"]
+    files = TOOLS.tree_files(root / "install/bin")
+    binaries = [path for path in files if path.suffix.lower() == ".dll"]
+    require(any(path.name.lower() == "nestlink_minirtc.dll" for path in binaries)
+            and all(path.parent == root / "install/bin" for path in binaries)
+            and len({path.name.casefold() for path in binaries}) == len(binaries)
+            and {path.relative_to(root).as_posix() for path in binaries} ==
+                {name for name in metadata if name.startswith("install/bin/") and name.lower().endswith(".dll")},
+            "The MiniRTC runtime inventory is incomplete or ambiguous")
+    def checked(name):
+        path = TOOLS.artifact(root, name)
+        require(metadata[name]["bytes"] == path.stat().st_size
+                and metadata[name]["sha256"] == digest(path), "MiniRTC build bytes differ: " + name)
+        return path
+    for binary in binaries:
+        source = checked(binary.relative_to(root).as_posix())
+        TOOLS.pe_x64(source)
+        copy_fixed(source, destination / "minirtc/runtime" / binary.name)
+    for name in MINIRTC_NOTICES:
+        source = checked(name)
+        copy_fixed(source, destination / "minirtc/licenses" / name)
+        copy_fixed(source, evidence / ("minirtc-" + name))
+    require(read_json(checked("UPSTREAM.json")) == upstream, "MiniRTC source pin differs")
+    copy_fixed(checked(MINIRTC_SOURCE), evidence / MINIRTC_SOURCE)
+    copy_fixed(TOOLS.artifact(root, "origin.json"), evidence / "minirtc-origin.json")
+
+
 def collect_native(args):
     value = cohort(args.cohort)
     outside(args.output)
@@ -370,6 +413,10 @@ def collect_native(args):
         payload.append(record(args.output, destination / name, "native-" + args.target + "-" + role, value["source_revision"]))
     files = args.output / "files"
     files.mkdir()
+    evidence = args.output / "evidence"
+    evidence.mkdir()
+    if args.target == "windows-x64":
+        stage_minirtc(args.minirtc, destination, evidence, value)
     (destination / "README.candidate.txt").write_text(candidate_readme(value), encoding="utf-8")
     artifacts = []
     installers = {}
@@ -384,8 +431,6 @@ def collect_native(args):
             deb_candidate(destination, path, role, "arm64" if args.target == "linux-arm64" else "amd64", value)
             artifact_role = args.target + "-" + role
         artifacts.append(record(args.output, path, artifact_role, value["source_revision"]))
-    evidence = args.output / "evidence"
-    evidence.mkdir()
     copy_fixed(args.codec_prefix / supplier.RECEIPT, evidence / (args.target + "-codecs.json"))
     write_json(evidence / (args.target + "-tools.json"), TOOLS.tool_facts((("rustc", "--version", "--verbose"), ("cargo", "--version"))))
     write_json(evidence / (args.target + "-signing.json"), {"source_revision": value["source_revision"], "status": "not-configured", "production_update_eligible": False, "note": "Candidate installers are isolated and unsigned; formal installer and signed update verification remain mandatory for formal release."})
@@ -583,11 +628,18 @@ def freeze(args):
         info = read_json(TOOLS.artifact(args.bundle, "evidence/" + role + "-readback.json"))
         for index, item in enumerate(info["os_packages"]):
             sbom["packages"].append({"SPDXID": "SPDXRef-" + role + "-OS-" + str(index), "name": item["name"], "versionInfo": item["version"], "downloadLocation": item.get("homepage") or "NOASSERTION", "filesAnalyzed": False, "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION", "sourceInfo": item["source"], "comment": "Read from exact OCI image " + info["manifest_digest"] + "; system notices retained in license archive."})
+    upstream = read_json(ROOT / "third-party/minirtc/UPSTREAM.json")
+    sbom["packages"].append({"SPDXID": "SPDXRef-MiniRTC", "name": "MiniRTC",
+        "versionInfo": upstream["revision"], "downloadLocation": upstream["repository"],
+        "licenseDeclared": upstream["license"], "licenseConcluded": upstream["license"],
+        "filesAnalyzed": False, "sourceInfo": "Corresponding source and runtime origin manifest are in the license archive."})
     write_json(files / "NestLink-candidate-sbom.spdx.json", sbom)
     artifacts.append(record(args.output, files / "NestLink-candidate-sbom.spdx.json", "sbom", value["source_revision"]))
     with tempfile.TemporaryDirectory(prefix="candidate-licenses-") as scratch:
         notices = Path(scratch)
         copy_fixed(verify_record(args.bundle, metadata_files["licenses-input"], value["source_revision"]), notices / "build-notices.tar.gz")
+        for name in (MINIRTC_SOURCE, "minirtc-origin.json", *("minirtc-" + name for name in MINIRTC_NOTICES)):
+            copy_fixed(TOOLS.artifact(args.bundle, "evidence/" + name), notices / "minirtc" / name)
         for role in ("oci-x64", "oci-arm64"):
             copy_fixed(TOOLS.artifact(args.bundle, "evidence/" + role + "-system-notices.tar.gz"), notices / (role + "-system-notices.tar.gz"))
         TOOLS.pack_tree(notices, files / "NestLink-candidate-licenses.tar.gz", value["source_epoch"])
@@ -663,6 +715,7 @@ def parser():
         if name == "collect-native":
             command.add_argument("--target", choices=NATIVE, required=True)
             command.add_argument("--codec-prefix", type=Path, required=True)
+            command.add_argument("--minirtc", type=Path)
             command.add_argument("--iscc", default="ISCC.exe")
         if name in ("oci-context", "collect-oci"):
             command.add_argument("--target", choices=("linux-x64", "linux-arm64"), required=True)

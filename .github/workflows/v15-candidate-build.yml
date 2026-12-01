@@ -96,8 +96,12 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  native:
+  minirtc:
     needs: preflight
+    uses: ./.github/workflows/minirtc-windows.yml
+
+  native:
+    needs: [preflight, minirtc]
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +130,11 @@ jobs:
         with:
           name: rc-development-cohort-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate-cohort
+      - if: runner.os == 'Windows'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: nestlink-minirtc-windows-x64
+          path: ${{ runner.temp }}/candidate-minirtc
       - name: Keep product and codec outputs outside source
         shell: python
         run: |
@@ -188,7 +197,7 @@ jobs:
           collect = ["python", "-B", "scripts/refactor-candidate-producer.py", "collect-native", "--cohort", str(scratch / "candidate-cohort/candidate-cohort.json"), "--input", str(scratch / "rust-build" / os.environ["RUST_TARGET"] / "release"), "--output", str(scratch / "part"), "--target", os.environ["CANDIDATE_PART"], "--codec-prefix", os.environ["NESTLINK_CODEC_PREFIX"]]
           if os.name == "nt":
               compiler = next(pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe" for key in ("ProgramFiles(x86)", "ProgramFiles") if (pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe").is_file())
-              collect += ["--iscc", str(compiler)]
+              collect += ["--iscc", str(compiler), "--minirtc", str(scratch / "candidate-minirtc")]
           subprocess.run(collect, check=True, timeout=900)
       - name: Compile fixed Windows native UI regression executable for local testing
         if: runner.os == 'Windows'
