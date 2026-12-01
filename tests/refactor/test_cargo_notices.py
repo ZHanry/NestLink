@@ -113,6 +113,31 @@ class NoticeTests(unittest.TestCase):
                     self.assertEqual((root / 'out/demo-1.2.3/supplement/demo-LICENSE-MIT.txt').read_bytes(), path.read_bytes())
                     self.assertEqual(index['packages'][0]['files'][0]['upstream_url'], entry['files'][0]['upstream_url'])
 
+    def test_locked_etherparse_has_both_complete_upstream_licenses(self):
+        with (ROOT / 'Cargo.lock').open('rb') as stream:
+            locked = tomllib.load(stream)['package']
+        policy = json.loads((ROOT / 'docs/refactor/cargo-notice-supplements.json').read_bytes())
+        for crate in (p for p in locked if p['name'] == 'etherparse' and p.get('source') == SOURCE):
+            with self.subTest(version=crate['version']):
+                matches = [p for p in policy['packages'] if p['name'] == crate['name']
+                           and p['version'] == crate['version'] and p['archive_sha256'] == crate['checksum']]
+                self.assertEqual(len(matches), 1, 'The locked etherparse archive needs reviewed original notices')
+                review = matches[0]
+                self.assertEqual(review['license_declared'], 'MIT OR Apache-2.0')
+                self.assertRegex(review['crate_vcs_revision'], r'^[0-9a-f]{40}$')
+                files = review['files']
+                self.assertCountEqual([Path(f['path']).name for f in files], ['LICENSE-APACHE', 'LICENSE-MIT'])
+                for entry in files:
+                    path = N.policy_file(ROOT, entry['path'])
+                    raw = path.read_bytes()
+                    url = f"https://raw.githubusercontent.com/JulianSchmid/etherparse/{review['crate_vcs_revision']}/{path.name}"
+                    self.assertEqual(entry['upstream_url'], url)
+                    self.assertTrue(entry['full_license_text'])
+                    self.assertFalse(N.reference_only(raw, review['license_declared']))
+                    self.assertEqual(hashlib.sha256(raw).hexdigest(), entry['sha256'])
+                    blob = b'blob ' + str(len(raw)).encode() + b'\0' + raw
+                    self.assertEqual(hashlib.sha1(blob, usedforsecurity=False).hexdigest(), entry['git_blob_sha1'])
+
     def test_sqlite_official_release_source_is_exactly_scoped(self):
         item = {'name': 'libsqlite3-sys', 'version': '0.39.1'}
         checksum = N.SQLITE_CRATE_ARCHIVE_SHA256
