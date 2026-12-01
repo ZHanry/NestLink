@@ -68,8 +68,6 @@ jobs:
       - name: Parse original package coordinator and fault fixtures on GitHub
         run: python3 -B -c 'import ast,pathlib; [ast.parse(path.read_text()) for path in map(pathlib.Path,["scripts/refactor-linux-network-package.py","scripts/refactor-linux-package-faults.py","scripts/refactor-windows-candidate-install.py"])]'
       - name: Install exact bytes, require explicit authority and remove only package files
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: python3 -B scripts/refactor-linux-network-package.py --binary "$CARGO_TARGET_DIR/release/nestlink-daemon" --server "$CARGO_TARGET_DIR/release/nestlink-server" --output "${{ runner.temp }}/linux-network-package"
       - name: Locate actual package and build evidence after execution
         id: evidence-presence

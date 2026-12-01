@@ -16,51 +16,35 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-import zipfile
 
-OLD_SOURCE = "c0fc249fc24c4bab389fe10690a2becb1b71257e"
-OLD_ARTIFACTS = {
-    "amd64": (13055507795, "cfaef16fd89a66c5a211e9fd17eefe2235bd66d88683f115040b9df7b062c8f1"),
-    "arm64": (13055977059, "bde3779b2c60c9bfa7994b59a9bf1c9cab34f35681c99f7c39a07f045a3be21a"),
+OLD_SOURCE = "72af4f5307132ede204a7d5d4fd555aa1094c7cc"
+OLD_TAG = "v0.8.1-rc.2"
+# Immutable hashes of the last published DEB and its installed daemon.
+OLD_PACKAGES = {
+    "amd64": ("x64", 15377166, "08fe0d35ae99436a1c91ac74ec417cfdce84b3062112eb1a7fb72242968fcf39",
+              "c16d885cc14fb8ff3cc85f81ad22cce1f173b74140bfc6bc34bd60cfc8280191"),
+    "arm64": ("arm64", 14525166, "c41e7c7aacd0067a376dd96185915cca787247b52731b7e9aa99f1f927e0826c",
+              "efdb36897fc25dccb9d99f82282d5bfdc7fbdf3942b428697be63be90b1d5f06"),
 }
 SERVER = Path("/opt/nestlink-rc/server/nestlink-server")
 
 
 def retained_package(output, architecture, producer):
-    artifact, expected = OLD_ARTIFACTS[architecture]
-    request = urllib.request.Request(f"https://api.github.com/repos/ZHanry/NestLink/actions/artifacts/{artifact}/zip",
-        headers={"Accept": "application/vnd.github+json",
-                 "User-Agent": "NestLink-explicit-hosted-package-recovery"})
-    # The API redirects to its signed artifact URL. Python's unredirected header
-    # keeps the workflow token on the original api.github.com request only.
-    request.add_unredirected_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
-    archive = output / "retained-previous-artifact.zip"
-    with urllib.request.urlopen(request, timeout=90) as source, archive.open("xb") as destination:
+    label, size, package_hash, binary_hash = OLD_PACKAGES[architecture]
+    name = f"NestLink-candidate-linux-{label}-network.deb"
+    url = f"https://github.com/ZHanry/NestLink/releases/download/{OLD_TAG}/{name}"
+    package = output / ("retained-" + name)
+    with urllib.request.urlopen(url, timeout=90) as source, package.open("xb") as destination:
         total = 0
         while chunk := source.read(1024 * 1024):
             total += len(chunk)
-            if total > 64 * 1024 * 1024:
-                raise ValueError("retained package artifact exceeds fixed download bound")
+            if total > size:
+                raise ValueError("retained DEB exceeds the published size")
             destination.write(chunk)
-    if producer.digest(archive) != expected:
-        raise ValueError("retained package artifact differs from the reviewed official ZIP digest")
-    with zipfile.ZipFile(archive) as package_zip:
-        prior = json.loads(package_zip.read("linux-network-package.json"))
-        if prior["source_revision"] != OLD_SOURCE or prior["status"] != "passed":
-            raise ValueError("retained baseline is not its qualified source")
-        name = "NestLink-candidate-linux-" + architecture + "-network.deb"
-        if prior["package"]["path"] != name:
-            raise ValueError("retained package path differs from the exact role/architecture")
-        item = package_zip.getinfo(name)
-        if item.file_size != prior["package"]["bytes"] or item.file_size > 64 * 1024 * 1024:
-            raise ValueError("retained package size differs")
-        package = output / ("retained-" + name)
-        package.write_bytes(package_zip.read(item))
-    if producer.digest(package) != prior["package"]["sha256"]:
-        raise ValueError("retained DEB differs from its qualified receipt")
-    return package, {"source_revision": OLD_SOURCE, "artifact_id": artifact, "official_zip_sha256": expected,
-                     "downloaded_zip_sha256": producer.digest(archive), "package_sha256": producer.digest(package),
-                     "binary_sha256": prior["build_provenance"]["binary_sha256"]}
+    if total != size or producer.digest(package) != package_hash:
+        raise ValueError("retained DEB differs from the pinned release asset")
+    return package, {"source_revision": OLD_SOURCE, "release_tag": OLD_TAG, "download_url": url,
+                     "package_sha256": package_hash, "bytes": size, "binary_sha256": binary_hash}
 
 
 def payload_snapshot(root, digest):

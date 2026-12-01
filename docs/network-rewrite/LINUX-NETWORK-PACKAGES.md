@@ -31,7 +31,7 @@ W34 的新增 Linux 角色复用现有 `nestlink-daemon`，包括私有服务代
 
 新增 W34 异常场景沿用同一个候选 DEB 构造器和系统 dpkg，不实现另一套安装器。工作流同时构建同源 `nestlink-server`，安装原 server DEB，以普通用户用原 `init/control` 入口验证真实 TCP 端口占用必须明确失败、原占用者仍能传输、部署身份及配置不变。释放原端口后，必须由实际安装的控制服务返回 health，正常停机后端口才能重新绑定。network 包本身不自动启动监听，缺登录拒绝不能代替这项端口冲突验证。
 
-中断升级场景先核对并安装 `c0fc249fc24c4bab389fe10690a2becb1b71257e` 的留存原生 DEB，x64/ARM64 分别固定官方 Actions artifact `13055507795`、`13055977059` 及 ZIP 摘要。当前同源 daemon 的字节不变，由原构造器生成明确标记为 `+hosted.interruption.1` 的故障注入包修订；真实 dpkg 必须确认该版本更高并完成实际 unpack。公开 `dpkg --pre-invoke` hook 仅用于确定配置前的中断点，报告实际 dpkg PID 和进程启动时间，经核对原映像及进程身份后定点 SIGKILL。中断必须留下明确的 unpacked 状态；随后用保留原 DEB 显式降级恢复，核对原版本、所有 payload 文件和目录权限、残留、用户数据，再恢复当前候选并卸载。
+中断升级场景先从上一公开候选 `v0.8.1-rc.2`（`72af4f5307132ede204a7d5d4fd555aa1094c7cc`）下载 x64 或 ARM64 原生网络 DEB，核对发布附件的大小、SHA-256 和安装后的 daemon 摘要。当前同源 daemon 的字节不变，由原构造器生成明确标记为 `+hosted.interruption.1` 的故障注入包修订；真实 dpkg 必须确认该版本更高并完成实际 unpack。公开 `dpkg --pre-invoke` hook 仅用于确定配置前的中断点，报告实际 dpkg PID 和进程启动时间，经核对原映像及进程身份后定点 SIGKILL。中断必须留下明确的 unpacked 状态；随后用保留原 DEB 显式降级恢复，核对原版本、所有 payload 文件和目录权限、残留、用户数据，再恢复当前候选并卸载。
 
 上述包修订仅是托管故障实验制品，不属于发行候选或生产更新，不进入更新渠道。它没有调用正式签名安装 owner，不证明正式签名更新、schema 准入后的回滚或 Windows 安装资格。新增场景仅以对应源码的 x64 和 ARM64 Actions 实际成功、回执及文件摘要完成复核作为通过依据；源码中存在用例不能替代执行证据。
 
