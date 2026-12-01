@@ -2,6 +2,7 @@
 import base64
 import ctypes
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -11,14 +12,49 @@ import sys
 import time
 
 from playwright.sync_api import sync_playwright
-from smoke import buf, close, export, handle, lock_pair, make, send, signal, size, take
+from smoke import Meta, buf, close, export, handle, lock_pair, make, poll, remote, send, signal, size, take
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def exercise(browser, video, *, prefer_av1=False, accepted_codec=None):
+def physical_binding(peer, selection, change):
+    local, remote_line = selection["local"].split(), selection["remote"].split()
+    if change:
+        side, item = change.split("-")
+        fields = local if side == "local" else remote_line
+        if item == "port":
+            fields[5] = str(1 if fields[5] != "1" else 2)
+        elif item == "ip":
+            address = ipaddress.ip_address(fields[4])
+            fields[4] = str(type(address)(int(address) ^ 1))
+        elif item == "component":
+            fields[1] = str(1 if fields[1] != "1" else 2)
+        elif item == "relay":
+            fields[7] = "relay" if fields[7] != "relay" else "host"
+        elif item == "transport":
+            assert fields[2].lower() == "udp"
+            fields[2] = "tcp"
+            fields.extend(("tcptype", "passive"))
+        else:
+            raise ValueError(change)
+        grant = json.dumps({"type": "authorize_pair", "local": " ".join(local),
+                            "remote": " ".join(remote_line)}).encode()
+        assert remote(peer, grant, len(grant)) < 0
+        assert poll(peer, ctypes.byref(Meta()), None, 0) == -2
+        assert send(peer, b"nestlink-file-read-v1", b"x", 1) == -2
+        assert poll(peer, ctypes.byref(Meta()), None, 0) == -2
+    else:
+        for fields in (local, remote_line):
+            fields[0] = "candidate:42" if fields[0] != "candidate:42" else "candidate:43"
+            fields[3] = str(int(fields[3]) ^ 1)
+            if fields[7] in ("host", "srflx", "prflx"):
+                fields[7] = "prflx" if fields[7] != "prflx" else "host"
+        lock_pair(peer, {**selection, "local": " ".join(local), "remote": " ".join(remote_line)})
+
+
+def exercise(browser, video, *, prefer_av1=False, accepted_codec=None, reject_change=None):
     page = browser.new_page()
     peer = make("host", "web-controller", "browser", True, video=video, prefer_av1=prefer_av1)
     content = secrets.token_bytes(8192)
@@ -155,7 +191,9 @@ def exercise(browser, video, *, prefer_av1=False, accepted_codec=None):
             connected = (native_ready and state.get("sctp") == "connected"
                          and state["file"] == state["control"] == "open")
             if connected and selection and not pair_locked:
-                lock_pair(peer, selection)
+                physical_binding(peer, selection, reject_change)
+                if reject_change:
+                    return {"changed": reject_change, "poll_and_send_fenced": True}
                 pair_locked = True
             ready = connected and pair_locked
             if ready and not sent:
@@ -194,7 +232,8 @@ def exercise(browser, video, *, prefer_av1=False, accepted_codec=None):
                             and state["left"] < 85 and state["right"] > 155)
                 if state["transceivers"] == state["tracks"] == int(video) and (media_ok if video else not state["decoded"]):
                     return {"video": video, "prefer_av1": prefer_av1, "receiver_codec": accepted_codec,
-                            "offered_codecs": sorted(offered), "selected_pair_locked": pair_locked, "sctp": state["sctp"],
+                            "offered_codecs": sorted(offered), "selected_pair_locked": pair_locked,
+                            "equivalent_candidate_metadata_locked": True, "sctp": state["sctp"],
                             "file_bytes": len(actual), "sent_sha256": digest(content),
                             "browser_sha256": digest(actual), "native_echo_sha256": digest(payload_echo),
                             "profile": profile, "low_rendered": low_rendered,
@@ -231,13 +270,16 @@ def main():
             for channel in ("chrome", "msedge"):
                 browser = playwright.chromium.launch(channel=channel, headless=True)
                 try:
-                    product = {"version": browser.version, "cases": []}
+                    product = {"version": browser.version, "cases": [], "route_changes": []}
                     receipt["browsers"][channel] = product
                     for video, prefer_av1, codec in ((False, False, None), (True, False, None),
                                                      (True, True, "AV1"), (True, True, "H264")):
                         result = exercise(browser, video, prefer_av1=prefer_av1, accepted_codec=codec)
                         product["cases"].append(result)
                         print(channel, json.dumps(result), flush=True)
+                    for change in ("local-port", "remote-port", "local-ip", "remote-ip",
+                                   "local-component", "remote-transport", "local-relay", "remote-relay"):
+                        product["route_changes"].append(exercise(browser, False, reject_change=change))
                 finally:
                     browser.close()
         receipt["passed"] = True

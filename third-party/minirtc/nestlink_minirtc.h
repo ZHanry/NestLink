@@ -16,6 +16,9 @@ extern "C" {
 #endif
 
 typedef struct nl_rtc_peer nl_rtc_peer;
+/* Poll and media/data sends return -2 once the authorized physical ICE pair
+ * is lost or changes. This is terminal for this peer connection. */
+enum nl_rtc_result { NL_RTC_ROUTE_CHANGED = -2 };
 enum nl_rtc_event_kind { NL_SIGNAL = 1, NL_STATE, NL_DATA, NL_VIDEO_NV12, NL_AUDIO_PCM, NL_STATS };
 typedef struct nl_rtc_event {
     uint32_t kind, width, height;
@@ -31,7 +34,7 @@ NL_RTC nl_rtc_peer* nl_rtc_open(const uint8_t* configuration, size_t length);
 NL_RTC int nl_rtc_start(nl_rtc_peer*);
 NL_RTC int nl_rtc_remote(nl_rtc_peer*, const uint8_t* verified_signal, size_t length);
 /* 1 = event consumed, 2 = buffer too small (metadata contains required size),
- * 0 = queue empty, -1 = terminal transport error. */
+ * 0 = queue empty, -1 = terminal transport error, -2 = bound route lost. */
 NL_RTC int nl_rtc_poll(nl_rtc_peer*, nl_rtc_event*, uint8_t* dst, size_t capacity);
 NL_RTC int nl_rtc_send(nl_rtc_peer*, const char* registered_source,
                         const uint8_t* bytes, size_t length);

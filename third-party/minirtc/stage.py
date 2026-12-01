@@ -73,11 +73,13 @@ code = code.replace(gather, '''if (auto sink = wws.lock()) {
 route = 'clock, peer_connection, info_.user_id, remote_user_id, offer_peer_,\n      callbacks_.on_selected_route'
 assert code.count(route) == 1
 code = code.replace(route, '''clock, peer_connection, info_.user_id, remote_user_id, offer_peer_,
-      [wws, wpc = make_weak_ptr(peer_connection)](bool relay) {
+      [wws, wpc = make_weak_ptr(peer_connection)](bool) {
         auto sink = wws.lock();
         auto pc = wpc.lock();
         ::rtc::Candidate local, remote;
         if (sink && pc && pc->getSelectedCandidatePair(&local, &remote)) {
+          const bool relay = local.type() == ::rtc::Candidate::Type::Relayed ||
+                             remote.type() == ::rtc::Candidate::Type::Relayed;
           sink->Send(json{{"type","selected_pair"},{"relay",relay},{"local",local.candidate()},
                           {"remote",remote.candidate()}}.dump());
         }

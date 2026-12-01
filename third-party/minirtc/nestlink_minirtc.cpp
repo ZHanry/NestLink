@@ -1,17 +1,27 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 #include "nestlink_minirtc.h"
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
 #include "minirtc_connection.h"
 #include "datachannel_connection.h"
 #include "ice_utils.h"
 #include <libyuv/convert_from_argb.h>
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 
 using namespace minirtc;
 using nlohmann::json;
@@ -30,6 +40,68 @@ bool identifier(const std::string& s) {
     return !s.empty() && s.size() <= 128 &&
         s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") == std::string::npos;
 }
+
+struct BrowserEndpoint {
+    std::array<uint8_t, 16> ip{};
+    int family{};
+    unsigned component{}, port{};
+    bool relay{};
+    std::string transport, tcp_role, relay_base, relay_port;
+    bool operator==(const BrowserEndpoint& other) const {
+        return std::tie(ip, family, component, port, relay, transport, tcp_role, relay_base, relay_port) ==
+               std::tie(other.ip, other.family, other.component, other.port, other.relay,
+                        other.transport, other.tcp_role, other.relay_base, other.relay_port);
+    }
+};
+
+bool number(const std::string& value, unsigned& result) {
+    const auto end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, result);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
+std::optional<BrowserEndpoint> browser_endpoint(const std::string& line) {
+    // RFC 8839. Foundation, priority and the distinction between host and
+    // reflexive discovery are not attributes of the physical ICE socket.
+    std::istringstream fields(line);
+    BrowserEndpoint out;
+    std::string foundation, component, priority, address, port, typ, kind;
+    unsigned preference{};
+    if (!(fields >> foundation >> component >> out.transport >> priority >> address >> port >> typ >> kind)
+        || typ != "typ" || !number(priority, preference)
+        || !number(component, out.component) || !out.component || out.component > 256
+        || !number(port, out.port) || !out.port || out.port > 65535) return {};
+    if (inet_pton(AF_INET, address.c_str(), out.ip.data()) == 1) out.family = AF_INET;
+    else if (inet_pton(AF_INET6, address.c_str(), out.ip.data()) == 1) out.family = AF_INET6;
+    else return {};
+    if (kind == "relay") out.relay = true;
+    else if (kind != "host" && kind != "srflx" && kind != "prflx") return {};
+    if (out.transport == "UDP") out.transport = "udp";
+    if (out.transport == "TCP") out.transport = "tcp";
+    if (out.transport != "tcp" && out.transport != "udp") return {};
+    for (std::string key, value; fields >> key;) {
+        if (!(fields >> value)) return {};
+        if (key == "tcptype") {
+            if (!out.tcp_role.empty() || (value != "active" && value != "passive" && value != "so")) return {};
+            out.tcp_role = value;
+        } else if (out.relay && key == "raddr") {
+            if (!out.relay_base.empty()) return {};
+            out.relay_base = value;
+        } else if (out.relay && key == "rport") {
+            if (!out.relay_port.empty()) return {};
+            out.relay_port = value;
+        }
+    }
+    if ((out.transport == "tcp") != !out.tcp_role.empty()) return {};
+    return out;
+}
+
+using BrowserPair = std::pair<BrowserEndpoint, BrowserEndpoint>;
+std::optional<BrowserPair> browser_pair(const std::string& local, const std::string& remote) {
+    auto here = browser_endpoint(local), there = browser_endpoint(remote);
+    if (!here || !there) return {};
+    return BrowserPair{std::move(*here), std::move(*there)};
+}
 }
 
 struct nl_rtc_peer {
@@ -42,14 +114,43 @@ struct nl_rtc_peer {
     bool failed{}, closing{};
     std::unique_ptr<ConnectionInterface> engine;
     std::string local_candidate, remote_candidate;
-    bool same_route() const {
+    std::mutex route_lock;
+    std::optional<BrowserPair> pinned, reported;
+    bool route_lost{};
+    bool same_route() {
         if (local_candidate.empty()) return true;
         std::string local, remote;
         const bool selected = browser
             ? static_cast<DataChannelConnection*>(engine.get())->NestLinkSelectedPair(local, remote)
             : static_cast<MiniRtcConnection*>(engine.get())->NestLinkSelectedPair(local, remote);
-        return selected
-            && local == local_candidate && remote == remote_candidate;
+        std::lock_guard guard(route_lock);
+        if (route_lost) return false;
+        const bool exact = local == local_candidate && remote == remote_candidate;
+        if (selected && exact && (!browser || pinned)) return true;
+        if (selected && browser && pinned && browser_pair(local, remote) == pinned) {
+            local_candidate = std::move(local);
+            remote_candidate = std::move(remote);
+            return true;
+        }
+        route_lost = true;
+        return false;
+    }
+
+    int signal(const std::string& payload) {
+        if (payload.size() > max_description) return -1;
+        if (browser) {
+            const auto message = json::parse(payload);
+            if (message.value("type", std::string{}) == "selected_pair") {
+                const auto selected = browser_pair(message.at("local").get<std::string>(),
+                                                   message.at("remote").get<std::string>());
+                std::lock_guard guard(route_lock);
+                if (pinned && selected != pinned) route_lost = true;
+                if (selected && selected == reported) return 0;
+                reported = selected;
+                return emit(NL_SIGNAL, {}, payload.data(), payload.size());
+            }
+        }
+        return emit(NL_SIGNAL, {}, payload.data(), payload.size());
     }
     ~nl_rtc_peer() {
         { std::lock_guard guard(lock); closing = true; }
@@ -173,8 +274,7 @@ nl_rtc_peer* nl_rtc_open(const uint8_t* bytes, size_t size) {
             owner->emit(NL_STATS, {}, report, std::strlen(report));
         };
         auto outbound = std::make_shared<CallbackSignalSender>([owner = &p](const std::string& payload) {
-            if (payload.size() > max_description) return -1;
-            return owner->emit(NL_SIGNAL, {}, payload.data(), payload.size());
+            try { return owner->signal(payload); } catch (...) { return -1; }
         });
         auto clock = std::make_shared<SystemClock>();
         if (p.browser) p.engine = std::make_unique<DataChannelConnection>(clock, outbound, p.info, p.streams, cb);
@@ -202,6 +302,10 @@ int nl_rtc_remote(nl_rtc_peer* p, const uint8_t* bytes, size_t size) {
             if (!p->description_applied || !p->local_candidate.empty()) return -1;
             p->local_candidate = j.at("local").get<std::string>();
             p->remote_candidate = j.at("remote").get<std::string>();
+            if (p->browser) {
+                std::lock_guard guard(p->route_lock);
+                p->pinned = browser_pair(p->local_candidate, p->remote_candidate);
+            }
             if (p->local_candidate.empty() || p->remote_candidate.empty() || !p->same_route()) return -1;
         } else if (type == "answer" || type == "offer") {
             if (p->description_applied || (type == "answer") != p->offerer) return -1;
@@ -236,7 +340,7 @@ int nl_rtc_remote(nl_rtc_peer* p, const uint8_t* bytes, size_t size) {
 
 int nl_rtc_poll(nl_rtc_peer* p, nl_rtc_event* e, uint8_t* dst, size_t cap) {
     if (!p || !e) return -1;
-    try { if (!p->same_route()) return -1; } catch (...) { return -1; }
+    try { if (!p->same_route()) return NL_RTC_ROUTE_CHANGED; } catch (...) { return -1; }
     std::lock_guard guard(p->lock);
     if (p->failed || p->closing) return -1;
     if (p->queue.empty()) return 0;
@@ -249,14 +353,16 @@ int nl_rtc_poll(nl_rtc_peer* p, nl_rtc_event* e, uint8_t* dst, size_t cap) {
 
 int nl_rtc_send(nl_rtc_peer* p, const char* label, const uint8_t* data, size_t size) {
     try {
-        if (!p || !label || !data || !size || size > max_file_chunk || !p->streams.data.count(label) || !p->same_route()) return -1;
+        if (!p || !label || !data || !size || size > max_file_chunk || !p->streams.data.count(label)) return -1;
+        if (!p->same_route()) return NL_RTC_ROUTE_CHANGED;
         return p->engine->SendReliableDataFrame(reinterpret_cast<const char*>(data), size, label);
     } catch (...) { return -1; }
 }
 int nl_rtc_video(nl_rtc_peer* p, uint32_t w, uint32_t h, const uint8_t* data, size_t size) {
     try {
         if (!p || p->streams.video.empty() || !data || !w || !h || (w | h) % 2 ||
-            w > 4096 || h > 4096 || size != size_t(w) * h * 3 / 2 || !p->same_route()) return -1;
+            w > 4096 || h > 4096 || size != size_t(w) * h * 3 / 2) return -1;
+        if (!p->same_route()) return NL_RTC_ROUTE_CHANGED;
         MiniRtcVideoFrame frame{};
         frame.width = w; frame.height = h; frame.data = reinterpret_cast<const char*>(data); frame.size = size;
         return p->engine->SendVideoFrame(&frame, "screen");
@@ -288,7 +394,8 @@ int nl_rtc_video_settings(nl_rtc_peer* p, int quality, int fps, int preference) 
 }
 int nl_rtc_audio(nl_rtc_peer* p, const uint8_t* data, size_t size) {
     try {
-        if (!p || p->streams.audio.empty() || !data || size != 960 || !p->same_route()) return -1;
+        if (!p || p->streams.audio.empty() || !data || size != 960) return -1;
+        if (!p->same_route()) return NL_RTC_ROUTE_CHANGED;
         MiniRtcAudioFrame frame{}; frame.data = reinterpret_cast<const char*>(data); frame.size = size;
         return p->engine->SendAudioFrame(&frame, "audio");
     } catch (...) { return -1; }
