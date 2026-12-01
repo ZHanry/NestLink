@@ -1,4 +1,5 @@
 """Audit both locked graphs with the upstream dalek workaround tied to the actual release inputs."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -6,7 +7,7 @@ import tempfile
 import tomllib
 
 
-def audit():
+def audit(executable, offline):
     version = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
     compiler = subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
     if version != "1.96.0" or f"release: {version}" not in compiler:
@@ -38,9 +39,15 @@ def audit():
         checked = Path(directory) / "deny.toml"
         checked.write_text(policy.replace(marker, marker + "\n    " + exception))
         for manifest in manifests:
-            subprocess.run(["cargo", "deny", "--manifest-path", str(manifest), "--locked", "--all-features",
-                            "--config", str(checked), "check"], check=True)
+            command = [executable, "--manifest-path", str(manifest), "--locked", "--all-features", "--config", str(checked)]
+            if offline:
+                command.append("--offline")
+            subprocess.run([*command, "check", "--hide-inclusion-graph"], check=True)
 
 
 if __name__ == "__main__":
-    audit()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audit-executable", default="cargo-deny")
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    audit(args.audit_executable, args.offline)

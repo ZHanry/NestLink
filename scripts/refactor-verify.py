@@ -39,10 +39,10 @@ def main():
         ("contract-and-workspace", ["cargo", "xtask", "check"]),
         ("default-policy", ["cargo", "xtask", "policy", "config/network-policy.default.json"]),
         ("self-hosted-relay-policy", ["cargo", "xtask", "policy", "config/network-policy.self-hosted-relay.json"]),
-        ("dependencies", [args.audit_executable, "--all-features", "--locked"] + (["--offline"] if args.offline_audit else []) + ["check", "--hide-inclusion-graph"]),
+        ("dependencies", [sys.executable, "-B", "scripts/audit-release-dependencies.py", "--audit-executable", args.audit_executable] + (["--offline"] if args.offline_audit else [])),
     ]
     source_paths = list(root.glob("crates/**/*")) + list(root.glob("protocol-spec/*")) + list(root.glob("xtask/**/*")) + list(root.glob("apps/server/**/*")) + list(root.glob("packaging/**/*"))
-    source_paths += [root / f for f in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml", "compatibility.json", ".github/workflows/rust-core.yml", "scripts/refactor-verify.py", "scripts/refactor-network-events.py", "scripts/refactor-x11-input.py", "scripts/refactor-signatures.py", "scripts/refactor-test-vectors.py")]
+    source_paths += [root / f for f in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml", ".cargo/config.toml", "scripts/audit-release-dependencies.py", "compatibility.json", ".github/workflows/rust-core.yml", "scripts/refactor-verify.py", "scripts/refactor-network-events.py", "scripts/refactor-x11-input.py", "scripts/refactor-signatures.py", "scripts/refactor-test-vectors.py")]
     source_paths += list(root.glob("tests/refactor/*.py"))
     source_paths += list(root.glob("scripts/refactor-*.py"))
     source_paths += [root / "scripts/test-vp8-boundary-sanitizer.sh", root / "scripts/test-pipewire-audio-sanitizer.sh", root / "docs/refactor/native-codecs.lock.json", root / "docs/refactor/source-ledger.json"]
