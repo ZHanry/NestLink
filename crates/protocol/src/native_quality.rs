@@ -77,20 +77,21 @@ impl Frame {
 mod tests {
     use super::*;
     #[test]
-    fn fixed_budget_and_directional_operations() {
+    fn fixed_budget_and_directional_operations() -> io::Result<()> {
         let all: Vec<_> = Frame::options().collect();
         let frame = Frame { selection: [3; 32], sequence: 0, action: Action::Available(all.clone()) };
-        let bytes = frame.encode().unwrap();
+        let bytes = frame.encode()?;
         assert!(bytes.len() as u64 <= crate::VIDEO_FEEDBACK_BYTES);
-        assert_eq!(Frame::decode(&bytes).unwrap(), frame);
+        assert_eq!(Frame::decode(&bytes)?, frame);
         assert!(Frame::decode(&bytes[..47]).is_err());
         let mut unknown = bytes.clone(); unknown[47] = 0x80;
         assert!(Frame::decode(&unknown).is_err());
         for settings in all {
             let mut command = Frame { selection: [3; 32], sequence: 1, action: Action::Set(settings) };
-            assert_eq!(Frame::decode(&command.encode().unwrap()).unwrap(), command);
+            assert_eq!(Frame::decode(&command.encode()?)?, command);
             command.sequence = 0;
             assert!(command.encode().is_err());
         }
+        Ok(())
     }
 }

@@ -43,11 +43,11 @@ pub(super) fn RemoteVideoSettings(
                         <option value="60" hidden=move || snapshot.get().maximum_fps.unwrap_or(0) < 60>"60 fps"</option>
                     </select>
                 </label>
-                <button type="button" class="secondary" disabled=disabled on:click=move |_| {
+                <button id="remote-apply-video-settings" type="button" class="secondary" disabled=disabled on:click=move |_| {
                     if let Some(fps) = fps() { submit.run(Operation::Set { settings: VideoSettings { quality: preset.get_untracked(), fps } }); }
                 }>{move || t("应用", "Apply")}</button>
             </div>
-            <p role="status" aria-live="polite" class="muted">{move || {
+            <p id="remote-video-settings-status" role="status" aria-live="polite" class="muted">{move || {
                 let state = snapshot.get();
                 match (state.status, state.confirmed) {
                     (QualityStatus::Applied, Some(settings)) => format!("{} · {} · {} fps", t("主机已应用", "Applied by host"), quality_name(settings.quality), settings.fps),

@@ -305,6 +305,31 @@ async function exercise(page, ready, args, report) {
     document.querySelector('[aria-controls="remote-operation-center"]')?.getAttribute('aria-expanded') === 'true' &&
     document.querySelector('#remote-operation-center .remote-data-panel'));
   data.operation_center_opened_through_ui = true;
+  const permit = report.initial_permits.at(-1);
+  check(permit, 'Video settings gate requires the observed initial permit');
+  if (permit.video_settings === true) {
+    await page.waitForFunction(() => /主机可接受|ready to accept|低于可选档位|below the available/.test(
+      document.querySelector('#remote-video-settings-status')?.textContent || ''));
+    const rates = await page.$$eval('#remote-video-fps option', options => options.filter(o => !o.hidden && o.value).map(o => Number(o.value)));
+    data.video_settings = { signed: true, available_fps: rates, confirmed: [] };
+    for (const [quality, fps] of [['low', rates[0]], ['balanced', rates.includes(30) ? 30 : rates[0]]]) {
+      if (!fps) break;
+      await page.select('#remote-video-quality', quality);
+      await page.select('#remote-video-fps', String(fps));
+      await page.locator('#remote-apply-video-settings').click();
+      await page.waitForFunction((quality, fps) => {
+        const status = document.querySelector('#remote-video-settings-status')?.textContent || '';
+        return /主机已应用|Applied by host/.test(status) && status.includes(fps + ' fps')
+          && (quality === 'low' ? /流畅|Low/.test(status) : /均衡|Balanced/.test(status));
+      }, { timeout: 6000 }, quality, fps);
+      data.video_settings.confirmed.push({ quality, fps });
+    }
+    if (!rates.length) check(await page.$eval('#remote-apply-video-settings', button => button.disabled), 'Below-range source offered an unsupported preset');
+  } else {
+    check(await page.$$eval('#remote-video-quality, #remote-video-fps, #remote-apply-video-settings', nodes =>
+      nodes.length === 3 && nodes.every(node => node.disabled)), 'A nonnegotiated session exposed host video controls');
+    data.video_settings = { signed: false, controls_disabled: true };
+  }
   data.panel_before = await page.$eval('.remote-data-panel', panel => {
     const summary = panel.querySelector('summary');
     const rect = summary.getBoundingClientRect();

@@ -87,6 +87,8 @@ function projectPermitClaims(value, entry) {
   return { lease_sequence: claims.lease_sequence, connection_generation: claims.connection_generation,
     ...(Array.isArray(claims.required_capabilities) && claims.required_capabilities.includes('minirtc-host-offer-v1')
       ? {minirtc_host_offer: true} : {}),
+    ...(Array.isArray(claims.required_capabilities) && claims.required_capabilities.includes('webrtc-video-settings-v1')
+      ? {video_settings: true} : {}),
     session_id: claims.session_id, controller_device_id: claims.controller_device_id,
     issued_at_unix_ms: claims.issued_at_unix_ms, expires_at_unix_ms: claims.expires_at_unix_ms,
     observed_monotonic_ms: entry.observedMonotonic, observed_unix_ms: entry.observedUnix };

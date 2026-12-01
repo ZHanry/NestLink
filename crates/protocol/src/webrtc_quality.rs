@@ -99,7 +99,7 @@ impl Message {
 mod tests {
     use super::*;
     #[test]
-    fn exact_permit_binding_and_bounded_presets() {
+    fn exact_permit_binding_and_bounded_presets() -> Result<(), ContractError> {
         let permit = PermitClaims {
             session_id: "interactive".into(),
             connection_generation: 3,
@@ -118,7 +118,7 @@ mod tests {
             };
             let message = Message::new(&permit, 3, Operation::Set { settings });
             assert_eq!(
-                Message::decode(&message.encode(&permit).unwrap()).unwrap(),
+                Message::decode(&message.encode(&permit)?)?,
                 message
             );
             for wrong in [
@@ -170,5 +170,6 @@ mod tests {
                 .is_err()
         );
         assert!(Message::decode(&[0; 513]).is_err());
+        Ok(())
     }
 }

@@ -200,6 +200,7 @@ async function main() {
         inspectionStage = 'permit-claims';
         const destination = initialPermit ? report.initial_permits : report.renewals;
         destination.push({ lease_sequence: body.claims.lease_sequence, connection_generation: body.claims.connection_generation,
+          ...(body.claims.required_capabilities?.includes('webrtc-video-settings-v1') ? { video_settings: true } : {}),
           session_id: body.claims.session_id, controller_device_id: body.claims.controller_device_id,
           issued_at_unix_ms: body.claims.issued_at_unix_ms, expires_at_unix_ms: body.claims.expires_at_unix_ms,
           observed_monotonic_ms: observedMonotonic, observed_unix_ms: observedUnix });

@@ -125,7 +125,7 @@ mod tests {
     };
 
     #[test]
-    fn host_selection_and_exact_timely_ack_gate_applied_state() {
+    fn host_selection_and_exact_timely_ack_gate_applied_state() -> Result<(), &'static str> {
         let permit = PermitClaims {
             session_id: "screen".into(),
             connection_generation: 2,
@@ -141,7 +141,7 @@ mod tests {
         };
         let set = Operation::Set { settings };
         assert!(control.begin(&permit, set, 0.0).is_none());
-        let query = control.begin(&permit, Operation::Query, 1.0).unwrap();
+        let query = control.begin(&permit, Operation::Query, 1.0).ok_or("expected an accepted quality transaction")?;
         control.receive(
             &Message {
                 operation: Operation::Available { maximum_fps: 30 },
@@ -163,7 +163,7 @@ mod tests {
                 )
                 .is_none()
         );
-        let request = control.begin(&permit, set, 4.0).unwrap();
+        let request = control.begin(&permit, set, 4.0).ok_or("expected an accepted quality transaction")?;
         assert!(control.begin(&permit, set, 5.0).is_none());
         let reply = Message {
             operation: Operation::Applied { settings },
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(control.snapshot().status, QualityStatus::Waiting);
         control.receive(&reply, 12.0);
         assert_eq!(control.snapshot().confirmed, Some(settings));
-        let lost = control.begin(&permit, set, 15.0).unwrap();
+        let lost = control.begin(&permit, set, 15.0).ok_or("expected an accepted quality transaction")?;
         control.receive(
             &Message {
                 operation: Operation::Applied { settings },
@@ -202,9 +202,10 @@ mod tests {
         assert_eq!(control.snapshot().status, QualityStatus::Unconfirmed);
         assert_eq!(control.snapshot().confirmed, None);
         control.reset();
-        let retry = control.begin(&permit, Operation::Query, 5016.0).unwrap();
+        let retry = control.begin(&permit, Operation::Query, 5016.0).ok_or("expected an accepted quality transaction")?;
         assert!(retry.request_id > reply.request_id);
         control.receive(&reply, 5017.0);
         assert_eq!(control.snapshot().status, QualityStatus::Waiting);
+        Ok(())
     }
 }
