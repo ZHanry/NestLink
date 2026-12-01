@@ -2041,6 +2041,10 @@ mod wasm {
             Ok(self.data.clone())
         }
 
+        pub fn host_is_offerer(&self) -> bool {
+            nestlink_protocol::ice::host_offers(self.permit.claims())
+        }
+
         pub fn approved_paths(&self) -> &[i32] {
             &self.permit.claims().paths
         }
@@ -2304,11 +2308,9 @@ mod wasm {
                     .await?;
             }
             if nestlink_protocol::ice::host_offers(self.permit.claims()) {
-                // A host restart must advance its signed description. No browser
-                // offer can reverse roles or reuse the previous candidate pair.
-                self.remote_answer_set = false;
-                self.authority.borrow_mut().path.turn_bound = false;
-                return Ok(());
+                // MiniRTC pins the ICE pair. The controller starts a fresh
+                // authorized session when either physical network changes.
+                return Err(PeerError::SelectedPathRejected);
             }
             let options = RtcOfferOptions::new();
             options.set_ice_restart(true);

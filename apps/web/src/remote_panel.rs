@@ -188,6 +188,7 @@ struct RemoteRun {
     cleanup_busy: Cell<bool>,
     peer: RefCell<Option<PeerCancellation>>,
     request_created: Cell<bool>,
+    reconnect_after_cleanup: Cell<bool>,
     display_request: Cell<Option<u32>>,
     quality_request: Cell<Option<QualityOperation>>,
     input_paused: Rc<Cell<bool>>,
@@ -480,12 +481,14 @@ pub fn RemotePanel(
     );
     let problem = RwSignal::new(String::new());
     let generation = RwSignal::new(0_u64);
+    let reconnect_generation = RwSignal::new(None::<u64>);
     let owner: StoredValue<Option<Rc<RemoteRun>>, LocalStorage> = StoredValue::new_local(None);
     // Only redacted values outlive cleanup. No peer, key or permission owner is retained.
     let last_diagnostic: StoredValue<Option<RemoteDiagnosticSnapshot>, LocalStorage> =
         StoredValue::new_local(None);
     let reset = move || {
         generation.update(|value| *value = value.saturating_add(1));
+        reconnect_generation.set(None);
         if let Some(run) = owner.get_value() {
             run.cancel();
         }
@@ -583,6 +586,7 @@ pub fn RemotePanel(
             cleanup_busy: Cell::new(false),
             peer: RefCell::new(None),
             request_created: Cell::new(false),
+            reconnect_after_cleanup: Cell::new(false),
             display_request: Cell::new(None),
             quality_request: Cell::new(None),
             input_paused: Rc::new(Cell::new(true)),
@@ -675,6 +679,20 @@ pub fn RemotePanel(
                     let _ = problem.try_set(error);
                 }
             }
+            // MiniRTC pins its selected pair and DTLS lifetime. A changed route
+            // starts a fresh approval flow only after the previous owner is gone.
+            if run.reconnect_after_cleanup.get() && generation.try_get_untracked() == Some(revision) {
+                let _ = status.try_set(t("网络已变化，正在等待联网并重新申请会话…", "Network changed. Waiting to reconnect and request a new session…").into());
+                for _ in 0..120 {
+                    if !run.reconnect_after_cleanup.get()
+                        || generation.try_get_untracked() != Some(revision)
+                        || web_sys::window().is_some_and(|w| w.navigator().on_line())
+                    {
+                        break;
+                    }
+                    TimeoutFuture::new(250).await;
+                }
+            }
             let cleanup = run.cleanup().await;
             release_clean_run(&run);
             let _ = pending_cleanup.try_set(retained_count());
@@ -682,6 +700,11 @@ pub fn RemotePanel(
                 let _ = active.try_set(false);
                 if !run.has_pending_cleanup() {
                     let _ = owner.try_set_value(None);
+                    if !was_cancelled && run.reconnect_after_cleanup.get() && cleanup.is_empty()
+                        && web_sys::window().is_some_and(|w| w.navigator().on_line())
+                    {
+                        let _ = reconnect_generation.try_set(Some(revision));
+                    }
                 }
                 if !cleanup.is_empty() {
                     let _ = problem.try_update(|message| {
@@ -697,7 +720,9 @@ pub fn RemotePanel(
     };
 
     let stop = move |_| {
+        reconnect_generation.set(None);
         if let Some(run) = owner.get_value() {
+            run.reconnect_after_cleanup.set(false);
             run.cancel();
         }
         picture.set(false);
@@ -842,6 +867,16 @@ pub fn RemotePanel(
         }
     });
 
+    Effect::new(move |_| {
+        if let Some(revision) = reconnect_generation.get() {
+            untrack(|| {
+                reconnect_generation.set(None);
+                if generation.get_untracked() == revision && !active.get_untracked() {
+                    start();
+                }
+            });
+        }
+    });
     let remote_dialog = NodeRef::<leptos::html::Dialog>::new();
     // A launch comes from the device action. Mount the media element before starting,
     // and consume the intent once even if the dialog or another signal notifies again.
@@ -1276,6 +1311,11 @@ async fn run_session(
     let mut last_media_time = run.video.current_time();
     let mut previous_media_sample = None;
     loop {
+        if peer.host_is_offerer() && network.generation.get() != observed_network && !run.cancelled.get() {
+            run.diagnostics.mark(ConnectionStage::IceRestart);
+            run.reconnect_after_cleanup.set(true);
+            return Ok(());
+        }
         run.check()?;
         if ui.generation.try_get_untracked() != Some(ui.revision) {
             return Err(t("连接页面已更换。", "The connection page changed.").into());
@@ -1342,6 +1382,7 @@ async fn run_session(
             .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
         let current_network = network.generation.get();
         if current_network != observed_network {
+            if peer.host_is_offerer() { continue; }
             // Consume only the generation used to create this offer. A newer
             // online/offline event during signaling or path verification must
             // remain pending and trigger one follow-up restart.
@@ -1594,8 +1635,12 @@ fn attach_input_capture(
 }
 
 async fn receive_answer(run: &RemoteRun, peer: &mut BrowserPeer) -> Result<(), String> {
+    let deadline = performance_ms()? + nestlink_protocol::ice::SETUP_BUDGET_MS as f64;
     loop {
         run.check()?;
+        if performance_ms()? >= deadline {
+            return Err(diagnosed_peer_error(peer, PeerError::AnswerRequired));
+        }
         peer.renew_from_host()
             .await
             .map_err(|problem| diagnosed_peer_error(peer, problem))?;
