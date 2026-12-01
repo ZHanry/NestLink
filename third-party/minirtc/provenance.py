@@ -119,7 +119,7 @@ with tarfile.open(source_file, "w:gz", compresslevel=4) as archive:
 for name in ("thirdparty/webrtc/LICENSE", "thirdparty/webrtc/PATENTS", "src/inih/LICENSE"):
     notices.extend([f"\n## {name}\n", (upstream / name).read_text(encoding="utf-8")])
 (output / "THIRD_PARTY_NOTICES.md").write_text("\n\n".join(notices), encoding="utf-8")
-files = [source_file, output / "LICENSE", output / "THIRD_PARTY_NOTICES.md", output / "UPSTREAM.json",
+files = [source_file, output / "minirtc-browser-interop.json", output / "LICENSE", output / "THIRD_PARTY_NOTICES.md", output / "UPSTREAM.json",
          *sorted((output / "install/bin").glob("*.dll"))]
 if not any(p.name.lower() == "nestlink_minirtc.dll" for p in files):
     raise RuntimeError("missing installed MiniRTC DLL")

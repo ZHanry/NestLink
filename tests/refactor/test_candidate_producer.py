@@ -256,6 +256,23 @@ class CandidateTests(unittest.TestCase):
         }
         origin = {"source_revision": SOURCE, "upstream_revision": upstream["revision"],
                   "run_id": 123, "run_attempt": 2, "runner_environment": "github-hosted", "files": {}}
+        cases = []
+        for video, prefer, codec in [(False, False, None), (True, False, None),
+                                    (True, True, "AV1"), (True, True, "H264")]:
+            cases.append({"video": video, "prefer_av1": prefer, "receiver_codec": codec,
+                          "offered_codecs": ["AV1", "H264"] if prefer else ["H264"] if video else [],
+                          "selected_pair_locked": True, "sctp": "connected", "file_bytes": 4,
+                          "sent_sha256": "a" * 64, "browser_sha256": "a" * 64, "native_echo_sha256": "a" * 64,
+                          "tracks": int(video), "transceivers": int(video), "frames_rendered": 4 * int(video),
+                          "frames_decoded": 3 * int(video), "packets_received": 7 * int(video),
+                          "profile": "balanced" if video else "file-only-rejected", "low_rendered": 2 * int(video),
+                          "low_min_input_interval_ms": 67 * int(video),
+                          "width": 320 * int(video), "height": 180 * int(video), "left_luma": 32,
+                          "right_luma": 208, "codec": "video/" + (codec or "H264") if video else None})
+        receipt = {"passed": True, "schema_version": 1, "source_revision": SOURCE,
+                   "run_id": 123, "run_attempt": 2, "dll_sha256": hashlib.sha256(files[dll]).hexdigest(),
+                   "browsers": {brand: {"version": "fixture", "cases": cases} for brand in ("chrome", "msedge")}}
+        files[P.MINIRTC_INTEROP] = json.dumps(receipt).encode()
         for name, content in files.items():
             path = self.write(source / name, content)
             origin["files"][name] = {"bytes": len(content), "sha256": P.digest(path)}
@@ -264,6 +281,10 @@ class CandidateTests(unittest.TestCase):
         P.stage_minirtc(source, staged, evidence, self.value)
         self.assertEqual((staged / "minirtc/runtime/nestlink_minirtc.dll").read_bytes(), files[dll])
         self.assertEqual((evidence / P.MINIRTC_SOURCE).read_bytes(), files[P.MINIRTC_SOURCE])
+        self.assertEqual((evidence / P.MINIRTC_INTEROP).read_bytes(), files[P.MINIRTC_INTEROP])
+        cases[2]["codec"] = "video/H264"
+        with self.assertRaisesRegex(ValueError, "selected codec"):
+            P.verify_browser_interop(receipt, origin, receipt["dll_sha256"])
         origin["source_revision"] = "2" * 40
         self.write(source / "origin.json", origin)
         with self.assertRaisesRegex(ValueError, "different source"):

@@ -33,9 +33,9 @@ send = export("send", c.c_int, handle, c.c_char_p, buf, size)
 close = export("close", None, handle)
 
 
-def make(local, other, endpoint, offerer, *, video=None):
+def make(local, other, endpoint, offerer, *, video=None, prefer_av1=False):
     config = dict(local_id=local, remote_id=other, session_id="12345678",
-                  endpoint=endpoint, offerer=offerer, fps=30, turn_mode=0,
+                  endpoint=endpoint, offerer=offerer, fps=30, turn_mode=0, prefer_av1=prefer_av1,
                   send_video=(endpoint == "browser") if video is None else video, send_audio=False,
                   receive_video=False, receive_audio=False,
                   channels=["nestlink-control-v1", "nestlink-file-read-v1"],
@@ -74,6 +74,15 @@ def signal(to, raw):
     assert remote(to, encoded, len(encoded)) == 0
 
 
+def lock_pair(peer, observation):
+    if observation.get("relay") is not False:
+        raise ValueError("Expected an owned direct ICE pair")
+    encoded = json.dumps({"type": "authorize_pair", "local": observation["local"],
+                          "remote": observation["remote"]}).encode()
+    if remote(peer, encoded, len(encoded)) != 0:
+        raise ValueError("DLL could not bind the selected ICE pair")
+
+
 def exercise():
     peers = []
     try:
@@ -98,6 +107,7 @@ def exercise():
         content = secrets.token_bytes(8192)
         sent = False
         ready = set()
+        locked = set()
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
             for peer, other in ((offerer, answerer), (answerer, offerer)):
@@ -106,14 +116,20 @@ def exercise():
                     continue
                 kind, label, payload = event
                 if kind == 1:
-                    signal(other, payload)
+                    observation = json.loads(payload)
+                    if observation["type"] == "native_pair":
+                        if peer not in locked:
+                            lock_pair(peer, observation)
+                            locked.add(peer)
+                    else:
+                        signal(other, payload)
                 elif kind == 2 and payload == b"\x01":
                     ready.add(peer)
                 elif kind == 3 and peer == answerer and label == b"nestlink-file-read-v1":
                     assert hashlib.sha256(payload).digest() == hashlib.sha256(content).digest()
                     print("MiniRTC native encrypted file data and browser host offer passed")
                     return
-            if len(ready) == 2 and not sent:
+            if len(ready) == len(locked) == 2 and not sent:
                 sent = send(offerer, b"nestlink-file-read-v1", content, len(content)) == 0
             time.sleep(.005)
         raise TimeoutError("native two-peer data delivery did not complete")

@@ -82,7 +82,8 @@ EVIDENCE = {
 EVIDENCE["windows-x64"].add("windows-candidate-installation.json")
 MINIRTC_NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "UPSTREAM.json")
 MINIRTC_SOURCE = "minirtc-corresponding-source.tar.gz"
-EVIDENCE["windows-x64"].update({"minirtc-origin.json", MINIRTC_SOURCE,
+MINIRTC_INTEROP = "minirtc-browser-interop.json"
+EVIDENCE["windows-x64"].update({"minirtc-origin.json", MINIRTC_SOURCE, MINIRTC_INTEROP,
                                  *("minirtc-" + name for name in MINIRTC_NOTICES)})
 SIGNING = {"windows": "not-configured", "linux_update": "not-configured", "oci": "not-configured"}
 require = TOOLS.require
@@ -352,6 +353,44 @@ def candidate_readme(value):
             "Server deployment initialization is an explicit operator action.\n")
 
 
+def verify_browser_interop(receipt, origin, runtime_digest):
+    require(receipt.get("passed") is True and receipt.get("schema_version") == 1
+            and receipt.get("source_revision") == origin["source_revision"]
+            and str(receipt.get("run_id")) == str(origin["run_id"])
+            and str(receipt.get("run_attempt")) == str(origin["run_attempt"])
+            and receipt.get("dll_sha256") == runtime_digest,
+            "MiniRTC browser receipt is not bound to this binary and run")
+    require(set(receipt["browsers"]) == {"chrome", "msedge"}, "MiniRTC needs both hosted browsers")
+    for browser in receipt["browsers"].values():
+        cases = browser["cases"]
+        require(browser["version"] and
+                [(case["video"], case["prefer_av1"], case["receiver_codec"]) for case in cases] ==
+                [(False, False, None), (True, False, None), (True, True, "AV1"), (True, True, "H264")],
+                "MiniRTC browser modes or receiver codec coverage differs")
+        for case in cases:
+            require(case["selected_pair_locked"] is True and case["sctp"] == "connected"
+                    and case["file_bytes"] > 0 and re.fullmatch(r"[0-9a-f]{64}", case["sent_sha256"])
+                    and case["sent_sha256"] == case["browser_sha256"] == case["native_echo_sha256"],
+                    "MiniRTC needs the exact file bytes to cross the locked DTLS/SCTP pair both ways")
+            require(case["tracks"] == case["transceivers"] == int(case["video"]),
+                    "Unexpected browser media track inventory")
+            if case["video"]:
+                codec = case["receiver_codec"] or "H264"
+                require((case["codec"] or "").upper() == "VIDEO/" + codec
+                        and codec in case["offered_codecs"]
+                        and (not case["prefer_av1"] or set(case["offered_codecs"]) == {"AV1", "H264"})
+                        and case["profile"] == "balanced" and case["low_rendered"] >= 2
+                        and case["low_min_input_interval_ms"] >= 66.66
+                        and case["frames_rendered"] >= case["low_rendered"] + 2
+                        and case["frames_decoded"] >= 2
+                        and min(case["width"], case["height"], case["packets_received"]) > 0
+                        and case["left_luma"] < 85 and case["right_luma"] > 155,
+                        "MiniRTC browser video lacks decoded and rendered test pixels for the selected codec")
+            else:
+                require(case["profile"] == "file-only-rejected" and case["frames_rendered"] == case["frames_decoded"] == 0 and case["codec"] is None,
+                        "File-only MiniRTC session received a media stream")
+
+
 def stage_minirtc(root, destination, evidence, value):
     """Admit the replaceable runtime and corresponding source from this exact candidate run."""
     require(root is not None, "The Windows candidate requires the MiniRTC build artifact")
@@ -387,6 +426,10 @@ def stage_minirtc(root, destination, evidence, value):
         copy_fixed(source, destination / "minirtc/licenses" / name)
         copy_fixed(source, evidence / ("minirtc-" + name))
     require(read_json(checked("UPSTREAM.json")) == upstream, "MiniRTC source pin differs")
+    receipt = checked(MINIRTC_INTEROP)
+    dll = next(path for path in binaries if path.name.lower() == "nestlink_minirtc.dll")
+    verify_browser_interop(read_json(receipt), origin, digest(dll))
+    copy_fixed(receipt, evidence / MINIRTC_INTEROP)
     copy_fixed(checked(MINIRTC_SOURCE), evidence / MINIRTC_SOURCE)
     copy_fixed(TOOLS.artifact(root, "origin.json"), evidence / "minirtc-origin.json")
 

@@ -84,14 +84,23 @@ jobs:
           python third-party/minirtc/smoke.py $dll[0].FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify browser rendering and independent file sessions with the packaged DLL
+        id: browser-interop
         shell: pwsh
         run: |
           python -m pip install playwright==1.56.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $dll = @(Get-ChildItem -Recurse -LiteralPath out/install -Filter nestlink_minirtc.dll)
           if ($dll.Count -ne 1) { throw "Missing or ambiguous MiniRTC DLL" }
-          python third-party/minirtc/browser_interop.py $dll[0].FullName chrome msedge
+          python third-party/minirtc/browser_interop.py $dll[0].FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/minirtc-browser-interop.json" -Destination out/
+      - name: Retain browser observations for this DLL
+        if: always() && steps.browser-interop.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: minirtc-browser-interop-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/minirtc-browser-interop.json
+          if-no-files-found: warn
       - name: Record corresponding sources, dependency licenses and release provenance
         run: python third-party/minirtc/provenance.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
