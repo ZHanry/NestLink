@@ -656,29 +656,31 @@ impl DesktopApp {
                     theme::color(&self.tokens.media.canvas),
                 );
                 let mut image_rect = None;
-                #[cfg(windows)]
-                if self.gpu_video.active() && let Some((_,image_width,image_height))=self.video_layout {
-                    let size=egui::vec2(image_width as f32,image_height as f32);
-                    let scale=if original { 1. / ui.ctx().pixels_per_point() } else { (rect.width()/size.x).min(rect.height()/size.y) };
-                    let target=egui::Rect::from_center_size(rect.center(),size*scale);
-                    self.gpu_video.paint(ui,target);
-                    if self.gpu_video.submitted {image_rect=Some(target);}
-                }
-                if let (Some(texture), Some((_, image_width, image_height))) =
-                    (&self.video_texture, self.video_layout)
+                if let Some(size) = source
+                    && size.x > 0.
+                    && size.y > 0.
                 {
-                    if image_width > 0 && image_height > 0 {
-                        let image_size = egui::vec2(image_width as f32, image_height as f32);
-                        let scale = if original { 1. / ui.ctx().pixels_per_point() } else { (rect.width() / image_size.x).min(rect.height() / image_size.y) };
-                        let target_rect =
-                            egui::Rect::from_center_size(rect.center(), image_size * scale);
+                    let scale = if original {
+                        1.
+                    } else {
+                        (rect.width() / size.x).min(rect.height() / size.y)
+                    };
+                    let target = egui::Rect::from_center_size(rect.center(), size * scale);
+                    #[cfg(windows)]
+                    if self.gpu_video.active() {
+                        self.gpu_video.paint(ui, target);
+                        if self.gpu_video.submitted {
+                            image_rect = Some(target);
+                        }
+                    }
+                    if let Some(texture) = &self.video_texture {
                         ui.painter().image(
                             texture.id(),
-                            target_rect,
+                            target,
                             egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1., 1.)),
-                        egui::Color32::WHITE,
+                            egui::Color32::WHITE,
                         );
-                        image_rect = Some(target_rect);
+                        image_rect = Some(target);
                     }
                 }
                 if image_rect.is_none() {
