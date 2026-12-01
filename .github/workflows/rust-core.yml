@@ -86,6 +86,16 @@ jobs:
           python scripts/refactor-windows-normal-user.py rustc -vV
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/refactor-windows-normal-user.py cargo test --locked -p nestlink-platform-security --tests -p nestlink-privileged --lib --no-fail-fast
+      - name: Verify managed TURN streams with host UDP denied and check active revocation
+        shell: pwsh
+        run: |
+          $arguments = @('test', '--locked', '-p', 'nestlink-sdk', '--lib', 'webrtc_host::turn_stream::tests::', '--', '--show-output', '--test-threads=1')
+          if ($env:RUNNER_OS -eq 'Windows') {
+            python scripts/refactor-windows-normal-user.py cargo @arguments
+          } else {
+            cargo @arguments
+          }
+          exit $LASTEXITCODE
       - name: Check independent subnet signatures and exact local consent
         if: ${{ !cancelled() }}
         shell: pwsh

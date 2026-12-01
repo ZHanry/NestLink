@@ -23,6 +23,7 @@ url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+nestlink-turn-service.workspace = true
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "json"] }
 tempfile = "3.23.0"
 rcgen.workspace = true

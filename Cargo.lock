@@ -4230,6 +4230,7 @@ dependencies = [
  "nestlink-transport-stream",
  "nestlink-transport-wss",
  "nestlink-traversal",
+ "nestlink-turn-service",
  "prost",
  "quinn",
  "rcgen 0.14.10",

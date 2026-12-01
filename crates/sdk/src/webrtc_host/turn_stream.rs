@@ -164,3 +164,6 @@ impl<S: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static> Conn for StreamC
         self
     }
 }
+
+#[cfg(test)]
+mod tests;

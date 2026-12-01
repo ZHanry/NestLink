@@ -70,6 +70,33 @@ class GitForkNotices(unittest.TestCase):
             N.dependency_fork_review(policy, 'turn', '9.9.9')
         self.assertEqual(N.dependency_fork_review(policy, 'turn', '0.11.0')['directory'], 'turn-client')
 
+    def test_ice_overlay_requires_exact_reviewed_baseline_and_local_files(self):
+        import shutil
+        for mutate in (False, True):
+            with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                metadata = self.fixture(root)
+                ice = next(p for p in metadata['packages'] if p['name'] == 'webrtc-ice')
+                original = ice['source']
+                overlay = root / 'third-party/webrtc-ice'
+                overlay.parent.mkdir()
+                shutil.copytree(ROOT / 'third-party/webrtc-ice', overlay)
+                ice.update(source=None, manifest_path=str(overlay / 'Cargo.toml'))
+                lock = root / 'Cargo.lock'
+                before = 'name="webrtc-ice"\nversion="0.14.0"\nsource=' + json.dumps(original) + '\n'
+                lock.write_text(lock.read_text().replace(before, 'name="webrtc-ice"\nversion="0.14.0"\n'), encoding='utf-8')
+                if mutate:
+                    with (overlay / 'src/udp_network.rs').open('ab') as output:
+                        output.write(b' ')
+                    with self.assertRaisesRegex(ValueError, 'overlay source bytes'):
+                        N.collect(root, metadata, root / 'notices')
+                else:
+                    index = N.collect(root, metadata, root / 'notices')
+                    evidence = next(p for p in index['packages'] if p['name'] == 'webrtc-ice')
+                    self.assertEqual(evidence['local_source_path'], 'third-party/webrtc-ice')
+                    self.assertIn('src/udp_network.rs', evidence['reviewed_local_changes'])
+                    self.assertNotIn('first_party_license_path', evidence)
+
     def test_two_versions_cannot_share_a_source_directory(self):
         policy = json.loads((ROOT / 'config/dependency-forks.json').read_text(encoding='utf-8'))
         policy['packages']['turn@0.11.0']['directory'] = 'turn'
