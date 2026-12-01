@@ -55,6 +55,18 @@ fn interface_address() -> Result<IpAddr> {
 #[tokio::test]
 async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_network_change()
 -> Result {
+    exercise_coordinator(false).await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires the packaged MiniRTC DLLs beside the test executable"]
+async fn packaged_minirtc_native_endpoints_prove_and_exchange_authorized_frames() -> Result {
+    assert!(nestlink_sdk::webrtc_host::minirtc_host_available());
+    exercise_coordinator(true).await
+}
+
+async fn exercise_coordinator(minirtc: bool) -> Result {
     let deployment = random_id();
     let signer = PermitSigner::generate();
     let issuer = signer.public_key();
@@ -100,7 +112,7 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
         .enroll(
             &host,
             "host".into(),
-            "linux-x11".into(),
+            if minirtc { "windows" } else { "linux-x11" }.into(),
             vec!["host".into(), "vp8".into()],
             "direct_only".into(),
         )
@@ -126,6 +138,15 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
         )
         .await?;
     let permit = controller_sdk.permit(&request.id).await?;
+    let engine = nestlink_protocol::native_ice::MINIRTC_CAPABILITY;
+    assert_eq!(
+        permit.claims().required_capabilities.iter().any(|cap| cap == engine),
+        minirtc
+    );
+    let mut capabilities = vec!["vp8".into()];
+    if minirtc {
+        capabilities.push(engine.into());
+    }
     let original_permit_digest = permit.digest();
     let original_business_generation = permit.claims().connection_generation;
     assert_eq!(
@@ -168,7 +189,7 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
                 NativeMediaSessionOptions {
                     session: NativeSessionOptions {
                         granted_permissions: vec![Permission::View, Permission::FileRead],
-                        supported_capabilities: vec!["vp8".into()],
+                        supported_capabilities: capabilities.clone(),
                         local_paths: PathSet::DIRECT,
                     },
                     media: None,
@@ -195,7 +216,7 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
                 &controller,
                 NativeSessionOptions {
                     granted_permissions: vec![Permission::View, Permission::FileRead],
-                    supported_capabilities: vec!["vp8".into()],
+                    supported_capabilities: capabilities.clone(),
                     local_paths: PathSet::DIRECT,
                 },
                 &[],
@@ -213,7 +234,7 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
             &controller,
             NativeSessionOptions {
                 granted_permissions: vec![Permission::View, Permission::FileRead],
-                supported_capabilities: vec!["vp8".into()],
+                supported_capabilities: capabilities.clone(),
                 local_paths: PathSet::DIRECT,
             },
             &[],
@@ -225,7 +246,7 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
             &host,
             NativeSessionOptions {
                 granted_permissions: vec![Permission::View, Permission::FileRead],
-                supported_capabilities: vec!["vp8".into()],
+                supported_capabilities: capabilities,
                 local_paths: PathSet::DIRECT,
             },
             &[],
@@ -237,19 +258,17 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
     assert_eq!(host_session.candidate.path(), Path::Direct);
     assert!(controller_session.uses_bilateral_ice());
     assert!(host_session.uses_bilateral_ice());
-    let observations = [
-        controller_session
-            .path_observation()
-            .ok_or("missing controller path observer")?,
-        host_session
-            .control
-            .path_observation()
-            .ok_or("missing host path observer")?,
-    ];
+    let mut observations = Vec::new();
     for (session, observation) in [
-        (&controller_session, &observations[0]),
-        (&host_session, &observations[1]),
+        (&controller_session, controller_session.path_observation()),
+        (&host_session, host_session.control.path_observation()),
     ] {
+        if minirtc {
+            assert_eq!(session.candidate.transport, nestlink_protocol::api::Transport::WebRtc);
+            assert!(observation.is_none());
+            continue;
+        }
+        let observation = observation.ok_or("missing native QUIC path observer")?;
         assert_eq!(
             observation.binding().business_grant_digest,
             original_permit_digest
@@ -269,6 +288,7 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
         assert_eq!(observation.binding().path, Path::Direct);
         assert_eq!(observation.binding().path_grant_id, None);
         assert_eq!(observation.binding().transport_group, None);
+        observations.push(observation);
     }
     let ice_addresses = [
         controller_session.candidate.address,
@@ -299,6 +319,11 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
             .is_err()
     );
 
+    if minirtc {
+        controller_sdk.revoke_remote(&request.id).await?;
+        assert!(host_sdk.host_permit(&host, &request.id).await.is_err());
+        host_session.control.stop(StopReason::Revoked)?;
+    }
     controller_endpoint.invalidate_network(2)?;
     let report = tokio::time::timeout(
         Duration::from_secs(2),
@@ -314,7 +339,8 @@ async fn coordinator_exchanges_current_signed_candidates_proves_and_stops_on_net
             .map_err(|error| format!("native ICE peer close shutdown: {error}"))??;
     // A network-change close is explicitly retryable. The peer learns that
     // its transport was lost; it has not received an authority revocation.
-    assert_eq!(host_report.reason, StopReason::TransportLost);
+    assert_eq!(host_report.reason, if minirtc { StopReason::Revoked } else { StopReason::TransportLost });
+    assert!(host_session.channels.send(nestlink_transport_stream::Channel::FileRead, &bytes).await.is_err());
     for observation in &observations {
         assert!(observation.snapshot().stopped);
         assert_eq!(observation.snapshot().rtt, None);

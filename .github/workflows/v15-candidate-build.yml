@@ -199,6 +199,16 @@ jobs:
               compiler = next(pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe" for key in ("ProgramFiles(x86)", "ProgramFiles") if (pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe").is_file())
               collect += ["--iscc", str(compiler), "--minirtc", str(scratch / "candidate-minirtc")]
           subprocess.run(collect, check=True, timeout=900)
+      - name: Exchange files over the packaged Windows MiniRTC transport through the product SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $deps = Join-Path $env:CARGO_TARGET_DIR "$env:RUST_TARGET/release/deps"
+          $runtime = Join-Path $env:RUNNER_TEMP "candidate-minirtc/install/bin"
+          if (!(Test-Path -LiteralPath (Join-Path $runtime 'nestlink_minirtc.dll'))) { throw 'MiniRTC runtime missing' }
+          Get-ChildItem -LiteralPath $runtime -Filter '*.dll' -File | Copy-Item -Destination $deps
+          cargo test --release --locked --target $env:RUST_TARGET -p nestlink-sdk --test native_session -- --ignored --exact packaged_minirtc_native_endpoints_prove_and_exchange_authorized_frames --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Compile fixed Windows native UI regression executable for local testing
         if: runner.os == 'Windows'
         shell: python
