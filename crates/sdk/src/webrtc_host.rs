@@ -2014,7 +2014,9 @@ impl WebRtcHostPeer {
         if self.video_sender.is_some() {
             self.validate_video_answer(&local.sdp)?;
         }
-        nestlink_protocol::webrtc::video::validate_answer(&remote.sdp, &local.sdp)?;
+        if permit.claims().permissions.contains(&(Permission::View as i32)) {
+            nestlink_protocol::webrtc::video::validate_answer(&remote.sdp, &local.sdp)?;
+        }
         data::validate_sctp_message_size(&local.sdp)?;
         let fingerprint = dtls_fingerprint(&local.sdp)?;
         let description = WebRtcDescription {
