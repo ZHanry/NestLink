@@ -1074,7 +1074,7 @@ mod wasm {
         api::{Candidate, SignalPayload, WebRtcDescription},
         webrtc::{
             MAX_WEBRTC_CONTROL_BYTES, WEBRTC_CONTROL_LABEL, WebRtcControl, WebRtcDisplayControl,
-            WebRtcInputAction, restrict_media_sdp, validate_media_sdp,
+            WebRtcInputAction, restrict_permitted_sdp, validate_permitted_sdp,
         },
     };
     use nestlink_sdk::{Sdk, SignalCursor, TurnCredentials};
@@ -2204,7 +2204,7 @@ mod wasm {
             restrict_local_description(&answer, self.permit.claims())?;
             if has_view {
                 let answer_sdp = answer.get_sdp().ok_or(PeerError::BrowserOperation)?;
-                nestlink_protocol::webrtc::video::validate_answer(&description.sdp, &answer_sdp)
+                nestlink_protocol::webrtc::video::validate_minirtc_answer(&description.sdp, &answer_sdp)
                     .map_err(|_| PeerError::CodecUnavailable)?;
             }
             self.await_bounded(async {
@@ -3863,7 +3863,7 @@ mod wasm {
         claims: &PermitClaims,
     ) -> Result<(), PeerError> {
         let sdp = description.get_sdp().ok_or(PeerError::BrowserOperation)?;
-        let restricted = restrict_media_sdp(&sdp, &claims.permissions)
+        let restricted = restrict_permitted_sdp(&sdp, claims)
             .map_err(|_| PeerError::CodecUnavailable)?;
         description.set_sdp(&restricted);
         Ok(())
@@ -4246,7 +4246,7 @@ mod wasm {
         description
             .validate(claims)
             .map_err(|_| PeerError::SignalRejected)?;
-        validate_media_sdp(&description.sdp, &claims.permissions)
+        validate_permitted_sdp(&description.sdp, claims)
             .map_err(|_| PeerError::CodecUnavailable)?;
         let kind = match description.kind.as_str() {
             "offer" => RtcSdpType::Offer,
@@ -4284,7 +4284,7 @@ mod wasm {
         description
             .validate(claims)
             .map_err(|_| PeerError::SignalRejected)?;
-        validate_media_sdp(&description.sdp, &claims.permissions)
+        validate_permitted_sdp(&description.sdp, claims)
             .map_err(|_| PeerError::CodecUnavailable)?;
         Ok(description)
     }

@@ -75,7 +75,7 @@ impl MiniHost {
         let ice_id = p.connection_generation;
         let config = Zeroizing::new(serde_json::to_vec(&json!({
             "local_id":p.host_device_id, "remote_id":p.controller_device_id, "session_id":p.session_id,
-            "endpoint":"browser", "offerer":true, "fps":30, "turn_mode":turn_mode,
+            "endpoint":"browser", "offerer":true, "prefer_av1":true, "fps":30, "turn_mode":turn_mode,
             "send_video":p.permissions.contains(&(Permission::View as i32)),
             "send_audio":p.permissions.contains(&(Permission::Audio as i32)),
             "receive_video":false, "receive_audio":false, "channels":labels,
@@ -335,7 +335,7 @@ impl WebRtcHostPeer {
                 "offer" => {
                     if outgoing.is_some() { return Err(invalid()); }
                     let sdp = field(&value, "sdp")?;
-                    validate_media_sdp(sdp, &permit.claims().permissions)?;
+                    nestlink_protocol::webrtc::validate_permitted_sdp(sdp, permit.claims())?;
                     validate_track_counts(sdp, permit.claims())?;
                     let description = WebRtcDescription { kind: "offer".into(),
                         sdp: nestlink_protocol::ice::without_candidates(sdp),
@@ -395,7 +395,11 @@ impl WebRtcHostPeer {
             if desc.kind != "answer" || desc.in_reply_to_sequence != Some(local_seq) {
                 return Err(invalid());
             }
-            validate_media_sdp(&desc.sdp, &permit.claims().permissions)?;
+            nestlink_protocol::webrtc::validate_permitted_sdp(&desc.sdp, permit.claims())?;
+            if permit.claims().permissions.contains(&(Permission::View as i32)) {
+                let offer = self.local_ice_signal.as_ref().and_then(|signal| signal.description.as_ref()).ok_or_else(invalid)?;
+                nestlink_protocol::webrtc::video::validate_minirtc_answer(&offer.sdp, &desc.sdp)?;
+            }
             validate_track_counts(&desc.sdp, permit.claims())?;
             data::validate_sctp_message_size(&desc.sdp)?;
             // This endpoint sends all media. Its answerer may only receive it.

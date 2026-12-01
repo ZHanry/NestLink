@@ -115,7 +115,8 @@ nl_rtc_peer* nl_rtc_open(const uint8_t* bytes, size_t size) {
         p.info.enable_srtp = true;
         p.info.trickle_ice = j.value("trickle", true);
         p.info.video_content_type = MiniRtcVideoContentType::ScreenContent;
-        p.info.video_codec = MiniRtcVideoCodec::H264;
+        p.info.video_codec = p.browser && j.value("prefer_av1", false)
+            ? MiniRtcVideoCodec::AV1 : MiniRtcVideoCodec::H264;
         p.info.video_quality = MiniRtcVideoQualityMedium;
         p.info.video_degradation_preference = MiniRtcVideoDegradationPreference::Balanced;
         p.info.video_frame_rate = j.at("fps").get<int>();

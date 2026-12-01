@@ -258,6 +258,14 @@ fn invalid(reason: &'static str) -> ContractError {
 /// Filter a locally generated offer before setLocalDescription and signing.
 /// Only VP8, supported H.264, their RTX repair payloads, and Opus are allowed.
 pub fn restrict_media_sdp(sdp: &str, permissions: &[i32]) -> Result<String, ContractError> {
+    restrict_sdp_profile(sdp, permissions, false)
+}
+
+pub fn restrict_permitted_sdp(sdp: &str, claims: &PermitClaims) -> Result<String, ContractError> {
+    restrict_sdp_profile(sdp, &claims.permissions, crate::ice::host_offers(claims))
+}
+
+fn restrict_sdp_profile(sdp: &str, permissions: &[i32], minirtc: bool) -> Result<String, ContractError> {
     if sdp.len() > 65_536 || sdp.contains('\0') {
         return Err(invalid("invalid SDP budget"));
     }
@@ -273,7 +281,7 @@ pub fn restrict_media_sdp(sdp: &str, permissions: &[i32]) -> Result<String, Cont
         let end = (start + 1..lines.len())
             .find(|index| lines[*index].starts_with("m="))
             .unwrap_or(lines.len());
-        filter_section(&lines[start..end], permissions, &mut output)?;
+        filter_section(&lines[start..end], permissions, minirtc, &mut output)?;
         start = end;
     }
     Ok(format!("{}\r\n", output.join("\r\n")))
@@ -282,13 +290,21 @@ pub fn restrict_media_sdp(sdp: &str, permissions: &[i32]) -> Result<String, Cont
 /// Remote answers must already conform; filtering remote SDP would invalidate
 /// the exact signed description and can hide an unapproved codec negotiation.
 pub fn validate_media_sdp(sdp: &str, permissions: &[i32]) -> Result<(), ContractError> {
-    let restricted = restrict_media_sdp(sdp, permissions)?;
+    validate_sdp_profile(sdp, permissions, false)
+}
+
+pub fn validate_permitted_sdp(sdp: &str, claims: &PermitClaims) -> Result<(), ContractError> {
+    validate_sdp_profile(sdp, &claims.permissions, crate::ice::host_offers(claims))
+}
+
+fn validate_sdp_profile(sdp: &str, permissions: &[i32], minirtc: bool) -> Result<(), ContractError> {
+    let restricted = restrict_sdp_profile(sdp, permissions, minirtc)?;
     if restricted.lines().eq(sdp.lines()) {
         Ok(())
     } else {
         Err(ContractError::new(
             ErrorCode::CodecUnsupported,
-            "SDP exceeds VP8/H.264/Opus profile",
+            "SDP exceeds negotiated media profile",
         ))
     }
 }
@@ -296,6 +312,7 @@ pub fn validate_media_sdp(sdp: &str, permissions: &[i32]) -> Result<(), Contract
 fn filter_section(
     lines: &[&str],
     permissions: &[i32],
+    minirtc: bool,
     output: &mut Vec<String>,
 ) -> Result<(), ContractError> {
     let fields: Vec<_> = lines[0].split_ascii_whitespace().collect();
@@ -352,6 +369,12 @@ fn filter_section(
                 && mapping.eq_ignore_ascii_case("h264/90000")
                 && fields[3..].contains(&payload)
                 && video::H264Format::parse(formats.get(payload).copied().unwrap_or(""))?.is_some()
+            {
+                primary.insert(payload);
+            }
+            if minirtc && permission == Permission::View && mapping.eq_ignore_ascii_case("av1/90000")
+                && fields[3..].contains(&payload)
+                && video::av1_level(formats.get(payload).copied().unwrap_or("")).is_some()
             {
                 primary.insert(payload);
             }

@@ -9,8 +9,44 @@ pub enum VideoFormat {
     H264(H264Format),
 }
 
-/// Read the already validated, signed description without rewriting it.
+/// MiniRTC offers AV1 main profile, main tier, up to level 5.2 (index 14).
+/// Missing parameters have the defaults defined by the AV1 RTP payload format.
+pub(super) fn av1_level(parameters: &str) -> Option<u8> {
+    let mut level = 5;
+    let mut seen = std::collections::BTreeSet::new();
+    for parameter in parameters.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, value) = parameter.split_once('=')?;
+        let name = name.trim();
+        if !seen.insert(name) {
+            return None;
+        }
+        match (name, value.trim()) {
+            ("profile" | "tier", "0") => {}
+            ("level-idx", value) => {
+                level = value.parse().ok()?;
+                if level > 14 { return None; }
+            }
+            _ => return None,
+        }
+    }
+    Some(level)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RtpVideoFormat {
+    Legacy(VideoFormat),
+    Av1(u8),
+}
+
 pub fn offered_formats(sdp: &str) -> Result<Vec<(u8, VideoFormat)>, ContractError> {
+    Ok(rtp_formats(sdp)?.into_iter().filter_map(|(pt, format)| match format {
+        RtpVideoFormat::Legacy(format) => Some((pt, format)),
+        RtpVideoFormat::Av1(_) => None,
+    }).collect())
+}
+
+/// Read the already validated, signed description without rewriting it.
+fn rtp_formats(sdp: &str) -> Result<Vec<(u8, RtpVideoFormat)>, ContractError> {
     if sdp.len() > 65_536 || sdp.contains('\0') {
         return Err(invalid("invalid SDP budget"));
     }
@@ -57,11 +93,15 @@ pub fn offered_formats(sdp: &str) -> Result<Vec<(u8, VideoFormat)>, ContractErro
             .ok_or_else(|| invalid("invalid RTP payload"))?;
         if let Some(mapping) = mappings.get(pt) {
             if mapping.eq_ignore_ascii_case("vp8/90000") {
-                result.push((number, VideoFormat::Vp8));
+                result.push((number, RtpVideoFormat::Legacy(VideoFormat::Vp8)));
             } else if mapping.eq_ignore_ascii_case("h264/90000")
                 && let Some(format) = H264Format::parse(formats.get(pt).copied().unwrap_or(""))?
             {
-                result.push((number, VideoFormat::H264(format)));
+                result.push((number, RtpVideoFormat::Legacy(VideoFormat::H264(format))));
+            } else if mapping.eq_ignore_ascii_case("av1/90000")
+                && let Some(level) = av1_level(formats.get(pt).copied().unwrap_or(""))
+            {
+                result.push((number, RtpVideoFormat::Av1(level)));
             }
         }
     }
@@ -71,23 +111,34 @@ pub fn offered_formats(sdp: &str) -> Result<Vec<(u8, VideoFormat)>, ContractErro
 /// Enforce the offered payload/profile/level binding before installing a signed
 /// answer. This product deliberately negotiates symmetric level bounds.
 pub fn validate_answer(offer: &str, answer: &str) -> Result<(), ContractError> {
-    let offered = offered_formats(offer)?;
-    let answered = offered_formats(answer)?;
-    if answered.len() != 1
-        || !answered.iter().all(|(payload, actual)| {
-            offered.iter().any(|(proposed_payload, proposed)| {
-                payload == proposed_payload
-                    && match (*proposed, *actual) {
-                        (VideoFormat::Vp8, VideoFormat::Vp8) => true,
-                        (VideoFormat::H264(proposed), VideoFormat::H264(actual)) => {
-                            proposed.profile == actual.profile
-                                && actual.level_idc <= proposed.level_idc
-                        }
-                        _ => false,
-                    }
-            })
+    validate_formats(offer, answer, false)
+}
+
+pub fn validate_minirtc_answer(offer: &str, answer: &str) -> Result<(), ContractError> {
+    validate_formats(offer, answer, true)
+}
+
+fn validate_formats(offer: &str, answer: &str, minirtc: bool) -> Result<(), ContractError> {
+    use RtpVideoFormat::{Av1, Legacy};
+    let offered = rtp_formats(offer)?;
+    let answered = rtp_formats(answer)?;
+    // One AV1 and one H.264 format let the sender fall back if its AV1 encoder
+    // cannot initialize. Both payloads must be accepted by the receiver.
+    let valid_count = answered.len() == 1 || (minirtc && answered.len() == 2
+        && answered.iter().any(|(_, format)| matches!(format, Av1(_)))
+        && answered.iter().any(|(_, format)| matches!(format, Legacy(VideoFormat::H264(_)))));
+    if !valid_count || !answered.iter().all(|(payload, actual)| {
+        offered.iter().any(|(proposed_payload, proposed)| {
+            payload == proposed_payload && match (*proposed, *actual) {
+                (Av1(maximum), Av1(level)) => minirtc && level <= maximum,
+                (Legacy(VideoFormat::Vp8), Legacy(VideoFormat::Vp8)) => !minirtc,
+                (Legacy(VideoFormat::H264(maximum)), Legacy(VideoFormat::H264(value))) => {
+                    maximum.profile == value.profile && value.level_idc <= maximum.level_idc
+                }
+                _ => false,
+            }
         })
-    {
+    }) {
         return Err(invalid(
             "video answer exceeds offered payload/profile/level",
         ));
@@ -231,6 +282,17 @@ fn level_limits(level: u8) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minirtc_binds_av1_and_h264_fallback_to_the_offered_payloads() {
+        let offer = "m=video 9 UDP/TLS/RTP/SAVPF 96 102\r\na=rtpmap:96 AV1/90000\r\na=fmtp:96 profile=0;level-idx=14;tier=0\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 profile-level-id=42e01f;packetization-mode=1\r\n";
+        let accepted = offer.replace("level-idx=14", "level-idx=5");
+        assert!(validate_minirtc_answer(offer, &accepted).is_ok());
+        assert!(validate_answer(offer, &accepted).is_err());
+        assert!(validate_minirtc_answer(offer, &accepted.replace("SAVPF 96 102", "SAVPF 102")).is_ok());
+        assert!(validate_minirtc_answer(offer, &accepted.replace("SAVPF 96 102", "SAVPF 96").replace("profile=0", "profile=2")).is_err());
+        assert!(validate_minirtc_answer(&accepted, offer).is_err());
+    }
 
     #[test]
     fn signed_answers_cannot_change_payload_profile_or_raise_level() -> Result<(), ContractError> {
