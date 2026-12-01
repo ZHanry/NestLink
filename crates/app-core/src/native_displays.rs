@@ -38,7 +38,7 @@ pub struct NativeDisplayState {
     pub pending: Option<NativeDisplayRequest>,
     pub format_epoch: u64,
     pub format_sha256: [u8; 32],
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_settings: Option<nestlink_protocol::native_quality::NativeVideoSettingsState>,
 }
 struct State {

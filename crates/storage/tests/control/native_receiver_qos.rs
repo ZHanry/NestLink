@@ -16,6 +16,7 @@ fn enroll_qos(
     ];
     if supports {
         capabilities.push(CAPABILITY.into());
+        if platform == "windows" { capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into()); }
     }
     let mut body = DeviceRegistration {
         challenge_id: challenge.id,
@@ -39,12 +40,16 @@ fn enroll_qos(
 #[test]
 fn receiver_qos_requires_both_signed_native_declarations_and_keeps_original_permit_scope() -> Result
 {
-    for (controller_supports, host_supports, browser) in [
-        (false, false, false),
-        (false, true, false),
-        (true, false, false),
-        (true, true, false),
-        (true, true, true),
+    for (controller_supports, host_supports, browser, host_platform) in [
+        (false, false, false, "linux-x11"),
+        (false, true, false, "linux-x11"),
+        (true, false, false, "linux-x11"),
+        (true, true, false, "linux-x11"),
+        (true, true, true, "linux-x11"),
+        (true, true, false, "windows"),
+        (true, false, false, "windows"),
+        (false, true, false, "windows"),
+        (true, true, true, "windows"),
     ] {
         let (mut store, _, _, controller_account, host_account) = fixture()?;
         let controller = InstallationIdentity::generate();
@@ -62,7 +67,7 @@ fn receiver_qos_requires_both_signed_native_declarations_and_keeps_original_perm
             &host_account,
             &host,
             true,
-            "linux-x11",
+            host_platform,
             host_supports,
         )?;
         let request = store.create_remote(
@@ -111,6 +116,10 @@ fn receiver_qos_requires_both_signed_native_declarations_and_keeps_original_perm
             controller_supports && host_supports && !browser
         );
         assert_eq!(initial.permissions, vec![Permission::View as i32]);
+        assert_eq!(
+            initial.required_capabilities.iter().any(|cap| cap == nestlink_protocol::native_quality::CAPABILITY),
+            controller_supports && host_supports && !browser && host_platform == "windows"
+        );
         assert_eq!(initial.paths, vec![Path::Direct as i32]);
         let controller_proof =
             store.renewal_transcript(&controller_account, &request.id, 2, false, 1004)?;
