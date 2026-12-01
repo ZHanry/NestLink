@@ -41,6 +41,16 @@ async function security(page) {
   await page.waitForSelector(PANEL, { visible: true, timeout: 12000 });
   await page.waitForFunction(() => document.querySelector('.refresh-button')?.disabled === false);
 }
+async function responseToClick(page, method, pathname, trigger) {
+  const controller = new AbortController();
+  try {
+    const [response] = await Promise.all([
+      page.waitForResponse(response => matches(response, method, pathname), { timeout: 12000, signal: controller.signal }),
+      trigger(),
+    ]);
+    return response;
+  } finally { controller.abort(); }
+}
 async function action(page, text, method, pathname, status = 200) {
   if (/invitation|role|member|Archive space|space audit/i.test(text) && text !== 'Accept invitation') {
     const tab = await page.$('[data-space-tab="1"]');
@@ -48,10 +58,8 @@ async function action(page, text, method, pathname, status = 200) {
   }
   if (/Join or rejoin device|Remove device/.test(text)) await page.locator('[data-space-tab="0"]').click();
   const captured = status === 200 || status === 201 ? active.observers.get(page)?.expect(method + ' ' + pathname, status, 12000) : null;
-  const pending = page.waitForResponse(response => matches(response, method, pathname), { timeout: 12000 });
   try {
-    await click(page, PANEL + ' button', text);
-    const response = await pending;
+    const response = await responseToClick(page, method, pathname, () => click(page, PANEL + ' button', text));
     check(response.status() === status, text + ' returned unexpected status ' + response.status());
     const body = status !== 200 && status !== 201 ? null : captured ? await captured.promise : await response.json();
     await settled(page);
@@ -59,9 +67,16 @@ async function action(page, text, method, pathname, status = 200) {
   } finally { captured?.cancel(); }
 }
 async function read(page, name) {
-  const pending = page.waitForResponse(response => matches(response, 'GET', active.base), { timeout: 12000 });
-  await click(page, PANEL + ' button', name + ' · ', true);
-  check((await pending).status() === 200, 'Space read failed');
+  const pathname = active.base;
+  // The global refresh button can settle before this component's own list
+  // request finishes. Only click after its actual target row is available.
+  await page.waitForFunction((panel, name) =>
+    [...document.querySelectorAll(panel + ' .space-card')].some(button => !button.disabled
+      && button.getBoundingClientRect().height > 0 && button.querySelector('strong')?.textContent === name),
+  { timeout: 12000 }, PANEL, name);
+  const response = await responseToClick(page, 'GET', pathname,
+    () => click(page, PANEL + ' .space-card', name + ' · ', true));
+  check(response.status() === 200, 'Space read failed');
   await settled(page);
 }
 async function signIn(page, ready, username, link) {
@@ -101,12 +116,11 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
     await page.waitForFunction(() => document.querySelector('#new-account')?.disabled === false);
     await page.locator('#new-account').fill(username);
     await page.locator('#new-account-password').fill(ready.password);
-    let pending = page.waitForResponse(response => matches(response, 'POST', '/api/v3/accounts'));
     const accountCapture = active.observers.get(page)?.expect('POST /api/v3/accounts', 201, 12000);
     let account;
     try {
-      await page.locator('.account-create-form button[type="submit"]').click();
-      const accountResponse = await pending;
+      const accountResponse = await responseToClick(page, 'POST', '/api/v3/accounts',
+        () => page.locator('.account-create-form button[type="submit"]').click());
       check(accountResponse.status() === 201, 'Recipient account was not created through UI');
       account = (accountCapture ? await accountCapture.promise : await accountResponse.json()).id;
     } finally { accountCapture?.cancel(); }
@@ -225,10 +239,13 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
 
     facts.stage = 'late_reply_and_secret_cleanup';
     let arrived = false;
-    pending = page.waitForResponse(response => matches(response, 'GET', active.base));
-    pending.then(() => { arrived = true; });
-    const requested = page.waitForRequest(request => request.method() === 'GET' && new URL(request.url()).pathname === active.base);
-    await click(page, PANEL + ' button', name + ' · ', true); await requested;
+    const pathname = active.base;
+    const pending = page.waitForResponse(response => matches(response, 'GET', pathname));
+    pending.then(() => { arrived = true; }, () => {});
+    await Promise.all([
+      page.waitForRequest(request => request.method() === 'GET' && new URL(request.url()).pathname === pathname),
+      click(page, PANEL + ' button', name + ' · ', true),
+    ]);
     await click(page, '.sidebar nav button', 'Remote desktop');
     check(!arrived, 'Unmount did not precede delayed real space reply');
     check((await pending).status() === 200, 'Delayed space response was not real success');
