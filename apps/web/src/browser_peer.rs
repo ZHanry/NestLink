@@ -15,6 +15,12 @@ use nestlink_sdk::DeviceIdentity;
 use std::{cell::Cell, rc::Rc};
 use zeroize::Zeroize;
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "browser_quality.rs"]
+mod browser_quality;
+#[cfg(any(target_arch = "wasm32", test))]
+pub use browser_quality::{QualitySnapshot, QualityStatus};
+
 const MAX_ICE_SERVERS: usize = 16;
 const MAX_ICE_URLS_PER_SERVER: usize = 8;
 const MAX_ICE_URL_BYTES: usize = 512;
@@ -1048,6 +1054,8 @@ mod tests {
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
+    use super::browser_quality::QualityControl;
+    use nestlink_protocol::webrtc::quality::{self, Operation as QualityOperation, VideoSettings};
     use crate::browser_data::{BrowserDataChannels, BrowserDataError};
     use crate::browser_diagnostics::BrowserConnectionDiagnostics;
     use crate::browser_displays::{DisplayClientState, DisplayPermitWindow, PendingDisplayCatalog};
@@ -1115,6 +1123,7 @@ mod wasm {
     }
 
     struct ControlReceiveState {
+        quality: Rc<RefCell<QualityControl>>,
         pending: Rc<RefCell<Option<WebRtcControl>>>,
         proofs: Rc<RefCell<VecDeque<WebRtcControl>>>,
         proof_complete: Rc<Cell<bool>>,
@@ -1540,6 +1549,7 @@ mod wasm {
     }
 
     pub struct BrowserPeer {
+        quality: Rc<RefCell<QualityControl>>,
         diagnostics: BrowserConnectionDiagnostics,
         peer: RtcPeerConnection,
         sdk: Rc<Mutex<Sdk>>,
@@ -1800,12 +1810,14 @@ mod wasm {
             )));
             let display_deadline = Rc::new(Cell::new(None));
             let display_permit = Rc::new(RefCell::new(None));
+            let quality = Rc::new(RefCell::new(QualityControl::default()));
             let control_handler = renewal_handler(
                 &peer,
                 &control_channel,
                 cancelled.clone(),
                 authority.clone(),
                 ControlReceiveState {
+                    quality: quality.clone(),
                     pending: pending_renewal.clone(),
                     proofs: proof_messages.clone(),
                     proof_complete: proof_complete.clone(),
@@ -1828,6 +1840,7 @@ mod wasm {
             );
             diagnostics.mark(ConnectionStage::PeerCreated);
             Ok(Self {
+                quality,
                 diagnostics,
                 peer,
                 sdk,
@@ -2686,6 +2699,39 @@ mod wasm {
                     return Ok(snapshot);
                 }
                 self.wait_tick(deadline).await?;
+            }
+        }
+
+        pub fn reset_video_settings(&self) {
+            self.quality.borrow_mut().reset();
+        }
+
+        pub fn video_settings(&self) -> QualitySnapshot {
+            let authority = self.authority.borrow();
+            if !quality::supported(authority.permit.claims()) || !self.proof_complete.get() || !authority.path.ready() {
+                return QualitySnapshot::default();
+            }
+            let mut control = self.quality.borrow_mut();
+            if let Ok(now) = monotonic_ms() { control.expire(now); }
+            control.snapshot()
+        }
+
+        /// Query once after display selection or explicitly retry a failed query.
+        /// Applying a preset stays pending until the encoder responds.
+        pub fn request_video_settings(&self, settings: Option<VideoSettings>) {
+            if self.ensure_live().is_err() { return; }
+            let authority = self.authority.borrow();
+            let permit = authority.permit.claims();
+            if !self.proof_complete.get() || !authority.path.ready() || !quality::supported(permit) { return; }
+            let mut control = self.quality.borrow_mut();
+            let Ok(now) = monotonic_ms() else { return; };
+            let operation = settings.map_or(QualityOperation::Query, |settings| QualityOperation::Set { settings });
+            let Some(message) = control.begin(permit, operation, now) else { return; };
+            if self.control_channel.ready_state() != web_sys::RtcDataChannelState::Open
+                || self.control_channel.buffered_amount() > 1_048_576
+                || !message.encode(permit).is_ok_and(|bytes| self.control_channel.send_with_u8_array(&bytes).is_ok())
+            {
+                control.unconfirmed();
             }
         }
 
@@ -3844,6 +3890,7 @@ mod wasm {
         let peer = peer.clone();
         let channel = channel.clone();
         let ControlReceiveState {
+            quality,
             pending,
             proofs,
             proof_complete,
@@ -3877,6 +3924,16 @@ mod wasm {
                 close_peer(&peer, &cancelled);
                 return;
             };
+            if bytes.starts_with(quality::MAGIC) {
+                let live = authority.borrow();
+                if binary && proof_complete.get() && live.path.ready()
+                    && let Ok(message) = quality::Message::decode(&bytes)
+                    && message.valid_for(live.permit.claims())
+                {
+                    quality.borrow_mut().receive(&message, live.last_monotonic_ms);
+                }
+                return;
+            }
             if bytes.starts_with(b"NLDB") {
                 let receive = || -> Result<(), PeerError> {
                     if !binary || !authority.borrow().path.ready() {

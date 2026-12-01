@@ -28,7 +28,7 @@ fn signed_setup_features_get_a_bounded_setup_then_normal_dual_signed_renewal() -
             &controller,
             &browser_key,
             1000,
-            &[SETUP_CAPABILITY, TRICKLE_CAPABILITY, HOST_OFFER_CAPABILITY],
+            &[SETUP_CAPABILITY, TRICKLE_CAPABILITY, HOST_OFFER_CAPABILITY, nestlink_protocol::webrtc::quality::CAPABILITY],
             "direct_preferred",
         )?;
         let request = store.create_remote(
@@ -60,6 +60,7 @@ fn signed_setup_features_get_a_bounded_setup_then_normal_dual_signed_renewal() -
         let mut features = vec![SETUP_CAPABILITY.to_owned(), TRICKLE_CAPABILITY.to_owned()];
         if path_mode == "direct_preferred" {
             features.push(HOST_OFFER_CAPABILITY.to_owned());
+            features.push(nestlink_protocol::webrtc::quality::CAPABILITY.to_owned());
         }
         // A v0.6 signature must never authorize server-injected features.
         assert!(
@@ -103,6 +104,7 @@ fn signed_setup_features_get_a_bounded_setup_then_normal_dual_signed_renewal() -
             path_mode == "direct_preferred"
         );
         assert!(setup.is_setup());
+        assert_eq!(nestlink_protocol::webrtc::quality::supported(&setup), path_mode == "direct_preferred");
         assert_eq!(setup.expires_at_unix_ms - setup.issued_at_unix_ms, 30_000);
         assert!(
             setup

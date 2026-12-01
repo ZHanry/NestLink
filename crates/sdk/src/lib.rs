@@ -848,7 +848,7 @@ impl Sdk {
         };
         if host_offer_available && version.as_slice() >= [1, 0].as_slice() {
             protocol_features.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
-            if view.permissions.contains(&(Permission::View as i32)) { protocol_features.push(nestlink_protocol::webrtc::quality::CAPABILITY.into()); }
+            if view.permissions.contains(&(nestlink_protocol::Permission::View as i32)) { protocol_features.push(nestlink_protocol::webrtc::quality::CAPABILITY.into()); }
         }
         let proof = DeviceActionClaims {
             schema_version: SCHEMA_VERSION,

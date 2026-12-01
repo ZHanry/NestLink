@@ -1,6 +1,8 @@
 //! Restricted VP8/H.264/Opus WebRTC profile and bounded peer control messages.
 #[path = "webrtc_video.rs"]
 pub mod video;
+#[path = "webrtc_quality.rs"]
+pub mod quality;
 use crate::{ContractError, ErrorCode, Permission, PermitClaims, SCHEMA_VERSION};
 use std::collections::BTreeSet;
 

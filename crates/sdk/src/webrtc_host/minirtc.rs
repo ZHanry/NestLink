@@ -2,6 +2,7 @@
 use super::*;
 use nestlink_media_codec::minirtc::{Event, Transport};
 use nestlink_protocol::api::WebRtcIceCandidate;
+use nestlink_protocol::webrtc::quality::{self, Message as QualityMessage, Operation as QualityOperation, VideoQuality};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -12,6 +13,7 @@ pub(super) struct MiniHost {
     pub(super) link: Arc<Transport>,
     events: mpsc::Receiver<Value>,
     pair: watch::Receiver<Option<Pair>>,
+    quality: Option<std::sync::mpsc::Receiver<QualityMessage>>,
     open: Arc<AtomicBool>,
     pump: JoinHandle<()>,
 }
@@ -93,6 +95,7 @@ impl MiniHost {
             data_queues.insert(kind, tx);
         }
         let (out, events) = mpsc::channel(128);
+        let (quality_tx, quality_rx) = std::sync::mpsc::sync_channel(2);
         let (selected, pair) = watch::channel(None);
         let cancel = cancel.clone();
         let mut stopped = cancel.subscribe();
@@ -135,6 +138,15 @@ impl MiniHost {
                             ensure_live(&permits.borrow())?;
                             if !*path_authority.borrow() { return Err(WebRtcHostError::TurnBinding); }
                             if payload.len() > MAX_WEBRTC_CONTROL_BYTES { return Err(invalid()); }
+                            if payload.starts_with(quality::MAGIC) {
+                                if !handlers.proof_complete.load(Ordering::Acquire) || !quality::supported(permits.borrow().claims()) { return Err(WebRtcHostError::Permit); }
+                                let request = QualityMessage::decode(&payload)?;
+                                if !matches!(request.operation, QualityOperation::Query | QualityOperation::Set { .. }) { return Err(invalid()); }
+                                if request.valid_for(permits.borrow().claims()) {
+                                    quality_tx.try_send(request).map_err(|_| invalid())?;
+                                }
+                                continue;
+                            }
                             let target = if !handlers.proof_complete.load(Ordering::Acquire) {
                                 &handlers.proof_messages
                             } else if payload.starts_with(b"NLDB") && handlers.display_authorized.load(Ordering::Acquire) {
@@ -163,14 +175,16 @@ impl MiniHost {
             live.store(false, Ordering::Release);
             if run.is_err() { state.send_replace(RTCPeerConnectionState::Failed); cancel.send_replace(true); }
         });
-        Ok(Self { link, events, pair, open, pump })
+        Ok(Self { link, events, pair, open, pump, quality: Some(quality_rx) })
     }
 }
 
 impl WebRtcHostPeer {
     pub(super) fn start_minirtc_media(&mut self, video: HostVideoSource, audio: Option<HostAudioSource>,
                                       input: Option<HostInputSource>) -> Result<(), WebRtcHostError> {
-        let transport = self.mini.as_ref().ok_or(WebRtcHostError::Closed)?.link.clone();
+        let mini = self.mini.as_mut().ok_or(WebRtcHostError::Closed)?;
+        let transport = mini.link.clone();
+        let quality_requests = mini.quality.take().ok_or(WebRtcHostError::Closed)?;
         let gate = Arc::new(Mutex::new(()));
         let keyframe = Arc::new(AtomicBool::new(true));
         let (prepare, commands) = std::sync::mpsc::sync_channel(1);
@@ -186,16 +200,46 @@ impl WebRtcHostPeer {
             self.peer.clone(), self.cancel_tx.clone(), async move {
                 tokio::task::spawn_blocking(move || {
                     let mut next_frame = Instant::now();
+                    let mut quality = 1;
+                    let mut fps_limit = source.selection().codec.fps.clamp(1, 60) as u8;
+                    let mut last_request = 0;
                     loop {
                         if *cancel.borrow() { return Ok(()); }
                         if !*authority.borrow() { std::thread::sleep(POLL_INTERVAL); continue; }
                         ensure_media_permit(&permit, Permission::View)?;
+                        if let Ok(message) = quality_requests.try_recv() {
+                            let current = permit.borrow().clone();
+                            if !message.valid_for(current.claims()) || message.request_id <= last_request { continue; }
+                            last_request = message.request_id;
+                            let maximum_fps = source.selection().codec.fps.clamp(1, 60) as u8;
+                            let result = match message.operation {
+                                QualityOperation::Query => QualityOperation::Available { maximum_fps },
+                                QualityOperation::Set { settings } if settings.fps <= maximum_fps => {
+                                    let preset = match settings.quality { VideoQuality::Low => 0, VideoQuality::Balanced => 1, VideoQuality::High => 2 };
+                                    // MiniRTC supports encoder cadence 30/60. Lower requested caps
+                                    // are enforced by the source scheduler as well as the codec preset.
+                                    if link.video_settings(preset, i32::from(settings.fps.max(30)), 2).is_ok() {
+                                        quality = preset;
+                                        fps_limit = settings.fps;
+                                        next_frame = Instant::now();
+                                        QualityOperation::Applied { settings }
+                                    } else { QualityOperation::Rejected }
+                                }
+                                _ => QualityOperation::Rejected,
+                            };
+                            ensure_media_permit(&permit, Permission::View)?;
+                            let current = permit.borrow().clone();
+                            if !*cancel.borrow() && *authority.borrow() && message.valid_for(current.claims()) {
+                                let response = QualityMessage::new(current.claims(), message.request_id, result);
+                                link.send(WEBRTC_CONTROL_LABEL, response.encode(current.claims()).map_err(io::Error::other)?)?;
+                            }
+                        }
                         if let Ok(video::PrepareVideo { source: next_source, config, done }) = commands.try_recv() {
                             let result = if source.descriptor(next_source).is_some() {
                                 capture_size(config).and_then(|_| {
                                     // The engine queues this operation behind earlier video frames.
                                     // Completion establishes the encoder boundary for display selection.
-                                    link.video_settings(1, 30, 2)
+                                    link.video_settings(quality, i32::from(fps_limit.max(30)), 2)
                                 })
                             } else { Err(io::Error::other("unknown MiniRTC capture source")) };
                             let _ = done.send(result);
@@ -229,7 +273,7 @@ impl WebRtcHostPeer {
                         if *cancel.borrow() || !*authority.borrow() { continue; }
                         if force.swap(false, Ordering::AcqRel) { link.keyframe()?; }
                         link.video_bgra(width, height, pixels)?;
-                        next_frame = Instant::now() + Duration::from_micros(1_000_000 / u64::from(selected.codec.fps.clamp(1, 60)));
+                        next_frame = Instant::now() + Duration::from_micros(1_000_000 / u64::from(selected.codec.fps.clamp(1, u32::from(fps_limit))));
                     }
                 }).await.map_err(io::Error::other)?
             },
@@ -244,7 +288,7 @@ impl WebRtcHostPeer {
                 force_keyframe: keyframe, prepare, last_sequence: self.display_selection_sequence.ok_or(WebRtcHostError::EndpointProof)?,
             }));
         }
-        if let Some(source) = audio {
+        if let Some(mut source) = audio {
             let permit = self.permit_rx.clone();
             let cancel = self.cancel_tx.subscribe();
             let authority = self.path_authority_tx.subscribe();

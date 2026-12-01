@@ -122,13 +122,10 @@ async fn ensure_registered(
             .next()
             .and_then(|v| v.parse::<u32>().ok())
             .is_some_and(|major| major >= 1);
-        let needs_host_offer = host_offer_supported
-            && !entry
-                .device
-                .capabilities
-                .iter()
-                .any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY);
-        if needs_host_offer
+        let needs_media_features = host_offer_supported
+            && [nestlink_protocol::ice::HOST_OFFER_CAPABILITY, nestlink_protocol::webrtc::quality::CAPABILITY]
+                .iter().any(|feature| !entry.device.capabilities.iter().any(|value| value == feature));
+        if needs_media_features
             || server_has_features
                 && [
                     nestlink_protocol::ice::SETUP_CAPABILITY,
@@ -167,6 +164,7 @@ async fn ensure_registered(
         .is_some_and(|major| major >= 1)
     {
         features.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
+        features.push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
     }
     let enrolled = sdk
         .enroll(

@@ -181,7 +181,7 @@ impl Store {
                         value.as_str(),
                         nestlink_protocol::ice::SETUP_CAPABILITY
                             | nestlink_protocol::ice::TRICKLE_CAPABILITY
-                            | nestlink_protocol::ice::HOST_OFFER_CAPABILITY
+                            | nestlink_protocol::ice::HOST_OFFER_CAPABILITY | nestlink_protocol::webrtc::quality::CAPABILITY
                     ),
                     "windows" => matches!(
                         value.as_str(),
@@ -1135,6 +1135,7 @@ impl Store {
                 && !self.browser_session_uses_turn_tls(&actor.account_id, &view.paths, now.saturating_mul(1000))?
             {
                 required_capabilities.push(HOST_OFFER_CAPABILITY.into());
+                if view.permissions.contains(&(Permission::View as i32)) && both_support(nestlink_protocol::webrtc::quality::CAPABILITY) { required_capabilities.push(nestlink_protocol::webrtc::quality::CAPABILITY.into()); }
             }
         }
         if sequence > 1 {
