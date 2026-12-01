@@ -11,6 +11,7 @@
 - 两台 Windows 都已登记并声明支持 MiniRTC，且会话允许直连时，默认连接先协商 MiniRTC。指定网卡、端口映射或节点的连接沿用其已批准的传输方式。直连未能建立时会话按授权路径继续尝试。
 - Web 控制支持 MiniRTC 的 Windows 时，由被控端发起 WebRTC offer。允许中继且选中的受管节点公布了 TURNS 时，使用支持 TLS 证书校验的兼容引擎。浏览器设备上下线后，MiniRTC 会话会释放旧连接并按原授权方式重新申请，密码需要重新输入。
 - 可从设备列表发起观看、控制或独立文件传输。文件会话只申请选定的读写权限。可在远控窗口切换屏幕、调整显示比例、查看实际路径和导出脱敏诊断。Web 的本机静音可以随时切换。
+- 选择获准的显示器后，支持实时调整的宿主会提供画质和帧率选项。Windows 或 Web 控制端提交后会显示宿主实际应用的档位。网络波动或解码跟不上时，工具面板里的接收帧率可能低于设置值。
 - MiniRTC 的浏览器视频协商支持 AV1 主档和 H.264。最终编解码器取决于接收端接受的 RTP 格式和宿主编码器初始化结果，实际使用情况以会话接收统计为准。软件或 GPU 路径的帧率和延迟需要在目标机器实测。
 
 ## 升级和回退
@@ -24,4 +25,4 @@
 
 Windows 两种安装器将可替换的 MiniRTC DLL 和随附许可安装到应用目录。与 DLL 配套的源码、上游版本、文件摘要和构建来源放在下载附件 `NestLink-candidate-licenses.tar.gz` 的 `minirtc/` 目录。GitHub Actions 对安装和重装后的 DLL 做字节核对，并从实际安装目录加载。
 
-同源候选清单记录 Windows 安装器、Web、Linux 服务与 OCI 的长度和 SHA-256。公开标签、制品和运行证据以 GitHub Release 附件为准。真实外网直连率、物理 GPU/HDR、输入到显示延迟和 24 小时长稳按各自实测披露。历史失败与待验项可在 `rc-acceptance-status.json` 和[历史验收记录](network-rewrite/RELEASE-0.8.0-RC.md)中查阅。候选不进入生产自动更新。
+同源候选清单记录 Windows 安装器、Web、Linux 服务与 OCI 的长度和 SHA-256。公开标签、制品和运行证据以 GitHub Release 附件为准。真实外网直连率、物理 GPU/HDR、输入到显示延迟和 24 小时长稳按各自实测披露。历史失败与待验项可在 `rc-acceptance-status.json` 和[历史验收记录](network-rewrite/RELEASE-0.8.0-RC.md)中查阅。本次预发布的 Windows 安装器尚无 Authenticode 签名，Linux 更新包和 OCI 镜像尚无发行签名。可用候选清单中的 SHA-256 核对下载文件。此版本仅供手动预览，生产自动更新渠道维持原版本。
