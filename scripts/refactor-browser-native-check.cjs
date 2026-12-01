@@ -383,16 +383,15 @@ async function main() {
       } });
     check(await page.$$eval('button.record', nodes => nodes.length) === 1, 'Fixture must initially expose only its own native host');
     await page.locator('button.record').click();
-    await page.locator('.detail-pane button.primary').click();
     if (profile.with_audio) {
-      await page.locator('.remote-permissions label:first-of-type input').click();
-      check(await page.$eval('.remote-permissions label:first-of-type input', element => element.checked),
+      await page.locator('.desktop-detail .access-fields label:first-of-type input').click();
+      check(await page.$eval('.desktop-detail .access-fields label:first-of-type input', element => element.checked),
         'Synthetic audio must be explicitly requested through the actual permission control');
     }
     await ownedData.request(page, ready, args);
     await workspaceUi.permissions(page, report);
     const requestStarted = performance.now();
-    await page.locator('.remote-footer button.primary').click();
+    await page.locator('.desktop-detail-actions > button.primary').click();
     await workspaceUi.requestStarted(page, report);
     await page.waitForFunction(() => {
       return [...document.querySelectorAll('.remote-actions button.secondary')].some(button =>

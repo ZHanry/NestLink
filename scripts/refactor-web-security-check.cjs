@@ -312,11 +312,16 @@ async function main() {
   report.tools.browser = context.browser()?.version() || 'unknown';
   const button = name => page.getByRole('button', { name, exact: true });
   const workspace = () => waitFor(() => page.locator('.workspace').isVisible(), 'Workspace missing');
-  const idleRemote = () => waitFor(() => page.locator('#remote-session').getByRole('button', { name: 'Request connection', exact: true }).isEnabled(), 'Remote cleanup did not finish');
+  const idleRemote = () => waitFor(() => page.locator('#remote-session').getByRole('button', { name: 'Reconnect', exact: true }).isEnabled(), 'Remote cleanup did not finish');
   const selectAccessMethod = async method => {
-    const permissions = page.locator('[aria-controls="remote-permissions"]');
-    if (await permissions.getAttribute('aria-expanded') !== 'true') await permissions.click();
-    await page.getByLabel('Access method', { exact: false }).selectOption(method);
+    const session = page.locator('#remote-session');
+    if (await session.isVisible()) {
+      const permissions = session.locator('[aria-controls="remote-permissions"]');
+      if (await permissions.getAttribute('aria-expanded') !== 'true') await permissions.click();
+      await session.getByLabel('Access method', { exact: false }).selectOption(method);
+    } else {
+      await page.locator('.desktop-detail').getByLabel('Access method', { exact: false }).selectOption(method);
+    }
   };
   await test('production-trust-and-sign-in', async () => {
     await page.goto(origin, { waitUntil: 'networkidle' });
@@ -330,7 +335,6 @@ async function main() {
   });
   await test('trusted-denial-cleans-and-manual-retry-works', async () => {
     await page.getByRole('button', { name: new RegExp(hostName) }).click();
-    await button('Enter desktop').click();
     await selectAccessMethod('trusted_device');
     const normalCount = count('POST', /^\/api\/v3\/remote$/);
     await button('Request connection').click();
@@ -339,7 +343,7 @@ async function main() {
     check(count('POST', /^\/api\/v3\/remote$/) === normalCount, 'Trusted request silently fell back');
     check(!(await button('Retry cleanup').isVisible()), 'Denied request retained cleanup owner');
     await selectAccessMethod('local_approval');
-    await button('Request connection').click();
+    await button('Reconnect').click();
     await waitFor(() => count('POST', /^\/api\/v3\/remote$/) === normalCount + 1, 'Manual retry did not create request');
     await waitFor(async () => (await requiredApi('GET', '/remote')).requests.length === 1, 'Manual request not pending');
     const requestId = (await requiredApi('GET', '/remote')).requests[0].id;
@@ -362,7 +366,7 @@ async function main() {
   });
   const requestPassword = async () => {
     await selectAccessMethod('password');
-    await button('Request connection').click();
+    await button('Reconnect').click();
     await page.locator('#remote-access-password').waitFor({ state: 'visible' });
     check((await page.locator('#remote-session').innerText()).includes('Host password revision ' + passwordRevision), 'Password revision not disclosed');
     const requests = (await requiredApi('GET', '/remote')).requests;

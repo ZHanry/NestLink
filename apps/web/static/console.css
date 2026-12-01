@@ -1,4 +1,4 @@
-/* RC2 control center: the same surfaces, navigation and spacing as Windows. */
+/* Shared Windows and web workspace surfaces and navigation. */
 .topbar-context { display: flex; align-items: center; gap: 9px; }
 .topbar-context .brand-mark { width: 18px; height: 18px; }
 .brand-name { display: grid; gap: 5px; }
@@ -94,11 +94,6 @@
 .entry-brand-name .brand-mark { width: 43px; height: 43px; }
 .entry-brand h2 { max-width: 320px; margin: 68px 0 0; font-size: 33px; font-weight: 650; line-height: 1.55; letter-spacing: -1px; }
 .entry-brand p { max-width: 310px; margin: 16px 0 0; color: var(--subtle); font-size: 12px; line-height: 1.9; }
-.entry-graphic { display: flex; align-items: center; justify-content: center; gap: 13px; position: relative; width: 100%; margin: 40px 0; min-height: 110px; }
-.entry-graphic::before { content: ""; position: absolute; height: 1px; left: 12%; right: 12%; background: var(--line); }
-.entry-graphic > span { display: grid; place-items: center; z-index: 1; width: 65px; height: 65px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--plum-ink); }
-.entry-graphic .brand-mark { z-index: 1; width: 49px; height: 49px; }
-.entry-brand footer { margin-top: auto; color: var(--subtle); font-size: 10px; line-height: 1.8; }
 .entry-eyebrow { color: var(--plum-ink); font-size: 10px; letter-spacing: 2px; }
 .entry-shell > .brand { display: none; }
 .entry-shell > .entry-panel { grid-column: 2; width: min(calc(100% - 76px), 330px); margin: 38px auto; padding: 0; border: 0; border-radius: 0; }
@@ -161,3 +156,29 @@
 :is(.account-create-form, .space-dialog-form) .dialog-body { overflow: auto; padding: 24px 26px; margin: 0; }
 :is(.account-create-form, .space-dialog-form) .form-error { margin: 0; }
 :is(.account-create-form, .space-dialog-form) .confirmation-actions { margin: 0; padding: 18px 26px; }
+
+/* Device selection, permission review and launch occupy one work area. */
+.session-mode { display: inline-flex; flex-wrap: wrap; gap: 2px; margin-bottom: 18px; padding: 3px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--canvas); }
+.session-mode button { min-height: 34px; padding: 5px 12px; border: 0; border-radius: 4px; color: var(--subtle); background: transparent; cursor: pointer; }
+.session-mode button[aria-pressed="true"] { color: var(--plum-ink); background: var(--paper); font-weight: 650; box-shadow: 0 1px 3px #14172120; }
+.desktop-detail-body .connection-note { margin: 4px 0 16px; }
+.access-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 8px 18px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.access-fields label { display: flex; align-items: center; gap: 8px; min-height: 32px; line-height: 1.4; }
+.access-fields label:has(select) { display: grid; gap: 5px; min-width: 0; margin-top: 8px; color: var(--subtle); }
+.access-fields select { width: 100%; }
+.remote-permissions .access-fields { grid-column: 1 / -1; }
+.connection-facts { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line); }
+.connection-facts summary { color: var(--subtle); cursor: pointer; }
+.file-session-stage { position: absolute; inset: 0; overflow: auto; padding: 16px 20px; }
+.file-session-stage .remote-data-panel { max-width: 960px; border: 0; }
+@media (max-width: 680px) {
+  .access-fields { gap: 4px 10px; }
+  .access-fields label:has(select) { grid-column: 1 / -1; }
+  .file-session-stage { padding: 10px 14px; }
+}
+
+.local-playback-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
+.local-playback-controls label { display: flex; align-items: center; gap: 8px; }
+.local-playback-controls select { width: auto; }
+.remote-stage.original-size { display: block; overflow: auto; }
+.remote-stage.original-size .remote-video { display: block; width: auto; height: auto; max-width: none; max-height: none; margin: auto; }

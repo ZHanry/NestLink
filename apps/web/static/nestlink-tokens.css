@@ -2,13 +2,13 @@
 :root {
   --plum: #7850B2;
   --plum-ink: #7043AA;
-  --lavender: #EEEBF5;
-  --canvas: #F6F5FA;
+  --lavender: #ECEEF4;
+  --canvas: #F4F5F8;
   --paper: #FFFFFF;
-  --ink: #292333;
-  --subtle: #797184;
-  --line: #EBE6F0;
-  --danger-text: #BF5364;
+  --ink: #252837;
+  --subtle: #565E70;
+  --line: #C9CED9;
+  --danger-text: #A53649;
   --primary-action-text: #FFFFFF;
   --focus: #7850B2;
   --warning: #A27321;
@@ -18,7 +18,7 @@
   --media-canvas: #0b0d10;
   --media-foreground: #f0f3f8;
   --text-body: 13px;
-  --text-small: 11px;
+  --text-small: 12px;
   --text-title: 24px;
   --text-section: 16px;
   --control-height: 34px;
@@ -27,9 +27,9 @@
   --sidebar-width: 214px;
   --sidebar-width-compact: 76px;
   --mobile-padding: 16px;
-  --radius-control: 8px;
-  --radius-panel: 13px;
-  --radius-window: 17px;
+  --radius-control: 6px;
+  --radius-panel: 9px;
+  --radius-window: 12px;
   --radius-sheet: 10px;
   --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
@@ -39,12 +39,12 @@
   :root {
     --plum: #AC86DB;
     --plum-ink: #C3A2ED;
-    --lavender: #211C2B;
-    --canvas: #1C1922;
-    --paper: #25212D;
-    --ink: #EEE8F5;
-    --subtle: #B2A7BD;
-    --line: #393140;
+    --lavender: #1D222E;
+    --canvas: #171B24;
+    --paper: #242A36;
+    --ink: #F0F2F7;
+    --subtle: #B8C0D0;
+    --line: #454F62;
     --danger-text: #EF98AB;
     --primary-action-text: #231833;
     --focus: #C3A2ED;
@@ -55,7 +55,7 @@
     --media-canvas: #0b0d10;
     --media-foreground: #f0f3f8;
     --text-body: 13px;
-    --text-small: 11px;
+    --text-small: 12px;
     --text-title: 24px;
     --text-section: 16px;
     --control-height: 34px;
@@ -64,9 +64,9 @@
     --sidebar-width: 214px;
     --sidebar-width-compact: 76px;
     --mobile-padding: 16px;
-    --radius-control: 8px;
-    --radius-panel: 13px;
-    --radius-window: 17px;
+    --radius-control: 6px;
+    --radius-panel: 9px;
+    --radius-window: 12px;
     --radius-sheet: 10px;
     --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
     --font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;

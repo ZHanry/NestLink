@@ -62,7 +62,11 @@ impl Tasks {
 }
 
 #[component]
-pub(super) fn RemoteDataPanel(owner: RunOwner, ready: RwSignal<bool>) -> impl IntoView {
+pub(super) fn RemoteDataPanel(
+    owner: RunOwner,
+    ready: RwSignal<bool>,
+    #[prop(optional)] files_only: bool,
+) -> impl IntoView {
     let approved = RwSignal::new([false; 4]);
     let available = RwSignal::new([false; 4]);
     let roots_read = RwSignal::new(Vec::<FileRoot>::new());
@@ -412,7 +416,7 @@ pub(super) fn RemoteDataPanel(owner: RunOwner, ready: RwSignal<bool>) -> impl In
     let collapse_tasks = tasks.clone();
 
     view! {
-        <details class="remote-data-panel" on:toggle=move |event: Event| {
+        <details class="remote-data-panel" open=files_only on:toggle=move |event: Event| {
             let open = event.target().and_then(|target|
                 js_sys::Reflect::get(target.as_ref(), &"open".into()).ok())
                 .and_then(|value| value.as_bool());
@@ -428,15 +432,15 @@ pub(super) fn RemoteDataPanel(owner: RunOwner, ready: RwSignal<bool>) -> impl In
                 }
             }
         }>
-            <summary>{move || t("文件与剪贴板（本机默认不批准）", "Files and clipboard (local approval required)")}</summary>
+            <summary>{move || if files_only { t("文件传输", "File transfer") } else { t("文件与剪贴板（本机默认不批准）", "Files and clipboard (local approval required)") }}</summary>
             <div class="remote-data-content">
                 <p class="remote-data-note">{move || t("连接就绪后，每个方向还需在本机单独批准。停止连接或关闭此面板会撤销本机批准。", "When connected, approve each direction locally. Stopping the connection or closing this panel revokes local approval.")}</p>
                 <fieldset class="remote-data-approvals">
                     <legend>{move || t("本机操作授权", "Local approval")}</legend>
                     <label><input type="checkbox" disabled=move || !ready.get() || !available.get()[0] prop:checked=move || approved.get()[0] on:change=move |event| apply_approval(ui, available, pending_clipboard, file_read_approval_tasks.clone(), 0, WebRtcDataChannel::FileRead, event_target_checked(&event)) />{move || t("允许本机接收远端文件", "Allow receiving remote files")}</label>
                     <label><input type="checkbox" disabled=move || !ready.get() || !available.get()[1] prop:checked=move || approved.get()[1] on:change=move |event| apply_approval(ui, available, pending_clipboard, file_write_approval_tasks.clone(), 1, WebRtcDataChannel::FileWrite, event_target_checked(&event)) />{move || t("允许本机发送文件到远端", "Allow sending local files")}</label>
-                    <label><input type="checkbox" disabled=move || !ready.get() || !available.get()[2] prop:checked=move || approved.get()[2] on:change=move |event| apply_approval(ui, available, pending_clipboard, clipboard_read_approval_tasks.clone(), 2, WebRtcDataChannel::ClipboardRead, event_target_checked(&event)) />{move || t("允许接收远端剪贴板", "Allow receiving the remote clipboard")}</label>
-                    <label><input type="checkbox" disabled=move || !ready.get() || !available.get()[3] prop:checked=move || approved.get()[3] on:change=move |event| apply_approval(ui, available, pending_clipboard, clipboard_write_approval_tasks.clone(), 3, WebRtcDataChannel::ClipboardWrite, event_target_checked(&event)) />{move || t("允许发送本机剪贴板", "Allow sending the local clipboard")}</label>
+                    <label hidden=files_only><input type="checkbox" disabled=move || !ready.get() || !available.get()[2] prop:checked=move || approved.get()[2] on:change=move |event| apply_approval(ui, available, pending_clipboard, clipboard_read_approval_tasks.clone(), 2, WebRtcDataChannel::ClipboardRead, event_target_checked(&event)) />{move || t("允许接收远端剪贴板", "Allow receiving the remote clipboard")}</label>
+                    <label hidden=files_only><input type="checkbox" disabled=move || !ready.get() || !available.get()[3] prop:checked=move || approved.get()[3] on:change=move |event| apply_approval(ui, available, pending_clipboard, clipboard_write_approval_tasks.clone(), 3, WebRtcDataChannel::ClipboardWrite, event_target_checked(&event)) />{move || t("允许发送本机剪贴板", "Allow sending the local clipboard")}</label>
                     <span class="remote-data-state" aria-live="polite">{move || if ready.get() { t("连接已验证", "Connection verified") } else { t("等待连接就绪", "Waiting for connection") }}</span>
                 </fieldset>
 
@@ -572,7 +576,7 @@ pub(super) fn RemoteDataPanel(owner: RunOwner, ready: RwSignal<bool>) -> impl In
                     </ul>
                 </section>
 
-                <section class="remote-data-section" aria-labelledby="remote-clipboard-title">
+                <section hidden=files_only class="remote-data-section" aria-labelledby="remote-clipboard-title">
                     <h3 id="remote-clipboard-title">{move || t("剪贴板", "Clipboard")}</h3>
                     <p class="remote-data-note">{move || t("文本不会显示在此面板或页面状态中。接收只暂存在内存 30 秒；复制和发送均由你点击后执行。", "Text is never displayed in this panel or page status. Received text stays in memory for 30 seconds. Copying and sending require your click.")}</p>
                     <div class="remote-data-actions">

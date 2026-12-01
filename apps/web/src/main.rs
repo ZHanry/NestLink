@@ -22,6 +22,8 @@ mod edge_namespace_panel;
 mod login_devices_panel;
 mod network_membership_panel;
 mod node_relay_attributes_panel;
+mod remote_access;
+use remote_access::{AccessFields, SessionOptions};
 mod service_quota_panel;
 mod services_panel;
 mod setup_panel;
@@ -31,6 +33,7 @@ mod spaces_panel;
 struct RemoteTarget {
     id: String,
     name: String,
+    options: SessionOptions,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,6 +181,7 @@ struct Record {
     status: UiCopy,
     kind: &'static str,
     connectable: bool,
+    file_session: bool,
     is_relay_node: bool,
     is_edge_node: bool,
 }
@@ -1284,9 +1288,12 @@ fn App() -> impl IntoView {
                                             {(is_admin && item.is_edge_node).then(|| view! { <edge_namespace_panel::EdgeNamespacePanel api node_id=item.id.clone() session_revision auth_failure /> })}
                                             {(is_admin && item.is_relay_node).then(|| view! { <node_relay_attributes_panel::NodeRelayAttributesPanel api node_id=item.id.clone() session_revision auth_failure /> })}
                                             {item.connectable.then(|| {
-                                                let host = RemoteTarget { id: item.id.clone(), name: item.title.clone() };
+                                                let id = item.id.clone();
+                                                let name = item.title.clone();
+                                                let options = RwSignal::new(SessionOptions::default());
                                                 view! {
-                                                    <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| remote_target.set(Some(host.clone()))>{move || t("进入桌面", "Enter desktop")}</button>
+                                                    <details class="connection-facts"><summary>{move || t("访问权限与连接方式", "Session access and route")}</summary><AccessFields options disabled=Signal::derive(move || busy.get()) /></details>
+                                                    <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| remote_target.set(Some(RemoteTarget {id: id.clone(), name: name.clone(), options: options.get_untracked()}))>{move || t("请求连接", "Request connection")}</button>
                                                 }
                                             })}
                                             {revocable.then(|| view! {
@@ -1355,10 +1362,8 @@ fn EntryBrand() -> impl IntoView {
     view! {
         <aside class="entry-brand" aria-label=move || t("欢迎使用 NestLink", "Welcome to NestLink")>
             <div class="entry-brand-name"><BrandMark /><strong>"NestLink"</strong></div>
-            <h2>{move || t("熟悉的设备，", "Familiar devices,")}<br />{move || t("不受距离限制。", "without distance.")}</h2>
-            <p>{move || t("连接你的控制中心，让远程桌面、内网服务与协作空间，自然融入每一天。", "Connect your control center. Bring remote desktops, private services and shared spaces into every day.")}</p>
-            <div class="entry-graphic" aria-hidden="true"><span><WorkspaceIcon kind=Section::Devices /></span><BrandMark /><span><WorkspaceIcon kind=Section::Desktop /></span></div>
-            <footer>{move || t("你的设备，你的空间，你的连接。", "Your devices. Your space. Your connection.")}<br />"NestLink · Control center"</footer>
+            <h2>{move || t("远程工作台", "Remote workspace")}</h2>
+            <p>{move || t("使用你的 NestLink 服务器和账号访问已授权的设备、服务与网络空间。", "Connect to your NestLink server to access your authorized devices, services and networks.")}</p>
         </aside>
     }
 }
@@ -1368,7 +1373,7 @@ fn Brand() -> impl IntoView {
     view! {
         <div class="brand" aria-label="NestLink">
             <BrandMark />
-            <span class="brand-name">NestLink<small>"STAY CONNECTED"</small></span>
+            <span class="brand-name">NestLink</span>
         </div>
     }
 }
@@ -1454,23 +1459,48 @@ fn DesktopWorkspace(
             </section>
             <section class="desktop-detail detail-pane" aria-label=move || t("连接工作区", "Connection workspace")>
                 {move || if let Some(item) = selected.get() {
-                    let host = RemoteTarget { id: item.id.clone(), name: item.title.clone() };
+                    let id = item.id.clone();
+                    let name = item.title.clone();
+                    let options = RwSignal::new(SessionOptions::default());
+                    let file_session = item.file_session;
+                    let files_only = move || options.with(|v| v.permissions.files_only);
+                    let set_mode = move |files_only| {
+                        options.update(|draft| {
+                            if draft.permissions.files_only != files_only {
+                                draft.permissions = remote_access::RequestedPermissions {
+                                    files_only,
+                                    file_read: files_only,
+                                    ..Default::default()
+                                };
+                            }
+                        });
+                    };
+                    let launch = move |_| remote_target.set(Some(RemoteTarget {
+                        id: id.clone(),
+                        name: name.clone(),
+                        options: options.get_untracked(),
+                    }));
                     let status = item.status.clone();
                     let detail = item.detail.clone();
                     view! {
                         <header class="desktop-detail-head"><button class="text-button back-to-devices" type="button" on:click=move |_| selected.set(None)>{move || t("返回设备", "Back to devices")}</button><h2 title=item.title.clone()>{item.title.clone()}</h2><p>{move || status.current()}</p></header>
                         <div class="desktop-detail-body">
-                            <div class="desktop-preview"><WorkspaceIcon kind=Section::Desktop /><h3>{move || t("准备打开远程桌面", "Ready to open the remote desktop")}</h3><p>{move || t("选择本次访问权限，发起连接后由主机确认。连接建立后在这里查看画面并操作。", "Choose access for this session, then request the host's approval. View and control the desktop once connected.")}</p></div>
-                            <dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{item.id}</code></dd><dt>{move || t("设备信息", "Device details")}</dt><dd>{move || detail.current()}</dd></dl>
-                            <p class="connection-note">{move || t("优先建立设备间的直接连接。实际路径将在连接后显示。", "A direct device-to-device connection is preferred. The actual path appears after verification.")}</p>
+                            <div class="session-mode" role="group" aria-label=move || t("会话类型", "Session type")>
+                                <button type="button" aria-pressed=move || (!files_only()).to_string() on:click=move |_| set_mode(false)>{move || t("远程桌面", "Remote desktop")}</button>
+                                <button type="button" disabled=!file_session aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)>{move || t("仅传文件", "Files only")}</button>
+                            </div>
+                            <Show when=move || !file_session><p class="connection-note">{move || t("独立文件会话需要主机升级并报告支持。", "Update the host to enable independent file sessions.")}</p></Show>
+                            <h3>{move || t("本次访问权限", "Access for this session")}</h3>
+                            <p class="connection-note">{move || if files_only() { t("选择下载或上传方向，无需共享屏幕。", "Choose download or upload access without sharing the screen.") } else { t("默认仅请求查看屏幕。选择本次需要的其他权限。", "Screen viewing is requested by default. Select any additional access for this session.") }}</p>
+                            <AccessFields options disabled=Signal::derive(move || busy.get()) />
+                            <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{item.id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd></dl></details>
                         </div>
-                        <footer class="desktop-detail-actions"><span>{move || t("访问权限仅用于本次连接", "Access applies to this connection")}</span><button class="primary" type="button" disabled=move || busy.get() on:click=move |_| remote_target.set(Some(host.clone()))>{move || t("进入桌面", "Enter desktop")}</button></footer>
+                        <footer class="desktop-detail-actions"><span>{move || t("等待主机授权后建立连接", "Connection starts after authorization")}</span><button class="primary" type="button" disabled=move || busy.get() || !options.with(|draft| draft.permissions.valid()) on:click=launch>{move || t("请求连接", "Request connection")}</button></footer>
                     }.into_any()
                 } else {
                     view! {
-                        <header class="desktop-detail-head"><h2>{move || t("远程连接", "Remote connection")}</h2><p>{move || t("连接前由你选择设备和权限", "Choose the device and access before connecting")}</p></header>
-                        <div class="desktop-detail-body"><div class="desktop-preview"><WorkspaceIcon kind=Section::Desktop /><h3>{move || t("你的下一次连接，从这里开始", "Your next connection starts here")}</h3><p>{move || t("从左侧选择 Windows 主机，打开远程桌面。文件和剪贴板可在会话操作中心按需使用。", "Select a Windows host to open its desktop. Files and clipboard are available in the session's control center when authorized.")}</p></div></div>
-                        <footer class="desktop-detail-actions"><span>{move || t("先选择一台设备", "Select a device first")}</span><button class="primary" type="button" disabled=true>{move || t("进入桌面", "Enter desktop")}</button></footer>
+                        <header class="desktop-detail-head"><h2>{move || t("远程连接", "Remote connection")}</h2></header>
+                        <div class="desktop-detail-body"><div class="desktop-preview"><WorkspaceIcon kind=Section::Desktop /><h3>{move || t("选择要连接的主机", "Select a host")}</h3><p>{move || t("选择左侧的 Windows 设备以设置本次访问权限。", "Choose a Windows device from the list to set access for this session.")}</p></div></div>
                     }.into_any()
                 }}
             </section>
@@ -1544,6 +1574,7 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|view| Record {
+                        file_session: view.device.capabilities.iter().any(|capability| capability == nestlink_protocol::files::FILE_SESSION_CAPABILITY),
                         connectable: !view.revoked
                             && view
                                 .device
@@ -1620,6 +1651,7 @@ async fn load_records(
                         is_relay_node: false,
                         is_edge_node: false,
                         connectable: false,
+                        file_session: false,
                     })
                     .collect(),
                 empty: UiCopy::new(
@@ -1672,6 +1704,7 @@ async fn load_records(
                             .roles
                             .contains(&(nestlink_protocol::NodeRole::NodeEdge as i32)),
                         connectable: false,
+                        file_session: false,
                     })
                     .collect(),
                 empty: UiCopy::new(
@@ -1703,6 +1736,7 @@ async fn load_records(
                         is_relay_node: false,
                         is_edge_node: false,
                         connectable: false,
+                        file_session: false,
                     })
                     .collect(),
                 empty: UiCopy::new("没有可显示的账号。", "No accounts to display."),
@@ -1749,6 +1783,7 @@ async fn load_records(
                         is_relay_node: false,
                         is_edge_node: false,
                         connectable: false,
+                        file_session: false,
                     })
                     .collect(),
                 empty: UiCopy::new(

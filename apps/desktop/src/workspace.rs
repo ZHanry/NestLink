@@ -11,6 +11,7 @@ pub(crate) struct WorkspaceState {
     pub help_open: bool,
     pub settings_tab: usize,
     pub remote_session_tool: usize,
+    pub original_video_size: bool,
     pub devices_view: usize,
     pub selected_login: Option<String>,
     pub account_create_open: bool,
@@ -351,7 +352,7 @@ impl DesktopApp {
     pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         widgets::page_heading(
             ui,
-            self.t("按你的方式，保持连接", "Stay connected, your way"),
+            self.t("管理外观、账号和本机连接", "Manage appearance, account and local connections"),
             self.t(
                 "让 NestLink 更贴合你的日常习惯。",
                 "Make NestLink fit your daily routine.",
@@ -452,70 +453,21 @@ impl DesktopApp {
             story.add_space(68.);
             story.label(
                 RichText::new(self.t(
-                    "熟悉的设备，\n不受距离限制。",
-                    "Familiar devices,\nwithout distance.",
+                    "远程工作台",
+                    "Remote workspace",
                 ))
                 .font(crate::theme::heading_font(33.)),
             );
             story.add_space(16.);
             story.scope(|ui| {
                 ui.set_max_width(310.);
-                ui.label(RichText::new(self.t("连接你的控制中心，让远程桌面、内网服务与协作空间，自然融入每一天。", "Connect your control center. Bring remote desktops, private services and shared spaces into every day.")).color(ui.visuals().weak_text_color()));
+                ui.label(RichText::new(self.t("使用你的 NestLink 服务器和账号访问已授权的设备、服务与网络空间。", "Connect to your NestLink server to access your authorized devices, services and networks.")).color(ui.visuals().weak_text_color()));
             });
-            story.add_space(40.);
-            widgets::fixed_region(
-                &mut story,
-                "login-device-graphic",
-                egui::vec2(content.width(), 110.),
-                |ui| {
-                    let graphic = ui.max_rect();
-                    let stroke =
-                        egui::Stroke::new(1., ui.visuals().widgets.inactive.bg_stroke.color);
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(graphic.left() + graphic.width() * 0.12, graphic.center().y),
-                            egui::pos2(
-                                graphic.right() - graphic.width() * 0.12,
-                                graphic.center().y,
-                            ),
-                        ],
-                        stroke,
-                    );
-                    for (offset, icon) in [
-                        (-70., widgets::NavIcon::Devices),
-                        (70., widgets::NavIcon::Monitor),
-                    ] {
-                        let tile = egui::Rect::from_center_size(
-                            graphic.center() + egui::vec2(offset, 0.),
-                            egui::vec2(65., 65.),
-                        );
-                        ui.painter()
-                            .rect_filled(tile, 16., ui.visuals().window_fill);
-                        ui.painter()
-                            .rect_stroke(tile, 16., stroke, egui::StrokeKind::Inside);
-                        crate::icons::paint(
-                            ui,
-                            icon,
-                            tile.center(),
-                            22.,
-                            ui.visuals().hyperlink_color,
-                        );
-                    }
-                    crate::icons::brand(
-                        ui,
-                        egui::Rect::from_center_size(graphic.center(), egui::vec2(49., 49.)),
-                    );
-                },
-            );
             let footer = egui::Rect::from_min_max(
                 egui::pos2(content.left(), content.bottom() - 36.),
                 content.max,
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-                ui.small(self.t(
-                    "你的设备，你的空间，你的连接。",
-                    "Your devices. Your space. Your connection.",
-                ));
                 ui.small(format!("{} · Windows", env!("CARGO_PKG_VERSION")));
             });
         });

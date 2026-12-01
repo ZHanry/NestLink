@@ -66,6 +66,12 @@ impl DesktopApp {
         let Some(host_device_id) = self.remote.host_device_id.clone() else {
             return;
         };
+        let host = snapshot.devices.data.as_ref().and_then(|devices| {
+            devices.iter().find(|view| view.device.id == host_device_id)
+        });
+        let Some(permissions) = self.remote.request_permissions(host) else {
+            return;
+        };
         let relay_node_id = self.remote.relay_node_id();
         let selection_valid = self
             .remote
@@ -76,7 +82,7 @@ impl DesktopApp {
                 Command::Submit {
                     action: Action::RequestRemote {
                         host_device_id,
-                        permissions: super::remote::selected(&self.remote.permissions),
+                        permissions,
                         path_mode: self.remote.path.clone(),
                         access: if self.remote.trusted {
                             RemoteAccess::TrustedDevice

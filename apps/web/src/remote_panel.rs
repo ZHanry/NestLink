@@ -1,15 +1,12 @@
 //! The page owns authorization, media and stop cleanup for a persistent browser
 //! installation. Access methods retain their explicit authorization boundaries.
-use crate::{Api, RemoteTarget, SdkHandle};
+use crate::{Api, RemoteTarget, SdkHandle, remote_access::{AccessFields, RequestedPermissions, SessionOptions}};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use nestlink_auth::Secret;
 use nestlink_protocol::diagnostics::{ConnectionFailure, ConnectionStage, ConnectionTimeline};
 use nestlink_protocol::webrtc_data::WebRtcDataChannel;
-use nestlink_protocol::{
-    Permission,
-    api::{RemotePasswordView, RemoteRequest, RemoteView},
-};
+use nestlink_protocol::api::{RemotePasswordView, RemoteRequest, RemoteView};
 use nestlink_sdk::DeviceIdentity;
 use nestlink_web::browser_clipboard::BrowserClipboard;
 use nestlink_web::browser_data::{LocalDataApproval, LocalDataConsent};
@@ -100,16 +97,6 @@ fn release_clean_run(run: &RemoteRun) {
     }
 }
 
-#[derive(Clone, Copy)]
-struct RequestedPermissions {
-    audio: bool,
-    input: bool,
-    file_read: bool,
-    file_write: bool,
-    clipboard_read: bool,
-    clipboard_write: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AccessMethod {
     LocalApproval,
@@ -168,6 +155,7 @@ struct SessionUi {
     generation: RwSignal<u64>,
     revision: u64,
     data_ready: RwSignal<bool>,
+    audio_ready: RwSignal<bool>,
     displays: RwSignal<Option<PeerDisplaySnapshot>>,
     display_switching: RwSignal<bool>,
     password_offer: RwSignal<Option<PasswordOffer>>,
@@ -451,14 +439,8 @@ pub fn RemotePanel(
     target: RwSignal<Option<RemoteTarget>>,
     session_revision: RwSignal<u64>,
 ) -> impl IntoView {
-    let audio = RwSignal::new(false);
-    let input_control = RwSignal::new(false);
-    let file_read = RwSignal::new(false);
-    let file_write = RwSignal::new(false);
-    let clipboard_read = RwSignal::new(false);
-    let clipboard_write = RwSignal::new(false);
-    let path_mode = RwSignal::new("direct_preferred".to_owned());
-    let access_method = RwSignal::new("local_approval".to_owned());
+    let options = RwSignal::new(SessionOptions::default());
+    let files_only = move || options.with(|draft| draft.permissions.files_only);
     let password_offer = RwSignal::new(None::<PasswordOffer>);
     let remote_password = RwSignal::new(Zeroizing::new(String::new()));
     let fullscreen = RwSignal::new(false);
@@ -466,6 +448,9 @@ pub fn RemotePanel(
     let phase = RwSignal::new(0_u8);
     let picture = RwSignal::new(false);
     let data_ready = RwSignal::new(false);
+    let audio_ready = RwSignal::new(false);
+    let muted = RwSignal::new(false);
+    let original_size = RwSignal::new(false);
     let displays = RwSignal::new(None::<PeerDisplaySnapshot>);
     let display_switching = RwSignal::new(false);
     let statistics = RwSignal::new(None::<MediaStatistics>);
@@ -496,6 +481,9 @@ pub fn RemotePanel(
         phase.set(0);
         picture.set(false);
         data_ready.set(false);
+        audio_ready.set(false);
+        muted.set(false);
+        original_size.set(false);
         displays.set(None);
         display_switching.set(false);
         statistics.set(None);
@@ -505,29 +493,6 @@ pub fn RemotePanel(
         exit_remote_fullscreen();
     };
 
-    Effect::new(move |_| {
-        session_revision.track();
-        target.track();
-        untrack(|| {
-            reset();
-            audio.set(false);
-            input_control.set(false);
-            file_read.set(false);
-            file_write.set(false);
-            clipboard_read.set(false);
-            clipboard_write.set(false);
-            path_mode.set("direct_preferred".into());
-            access_method.set("local_approval".into());
-            problem.set(String::new());
-            status.set(
-                t(
-                    "选择需要的权限，然后在被控设备批准本次访问。",
-                    "Choose permissions, then approve this request on the remote device.",
-                )
-                .into(),
-            );
-        });
-    });
     let fullscreen_observer: StoredValue<Option<FullscreenObserver>, LocalStorage> =
         StoredValue::new_local(FullscreenObserver::attach(fullscreen));
     on_cleanup(move || {
@@ -535,7 +500,7 @@ pub fn RemotePanel(
         let _ = fullscreen_observer.try_update_value(|observer| *observer = None);
     });
 
-    let start = move |_| {
+    let start = move || {
         if active.get_untracked() {
             return;
         }
@@ -555,7 +520,12 @@ pub fn RemotePanel(
             problem.set(t("请先登录。", "Sign in first.").into());
             return;
         };
-        let Some(requested_access) = AccessMethod::parse(&access_method.get_untracked()) else {
+        let selected = options.get_untracked();
+        if !selected.permissions.valid() {
+            problem.set(t("请选择至少一个文件传输方向。", "Select at least one file direction.").into());
+            return;
+        }
+        let Some(requested_access) = AccessMethod::parse(&selected.access_method) else {
             problem.set(t("请选择有效的授权方式。", "Choose a valid access method.").into());
             return;
         };
@@ -614,15 +584,9 @@ pub fn RemotePanel(
         active.set(true);
         picture.set(false);
         problem.set(String::new());
-        let requested = RequestedPermissions {
-            audio: audio.get_untracked(),
-            input: input_control.get_untracked(),
-            file_read: file_read.get_untracked(),
-            file_write: file_write.get_untracked(),
-            clipboard_read: clipboard_read.get_untracked(),
-            clipboard_write: clipboard_write.get_untracked(),
-        };
-        let requested_path = path_mode.get_untracked();
+        let requested = selected.permissions;
+        let requested_path = selected.path_mode;
+        options_open.set(false);
         status.set(
             t(
                 "正在读取并核验此浏览器的控制设备身份…",
@@ -644,6 +608,7 @@ pub fn RemotePanel(
                     generation,
                     revision,
                     data_ready,
+                    audio_ready,
                     displays,
                     display_switching,
                     password_offer,
@@ -674,6 +639,7 @@ pub fn RemotePanel(
                     .try_set_value(Some(run.diagnostic_snapshot(statistics.get_untracked())));
                 let _ = picture.try_set(false);
                 let _ = data_ready.try_set(false);
+                let _ = audio_ready.try_set(false);
                 let _ = displays.try_set(None);
                 let _ = display_switching.try_set(false);
                 let _ = statistics.try_set(None);
@@ -844,14 +810,40 @@ pub fn RemotePanel(
     });
 
     let remote_dialog = NodeRef::<leptos::html::Dialog>::new();
-    Effect::new(move |_| {
-        if target.get().is_some()
-            && let Some(dialog) = remote_dialog.get()
-            && !dialog.open()
-        {
-            let _ = dialog.show_modal();
-            options_open.set(true);
-        }
+    // A launch comes from the device action. Mount the media element before starting,
+    // and consume the intent once even if the dialog or another signal notifies again.
+    Effect::new(move |previous: Option<Option<(u64, String)>>| {
+        let revision = session_revision.get();
+        let host = target.get();
+        let dialog = remote_dialog.get();
+        let previous = previous.flatten();
+        untrack(|| {
+            let Some(host) = host else {
+                if previous.is_some() {
+                    reset();
+                }
+                return None;
+            };
+            if previous.as_ref().is_some_and(|(old, _)| *old != revision) {
+                reset();
+                target.set(None);
+                return None;
+            }
+            let Some(dialog) = dialog else {
+                return previous;
+            };
+            let key = (revision, host.id);
+            if previous.as_ref() != Some(&key) {
+                reset();
+                options.set(host.options);
+                problem.set(String::new());
+                if !dialog.open() {
+                    let _ = dialog.show_modal();
+                }
+                start();
+            }
+            Some(key)
+        })
     });
     view! {
         <Show when=move || target.get().is_some()>
@@ -862,8 +854,8 @@ pub fn RemotePanel(
                     <div class="remote-actions">
                         <span class="retry-cleanup-slot"><Show when=move || pending_cleanup.get() != 0 && !active.get()><button class="secondary" type="button" title=move || t("重试清理", "Retry cleanup") on:click=retry_cleanup>{move || t("重试清理", "Retry cleanup")}</button></Show></span>
                         <button class="secondary" type="button" title=move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") } on:click=toggle_fullscreen>{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</button>
-                        <button class="secondary" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)>{move || t("操作中心", "Control center")}</button>
-                        <button class="secondary" type="button" title=move || t("播放画面与声音", "Play video and audio") on:click=play disabled=move || !active.get()>{move || t("播放画面与声音", "Play video and audio")}</button>
+                        <button hidden=files_only class="secondary" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)>{move || t("操作中心", "Control center")}</button>
+                        <button hidden=files_only class="secondary" type="button" title=move || t("播放画面与声音", "Play video and audio") on:click=play disabled=move || !active.get()>{move || t("播放画面与声音", "Play video and audio")}</button>
                         <button class="danger" type="button" title=move || t("停止连接", "Stop connection") on:click=stop disabled=move || !active.get()>{move || t("停止连接", "Stop connection")}</button>
                         <button class="secondary" type="button" title=move || t("关闭", "Close") on:click=close>{move || t("关闭", "Close")}</button>
                     </div>
@@ -872,17 +864,24 @@ pub fn RemotePanel(
                 <Show when=move || active.get() || !problem.get().is_empty()>
                     <ol class="remote-progress" aria-label=move || t("连接进度", "Connection progress")>
                         <li class:current={move || phase.get() == 0} class:done={move || phase.get() > 0} aria-current={move || (phase.get() == 0).then_some("step")}>{move || t("请求批准", "Request access")}</li>
-                        <li class:current={move || phase.get() == 1} class:done={move || phase.get() > 1} aria-current={move || (phase.get() == 1).then_some("step")}>{move || t("准备屏幕", "Prepare screen")}</li>
+                        <li class:current={move || phase.get() == 1} class:done={move || phase.get() > 1} aria-current={move || (phase.get() == 1).then_some("step")}>{move || if files_only() { t("准备文件", "Prepare files") } else { t("准备屏幕", "Prepare screen") }}</li>
                         <li class:current={move || phase.get() == 2} class:done={move || phase.get() > 2} aria-current={move || (phase.get() == 2).then_some("step")}>{move || t("建立连接", "Connect")}</li>
                         <li class:current={move || phase.get() == 3} aria-current={move || (phase.get() == 3).then_some("step")}>{move || t("远程会话", "Remote session")}</li>
                     </ol>
                 </Show>
                 </div>
                 <div class="remote-session-body">
-                <Show when=move || tools_open.get()>
+                <Show when=move || tools_open.get() && !files_only()>
                     <section id="remote-operation-center" class="remote-operation-center" aria-label=move || t("操作中心", "Control center")>
                         <header class="operation-center-head"><h3>{move || t("操作中心", "Control center")}</h3><button class="text-button" type="button" on:click=move |_| tools_open.set(false)>{move || t("收起", "Hide")}</button></header>
                         <RemoteDisplaySelector snapshot=displays switching=display_switching active select=select_display />
+                        <div class="local-playback-controls">
+                            <label>{move || t("画面缩放", "Display scale")}<select prop:value=move || if original_size.get() { "original" } else { "fit" } on:change=move |ev| original_size.set(event_target_value(&ev) == "original")>
+                                <option value="fit">{move || t("适应窗口", "Fit to window")}</option>
+                                <option value="original">{move || t("原始尺寸", "Original size")}</option>
+                            </select></label>
+                            <label><input type="checkbox" prop:checked=move || muted.get() disabled=move || !active.get() || !audio_ready.get() on:change=move |ev| muted.set(event_target_checked(&ev)) />{move || t("本机静音", "Mute playback")}</label>
+                        </div>
                         <div class="remote-performance">
                             <h3>{move || t("连接与性能", "Connection and performance")}</h3>
                             {move || statistics.get().map(|stats| {
@@ -911,9 +910,10 @@ pub fn RemotePanel(
                         <RemoteDataPanel owner=owner ready=data_ready />
                     </section>
                 </Show>
-                <div class="remote-stage">
-                    <video id="remote-view-video" autoplay playsinline class=move || if picture.get() { "remote-video visible" } else { "remote-video" } aria-label=move || t("远程屏幕", "Remote screen") />
-                    <Show when=move || input_control.get() && active.get()>
+                <Show when=files_only><section class="file-session-stage" aria-label=move || t("仅传文件", "Files only")><RemoteDataPanel owner=owner ready=data_ready files_only=true /></section></Show>
+                <div hidden=files_only class="remote-stage" class:original-size=move || original_size.get() && picture.get()>
+                    <video id="remote-view-video" autoplay playsinline prop:muted=move || muted.get() class=move || if picture.get() { "remote-video visible" } else { "remote-video" } aria-label=move || t("远程屏幕", "Remote screen") />
+                    <Show when=move || options.with(|draft| draft.permissions.input) && active.get()>
                         <textarea id="remote-input-text" class="remote-input-text" disabled=move || display_switching.get() || !data_ready.get() aria-label=move || t("发送到远程设备的文本", "Text to send to the remote device") placeholder=move || t("点击后输入文本或使用输入法", "Click to type text or use your input method") rows="1"></textarea>
                     </Show>
                     <Show when=move || !picture.get()>
@@ -941,25 +941,10 @@ pub fn RemotePanel(
                 <footer class="remote-footer">
                     <div class="remote-permission-controls"><button class="secondary" type="button" aria-controls="remote-permissions" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限与连接方式", "Access and connection")}</button><span>{move || t("权限按本次请求授予", "Access is granted per request")}</span></div>
                     <div id="remote-permissions" class="remote-permissions" hidden=move || !options_open.get()>
-                        <span class="remote-access-label">{move || t("本次访问权限", "Access for this session")}<small>{move || t("包含查看画面", "Screen viewing included")}</small></span>
-                        <label><input type="checkbox" disabled=move || active.get() prop:checked=move || audio.get() on:change=move |event| audio.set(event_target_checked(&event)) />{move || t("同时请求声音", "Also request audio")}</label>
-                        <label><input type="checkbox" disabled=move || active.get() prop:checked=move || input_control.get() on:change=move |event| input_control.set(event_target_checked(&event)) />{move || t("请求键盘和鼠标控制", "Request keyboard and mouse control")}</label>
-                        <label><input type="checkbox" disabled=move || active.get() prop:checked=move || file_read.get() on:change=move |event| file_read.set(event_target_checked(&event)) />{move || t("请求文件下载", "Request file downloads")}</label>
-                        <label><input type="checkbox" disabled=move || active.get() prop:checked=move || file_write.get() on:change=move |event| file_write.set(event_target_checked(&event)) />{move || t("请求文件上传", "Request file uploads")}</label>
-                        <label><input type="checkbox" disabled=move || active.get() prop:checked=move || clipboard_read.get() on:change=move |event| clipboard_read.set(event_target_checked(&event)) />{move || t("请求接收设备剪贴板", "Request remote clipboard access")}</label>
-                        <label><input type="checkbox" disabled=move || active.get() prop:checked=move || clipboard_write.get() on:change=move |event| clipboard_write.set(event_target_checked(&event)) />{move || t("请求发送本机剪贴板", "Request sending the local clipboard")}</label>
-                        <label>{move || t("连接方式 ", "Connection mode ")}<select disabled=move || active.get() prop:value=move || path_mode.get() on:change=move |event| path_mode.set(event_target_value(&event))>
-                            <option value="direct_only">{move || t("仅直连", "Direct only")}</option>
-                            <option value="direct_preferred">{move || t("直连优先，允许中继", "Prefer direct, allow relay")}</option>
-                            <option value="relay_only">{move || t("仅中继", "Relay only")}</option>
-                        </select></label>
-                        <label>{move || t("授权方式 ", "Access method ")}<select disabled=move || active.get() prop:value=move || access_method.get() on:change=move |event| access_method.set(event_target_value(&event))>
-                            <option value="local_approval">{move || t("在被控设备批准", "Approve on the host")}</option>
-                            <option value="trusted_device">{move || t("使用已有受信设备授权", "Use existing trusted-device approval")}</option>
-                            <option value="password">{move || t("使用本次密码授权", "Authorize this request with a password")}</option>
-                        </select></label>
+                        <span class="remote-access-label">{move || t("本次访问权限", "Access for this session")}<small>{move || if files_only() { t("仅传文件", "Files only") } else { t("包含查看画面", "Screen viewing included") }}</small></span>
+                        <AccessFields options disabled=Signal::derive(move || active.get()) />
                     </div>
-                    <button class="primary" type="button" on:click=move |event| { start(event); if active.get_untracked() { options_open.set(false); } } disabled=move || active.get()>{move || t("请求连接", "Request connection")}</button>
+                    <button class="primary" type="button" on:click=move |_| start() disabled=move || active.get() || !options.with(|draft| draft.permissions.valid())>{move || t("重新连接", "Reconnect")}</button>
                 </footer>
                 <div class="remote-error-slot"><Show when=move || !problem.get().is_empty()><p class="error-message remote-error" role="alert">{move || problem.get()}</p></Show></div>
             </dialog>
@@ -1029,23 +1014,7 @@ async fn run_session(
     };
     run.diagnostics.mark(ConnectionStage::IdentityReady);
     run.check()?;
-    let mut permissions = vec![Permission::View as i32];
-    if requested.audio {
-        permissions.push(Permission::Audio as i32);
-    }
-    if requested.input {
-        permissions.push(Permission::Input as i32);
-    }
-    for (needed, permission) in [
-        (requested.file_read, Permission::FileRead),
-        (requested.file_write, Permission::FileWrite),
-        (requested.clipboard_read, Permission::ClipboardRead),
-        (requested.clipboard_write, Permission::ClipboardWrite),
-    ] {
-        if needed {
-            permissions.push(permission as i32);
-        }
-    }
+    let permissions = requested.scope();
     run.request_created.set(true);
     run.diagnostics.mark(ConnectionStage::RequestSubmitting);
     let creation = async {
@@ -1120,10 +1089,7 @@ async fn run_session(
     }
     run.diagnostics.mark(ConnectionStage::ApprovalGranted);
     let _ = ui.phase.try_set(1);
-    ui.status(t(
-        "权限已批准，正在准备远端桌面…",
-        "Access approved. Preparing the remote desktop…",
-    ));
+    ui.status(t("权限已批准，主机正在准备会话…", "Access approved. The host is preparing the session…"));
     let preparation_deadline = performance_ms()? + 60_000.0;
     run.diagnostics.mark(ConnectionStage::AwaitHostReadiness);
     loop {
@@ -1131,7 +1097,7 @@ async fn run_session(
         if performance_ms()? >= preparation_deadline {
             run.diagnostics
                 .failure(ConnectionFailure::HostReadinessTimeout);
-            return Err(t("被控设备未能完成桌面准备，请确认设备在线后重试。", "The host did not finish preparing the desktop. Check that it is online, then try again.").into());
+            return Err(t("主机未能完成会话准备，请确认设备在线后重试。", "The host did not finish preparing the session. Check that it is online, then try again.").into());
         }
         let readiness = managed_request(&run, async {
             run.sdk.lock().await.browser_host_readiness(&run.id).await
@@ -1146,6 +1112,16 @@ async fn run_session(
     let _ = ui.phase.try_set(2);
     let permit =
         managed_request(&run, async { run.sdk.lock().await.permit(&run.id).await }).await?;
+    if requested.files_only {
+        let granted = &permit.claims().permissions;
+        let allowed = requested.scope();
+        if nestlink_protocol::files::file_session_permission(granted).is_none()
+            || !granted.iter().all(|value| allowed.contains(value))
+        {
+            run.diagnostics.failure(ConnectionFailure::InvalidAuthorization);
+            return Err(t("主机授予的权限与文件请求不匹配。", "The file grant does not match this request.").into());
+        }
+    }
     run.diagnostics.bind_authority(permit.claims());
     run.diagnostics.mark(ConnectionStage::PermitReceived);
     run.check()?;
@@ -1163,9 +1139,12 @@ async fn run_session(
     run.check()?;
     let track_run = run.clone();
     peer.on_remote_track(move |track| {
-        if track_run.check().is_err() {
+        if requested.files_only || track_run.check().is_err() {
             track.stop();
             return;
+        }
+        if track.kind() == "audio" && ui.generation.try_get_untracked() == Some(ui.revision) {
+            let _ = ui.audio_ready.try_set(true);
         }
         track_run.stream.add_track(&track);
     });
@@ -1190,49 +1169,58 @@ async fn run_session(
     peer.complete_endpoint_proof()
         .await
         .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
-    ui.status(t("正在读取远端显示器…", "Loading remote displays…"));
-    let catalog = peer
-        .wait_for_display_catalog(5_000)
-        .await
-        .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
-    let initial_source = catalog
-        .displays
-        .iter()
-        .find(|display| {
-            display.left <= 0
-                && display.top <= 0
-                && i64::from(display.left) + i64::from(display.width) > 0
-                && i64::from(display.top) + i64::from(display.height) > 0
-        })
-        .or_else(|| catalog.displays.first())
-        .map(|item| item.source)
-        .ok_or_else(|| i18n::peer_error(&PeerError::SignalRejected))?;
-    let _ = ui.displays.try_set(Some(catalog));
-    let _ = ui.display_switching.try_set(true);
-    peer.select_display(initial_source)
-        .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
-    let initial_display = peer
-        .wait_for_display_selection(5_000)
-        .await
-        .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
-    let mut selected_display = initial_display
-        .selected
-        .clone()
-        .ok_or_else(|| i18n::peer_error(&PeerError::SignalRejected))?;
-    let _ = ui.displays.try_set(Some(initial_display));
-    let _ = ui.display_switching.try_set(false);
-    let rpc = BrowserRpc::new(
-        peer.data_channels()
-            .map_err(|problem| diagnosed_peer_error(&peer, problem))?,
-        peer.connection_generation(),
-    )
+    let mut selected_display = if requested.files_only {
+        None
+    } else {
+        ui.status(t("正在读取远端显示器…", "Loading remote displays…"));
+        let catalog = peer
+            .wait_for_display_catalog(5_000)
+            .await
+            .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
+        let initial_source = catalog
+            .displays
+            .iter()
+            .find(|display| {
+                display.left <= 0
+                    && display.top <= 0
+                    && i64::from(display.left) + i64::from(display.width) > 0
+                    && i64::from(display.top) + i64::from(display.height) > 0
+            })
+            .or_else(|| catalog.displays.first())
+            .map(|item| item.source)
+            .ok_or_else(|| i18n::peer_error(&PeerError::SignalRejected))?;
+        let _ = ui.displays.try_set(Some(catalog));
+        let _ = ui.display_switching.try_set(true);
+        peer.select_display(initial_source)
+            .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
+        let initial_display = peer
+            .wait_for_display_selection(5_000)
+            .await
+            .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
+        let selected_display = initial_display
+            .selected
+            .clone()
+            .ok_or_else(|| i18n::peer_error(&PeerError::SignalRejected))?;
+        let _ = ui.displays.try_set(Some(initial_display));
+        let _ = ui.display_switching.try_set(false);
+        Some(selected_display)
+    };
+    let channels = peer.data_channels().map_err(|problem| diagnosed_peer_error(&peer, problem))?;
+    let rpc = BrowserRpc::new(channels.clone(), peer.connection_generation())
     .map_err(|problem| problem.to_string())?;
     *run.files.borrow_mut() = Some(BrowserFiles::new(rpc.clone()));
-    *run.clipboard.borrow_mut() = Some(BrowserClipboard::new(rpc));
-    let _ = ui.data_ready.try_set(true);
-    let mut input_capture = attach_input_capture(&run, &peer, requested.input)?;
-    ui.status(path_status(path, false));
-    let _ = ui.phase.try_set(3);
+    if !requested.files_only {
+        *run.clipboard.borrow_mut() = Some(BrowserClipboard::new(rpc));
+    }
+    if requested.files_only {
+        ui.status(t("设备身份已验证，正在打开文件通道…", "Device identity verified. Opening the file channel…"));
+    } else {
+        let _ = ui.data_ready.try_set(true);
+        let _ = ui.phase.try_set(3);
+        ui.status(session_status(path, false, false));
+    }
+    let needs_input = !requested.files_only && requested.input;
+    let mut input_capture = attach_input_capture(&run, &peer, needs_input)?;
     let mut observed_network = network.generation.get();
     let mut last_control_check = performance_ms()?;
     let mut last_media_time = run.video.current_time();
@@ -1250,32 +1238,34 @@ async fn run_session(
                 .select_display(source)
                 .map_err(|problem| diagnosed_peer_error(&peer, problem))?
             {
-                input_capture = attach_input_capture(&run, &peer, requested.input)?;
+                input_capture = attach_input_capture(&run, &peer, needs_input)?;
                 let _ = ui.display_switching.try_set(false);
             }
         }
-        let snapshot = peer
-            .display_snapshot()
-            .map_err(|problem| diagnosed_peer_error(&peer, problem))?
-            .ok_or_else(|| i18n::peer_error(&PeerError::SignalRejected))?;
-        if snapshot.pending_source.is_some() {
-            ui.picture(false);
-            let _ = ui.display_switching.try_set(true);
-        } else if let Some(selection) = snapshot.selected.as_ref()
-            && selection != &selected_display
-        {
-            input_capture = attach_input_capture(&run, &peer, requested.input)?;
-            selected_display = selection.clone();
-            last_media_time = run.video.current_time();
-            ui.picture(false);
-            let _ = ui.display_switching.try_set(false);
-            ui.status(t(
-                "显示器已切换，正在等待新画面…",
-                "Display switched. Waiting for the new picture…",
-            ));
-        }
-        if ui.displays.try_get_untracked().flatten().as_ref() != Some(&snapshot) {
-            let _ = ui.displays.try_set(Some(snapshot));
+        if !requested.files_only {
+            let snapshot = peer
+                .display_snapshot()
+                .map_err(|problem| diagnosed_peer_error(&peer, problem))?
+                .ok_or_else(|| i18n::peer_error(&PeerError::SignalRejected))?;
+            if snapshot.pending_source.is_some() {
+                ui.picture(false);
+                let _ = ui.display_switching.try_set(true);
+            } else if let Some(selection) = snapshot.selected.as_ref()
+                && Some(selection) != selected_display.as_ref()
+            {
+                input_capture = attach_input_capture(&run, &peer, needs_input)?;
+                selected_display = Some(selection.clone());
+                last_media_time = run.video.current_time();
+                ui.picture(false);
+                let _ = ui.display_switching.try_set(false);
+                ui.status(t(
+                    "显示器已切换，正在等待新画面…",
+                    "Display switched. Waiting for the new picture…",
+                ));
+            }
+            if ui.displays.try_get_untracked().flatten().as_ref() != Some(&snapshot) {
+                let _ = ui.displays.try_set(Some(snapshot));
+            }
         }
         peer.renew_from_host()
             .await
@@ -1292,6 +1282,10 @@ async fn run_session(
             previous_media_sample = None;
             let _ = ui.statistics.try_set(None);
             ui.picture(false);
+            if requested.files_only {
+                let _ = ui.data_ready.try_set(false);
+                let _ = ui.phase.try_set(2);
+            }
             ui.status(t(
                 "网络已变化，正在重新协商连接…",
                 "The network changed. Negotiating a new connection…",
@@ -1312,7 +1306,15 @@ async fn run_session(
                 continue;
             };
             path = verified_path;
+            if !requested.files_only {
+                ui.status(session_status(path, false, false));
+            }
             last_media_time = run.video.current_time();
+        }
+        if requested.files_only && !ui.data_ready.try_get_untracked().unwrap_or(false) && channels.file_streams_ready() {
+            let _ = ui.data_ready.try_set(true);
+            let _ = ui.phase.try_set(3);
+            ui.status(session_status(path, false, true));
         }
         let now = performance_ms()?;
         if now - last_control_check >= 1_000.0 {
@@ -1322,7 +1324,7 @@ async fn run_session(
             last_control_check = now;
             // Diagnostics are optional observations. An unavailable statistic
             // cannot extend a lease or turn a healthy session into an error.
-            if let Ok(sample) = peer.media_sample().await {
+            if !requested.files_only && let Ok(sample) = peer.media_sample().await {
                 let stats =
                     MediaStatistics::between(sample.clone(), previous_media_sample.as_ref());
                 previous_media_sample = Some(sample);
@@ -1333,7 +1335,8 @@ async fn run_session(
             }
         }
         let media_time = run.video.current_time();
-        if !ui.display_switching.try_get_untracked().unwrap_or(true)
+        if !requested.files_only
+            && !ui.display_switching.try_get_untracked().unwrap_or(true)
             && media_time > last_media_time
             && run.video.ready_state() >= 2
             && run.video.video_width() > 0
@@ -1342,7 +1345,7 @@ async fn run_session(
                 cancel.observe_video_progress();
             }
             ui.picture(true);
-            ui.status(path_status(path, true));
+            ui.status(session_status(path, true, requested.files_only));
             last_media_time = media_time;
         }
         TimeoutFuture::new(150).await;
@@ -1546,7 +1549,14 @@ fn diagnosed_connection_error(
     i18n::peer_diagnostic_error(&problem, failure, Some(mode))
 }
 
-fn path_status(path: SelectedPath, picture: bool) -> &'static str {
+fn session_status(path: SelectedPath, picture: bool, files_only: bool) -> &'static str {
+    if files_only {
+        return match path {
+            SelectedPath::Direct => t("文件通道已验证 · 直连", "File channel verified · Direct"),
+            SelectedPath::Relay => t("文件通道已验证 · 中继", "File channel verified · Relay"),
+            SelectedPath::Mixed => t("文件通道已验证", "File channel verified"),
+        };
+    }
     match (path, picture) {
         (SelectedPath::Direct, true) => t(
             "已连接，正在接收远程画面（直连）。",

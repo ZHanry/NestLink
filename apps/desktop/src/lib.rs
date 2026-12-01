@@ -638,72 +638,90 @@ impl DesktopApp {
             });
             let width = ui.available_width().max(1.);
             let height = (ui.available_height() - 12.).max(1.);
-            let (rect, response) = ui.allocate_exact_size(
-                egui::vec2(width, height),
-                egui::Sense::click_and_drag(),
-            );
-            ui.painter().rect_filled(
-                rect,
-                self.tokens.shape.control,
-                theme::color(&self.tokens.media.canvas),
-            );
-            let mut image_rect = None;
-            #[cfg(windows)]
-            if self.gpu_video.active() && let Some((_,image_width,image_height))=self.video_layout {
-                let size=egui::vec2(image_width as f32,image_height as f32);
-                let scale=(rect.width()/size.x).min(rect.height()/size.y);
-                let target=egui::Rect::from_center_size(rect.center(),size*scale);
-                self.gpu_video.paint(ui,target);
-                if self.gpu_video.submitted {image_rect=Some(target);}
-            }
-            if let (Some(texture), Some((_, image_width, image_height))) =
-                (&self.video_texture, self.video_layout)
-            {
-                if image_width > 0 && image_height > 0 {
-                    let image_size = egui::vec2(image_width as f32, image_height as f32);
-                    let scale = (rect.width() / image_size.x).min(rect.height() / image_size.y);
-                    let target_rect =
-                        egui::Rect::from_center_size(rect.center(), image_size * scale);
-                    ui.painter().image(
-                        texture.id(),
-                        target_rect,
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1., 1.)),
-                    egui::Color32::WHITE,
-                    );
-                    image_rect = Some(target_rect);
+            let viewport = egui::vec2(width, height);
+            let original = self.workspace.original_video_size;
+            let source = self.video_layout.map(|(_, w, h)| egui::vec2(w as f32, h as f32) / ui.ctx().pixels_per_point());
+            let canvas_size = if original { viewport.max(source.unwrap_or(viewport)) } else { viewport };
+            let mut paint = |ui: &mut egui::Ui| {
+                let (rect, response) = ui.allocate_exact_size(
+                    canvas_size,
+                    egui::Sense::click_and_drag(),
+                );
+                ui.painter().rect_filled(
+                    rect,
+                    self.tokens.shape.control,
+                    theme::color(&self.tokens.media.canvas),
+                );
+                let mut image_rect = None;
+                #[cfg(windows)]
+                if self.gpu_video.active() && let Some((_,image_width,image_height))=self.video_layout {
+                    let size=egui::vec2(image_width as f32,image_height as f32);
+                    let scale=if original { 1. / ui.ctx().pixels_per_point() } else { (rect.width()/size.x).min(rect.height()/size.y) };
+                    let target=egui::Rect::from_center_size(rect.center(),size*scale);
+                    self.gpu_video.paint(ui,target);
+                    if self.gpu_video.submitted {image_rect=Some(target);}
                 }
+                if let (Some(texture), Some((_, image_width, image_height))) =
+                    (&self.video_texture, self.video_layout)
+                {
+                    if image_width > 0 && image_height > 0 {
+                        let image_size = egui::vec2(image_width as f32, image_height as f32);
+                        let scale = if original { 1. / ui.ctx().pixels_per_point() } else { (rect.width() / image_size.x).min(rect.height() / image_size.y) };
+                        let target_rect =
+                            egui::Rect::from_center_size(rect.center(), image_size * scale);
+                        ui.painter().image(
+                            texture.id(),
+                            target_rect,
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1., 1.)),
+                        egui::Color32::WHITE,
+                        );
+                        image_rect = Some(target_rect);
+                    }
+                }
+                if image_rect.is_none() {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        status,
+                        egui::FontId::proportional(self.tokens.typography.body),
+                        theme::color(&self.tokens.media.foreground),
+                    );
+                }
+                if control_was_enabled && response.lost_focus() {
+                    self.release_native_control();
+                }
+                if response.clicked() && self.native_control_enabled {
+                    response.request_focus();
+                }
+                if self.native_control_enabled
+                    && let (Some(input), Some(image_rect), Some((generation, binding))) = (
+                        input.as_ref(),
+                        image_rect,
+                        self.native_input_binding.as_ref(),
+                    )
+                    && generation == &input.ui_generation
+                    && native_input_binding_matches(binding, &input.layout.binding)
+                {
+                    self.collect_native_input(
+                        ui,
+                        &response,
+                        image_rect,
+                        &input.layout,
+                        *generation,
+                        binding.clone(),
+                    );
+                }
+            };
+            if original {
+                egui::ScrollArea::both()
+                    .id_salt("remote-original-size")
+                    .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
+                    .max_width(width)
+                    .max_height(height)
+                    .auto_shrink([false, false])
+                    .show(ui, paint);
             } else {
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    status,
-                    egui::FontId::proportional(self.tokens.typography.body),
-                    theme::color(&self.tokens.media.foreground),
-                );
-            }
-            if control_was_enabled && response.lost_focus() {
-                self.release_native_control();
-            }
-            if response.clicked() && self.native_control_enabled {
-                response.request_focus();
-            }
-            if self.native_control_enabled
-                && let (Some(input), Some(image_rect), Some((generation, binding))) = (
-                    input.as_ref(),
-                    image_rect,
-                    self.native_input_binding.as_ref(),
-                )
-                && generation == &input.ui_generation
-                && native_input_binding_matches(binding, &input.layout.binding)
-            {
-                self.collect_native_input(
-                    ui,
-                    &response,
-                    image_rect,
-                    &input.layout,
-                    *generation,
-                    binding.clone(),
-                );
+                paint(ui);
             }
         });
     }
@@ -744,8 +762,8 @@ impl DesktopApp {
                     }
                 }
                 egui::Event::PointerMoved(position) if self.native_control_enabled => {
-                    if let Some(point) =
-                        native_input::pointer_to_logical(position, image_rect, layout)
+                    if response.interact_rect.contains(position)
+                        && let Some(point) = native_input::pointer_to_logical(position, image_rect, layout)
                         && self.native_pointer_position != Some(point)
                         && self
                             .last_native_pointer_send
@@ -777,7 +795,7 @@ impl DesktopApp {
                         return;
                     }
                     let usage = native_input::pointer_button(button);
-                    let mapped_point = native_input::pointer_to_logical(pos, image_rect, layout);
+                    let mapped_point = response.interact_rect.contains(pos).then(|| native_input::pointer_to_logical(pos, image_rect, layout)).flatten();
                     let point = mapped_point.or(self.native_pointer_position);
                     let Some(point) = point else {
                         if !pressed && self.native_pressed_buttons.contains(&usage) {
@@ -1128,6 +1146,7 @@ impl DesktopApp {
         if self.remote_window_cleanup.is_some() {
             return;
         }
+        self.workspace.original_video_size = false;
         self.remote_viewport_target = Some(target.clone());
         self.remote_viewport_owner =
             remote_recovery::ViewportOwner::new(snapshot, &target, self.bridge.runtime_id());

@@ -32,6 +32,7 @@ pub(crate) struct RemoteForm {
     search: String,
     inspector_tab: usize,
     pub(super) permissions: [bool; 7],
+    file_directions: [bool; 2],
     pub(super) path: String,
     pub(super) relay_node: String,
     pub(super) trusted: bool,
@@ -58,6 +59,7 @@ impl Default for RemoteForm {
             search: String::new(),
             inspector_tab: 0,
             permissions: [true, false, false, false, false, false, false],
+            file_directions: [true, false],
             path: "direct_preferred".into(),
             relay_node: String::new(),
             trusted: false,
@@ -76,6 +78,19 @@ impl Default for RemoteForm {
     }
 }
 impl RemoteForm {
+    pub(super) fn request_permissions(&self, host: Option<&DeviceView>) -> Option<Vec<i32>> {
+        if self.tab != RemoteTab::Files {
+            return Some(selected(&self.permissions));
+        }
+        let host = host?;
+        if host.revoked || !host.device.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY) {
+            return None;
+        }
+        let [read, write] = self.file_directions;
+        let permissions = selected(&[false, false, false, read, write, false, false]);
+        (!permissions.is_empty()).then_some(permissions)
+    }
+
     pub(super) fn relay_node_id(&self) -> Option<String> {
         let node = self.relay_node.trim();
         (!node.is_empty()).then(|| node.to_owned())
@@ -397,6 +412,7 @@ impl DesktopApp {
             });
         let ready = enrolled
             && selected.is_some()
+            && self.remote.request_permissions(selected).is_some()
             && !live
             && !self.remote.flow.as_ref().is_some_and(|flow| flow.is_busy())
             && snapshot.devices.loading.is_none()
@@ -450,7 +466,7 @@ impl DesktopApp {
                             }
                         } else if widgets::primary_button(
                             ui,
-                            self.t("发起连接", "Request connection"),
+                            if self.remote.tab == RemoteTab::Files { self.t("请求文件传输", "Request files") } else { self.t("发起连接", "Request connection") },
                             ready,
                         )
                         .clicked()
@@ -550,7 +566,20 @@ impl DesktopApp {
                             } else { ui.label(self.t("从左侧设备列表选择一台电脑。", "Choose a computer from the list.")); }
                             return;
                         }
-                        if spacious && self.remote.inspector_tab == 0 {
+                        if self.remote.tab == RemoteTab::Files {
+                            ui.strong(self.t("文件访问权限", "File access"));
+                            let supported = selected.is_some_and(|host| host.device.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY));
+                            ui.label(if !supported && selected.is_some() {
+                                self.t("请先升级主机以启用独立文件会话。", "Update this host to enable independent file sessions.")
+                            } else {
+                                self.t("选择上传或下载，无需共享屏幕。", "Select upload or download access without sharing the screen.")
+                            });
+                            let english = self.english;
+                            ui.add_enabled_ui(supported, |ui| {
+                                ui.checkbox(&mut self.remote.file_directions[0], if english { "Download files" } else { "下载文件" });
+                                ui.checkbox(&mut self.remote.file_directions[1], if english { "Upload files" } else { "上传文件" });
+                            });
+                        } else if spacious && self.remote.inspector_tab == 0 {
                             ui.small(self.t("可请求的会话权限", "Requested session permissions"));
                             ui.columns(2, |columns| {
                                 if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, !self.remote.permissions[1], if self.english { "Host approval" } else { "首次批准" }).clicked() { self.remote.permissions[1] = false; }
@@ -959,24 +988,13 @@ impl DesktopApp {
         match self.remote.tab {
             RemoteTab::Devices => self.remote_device_picker(ui, snapshot),
             RemoteTab::Files => {
-                egui::ScrollArea::vertical().id_salt("remote-workspace-files").auto_shrink([false,false]).show(ui,|ui|{
-                    widgets::notice(ui,self.t("文件传输属于远程会话。只显示对方已批准的共享目录；连接授权中分别选择文件读取与写入权限。", "File transfer belongs to a remote session and shows only approved shared directories. Request file read and write permissions in the connection approval."));
-                    ui.add_space(16.);
-                    self.session_file_panel(ui);
-                    if snapshot.native_session.data.is_some() && !self.file_panel.session().is_some_and(|session|session.read||session.write) {
-                        widgets::surface(ui).show(ui,|ui| {
-                            ui.heading(self.t("本次会话未开放文件权限", "File access is not granted"));
-                            ui.label(self.t("需要结束当前会话，在新的连接请求中选择文件读取或写入，由对方批准后使用。", "End the current session and request file read or write access in a new connection. The host must approve it."));
-                        });
-                    }
-                    if snapshot.native_session.data.is_none(){
-                        widgets::surface(ui).show(ui,|ui|{
-                            ui.heading(self.t("连接远程设备后传输文件", "Connect a remote device to transfer files"));
-                            ui.label(self.t("建立获准的远程会话后，在这里选择共享目录、发送文件和查看传输任务。", "After an authorized remote session is established, choose shared folders, send files and view transfers here."));
-                            if widgets::primary_button(ui,self.t("选择远程设备", "Choose remote device"),true).clicked(){self.remote.permissions[(Permission::FileRead as usize)-1]=true;self.remote.permissions[(Permission::FileWrite as usize)-1]=true;self.remote.tab=RemoteTab::Devices;}
-                        });
-                    }
-                });
+                if self.file_panel.session().is_some_and(|session| session.read || session.write) {
+                    egui::ScrollArea::vertical().id_salt("remote-workspace-files").show(ui, |ui| {
+                        self.session_files_panel(ui, snapshot);
+                    });
+                } else {
+                    self.remote_device_picker(ui, snapshot);
+                }
             }
             RemoteTab::Sessions => {
                 egui::ScrollArea::vertical()
@@ -1705,7 +1723,7 @@ impl DesktopApp {
                     return;
                 };
                 ui.separator();
-                ui.label(self.t("允许的权限（屏幕查看必需）", "Allowed permissions (view is required)"));
+                ui.label(self.t("允许的权限", "Allowed permissions"));
                 ui.horizontal_wrapped(|ui| {
                     for (index, value) in self.remote.host_password_permissions.iter_mut().enumerate() {
                         ui.checkbox(value, widgets::permissions(&[(index + 1) as i32], english));
@@ -1762,7 +1780,7 @@ impl DesktopApp {
                     .add_enabled(
                         snapshot.remote_password.loading.is_none()
                             && loaded
-                            && self.remote.host_password_permissions[0]
+                            && (self.remote.host_password_permissions[0] || nestlink_protocol::files::file_session_permission(&selected(&self.remote.host_password_permissions)).is_some())
                             && !paths.is_empty()
                             && password_valid,
                         egui::Button::new(if current.settings.active {
@@ -1974,8 +1992,10 @@ impl DesktopApp {
             self.remote_password_offer_panel(ui, snapshot, request, busy);
         }
         if is_host && request.status == "pending" && request_is_current {
-            let scope_loaded = snapshot.selected_media_scope.data.is_some();
-            if let Some(Some(scope)) = snapshot.selected_media_scope.data.as_deref()
+            let files_only = nestlink_protocol::files::file_session_permission(&request.permissions).is_some();
+            let scope_loaded = files_only || snapshot.selected_media_scope.data.is_some();
+            if !files_only
+                && let Some(Some(scope)) = snapshot.selected_media_scope.data.as_deref()
                 && let Ok(formats) = scope.validate()
             {
                 for f in formats.formats() {
@@ -2052,7 +2072,7 @@ impl DesktopApp {
                         .add_enabled(
                             !busy
                                 && scope_loaded
-                                && draft.permissions[0]
+                                && (draft.permissions[0] || (files_only && (draft.permissions[3] || draft.permissions[4])))
                                 && !draft.paths.is_empty(),
                             egui::Button::new(if self.english {
                                 "Approve selected permissions"
@@ -2427,7 +2447,8 @@ fn browser_permissions_supported(permissions: &[i32]) -> bool {
         || (cfg!(target_os = "linux")
             && std::env::var_os("WAYLAND_DISPLAY").is_none()
             && std::env::var_os("DISPLAY").is_some());
-    permissions.contains(&(Permission::View as i32))
+    (permissions.contains(&(Permission::View as i32))
+        || (supports_files && nestlink_protocol::files::file_session_permission(permissions).is_some()))
         && permissions.iter().all(|permission| {
             *permission == Permission::View as i32
                 || (supports_input_audio

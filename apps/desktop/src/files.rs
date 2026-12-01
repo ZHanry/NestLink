@@ -878,15 +878,20 @@ impl super::DesktopApp {
                 .selected_request
                 .data
                 .as_deref()
-                .filter(|request| request.id == session.request_id)
+                .filter(|request| request.id == session.request_id && request.connection_generation == session.connection_generation)
                 .or_else(|| {
                     snapshot.requests.data.as_ref().and_then(|requests| {
                         requests
                             .iter()
-                            .find(|request| request.id == session.request_id)
+                            .find(|request| request.id == session.request_id && request.connection_generation == session.connection_generation)
                     })
                 })
         });
+        let request = request.filter(|request| request.status == "approved"
+            && snapshot.installation.as_ref().is_some_and(|local| {
+                local.device_id == request.host_device_id || local.device_id == request.controller_device_id
+            }));
+        let file_only = request.is_some_and(|request| nestlink_protocol::files::file_session_permission(&request.permissions).is_some());
         let files =
             runtime_id
                 .zip(binding.clone())
@@ -895,7 +900,7 @@ impl super::DesktopApp {
                     binding,
                     generation: snapshot.generation,
                     runtime_id,
-                    is_host: session.is_some_and(|session| session.host_view_authorized),
+                    is_host: snapshot.installation.as_ref().is_some_and(|local| local.device_id == request.host_device_id),
                     read: request
                         .permissions
                         .contains(&(nestlink_protocol::Permission::FileRead as i32)),
@@ -910,7 +915,7 @@ impl super::DesktopApp {
             self.file_submission = None;
         }
         self.clipboard_panel
-            .reconcile(binding.map(|binding| super::clipboard::ClipboardSession {
+            .reconcile(binding.filter(|_| !file_only).map(|binding| super::clipboard::ClipboardSession {
                 binding,
                 generation: snapshot.generation,
             }));

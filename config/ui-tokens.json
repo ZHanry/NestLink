@@ -4,28 +4,28 @@
   "light": {
     "primary": "#7850B2",
     "primary_text": "#7043AA",
-    "canvas": "#F6F5FA",
-    "sidebar": "#EEEBF5",
+    "canvas": "#F4F5F8",
+    "sidebar": "#ECEEF4",
     "surface": "#FFFFFF",
-    "text": "#292333",
-    "muted": "#797184",
-    "border": "#EBE6F0",
-    "danger": "#BF5364"
+    "text": "#252837",
+    "muted": "#565E70",
+    "border": "#C9CED9",
+    "danger": "#A53649"
   },
   "dark": {
     "primary": "#AC86DB",
     "primary_text": "#C3A2ED",
-    "canvas": "#1C1922",
-    "sidebar": "#211C2B",
-    "surface": "#25212D",
-    "text": "#EEE8F5",
-    "muted": "#B2A7BD",
-    "border": "#393140",
+    "canvas": "#171B24",
+    "sidebar": "#1D222E",
+    "surface": "#242A36",
+    "text": "#F0F2F7",
+    "muted": "#B8C0D0",
+    "border": "#454F62",
     "danger": "#EF98AB"
   },
   "type": {
     "body": 13,
-    "small": 11,
+    "small": 12,
     "title": 24,
     "section": 16,
     "family": "OS UI font with a system-installed Chinese fallback; no unreviewed fonts bundled",
@@ -52,9 +52,9 @@
     "web_mobile_padding": 16
   },
   "shape": {
-    "control": 8,
-    "panel": 13,
-    "window": 17,
+    "control": 6,
+    "panel": 9,
+    "window": 12,
     "sheet": 10
   },
   "state": {
@@ -97,5 +97,5 @@
     "网络空间",
     "设备管理"
   ],
-  "principles": "Approved 0.8.1 RC lilac Windows design. Remote control includes file transfer; tunnels have local and authorized other-device scopes; spaces manage private networking and membership; device management enumerates account logins. All admin entries stay expanded. Real state and explicit authorization are preserved."
+  "principles": "Device-first remote sessions, tunnels, private networks and login management share a task-focused shell. Keep the original linked-N mark. Show observed connection state and explicitly granted session capabilities."
 }

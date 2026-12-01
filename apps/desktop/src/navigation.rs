@@ -268,10 +268,7 @@ impl DesktopApp {
                         ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
                     icons::brand(ui, rect);
                     if !compact {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("NestLink").font(theme::heading_font(21.)));
-                            ui.label(RichText::new("STAY CONNECTED").size(9.).color(muted));
-                        });
+                        ui.label(RichText::new("NestLink").font(theme::heading_font(21.)));
                     }
                 });
                 ui.add_space(if short { 12. } else { 36. });

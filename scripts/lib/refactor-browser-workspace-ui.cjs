@@ -89,8 +89,8 @@ async function toggle(page, selector, expected) {
   await afterPaint(page);
 }
 
-async function permissionValues(page) {
-  return page.$$eval('#remote-permissions input, #remote-permissions select', elements => elements.map(element => ({
+async function permissionValues(page, scope) {
+  return page.$$eval(scope + ' input, ' + scope + ' select', elements => elements.map(element => ({
     tag: element.tagName, type: element.type, value: element.value,
     checked: element.type === 'checkbox' ? element.checked : null,
   })));
@@ -205,30 +205,32 @@ async function workspaces(page, args, report) {
 }
 
 async function permissions(page, report) {
-  const before = await permissionValues(page);
+  check(await page.$('#remote-session') === null, 'Selecting a device must not start a request');
+  const before = await permissionValues(page, '.desktop-detail .access-fields');
   check(before.length === 8, 'Expected six permission checkboxes and two connection choices');
-  const frame = await geometry(page, SESSION);
-  assertVisibleGeometry(frame, Object.keys(SESSION), ['stop', 'close', 'request']);
-  await toggle(page, OPTIONS, false);
-  const hidden = await geometry(page, SESSION);
-  assertStable(frame, hidden, Object.keys(SESSION));
-  await toggle(page, OPTIONS, true);
-  const reopened = await geometry(page, SESSION);
-  assertVisibleGeometry(reopened, Object.keys(SESSION), ['stop', 'close', 'request']);
-  assertStable(frame, reopened, Object.keys(SESSION));
-  check(isDeepStrictEqual(before, await permissionValues(page)), 'Collapsing permissions changed the requested access');
-  state.get(page).requestFrame = frame;
-  report.workspace_ui.permissions = { toggled_through_ui: true, requested_values_preserved: true,
-    before, initial_frame: frame, reopened_frame: reopened };
+  state.get(page).requested = before;
+  const launch = await geometry(page, { connect: '.desktop-detail-actions > button.primary' });
+  assertVisibleGeometry(launch, ['connect']);
+  check(!launch.items.connect.disabled, 'Request must be available in the device workspace');
+  report.workspace_ui.permissions = { before, launch_frame: launch };
 }
 
 async function requestStarted(page, report) {
   await page.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-expanded') === 'false' &&
-    document.querySelector('#remote-permissions')?.hidden === true,
+    document.querySelector('#remote-permissions')?.hidden === true && document.querySelector('.remote-footer > button.primary')?.disabled,
   { timeout: 5000 }, OPTIONS);
   const frame = await geometry(page, SESSION);
   assertVisibleGeometry(frame, Object.keys(SESSION), ['stop', 'close', 'request']);
-  assertStable(state.get(page).requestFrame, frame, Object.keys(SESSION));
+  await toggle(page, OPTIONS, true);
+  const reopened = await geometry(page, SESSION);
+  assertStable(frame, reopened, Object.keys(SESSION));
+  const requested = await permissionValues(page, '#remote-permissions');
+  check(isDeepStrictEqual(state.get(page).requested, requested), 'The launched session changed the requested access');
+  await toggle(page, OPTIONS, false);
+  const collapsed = await geometry(page, SESSION);
+  assertStable(frame, collapsed, Object.keys(SESSION));
+  Object.assign(report.workspace_ui.permissions, { toggled_through_ui: true, requested_values_preserved: true,
+    initial_frame: frame, reopened_frame: reopened });
   report.workspace_ui.request_hid_options_without_moving_actions = true;
 }
 

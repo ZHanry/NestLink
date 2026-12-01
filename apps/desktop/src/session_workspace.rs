@@ -29,6 +29,13 @@ impl DesktopApp {
                     && session.connection_generation == target.connection_generation
             })
         });
+        let files_only = target.as_ref().is_some_and(|target| {
+            snapshot.selected_request.data.as_deref().into_iter()
+                .chain(snapshot.requests.data.as_deref().into_iter().flatten())
+                .any(|request| request.id == target.request_id
+                    && request.connection_generation == target.connection_generation
+                    && nestlink_protocol::files::file_session_permission(&request.permissions).is_some())
+        });
         let mut action = RemoteViewportAction::None;
         egui::Panel::top("session-toolbar")
             .exact_size(62.)
@@ -179,6 +186,9 @@ impl DesktopApp {
                                     3,
                                 ),
                             ] {
+                                if files_only {
+                                    continue;
+                                }
                                 if icons::tool_button(ui, icon, label).clicked() {
                                     self.release_native_control();
                                     self.remote_tools_open = !(self.remote_tools_open
@@ -283,6 +293,15 @@ impl DesktopApp {
                 });
             });
 
+        if files_only {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("remote-files-only").show(ui, |ui| {
+                    ui.heading(self.t("文件传输", "File transfer"));
+                    self.session_files_panel(ui, snapshot);
+                });
+            });
+            return action;
+        }
         if self.remote_tools_open && self.remote_window_cleanup.is_none() {
             self.session_inspector(ui, snapshot);
         }
@@ -337,6 +356,13 @@ impl DesktopApp {
                             });
                         }
                         _ => {
+                            ui.strong(self.t("画面缩放", "Display scale"));
+                            ui.horizontal(|ui| {
+                                let fit = self.t("适应窗口", "Fit to window");
+                                let original = self.t("原始尺寸", "Original size");
+                                ui.selectable_value(&mut self.workspace.original_video_size, false, fit);
+                                ui.selectable_value(&mut self.workspace.original_video_size, true, original);
+                            });
                             self.native_display_panel(ui, snapshot);
                             ui.add_space(12.);
                             ui.collapsing(self.t("连接诊断", "Connection diagnostics"), |ui| self.session_diagnostics(ui));

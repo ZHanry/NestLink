@@ -135,7 +135,7 @@ async function request(page, ready, args) {
     [4, ['文件上传', 'Request file uploads']],
   ];
   for (const [index, acceptedLabels] of labels) {
-    const selector = `.remote-permissions label:nth-of-type(${index}) input`;
+    const selector = `.desktop-detail .access-fields label:nth-of-type(${index}) input`;
     check(await page.$eval(selector, input => !input.checked && !input.disabled), 'Permission must start unselected');
     const text = await page.$eval(selector, input => input.parentElement.textContent);
     check(acceptedLabels.some(label => text.includes(label)), 'Permission selector changed');
