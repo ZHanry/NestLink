@@ -1123,6 +1123,7 @@ mod wasm {
     }
 
     struct ControlReceiveState {
+        renewing_catalog: Rc<RefCell<Option<crate::browser_displays::RenewingSetupCatalog>>>,
         quality: Rc<RefCell<QualityControl>>,
         pending: Rc<RefCell<Option<WebRtcControl>>>,
         proofs: Rc<RefCell<VecDeque<WebRtcControl>>>,
@@ -1549,6 +1550,7 @@ mod wasm {
     }
 
     pub struct BrowserPeer {
+        renewing_catalog: Rc<RefCell<Option<crate::browser_displays::RenewingSetupCatalog>>>,
         quality: Rc<RefCell<QualityControl>>,
         diagnostics: BrowserConnectionDiagnostics,
         peer: RtcPeerConnection,
@@ -1811,12 +1813,14 @@ mod wasm {
             let display_deadline = Rc::new(Cell::new(None));
             let display_permit = Rc::new(RefCell::new(None));
             let quality = Rc::new(RefCell::new(QualityControl::default()));
+            let renewing_catalog = Rc::new(RefCell::new(None));
             let control_handler = renewal_handler(
                 &peer,
                 &control_channel,
                 cancelled.clone(),
                 authority.clone(),
                 ControlReceiveState {
+                    renewing_catalog: renewing_catalog.clone(),
                     quality: quality.clone(),
                     pending: pending_renewal.clone(),
                     proofs: proof_messages.clone(),
@@ -1840,6 +1844,7 @@ mod wasm {
             );
             diagnostics.mark(ConnectionStage::PeerCreated);
             Ok(Self {
+                renewing_catalog,
                 quality,
                 diagnostics,
                 peer,
@@ -3147,7 +3152,10 @@ mod wasm {
             let deadline = self
                 .operation_deadline(MAX_OPERATION_MS)?
                 .min(deadline_limit);
-            let permit = self
+            let setup_renewal = self.permit.claims().is_setup() && self.proof_complete.get()
+                && self.permit.claims().permissions.contains(&(Permission::View as i32));
+            if setup_renewal { *self.renewing_catalog.borrow_mut() = Some(Default::default()); }
+            let renewed = self
                 .await_bounded(
                     async {
                         let sdk = self.sdk.lock().await;
@@ -3161,7 +3169,11 @@ mod wasm {
                     },
                     deadline,
                 )
-                .await?;
+                .await;
+            let permit = match renewed {
+                Ok(permit) => permit,
+                Err(error) => { self.renewing_catalog.borrow_mut().take(); return Err(error); }
+            };
             let result = self
                 .authority
                 .borrow_mut()
@@ -3189,6 +3201,15 @@ mod wasm {
                     return Err(problem);
                 }
                 self.resume_tracks()?;
+            }
+            if let Some(staged) = self.renewing_catalog.borrow_mut().take() {
+                self.ensure_live()?;
+                let catalog = staged.verify(self.permit.claims())?;
+                if !catalog.is_empty() && (!self.proof_complete.get() || !self.authority.borrow().path.ready()) { return Err(PeerError::PathNotPermitted); }
+                for control in catalog {
+                    apply_display_control(&self.control_channel, &self.authority, &self.input_state, &self.display_state,
+                        &self.display_deadline, &self.display_permit, control)?;
+                }
             }
             Ok(true)
         }
@@ -3987,6 +4008,7 @@ mod wasm {
         let peer = peer.clone();
         let channel = channel.clone();
         let ControlReceiveState {
+            renewing_catalog,
             quality,
             pending,
             proofs,
@@ -4037,6 +4059,9 @@ mod wasm {
             }
             if bytes.starts_with(b"NLDB") {
                 let receive = || -> Result<(), PeerError> {
+                    if binary && proof_complete.get() && let Some(queue) = renewing_catalog.borrow_mut().as_mut() {
+                        return queue.push(bytes);
+                    }
                     if !binary || !authority.borrow().path.ready() {
                         return Err(PeerError::SignalRejected);
                     }

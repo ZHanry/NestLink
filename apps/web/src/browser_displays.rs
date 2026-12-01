@@ -11,6 +11,37 @@ use std::collections::VecDeque;
 
 const MAX_PENDING_CATALOG_BYTES: usize = 32 * 1024;
 
+/// The host can read the first running permit before the controller receives
+/// the response to its own signed renewal. Save raw input until the actual
+/// verified permit is installed. Nothing in this queue is acknowledged.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Default)]
+pub(crate) struct RenewingSetupCatalog {
+    frames: Vec<Vec<u8>>,
+    total: usize,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl RenewingSetupCatalog {
+    pub(crate) fn push(&mut self, bytes: Vec<u8>) -> Result<(), PeerError> {
+        if self.frames.len() >= DISPLAY_COUNT_MAX + 2 || bytes.len() > MAX_PENDING_CATALOG_BYTES.saturating_sub(self.total) {
+            return Err(PeerError::SignalRejected);
+        }
+        self.total += bytes.len();
+        self.frames.push(bytes);
+        Ok(())
+    }
+    pub(crate) fn verify(self, running: &nestlink_protocol::PermitClaims) -> Result<VecDeque<WebRtcDisplayControl>, PeerError> {
+        if running.lease_sequence != 2 || running.is_setup() { return Err(PeerError::SignalRejected); }
+        let mut pending = PendingDisplayCatalog::default();
+        for bytes in self.frames {
+            let message = WebRtcDisplayControl::decode_validated(&bytes, running).map_err(|_| PeerError::SignalRejected)?;
+            pending.push(message, bytes.len())?;
+        }
+        Ok(pending.take())
+    }
+}
+
 /// Only Layout/Selected for the outstanding Select may use its exact permit.
 /// The caller also checks the live peer/session authority before constructing
 /// this window; absence of current authority represents cancellation/revocation.
@@ -370,6 +401,36 @@ mod tests {
             now_unix_ms: current.issued_at_unix_ms + 1,
             now_monotonic_ms: 1_000.0,
         }
+    }
+
+    #[test]
+    fn running_catalog_that_beats_renewal_response_requires_exact_verified_binding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut running = public_permit_claims()?;
+        running.lease_sequence = 2;
+        let displays = displays();
+        let key = catalog_key(&running.session_id, running.connection_generation, 1, &displays)?;
+        let wrap = |message| WebRtcDisplayControl {
+            schema_version: running.schema_version, session_id: running.session_id.clone(),
+            connection_generation: running.connection_generation, lease_sequence: 2, message,
+        };
+        let bytes = wrap(DisplayEnvelope::CatalogBegin { catalog: key.clone(), count: displays.len() as u8 }).encode_validated(&running)?;
+        let mut staged = RenewingSetupCatalog::default();
+        staged.push(bytes.clone())?;
+        assert!(staged.verify(&nestlink_protocol::PermitClaims { lease_sequence: 1, ..running.clone() }).is_err());
+        let mut staged = RenewingSetupCatalog::default();
+        staged.push(bytes.clone())?;
+        assert!(staged.verify(&nestlink_protocol::PermitClaims { connection_generation: running.connection_generation + 1, ..running.clone() }).is_err());
+        let mut staged = RenewingSetupCatalog::default();
+        staged.push(bytes)?;
+        assert_eq!(staged.verify(&running)?.len(), 1);
+        let mut staged = RenewingSetupCatalog::default();
+        let select = wrap(DisplayEnvelope::Select { catalog: key, sequence: 1, source: displays[0].source });
+        staged.push(select.encode_validated(&running)?)?;
+        assert!(staged.verify(&running).is_err());
+        let mut staged = RenewingSetupCatalog::default();
+        assert!(staged.push(vec![0; MAX_PENDING_CATALOG_BYTES + 1]).is_err());
+        Ok(())
     }
 
     #[test]
