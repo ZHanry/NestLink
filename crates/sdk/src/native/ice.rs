@@ -3,6 +3,7 @@
 //! general candidate migration and advanced NAT strategies are separate work.
 mod mapping;
 mod socket;
+mod stun;
 use super::*;
 use mapping::MappingOwner;
 use nestlink_identity::InstallationIdentity;
@@ -19,12 +20,16 @@ use std::{io, net::UdpSocket};
 use tokio::{sync::mpsc, time::Instant as TokioInstant};
 use webrtc::ice::{
     agent::{Agent, agent_config::AgentConfig},
-    candidate::{Candidate as IceCandidate, CandidateType, candidate_base::unmarshal_candidate},
+    candidate::{
+        Candidate as IceCandidate, CandidateType,
+        candidate_base::{CandidateBaseConfig, unmarshal_candidate},
+        candidate_server_reflexive::CandidateServerReflexiveConfig,
+    },
     mdns::MulticastDnsMode,
     network_type::NetworkType,
     udp_network::{EphemeralUDP, UDPNetwork},
-    url::Url,
 };
+use webrtc::util::vnet::{interface::Interface, net::Net};
 
 const CHECK_BUDGET: Duration = Duration::from_secs(3);
 const CLEANUP_BUDGET: Duration = Duration::from_secs(5);
@@ -169,119 +174,70 @@ struct Preparation {
 impl Preparation {
     fn new(
         endpoint: &NativeEndpoint,
-        servers: &[SocketAddr],
+        bound: SocketAddr,
         pcp_gateway: Option<std::net::Ipv4Addr>,
     ) -> Result<Self, DialError> {
         endpoint.check()?;
-        if servers.len() > 4 {
-            return Err(DialError::Binding);
-        }
-        let bound = endpoint.local_addr()?;
-        let path = Arc::new(NetworkPathManager::from_default().map_err(|_| DialError::Setup)?);
-        let ip = path
+        let path = NetworkPathManager::from_default().map_err(|_| DialError::Setup)?;
+        let (name, ip) = path
             .candidate_interfaces(bound)
             .map_err(|_| DialError::NetworkChanged)?
             .into_iter()
-            .flat_map(|interface| interface.addresses)
-            .find(|ip| {
-                safe_peer_address(*ip)
-                    && (pcp_gateway.is_none()
-                        || matches!(ip, std::net::IpAddr::V4(ip) if ip.is_private()))
+            .find_map(|interface| {
+                let ip = interface.addresses.into_iter().find(|ip| {
+                    safe_peer_address(*ip)
+                        && (pcp_gateway.is_none()
+                            || matches!(ip, std::net::IpAddr::V4(ip) if ip.is_private()))
+                })?;
+                Some((interface.name, ip))
             })
             .ok_or(DialError::Setup)?;
-        let servers: Vec<_> = servers
-            .iter()
-            .filter(|server| server.is_ipv4() == ip.is_ipv4())
-            .copied()
-            .collect();
-        let use_stun = !servers.is_empty() && pcp_gateway.is_none();
-        let original = Arc::new(Mutex::new(Vec::new()));
-        let connected_socket = Arc::new(Mutex::new(None));
-        let pending_socket = Arc::new(Mutex::new(None));
-        let mut owner = IceOwner {
+        let socket = path
+            .bind_udp(SocketAddr::new(ip, 0))
+            .map_err(|_| DialError::Setup)?;
+        let local = socket.local_addr().map_err(|_| DialError::Setup)?;
+        let retained = socket.try_clone().map_err(|_| DialError::Setup)?;
+        let supplied = Arc::new(Mutex::new(Some(socket)));
+        let owner = IceOwner {
             agent: None,
             socket: None,
             endpoint: None,
-            original: original.clone(),
-            connected_socket: connected_socket.clone(),
-            pending_socket: pending_socket.clone(),
-            mapping: None,
+            original: Arc::new(Mutex::new(vec![local])),
+            connected_socket: Arc::new(Mutex::new(Some(retained))),
+            pending_socket: supplied.clone(),
+            mapping: pcp_gateway
+                .map(|gateway| MappingOwner::new(gateway, local, endpoint.authorization_deadline))
+                .transpose()
+                .map_err(|_| DialError::Binding)?,
             close_deadline: None,
             closed: false,
         };
-        if let Some(gateway) = pcp_gateway {
-            // Retain the real candidate socket and its mapping cleanup owner
-            // before the first cancelable request can create router state.
-            let socket = path
-                .bind_udp(SocketAddr::new(ip, 0))
-                .map_err(|_| DialError::Setup)?;
-            let local = socket.local_addr().map_err(|_| DialError::Setup)?;
-            *connected_socket.lock().map_err(|_| DialError::Setup)? =
-                Some(socket.try_clone().map_err(|_| DialError::Setup)?);
-            original.lock().map_err(|_| DialError::Setup)?.push(local);
-            *pending_socket.lock().map_err(|_| DialError::Setup)? = Some(socket);
-            owner.mapping = Some(
-                MappingOwner::new(gateway, local, endpoint.authorization_deadline)
-                    .map_err(|_| DialError::Binding)?,
-            );
-        }
-        let retained = connected_socket.clone();
-        let supplied = pending_socket.clone();
-        let observed = original.clone();
-        let physical = path.clone();
         let mut network = EphemeralUDP::default();
         network.set_socket_factory(Arc::new(move |address| {
-            // The mature srflx gatherer asks for a wildcard bind. Select the
-            // already-approved local interface before opening that socket.
-            let address = if address.ip().is_unspecified() && address.is_ipv4() == ip.is_ipv4() {
-                SocketAddr::new(ip, address.port())
-            } else {
-                address
-            };
-            if address.ip() != ip {
+            if address.is_ipv4() != local.is_ipv4()
+                || (!address.ip().is_unspecified() && address.ip() != ip)
+                || (address.port() != 0 && address.port() != local.port())
+            {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            if pcp_gateway.is_some() {
-                let mut supplied = supplied
-                    .lock()
-                    .map_err(|_| io::Error::other("ICE owner poisoned"))?;
-                let socket = supplied.as_ref().ok_or(io::ErrorKind::AddrInUse)?;
-                if address.port() != 0 && address.port() != socket.local_addr()?.port() {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
-                return supplied
-                    .take()
-                    .ok_or_else(|| io::ErrorKind::AddrInUse.into());
-            }
-            let mut addresses = observed
+            supplied
                 .lock()
-                .map_err(|_| io::Error::other("ICE owner poisoned"))?;
-            if !addresses.is_empty() {
-                return Err(io::ErrorKind::AddrInUse.into());
-            }
-            let socket = physical.bind_udp(address)?;
-            *retained
-                .lock()
-                .map_err(|_| io::Error::other("ICE owner poisoned"))? = Some(socket.try_clone()?);
-            addresses.push(socket.local_addr()?);
-            Ok(socket)
+                .map_err(|_| io::Error::other("ICE owner poisoned"))?
+                .take()
+                .ok_or_else(|| io::ErrorKind::AddrInUse.into())
         }));
-        let urls = servers
-            .first()
-            .filter(|_| use_stun)
-            .map(|server| Url::parse_url(&format!("stun:{server}")))
-            .transpose()
-            .map_err(|_| DialError::Binding)?
-            .into_iter()
-            .collect();
         let config = AgentConfig {
             udp_network: UDPNetwork::Ephemeral(network),
+            net: Some(Arc::new(Net::Ifs(vec![Interface::new(
+                name,
+                vec![Interface::convert(local, None).map_err(|_| DialError::Setup)?],
+            )]))),
             network_types: vec![if ip.is_ipv4() {
                 NetworkType::Udp4
             } else {
                 NetworkType::Udp6
             }],
-            candidate_types: vec![if use_stun || pcp_gateway.is_some() {
+            candidate_types: vec![if pcp_gateway.is_some() {
                 CandidateType::ServerReflexive
             } else {
                 CandidateType::Host
@@ -289,7 +245,6 @@ impl Preparation {
             multicast_dns_mode: MulticastDnsMode::Disabled,
             include_loopback: false,
             ip_filter: Arc::new(Some(Box::new(move |candidate| candidate == ip))),
-            urls,
             disconnected_timeout: Some(Duration::from_secs(5)),
             failed_timeout: Some(Duration::from_secs(5)),
             keepalive_interval: Some(Duration::from_secs(1)),
@@ -301,7 +256,11 @@ impl Preparation {
             external: None,
         })
     }
-    async fn establish_mapping(&mut self, endpoint: &NativeEndpoint) -> Result<(), DialError> {
+    async fn establish_mapping(
+        &mut self,
+        endpoint: &NativeEndpoint,
+        servers: &[SocketAddr],
+    ) -> Result<(), DialError> {
         if let Some(mapping) = &self.owner.mapping {
             let external = mapping
                 .establish(&endpoint.address_policy)
@@ -311,6 +270,21 @@ impl Preparation {
             config.nat_1to1_ips = vec![external.ip().to_string()];
             config.nat_1to1_ip_candidate_type = CandidateType::ServerReflexive;
             self.external = Some(external);
+        } else if !servers.is_empty() {
+            // The ICE agent takes this exact socket after discovery. Until
+            // then only this bounded transaction collector reads from it.
+            let probe = self
+                .owner
+                .pending_socket
+                .lock()
+                .map_err(|_| DialError::Setup)?
+                .as_ref()
+                .ok_or(DialError::Setup)?
+                .try_clone()
+                .map_err(|_| DialError::Setup)?;
+            self.external = stun::discover(probe, servers, &endpoint.address_policy)
+                .await
+                .map_err(|_| DialError::Setup)?;
         }
         endpoint.check()?;
         Ok(())
@@ -350,11 +324,31 @@ impl Preparation {
             return Err(DialError::Setup);
         }
         let (username_fragment, password) = agent.get_local_user_credentials().await;
+        let base = &candidates[0];
+        let candidate = match self.external {
+            Some(mapped) if self.owner.mapping.is_none() => {
+                CandidateServerReflexiveConfig {
+                    base_config: CandidateBaseConfig {
+                        network: "udp".into(),
+                        address: mapped.ip().to_string(),
+                        port: mapped.port(),
+                        component: base.component(),
+                        ..Default::default()
+                    },
+                    rel_addr: base.address(),
+                    rel_port: base.port(),
+                }
+                .new_candidate_server_reflexive()
+                .map_err(|_| DialError::Setup)?
+                .marshal()
+            }
+            _ => base.marshal(),
+        };
         let parameters = NativeIceParameters {
             version: nestlink_protocol::native_ice::VERSION,
             username_fragment,
             password,
-            candidate: candidates[0].marshal(),
+            candidate,
         };
         let address = parameters.address()?;
         if !endpoint.address_policy.allows(address.ip())
@@ -372,17 +366,22 @@ pub(super) async fn gather(
     pcp_gateway: Option<std::net::Ipv4Addr>,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<Gathering, DialError> {
+    if servers.len() > 4 {
+        return Err(DialError::Binding);
+    }
+    let bound = endpoint.local_addrs()?;
+    let (bound, servers) = gather_targets(&bound, servers, pcp_gateway.is_some())?;
+    let deadline = TokioInstant::from_std(endpoint.authorization_deadline)
+        .min(TokioInstant::now() + CANDIDATE_GATHER_BUDGET);
     if *cancel.borrow() || cancel.has_changed().is_err() {
         return Err(DialError::Cancelled);
     }
     // Keep the physical socket and exact mapping nonce outside the future
     // that establishes the mapping and constructs the mature ICE agent.
-    let mut preparation = Preparation::new(endpoint, servers, pcp_gateway)?;
-    let deadline = TokioInstant::from_std(endpoint.authorization_deadline)
-        .min(TokioInstant::now() + CANDIDATE_GATHER_BUDGET);
+    let mut preparation = Preparation::new(endpoint, bound, pcp_gateway)?;
     let prepared = tokio::select! { biased;
         _ = cancellation(&mut cancel) => Err(DialError::Cancelled),
-        result = tokio::time::timeout_at(deadline, preparation.establish_mapping(endpoint)) => result.unwrap_or(Err(DialError::Setup)),
+        result = tokio::time::timeout_at(deadline, preparation.establish_mapping(endpoint, &servers)) => result.unwrap_or(Err(DialError::Setup)),
     };
     let prepared = match prepared {
         Ok(()) => preparation.prepare_agent().await,
@@ -414,6 +413,34 @@ pub(super) async fn gather(
             Err(error)
         }
     }
+}
+
+fn gather_targets(
+    binds: &[SocketAddr],
+    servers: &[SocketAddr],
+    use_pcp: bool,
+) -> Result<(SocketAddr, Vec<SocketAddr>), DialError> {
+    if use_pcp {
+        let bind = binds
+            .iter()
+            .find(|bind| bind.is_ipv4())
+            .ok_or(DialError::Setup)?;
+        return Ok((*bind, Vec::new()));
+    }
+    // Prefer the same locally bound address family on both endpoints. A
+    // dual-stack installation with only IPv6 STUN can use its IPv6 owner.
+    for bind in binds {
+        let mut matching = Vec::new();
+        for server in servers {
+            if server.is_ipv4() == bind.is_ipv4() && !matching.contains(server) {
+                matching.push(*server);
+            }
+        }
+        if !matching.is_empty() {
+            return Ok((*bind, matching));
+        }
+    }
+    Ok((*binds.first().ok_or(DialError::Setup)?, Vec::new()))
 }
 
 impl Gathering {

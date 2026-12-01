@@ -1151,92 +1151,108 @@ impl NativeEndpoint {
             && self.permit.claims().paths.contains(&(Path::Direct as i32));
         let relay_allowed = options.local_paths.contains(Path::Relay)
             && self.permit.claims().paths.contains(&(Path::Relay as i32));
-        let mut native_ice = if direct_allowed
+        let use_ice = direct_allowed
             && sdk.health().native_ice_version == nestlink_protocol::native_ice::VERSION
             && self
                 .permit
                 .claims()
                 .required_capabilities
                 .iter()
-                .any(|capability| capability == nestlink_protocol::native_ice::CAPABILITY)
-        {
+                .any(|capability| capability == nestlink_protocol::native_ice::CAPABILITY);
+        let prepare_ice = async {
+            if !use_ice {
+                return Ok(None);
+            }
             match ice::gather(self, &stun_servers, pcp_gateway, cancel.clone()).await {
-                Ok(gathered) => Some(gathered),
+                Ok(gathered) => Ok(Some(gathered)),
                 Err(
                     error @ (DialError::Cancelled
                     | DialError::Expired
                     | DialError::NetworkChanged
                     | DialError::Cleanup { .. }),
-                ) => return Err(error.into()),
-                Err(_) => None,
+                ) => Err(error),
+                Err(_) => Ok(None),
             }
-        } else {
-            None
         };
-        self.check()?;
-        let mut local_candidates = Vec::new();
-        if direct_allowed {
-            let gathered = tokio::select! {
-                biased;
-                _ = cancellation(&mut cancel) => return Err(SessionEstablishError::Cancelled),
-                result = tokio::time::timeout(
-                    CANDIDATE_GATHER_BUDGET,
-                    self.gather_direct_candidates(stun_servers),
-                ) => result,
-            };
-            match gathered {
-                Ok(Ok(gathered)) => {
-                    self.check()?;
-                    local_candidates.extend(gathered);
-                }
-                Ok(Err(_)) | Err(_) if relay_allowed => {
-                    // A usable signed node route can still establish the session
-                    // when direct candidate gathering is unavailable.
-                    self.check()?;
-                }
-                Ok(Err(error)) => return Err(error),
-                Err(_) => return Err(SdkError::Timeout.into()),
-            }
-        }
-        local_candidates = bounded_unique(local_candidates, CANDIDATE_COUNT as usize);
 
-        // A normal self-hosted deployment already has a mutually authenticated
-        // WSS relay on its approved management origin. Do not require a separate
-        // data node just to connect across restrictive NAT/firewalls.
-        let combined_relay = if relay_node_id.is_none() && routes.is_empty() && relay_allowed {
-            tokio::select! {
-                biased;
-                _ = cancellation(&mut cancel) => return Err(SessionEstablishError::Cancelled),
-                result = tokio::time::timeout(CONTROL_REQUEST_BUDGET, sdk.relay_route(&self.permit)) => result.ok().and_then(Result::ok),
+        let deadline = tokio::time::Instant::from_std(self.authorization_deadline);
+        let bounded = |budget| deadline.min(tokio::time::Instant::now() + budget);
+        let prepare_direct = async {
+            if !direct_allowed {
+                return Ok(Vec::new());
             }
-        } else {
-            None
+            tokio::time::timeout_at(
+                bounded(CANDIDATE_GATHER_BUDGET),
+                self.gather_direct_candidates(stun_servers.clone()),
+            )
+            .await
+            .map_err(|_| SdkError::Timeout)?
         };
-        let mut auto_relay = None;
-        if routes.is_empty() && relay_allowed {
-            let prepared = tokio::select! {
-                biased;
-                _ = cancellation(&mut cancel) => return Err(SessionEstablishError::Cancelled),
-                result = tokio::time::timeout(
-                    RELAY_SETUP_BUDGET,
-                    discover_auto_node_relay(sdk, local, &self.permit, relay_node_id.as_deref()),
-                ) => result,
-            };
-            match prepared {
-                Ok(Ok(relay)) => auto_relay = Some(relay),
-                error if relay_node_id.is_some() => {
-                    if let Some(gathered) = native_ice.take() {
-                        gathered.close().await?;
-                    }
-                    let error = match error {
-                        Ok(Err(error)) => error,
-                        _ => SdkError::Timeout,
-                    };
-                    return Err(SessionEstablishError::SelectedRelayUnavailable(error));
-                }
-                _ => {}
+        let discover_relays = routes.is_empty() && relay_allowed;
+        let prepare_combined = async {
+            if !discover_relays || relay_node_id.is_some() {
+                return None;
             }
-        }
+            tokio::time::timeout_at(
+                bounded(CONTROL_REQUEST_BUDGET),
+                sdk.relay_route(&self.permit),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+        };
+        let prepare_node = async {
+            if !discover_relays {
+                return Ok(None);
+            }
+            let result = tokio::time::timeout_at(
+                bounded(RELAY_SETUP_BUDGET),
+                discover_auto_node_relay(sdk, local, &self.permit, relay_node_id.as_deref()),
+            )
+            .await
+            .unwrap_or(Err(SdkError::Timeout));
+            match result {
+                Ok(route) => Ok(Some(route)),
+                Err(error) if relay_node_id.is_some() => {
+                    Err(SessionEstablishError::SelectedRelayUnavailable(error))
+                }
+                Err(_) => Ok(None),
+            }
+        };
+        let mut stop_routes = cancel.clone();
+        let prepare_routes = async {
+            tokio::select! { biased;
+                _ = cancellation(&mut stop_routes) => Err(SessionEstablishError::Cancelled),
+                result = async { tokio::join!(prepare_direct, prepare_combined, prepare_node) } => Ok(result),
+            }
+        };
+        // The independent ICE and QUIC sockets, verified WSS origin and node
+        // discovery all use the same permit. Do not spend their budgets in
+        // series before either endpoint can publish its first signal.
+        let (ice, routes_ready) = tokio::join!(prepare_ice, prepare_routes);
+        let mut native_ice = ice?;
+        let prepared = routes_ready.and_then(|(direct, combined, node)| {
+            self.check()?;
+            let candidates = match direct {
+                Ok(candidates) => candidates,
+                Err(_) if native_ice.is_some() || relay_allowed => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            Ok((
+                bounded_unique(candidates, CANDIDATE_COUNT as usize),
+                combined,
+                node?,
+            ))
+        });
+        let (local_candidates, combined_relay, mut auto_relay) = match prepared {
+            Ok(ready) => ready,
+            Err(error) => {
+                if let Some(gathered) = native_ice.take() {
+                    gathered.close().await?;
+                }
+                return Err(error);
+            }
+        };
         let network_generation = self.local_generation;
         let mut signaling_routes = routes.to_vec();
         if let Some(relay) = &auto_relay {

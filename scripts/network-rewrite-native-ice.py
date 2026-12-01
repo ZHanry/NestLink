@@ -27,7 +27,7 @@ if SPEC is None or SPEC.loader is None:
 ROUTED = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ROUTED)
 SOCKET, EVIDENCE, require = ROUTED.SOCKET, ROUTED.EVIDENCE, ROUTED.require
-CASES = ("success", "blackhole", "cancel", "port_change")
+CASES = ("success", "blackhole", "cancel", "port_change", "stun_failover")
 STUN = ("10.221.1.1", 3478)
 COOKIE = b"\x21\x12\xa4\x42"
 
@@ -141,6 +141,14 @@ def prove_mapping(role: str, name: str, local_packets: list[dict], wan_packets: 
     originals = [value for value in sockets if value[1] != legacy]
     require(len(originals) == 1 and (f"10.220.{index}.2", legacy) in sockets, "one original ICE socket and one legacy socket required")
     local_ip, local_port = originals[0]
+    if name == "stun_failover":
+        silent = (STUN[0], 3479)
+        require(any((p["source"], p["source_port"]) == (local_ip, local_port)
+                    and (p["destination"], p["destination_port"]) == silent
+                    and stun_transaction(p["payload"], 1) is not None for p in local_packets),
+                "first configured STUN was never probed from the actual ICE socket")
+        require(not any((p["source"], p["source_port"]) == silent for p in local_packets),
+                "the injected first STUN endpoint unexpectedly answered")
     requests = [packet for packet in local_packets if packet["source"] == local_ip and packet["source_port"] == local_port
                 and (packet["destination"], packet["destination_port"]) == STUN
                 and stun_transaction(packet["payload"], 1) is not None]
@@ -307,11 +315,17 @@ def case(experiment, executable: Path, name: str, private: Path) -> dict:
         prefix = ["sudo","-n","ip","netns","exec",ns["central"]]
         experiment.command(name+"-central-route", [*prefix,"sysctl","-w","net.ipv4.ip_forward=1"])
         experiment.command(name+"-central-policy", [*prefix,"iptables","-P","FORWARD","DROP"])
+        if name == "stun_failover":
+            experiment.command(name+"-silent-first-stun", [*prefix,"iptables","-A","INPUT",
+                "-d",STUN[0],"-p","udp","--dport","3479","-j","DROP"])
         for first, second in ((1,2),(2,1)):
             experiment.command(name+"-central-peer", [*prefix,"iptables","-A","FORWARD","-s",f"10.221.{first}.2","-d",f"10.221.{second}.2",
                 "-p","udp","-j","DROP" if name == "blackhole" else "ACCEPT"])
         if name == "blackhole":
             facts["fault"] = {"kind":"bidirectional-peer-udp-drop","stun_and_management_preserved":True,"installed_before_establish":True}
+        elif name == "stun_failover":
+            facts["fault"] = {"kind":"first-configured-stun-dropped",
+                              "secondary_stun_available":True,"installed_before_establish":True}
         elif name == "port_change":
             facts["fault"] = {"kind":"destination-dependent-peer-source-port","stun_and_management_preserved":True,
                               "installed_before_establish":True,"peer_source_ports":[1025,1026]}

@@ -31,6 +31,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + 
 const ORIGIN: &str = "http://127.0.0.1:28880";
 const CONTROL: &str = "10.221.1.1:28880";
 const STUN: &str = "10.221.1.1:3478";
+const UNREACHABLE_STUN: &str = "10.221.1.1:3479";
 
 fn fixture() -> Result<PathBuf> {
     assert_eq!(std::env::var("GITHUB_ACTIONS")?, "true");
@@ -336,6 +337,11 @@ async fn endpoint(role: &str) -> Result {
     let mut physical = BTreeSet::from([local]);
     let started = Instant::now();
     let established = {
+        let servers = if case == "stun_failover" {
+            vec![UNREACHABLE_STUN.parse()?, STUN.parse()?]
+        } else {
+            vec![STUN.parse()?]
+        };
         let establish = endpoint.establish(
             &sdk,
             &identity,
@@ -345,7 +351,7 @@ async fn endpoint(role: &str) -> Result {
                 local_paths: PathSet::DIRECT,
             },
             &[],
-            vec![STUN.parse()?],
+            servers,
             cancelled,
         );
         tokio::pin!(establish);
