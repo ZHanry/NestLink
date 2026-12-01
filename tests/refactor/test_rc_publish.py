@@ -761,7 +761,7 @@ class DeferredRCPublicationTests(RCPublicationTests):
         self.assertEqual(result['report_remediation_acceptance'], 'not-qualified')
         self.assertEqual(result['network_rewrite_acceptance'], 'not-qualified')
         self.assertFalse(result['production_update_eligible'])
-        self.assertEqual(self.github.release['name'], 'NestLink 0.8.1RC2')
+        self.assertEqual(self.github.release['name'], 'NestLink 1.0.0 RC1')
         disclosure = json.loads(self.github.assets[P.DEFERRED_NAME]['raw'])
         source = json.loads((self.args.source_root / 'docs/network-rewrite/NESTLINK-TASKS.json').read_bytes())
         self.assertEqual(disclosure['cases'], source['acceptance_cases'])
@@ -783,7 +783,7 @@ class DeferredRCPublicationTests(RCPublicationTests):
             P.promote(self.args, self.github)
         self.assertEqual(self.github.writes, [])
 
-    def test_historical_deferral_does_not_substitute_for_current_ui_authorization(self):
+    def test_historical_deferral_does_not_substitute_for_current_rc_authorization(self):
         self.enable_deferred()
         path=self.args.source_root / P.DEFERRED_POLICY
         policy=json.loads(path.read_bytes())

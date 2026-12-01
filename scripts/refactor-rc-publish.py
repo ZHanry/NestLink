@@ -27,7 +27,7 @@ import zipfile
 
 REPOSITORY = "ZHanry/NestLink"
 REPOSITORY_ID = "R_kgDOVNHMvg"
-VERSION = "0.8.1-rc.2"
+VERSION = "1.0.0-rc.1"
 TAG = "v" + VERSION
 MAX_ASSET_BYTES = 2 * 1024**3
 MANIFEST_NAME = "candidate-build-manifest.json"
@@ -435,12 +435,12 @@ def deferred_status(source_root, revision, checksum):
     require(policy.get("schema_version") == 1 and policy.get("repository") == REPOSITORY
             and policy.get("version") == VERSION and policy.get("prerelease_only") is True
             and policy.get("production_update_eligible") is False
-            and policy.get("authorization") == "这些发布后我再自己验收"
-            and policy.get("authorization_version") == "0.8.0-rc.1"
-            and policy.get("current_publication_authorization") == "还是有很多问题啊，比如说登录页有“配置向导与运行状态”，然后服务端也要按照这个UI风格来重构。你可以参考市面上成熟的同类项目来做，在发布rc2版本,功能也都要测试好。"
+            and policy.get("authorization_version") == VERSION
+            and policy.get("current_publication_authorization") == "允许带待验项预发布"
             and isinstance(policy.get("required_before_publication"), list)
-            and len(policy["required_before_publication"]) == 5,
-            "Missing historical deferral or current UI publication requirements")
+            and all(isinstance(step, str) and step for step in policy["required_before_publication"])
+            and bool(policy["required_before_publication"]) and bool(policy.get("deferred_to_user")),
+            "Missing current RC preview authorization or acceptance requirements")
     tasks = json.loads(inputs[paths[1]], object_pairs_hook=unique_fields)
     require({item["id"] for item in tasks["tasks"]} == {f"W{i:02d}" for i in range(41)}
             and len(tasks["tasks"]) == 41
@@ -469,34 +469,16 @@ def deferred_acceptance(bundle, revision, checksum, source_root):
 
 
 def deferred_release_body(revision, checksum):
-    return ("NestLink 0.8.1RC2（0.8.1-rc.2）预览版。\n\n"
-            "本版修复登录页，并将服务端 Web 与 Windows 桌面统一为已确认的淡紫色原型。保留原版 LOGO。"
-            "原有网络、硬件与性能验收的失败和 pending 继续保留，不因 UI 发布变成通过；"
-            "各工作包与70组网络用例的真实状态见 rc-acceptance-status.json。\n\n"
-            "主要变化：\n"
-            "- 统一窗口栏、淡紫侧栏、页面、按钮、表格、表单、弹窗和空状态；支持明暗主题、语言与本机外观偏好。\n"
-            "- 远程桌面包含控制与文件传输；内网穿透区分本机和其他获授权设备，支持卡片/列表。\n"
-            "- 网络空间管理私有组网、成员和设备关系与服务授权；账号管理、网络策略与配额、转发节点、审计记录全部展开。\n"
-            "- 设备管理使用真实账号登录会话，可单独退出 Windows/Web 登录；退出不会删除登记身份或空间成员。\n"
-            "- 登录页移除配置向导；连接诊断在登录后按需打开。Web 网络空间独立，设备/成员/受管网络/服务分标签管理。\n"
-            "- Web 设备管理绑定真实账号登录，退出设备使用应用内确认弹窗，并重新读取服务端结果。\n"
-            "- schema 52 增加独立登录展示元数据；旧记录未知字段不伪造，最近活动按成功鉴权节流更新。\n\n"
-            "Windows/Web/Linux 制品由同一源码在 GitHub Actions 构建。合成 egui 布局审查不等同于 Windows 桌面、键鼠或跨网验收。\n\n"
-            "已知限制与待验：\n"
-            "- Luanti 25秒断线显示检查失败，原检查、门槛和失败证据保留。\n"
-            "- 第二台 Windows、GPU/H.264/HEVC/HDR、持续媒体性能及 VPN 共存仍需真机验收。\n"
-            "- Android/iOS 标准 WireGuard、两处独立公网/NAT、固定入口与双 edge HA、配对网络性能和跨日24小时长稳待验。\n"
-            "- Windows Authenticode、Linux更新和OCI正式签名未配置。本版不进入生产自动更新。\n\n"
-            "- 文件传输仍依赖已获准的远程会话，当前媒体栈要求画面权限；独立纯文件会话尚未提供。\n\n"
-            "升级前备份；服务器、Web与双方客户端一起升级。已写入新授权状态后使用前向修复，"
-            "不要恢复旧授权数据库快照。恢复登录不会恢复屏幕、输入或文件授权。\n\n"
-            "范围、操作及回滚：https://github.com/ZHanry/NestLink/blob/" + revision
-            + "/docs/RELEASE-0.8.1-RC2.md\n"
-            "原网络范围与历史证据：https://github.com/ZHanry/NestLink/blob/" + revision
-            + "/docs/network-rewrite/RELEASE-0.8.0-RC.md\n"
-            "部署：https://github.com/ZHanry/NestLink/blob/" + revision + "/docs/REMOTE-CONNECTION.md\n\n"
-            "Source commit: " + revision + ".\n"
-            "candidate-build-manifest.json SHA-256: " + checksum + ".\n"
+    return (f"NestLink {VERSION} 预发布。\n\n"
+            "Windows 和 Web 工作台以远程连接、权限和会话操作为主。原生路径使用受管 STUN 冗余发现，"
+            "并发准备直连及策略允许的中继。直连、经中继接通和实际首帧分别计量。\n\n"
+            "安装前备份并同时升级服务器、Web 与双方客户端。既有设备身份、路径策略和逐通道授权继续生效。"
+            "已经写入新授权状态的数据库应前向修复。\n\n"
+            "rc-acceptance-status.json 绑定源码和候选清单。GPU/HDR、两处独立公网 NAT 及 24 小时长稳状态见随附材料。"
+            "历史 Luanti 25秒检查、硬件媒体和容量失败保留原记录。正式签名待配置，预览不进入生产更新。\n\n"
+            f"发行说明和升级：https://github.com/{REPOSITORY}/blob/{revision}/docs/RELEASE-1.0.0-RC1.md\n"
+            f"部署和连接诊断：https://github.com/{REPOSITORY}/blob/{revision}/docs/REMOTE-CONNECTION.md\n\n"
+            f"Source commit: {revision}.\ncandidate-build-manifest.json SHA-256: {checksum}.\n"
             "Prerelease only. User acceptance pending. Production update eligibility: false.\n")
 
 
@@ -597,7 +579,7 @@ def verify_tag(github, revision):
 
 
 def validate_release(release, plan):
-    name = "NestLink 0.8.1RC2" if plan.get("deferred_target_acceptance") else "NestLink " + VERSION
+    name = "NestLink 1.0.0 RC1" if plan.get("deferred_target_acceptance") else "NestLink " + VERSION
     require(isinstance(release, dict) and type(release.get("id")) is int and release["id"] > 0
             and release.get("tag_name") == TAG and type(release.get("draft")) is bool
             and release.get("prerelease") is True and release.get("name") == name
@@ -714,7 +696,7 @@ def promote(args, github=None):
         require(verify_tag(github, plan["source_revision"]), "Created RC tag failed readback")
     if release is None:
         release = github.request("POST", base + "/releases", value={"tag_name": TAG, "target_commitish": plan["source_revision"],
-            "name": "NestLink 0.8.1RC2" if plan["deferred_target_acceptance"] else "NestLink " + VERSION,
+            "name": "NestLink 1.0.0 RC1" if plan["deferred_target_acceptance"] else "NestLink " + VERSION,
             "body": plan["body"], "draft": True, "prerelease": True, "make_latest": "false"})
         mutated = True
         validate_release(release, plan)

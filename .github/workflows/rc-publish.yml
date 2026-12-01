@@ -1,4 +1,4 @@
-name: Publish same-source 0.8.1RC preview
+name: Publish same-source 1.0.0 RC preview
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +20,7 @@ permissions:
   contents: write
   actions: read
 concurrency:
-  group: nestlink-0-8-rc-publication
+  group: nestlink-1-0-rc-publication
   cancel-in-progress: false
 jobs:
   publish:

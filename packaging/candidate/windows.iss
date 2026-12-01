@@ -1,4 +1,4 @@
-﻿; Independent unsigned acceptance installer. Formal v15 installers, their
+; Independent unsigned acceptance installer. Formal v15 installers, their
 ; Authenticode checks and signed maintenance/update protocol are unchanged.
 #ifndef Version
   #error Candidate Version is required
@@ -28,7 +28,7 @@ DefaultDirName={localappdata}\Programs\NestLink-RC
 PrivilegesRequired=lowest
 #endif
 AppVersion={#Version}
-VersionInfoVersion=0.8.1.2
+VersionInfoVersion=1.0.0.1
 UninstallDisplayIcon={app}\nestlink.ico
 AppPublisher=NestLink
 ArchitecturesAllowed=x64compatible

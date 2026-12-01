@@ -35,7 +35,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tempfile = "=3.27.0"
-nestlink-server = { path = "../server", version = "=0.8.1-rc.2" }
+nestlink-server = { path = "../server", version = "=1.0.0-rc.1" }
 nestlink-storage.workspace = true
 axum.workspace = true
 
