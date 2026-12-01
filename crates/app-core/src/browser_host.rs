@@ -394,106 +394,122 @@ pub async fn run_browser_host(
                 connection_generation: request.connection_generation,
             }
         };
-        diagnostic_stage = BrowserHostDiagnosticStage::PrepareCapture;
-        config.report(BrowserHostDiagnostic {
-            request_sha256,
-            connection_generation: preparation_generation,
-            timeline: peer.as_ref().map(WebRtcHostPeer::connection_timeline),
-            stage: diagnostic_stage,
-            source: BrowserHostDiagnosticSource::Progress,
-            elapsed_ms: elapsed_ms(started),
-            peer: None,
-        });
-        let preparation_cancel = cancel.clone();
-        let preparation = async {
-            if let Some(permit) = &existing_permit {
-                config
-                    .provider
-                    .prepare(&request_id, permit, preparation_cancel)
-                    .await
-            } else {
-                config
-                    .provider
-                    .prepare_request(
-                        &preparation_binding,
-                        &request.permissions,
-                        preparation_cancel,
-                    )
-                    .await
+        let files_only = nestlink_protocol::files::file_session_permission(&request.permissions).is_some();
+        let (mut capture, displays) = if files_only {
+            if !config.supports_files() {
+                return Err(BrowserHostError::UnsupportedPermission);
             }
-        };
-        let prepared = tokio::select! {
-            biased;
-            _ = cancelled(&mut cancel) => return Err(BrowserHostError::Cancelled),
-            result = preparation => result?,
-        };
-        ensure_not_cancelled(&cancel)?;
-        validate_candidates(&prepared.displays).map_err(|_| BrowserHostError::Capture)?;
-        let catalog = catalog_key(
-            &request_id,
-            request.connection_generation,
-            1,
-            &prepared.displays,
-        )
-        .map_err(|_| BrowserHostError::Capture)?;
-        if display_offer
-            .send(BrowserHostDisplayOffer {
-                binding: preparation_binding.clone(),
-                catalog: catalog.clone(),
-                displays: prepared.displays.clone(),
-            })
-            .is_err()
-        {
-            return Err(BrowserHostError::Cancelled);
-        }
-        diagnostic_stage = BrowserHostDiagnosticStage::AwaitDisplayApproval;
-        config.report(BrowserHostDiagnostic {
-            request_sha256,
-            connection_generation: preparation_generation,
-            timeline: peer.as_ref().map(WebRtcHostPeer::connection_timeline),
-            stage: diagnostic_stage,
-            source: BrowserHostDiagnosticSource::Progress,
-            elapsed_ms: elapsed_ms(started),
-            peer: None,
-        });
-        let mut approval = tokio::time::timeout(DISPLAY_APPROVAL_BUDGET, async {
-            loop {
-                if let Some(approval) = display_approval.borrow_and_update().clone() {
-                    return Ok(approval);
+            (None, crate::BrowserHostDisplayView::default())
+        } else {
+            diagnostic_stage = BrowserHostDiagnosticStage::PrepareCapture;
+            config.report(BrowserHostDiagnostic {
+                request_sha256,
+                connection_generation: preparation_generation,
+                timeline: peer.as_ref().map(WebRtcHostPeer::connection_timeline),
+                stage: diagnostic_stage,
+                source: BrowserHostDiagnosticSource::Progress,
+                elapsed_ms: elapsed_ms(started),
+                peer: None,
+            });
+            let preparation_cancel = cancel.clone();
+            let preparation = async {
+                if let Some(permit) = &existing_permit {
+                    config
+                        .provider
+                        .prepare(&request_id, permit, preparation_cancel)
+                        .await
+                } else {
+                    config
+                        .provider
+                        .prepare_request(
+                            &preparation_binding,
+                            &request.permissions,
+                            preparation_cancel,
+                        )
+                        .await
                 }
-                tokio::select! {
-                    biased;
-                    _ = cancelled(&mut cancel) => return Err(BrowserHostError::Cancelled),
-                    changed = display_approval.changed() => {
-                        if changed.is_err() { return Err(BrowserHostError::Cancelled); }
+            };
+            let prepared = tokio::select! {
+                biased;
+                _ = cancelled(&mut cancel) => return Err(BrowserHostError::Cancelled),
+                result = preparation => result?,
+            };
+            ensure_not_cancelled(&cancel)?;
+            validate_candidates(&prepared.displays).map_err(|_| BrowserHostError::Capture)?;
+            let catalog = catalog_key(
+                &request_id,
+                request.connection_generation,
+                1,
+                &prepared.displays,
+            )
+            .map_err(|_| BrowserHostError::Capture)?;
+            if display_offer
+                .send(BrowserHostDisplayOffer {
+                    binding: preparation_binding.clone(),
+                    catalog: catalog.clone(),
+                    displays: prepared.displays.clone(),
+                })
+                .is_err()
+            {
+                return Err(BrowserHostError::Cancelled);
+            }
+            diagnostic_stage = BrowserHostDiagnosticStage::AwaitDisplayApproval;
+            config.report(BrowserHostDiagnostic {
+                request_sha256,
+                connection_generation: preparation_generation,
+                timeline: peer.as_ref().map(WebRtcHostPeer::connection_timeline),
+                stage: diagnostic_stage,
+                source: BrowserHostDiagnosticSource::Progress,
+                elapsed_ms: elapsed_ms(started),
+                peer: None,
+            });
+            let approval = tokio::time::timeout(DISPLAY_APPROVAL_BUDGET, async {
+                loop {
+                    if let Some(approval) = display_approval.borrow_and_update().clone() {
+                        return Ok(approval);
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = cancelled(&mut cancel) => return Err(BrowserHostError::Cancelled),
+                        changed = display_approval.changed() => {
+                            if changed.is_err() { return Err(BrowserHostError::Cancelled); }
+                        }
                     }
                 }
-            }
-        })
-        .await
-        .map_err(|_| BrowserHostError::Capture)??;
-        if approval.binding != preparation_binding
-            || approval.catalog != catalog
-            || approval.sources.is_empty()
-            || approval.sources.len() > prepared.displays.len()
-            || approval.sources.windows(2).any(|pair| pair[0] >= pair[1])
-            || approval.sources.iter().any(|source| {
-                !prepared
-                    .displays
-                    .iter()
-                    .any(|display| display.source == *source)
             })
-            || !approval.sources.contains(&approval.initial_source)
-        {
-            return Err(BrowserHostError::UnsupportedPermission);
-        }
-        let approved_displays: Vec<_> = prepared
-            .displays
-            .iter()
-            .filter(|display| approval.sources.contains(&display.source))
-            .cloned()
-            .collect();
-        validate_displays(&approved_displays).map_err(|_| BrowserHostError::Capture)?;
+            .await
+            .map_err(|_| BrowserHostError::Capture)??;
+            if approval.binding != preparation_binding
+                || approval.catalog != catalog
+                || approval.sources.is_empty()
+                || approval.sources.len() > prepared.displays.len()
+                || approval.sources.windows(2).any(|pair| pair[0] >= pair[1])
+                || approval.sources.iter().any(|source| {
+                    !prepared
+                        .displays
+                        .iter()
+                        .any(|display| display.source == *source)
+                })
+                || !approval.sources.contains(&approval.initial_source)
+            {
+                return Err(BrowserHostError::UnsupportedPermission);
+            }
+            let approved_displays: Vec<_> = prepared
+                .displays
+                .iter()
+                .filter(|display| approval.sources.contains(&display.source))
+                .cloned()
+                .collect();
+            validate_displays(&approved_displays).map_err(|_| BrowserHostError::Capture)?;
+            let displays = crate::BrowserHostDisplayView {
+                catalog: Some(catalog),
+                displays: approved_displays,
+                approval_required: false,
+                approved_sources: approval.sources.clone(),
+                initial_source: Some(approval.initial_source),
+            };
+            (Some((prepared, approval)), displays)
+        };
         let permit = if let Some(permit) = existing_permit {
             permit
         } else {
@@ -557,7 +573,9 @@ pub async fn run_browser_host(
         let binding = browser_host_binding(&request_id, &permit)?;
         // Rebind only the already-approved local source set after validating
         // the signed permit against the exact preparation request/generation.
-        approval.binding = binding.clone();
+        if let Some((_, approval)) = &mut capture {
+            approval.binding = binding.clone();
+        }
         let has = |permission: Permission| claims.permissions.contains(&(permission as i32));
         ready_info = Some(BrowserHostReady {
             binding,
@@ -571,13 +589,7 @@ pub async fn run_browser_host(
                 permitted_clipboard_write: has(Permission::ClipboardWrite),
                 ..BrowserHostDataView::default()
             },
-            displays: crate::BrowserHostDisplayView {
-                catalog: Some(catalog.clone()),
-                displays: approved_displays,
-                approval_required: false,
-                approved_sources: approval.sources.clone(),
-                initial_source: Some(approval.initial_source),
-            },
+            displays,
             path: preferred_path(&claims.paths)? as i32,
         });
 
@@ -650,9 +662,8 @@ pub async fn run_browser_host(
             lifecycle: SessionLifecycle::new(stop_rx),
         };
         let media_permit = permit.clone();
-        let video_preflight = prepared
-            .video_parameters
-            .map(|(fps, bitrate_kbps)| {
+        let video_preflight = capture.as_ref().and_then(|(prepared, approval)| {
+            prepared.video_parameters.map(|(fps, bitrate_kbps)| {
                 let display = prepared
                     .displays
                     .iter()
@@ -669,16 +680,17 @@ pub async fn run_browser_host(
                     },
                 })
             })
-            .transpose()?;
-        let mut prepared = Some(prepared.factory);
-        let approval_for_media = approval.clone();
+        }).transpose()?;
         let factory = move |lease| {
-            let prepared = prepared.take().ok_or(WebRtcHostError::Closed)?;
-            let mut media = prepared(approval_for_media, lease, media_permit)?;
-            if let Some(data_factory) = prepared_data {
-                media = media.with_data_factory(data_factory);
+            if let Some((prepared, approval)) = capture {
+                let mut media = (prepared.factory)(approval, lease, media_permit)?;
+                if let Some(data_factory) = prepared_data {
+                    media = media.with_data_factory(data_factory);
+                }
+                Ok(media)
+            } else {
+                Ok(HostMediaSources::files_only(prepared_data.ok_or(WebRtcHostError::Permit)?))
             }
-            Ok(media)
         };
         diagnostic_stage = BrowserHostDiagnosticStage::CreatePeer;
         config.report(BrowserHostDiagnostic {
@@ -1013,7 +1025,9 @@ fn validate_host_claims(
     {
         return Err(BrowserHostError::HostIdentity);
     }
-    if !claims.permissions.contains(&(Permission::View as i32)) {
+    if !claims.permissions.contains(&(Permission::View as i32))
+        && nestlink_protocol::files::file_session_permission(&claims.permissions).is_none()
+    {
         return Err(BrowserHostError::ViewRequired);
     }
     let supported_audio =
@@ -1344,6 +1358,23 @@ mod tests {
         let claims = claims_for(&installation);
 
         assert!(validate_host_claims(&claims, &installation, false, false, false, false).is_ok());
+    }
+
+    #[test]
+    fn file_sessions_require_the_file_provider_and_exclude_other_device_permissions() {
+        let installation = DeviceIdentity::generate();
+        let mut claims = claims_for(&installation);
+        for permissions in [
+            vec![Permission::FileRead as i32],
+            vec![Permission::FileWrite as i32],
+            vec![Permission::FileRead as i32, Permission::FileWrite as i32],
+        ] {
+            claims.permissions = permissions;
+            assert!(validate_host_claims(&claims, &installation, false, false, true, false).is_ok());
+            assert!(validate_host_claims(&claims, &installation, true, true, false, true).is_err());
+            claims.permissions.push(Permission::Input as i32);
+            assert!(validate_host_claims(&claims, &installation, true, true, true, true).is_err());
+        }
     }
 
     #[test]

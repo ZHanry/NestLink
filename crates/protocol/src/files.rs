@@ -1,4 +1,18 @@
 //! Portable relative paths and bounded native FileRead envelopes.
+/// A file-only session can establish a proved control channel without granting View.
+pub const FILE_SESSION_CAPABILITY: &str = "file-session-v1";
+
+pub fn file_session_permission(permissions: &[i32]) -> Option<crate::Permission> {
+    use crate::Permission::{FileRead, FileWrite};
+    match permissions {
+        [first] if *first == FileRead as i32 => Some(FileRead),
+        [first] if *first == FileWrite as i32 => Some(FileWrite),
+        [a, b] if (*a == FileRead as i32 && *b == FileWrite as i32)
+            || (*b == FileRead as i32 && *a == FileWrite as i32) => Some(FileRead),
+        _ => None,
+    }
+}
+
 use crate::{
     ContractError, ErrorCode, FILE_CHUNK_BYTES, FILE_PATH_BYTES, FILE_PATH_DEPTH,
     FILE_PAYLOAD_BYTES, FILE_SIZE_BYTES, FileReadErrorCode, NativeFileRead, SCHEMA_VERSION,

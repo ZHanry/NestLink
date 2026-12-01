@@ -628,14 +628,12 @@ impl Session {
         monotonic_ms: u64,
     ) -> Result<(), ContractError> {
         self.check_live(monotonic_ms)?;
+        let permissions = &self.permit.claims().permissions;
         if !self.is_setup_authorization()
             || self.state != SessionState::Active
             || path != self.path
-            || !self
-                .permit
-                .claims()
-                .permissions
-                .contains(&(Permission::View as i32))
+            || (!permissions.contains(&(Permission::View as i32))
+                && nestlink_protocol::files::file_session_permission(permissions).is_none())
         {
             return Err(error(
                 ErrorCode::AuthRequired,

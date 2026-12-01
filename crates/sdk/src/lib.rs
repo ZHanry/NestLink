@@ -991,6 +991,13 @@ impl Sdk {
             {
                 capabilities.push(nestlink_protocol::native_ice::CAPABILITY.into());
             }
+            if platform == "windows"
+                && self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1)
+                && capabilities.iter().any(|value| value == "host")
+                && !capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY)
+            {
+                capabilities.push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.into());
+            }
             capabilities
         };
         let descriptor = DeviceDescriptor {
@@ -1049,23 +1056,24 @@ impl Sdk {
             return Ok(false);
         }
         #[cfg(windows)]
-        if descriptor.platform == "windows"
-            && descriptor.id == installation.device_id
-            && !descriptor
-                .capabilities
-                .iter()
-                .any(|value| value == nestlink_protocol::media::H264_CAPABILITY)
-            && tokio::task::spawn_blocking(nestlink_media_codec::h264_hardware_available)
-                .await
-                .unwrap_or(false)
-        {
-            descriptor
-                .capabilities
-                .push(nestlink_protocol::media::H264_CAPABILITY.into());
-            let path = format!("{}/features", resource("devices", &installation.device_id)?);
-            self.enroll_descriptor(installation, descriptor, &path)
-                .await?;
-            return Ok(true);
+        if descriptor.platform == "windows" && descriptor.id == installation.device_id {
+            let count = descriptor.capabilities.len();
+            if self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1)
+                && descriptor.capabilities.iter().any(|value| value == "host")
+                && !descriptor.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY)
+            {
+                descriptor.capabilities.push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.into());
+            }
+            if !descriptor.capabilities.iter().any(|value| value == nestlink_protocol::media::H264_CAPABILITY)
+                && tokio::task::spawn_blocking(nestlink_media_codec::h264_hardware_available).await.unwrap_or(false)
+            {
+                descriptor.capabilities.push(nestlink_protocol::media::H264_CAPABILITY.into());
+            }
+            if descriptor.capabilities.len() != count {
+                let path = format!("{}/features", resource("devices", &installation.device_id)?);
+                self.enroll_descriptor(installation, descriptor, &path).await?;
+                return Ok(true);
+            }
         }
         #[cfg(not(windows))]
         let _ = (installation, &mut descriptor);

@@ -481,8 +481,9 @@ impl WebRtcHostPeer {
             })
             .map(|(payload, _)| *payload)
             .ok_or(WebRtcHostError::InvalidOffer)?;
+        let sender = self.video_sender.as_ref().ok_or(WebRtcHostError::Permit)?;
         for transceiver in self.peer.get_transceivers().await {
-            if Arc::ptr_eq(&transceiver.sender().await, &self.video_sender) {
+            if Arc::ptr_eq(&transceiver.sender().await, sender) {
                 transceiver
                     .set_codec_preferences(vec![RTCRtpCodecParameters {
                         capability: codec.clone(),
@@ -497,7 +498,7 @@ impl WebRtcHostPeer {
             "nestlink-video".into(),
             self.current_permit().claims().session_id.clone(),
         ));
-        self.video_sender.replace_track(Some(track.clone())).await?;
+        sender.replace_track(Some(track.clone())).await?;
         self.video_track = track;
         self.video_format = chosen;
         Ok(())

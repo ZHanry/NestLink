@@ -743,7 +743,7 @@ impl HostAudioSource {
 /// This prevents an apparently successful session that negotiates media but
 /// has no authorized capture pipeline behind it.
 pub struct HostMediaSources {
-    video: HostVideoSource,
+    video: Option<HostVideoSource>,
     audio: Option<HostAudioSource>,
     input: Option<HostInputSource>,
     data_factory: Option<HostDataFactory>,
@@ -752,10 +752,20 @@ pub struct HostMediaSources {
 impl HostMediaSources {
     pub fn new(video: HostVideoSource, audio: Option<HostAudioSource>) -> Self {
         Self {
-            video,
+            video: Some(video),
             audio,
             input: None,
             data_factory: None,
+        }
+    }
+
+    /// File-only sessions never acquire a capture, audio or input provider.
+    pub fn files_only(factory: HostDataFactory) -> Self {
+        Self {
+            video: None,
+            audio: None,
+            input: None,
+            data_factory: Some(factory),
         }
     }
 
@@ -820,7 +830,7 @@ pub struct WebRtcHostPeer {
     video_preflight: Option<HostVideoPreflight>,
     video_format: VideoFormat,
     audio_track: Option<Arc<TrackLocalStaticSample>>,
-    video_sender: Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>,
+    video_sender: Option<Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>>,
     media_started: bool,
     stop_monitor: JoinHandle<()>,
     lease_stop_worker: Option<JoinHandle<Result<(), RemoteError>>>,
@@ -1894,7 +1904,9 @@ impl WebRtcHostPeer {
             .description
             .as_ref()
             .ok_or(WebRtcHostError::InvalidOffer)?;
-        self.select_video_codec(&remote.sdp).await?;
+        if self.video_sender.is_some() {
+            self.select_video_codec(&remote.sdp).await?;
+        }
         self.peer
             .set_remote_description(RTCSessionDescription::offer(remote.sdp.clone())?)
             .await?;
@@ -1934,7 +1946,9 @@ impl WebRtcHostPeer {
         }
         let (local, gathering_complete) = local_ice_description(&self.peer).await?;
         validate_media_sdp(&local.sdp, &permit.claims().permissions)?;
-        self.validate_video_answer(&local.sdp)?;
+        if self.video_sender.is_some() {
+            self.validate_video_answer(&local.sdp)?;
+        }
         nestlink_protocol::webrtc::video::validate_answer(&remote.sdp, &local.sdp)?;
         data::validate_sctp_message_size(&local.sdp)?;
         let fingerprint = dtls_fingerprint(&local.sdp)?;
@@ -2579,7 +2593,7 @@ impl WebRtcHostPeer {
             return Err(error);
         }
         if let Some(preflight) = self.video_preflight {
-            let actual = media.video.selection();
+            let actual = media.video.as_ref().ok_or(WebRtcHostError::Permit)?.selection();
             if actual.display.source != preflight.source
                 || actual.epoch.connection != preflight.connection_generation
                 || actual.codec.width != preflight.config.width
@@ -2616,7 +2630,7 @@ impl WebRtcHostPeer {
         };
         self.data_runtime = data_runtime;
         self.display_authorized
-            .store(media.video.catalog.is_some(), Ordering::Release);
+            .store(media.video.as_ref().is_some_and(|video| video.catalog.is_some()), Ordering::Release);
         self.media = Some(media);
         self.publish_input_permit(&permit)?;
         self.proof_complete.store(true, Ordering::Release);
@@ -2795,7 +2809,7 @@ impl WebRtcHostPeer {
         permit: &VerifiedPermit,
     ) -> Result<(), WebRtcHostError> {
         let (catalog, displays) = {
-            let video = &self.media.as_ref().ok_or(WebRtcHostError::Closed)?.video;
+            let video = self.media.as_ref().and_then(|media| media.video.as_ref()).ok_or(WebRtcHostError::Permit)?;
             (
                 video.catalog.clone().ok_or(WebRtcHostError::Permit)?,
                 video.displays.clone(),
@@ -2841,9 +2855,8 @@ impl WebRtcHostPeer {
         let video = self
             .media
             .as_ref()
-            .ok_or(WebRtcHostError::Closed)?
-            .video
-            .clone();
+            .and_then(|media| media.video.clone())
+            .ok_or(WebRtcHostError::Permit)?;
         let input = self
             .media
             .as_ref()
@@ -2898,7 +2911,10 @@ impl WebRtcHostPeer {
 
     fn start_media(&mut self) -> Result<(), WebRtcHostError> {
         let sources = self.media.take().ok_or(WebRtcHostError::Closed)?;
-        let display_video = sources.video.clone();
+        let Some(video) = sources.video else {
+            return Ok(());
+        };
+        let display_video = video.clone();
         let display_input = sources.input.clone();
         if let Some(input) = sources.input {
             let messages = self.input_messages.take().ok_or(WebRtcHostError::Closed)?;
@@ -2921,16 +2937,16 @@ impl WebRtcHostPeer {
         let selected_path = self.selected_path;
         let track = self.video_track.clone();
         let keyframe = Arc::new(AtomicBool::new(true));
-        let target_kbps = Arc::new(AtomicU32::new(sources.video.codec.bitrate_kbps));
+        let target_kbps = Arc::new(AtomicU32::new(video.codec.bitrate_kbps));
         let video_gate = Arc::new(tokio::sync::Mutex::new(()));
-        let video_selection = sources.video.selection.subscribe();
+        let video_selection = video.selection.subscribe();
         let sender_gate = video_gate.clone();
         let sender_keyframe = keyframe.clone();
         let video_diagnostics = self.diagnostics.clone();
         let video_format = self.video_format;
         let (prepare_tx, prepare_rx) = std::sync::mpsc::sync_channel(1);
         self.media_workers.push(spawn_video_feedback(
-            self.video_sender.clone(),
+            self.video_sender.clone().ok_or(WebRtcHostError::Permit)?,
             self.cancel_tx.subscribe(),
             keyframe.clone(),
             target_kbps.clone(),
@@ -2949,7 +2965,7 @@ impl WebRtcHostPeer {
                     &mut cancellation,
                 )
                 .await?;
-                let source = sources.video;
+                let source = video;
                 let track = track;
                 let peer = peer.clone();
                 let permit = permit;
@@ -3352,7 +3368,7 @@ async fn make_peer(
         Arc<RTCPeerConnection>,
         Arc<TrackLocalStaticRTP>,
         Option<Arc<TrackLocalStaticSample>>,
-        Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>,
+        Option<Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>>,
     ),
     WebRtcHostError,
 > {
@@ -3381,7 +3397,7 @@ async fn make_peer_with_mdns(
         Arc<RTCPeerConnection>,
         Arc<TrackLocalStaticRTP>,
         Option<Arc<TrackLocalStaticSample>>,
-        Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>,
+        Option<Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>>,
     ),
     WebRtcHostError,
 > {
@@ -3400,7 +3416,7 @@ async fn make_peer_with_configuration(
         Arc<RTCPeerConnection>,
         Arc<TrackLocalStaticRTP>,
         Option<Arc<TrackLocalStaticSample>>,
-        Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>,
+        Option<Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>>,
     ),
     WebRtcHostError,
 > {
@@ -3510,7 +3526,11 @@ async fn make_peer_with_configuration(
         "nestlink-video".into(),
         permit.claims().session_id.clone(),
     ));
-    let video_sender = peer.add_track(video_track.clone()).await?;
+    let video_sender = if permit.claims().permissions.contains(&(Permission::View as i32)) {
+        Some(peer.add_track(video_track.clone()).await?)
+    } else {
+        None
+    };
     let audio_track = if with_audio {
         let track = Arc::new(TrackLocalStaticSample::new(
             RTCRtpCodecCapability {
@@ -4796,7 +4816,10 @@ fn validate_offer(offer: &SignalPayload, permit: &VerifiedPermit) -> Result<(), 
         }
     }
     let needs_audio = claims.permissions.contains(&(Permission::Audio as i32));
-    if video != 1 || audio != usize::from(needs_audio) || application != 1 {
+    let needs_video = claims.permissions.contains(&(Permission::View as i32));
+    if (!needs_video && nestlink_protocol::files::file_session_permission(&claims.permissions).is_none())
+        || video != usize::from(needs_video) || audio != usize::from(needs_audio) || application != 1
+    {
         return Err(WebRtcHostError::InvalidOffer);
     }
     Ok(())
@@ -4854,7 +4877,14 @@ fn ensure_media_sources(
     permit: &VerifiedPermit,
 ) -> Result<(), WebRtcHostError> {
     let claims = permit.claims();
-    let video = &media.video;
+    let Some(video) = &media.video else {
+        if nestlink_protocol::files::file_session_permission(&claims.permissions).is_some()
+            && media.audio.is_none() && media.input.is_none() && media.data_factory.is_some()
+        {
+            return Ok(());
+        }
+        return Err(WebRtcHostError::Permit);
+    };
     let selected_video = video.selection();
     let raw_bytes = u64::from(video.codec.width)
         .checked_mul(u64::from(video.codec.height))

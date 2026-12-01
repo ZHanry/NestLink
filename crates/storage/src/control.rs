@@ -182,7 +182,11 @@ impl Store {
                         nestlink_protocol::ice::SETUP_CAPABILITY
                             | nestlink_protocol::ice::TRICKLE_CAPABILITY
                     ),
-                    "windows" => value == nestlink_protocol::media::H264_CAPABILITY,
+                    "windows" => matches!(
+                        value.as_str(),
+                        nestlink_protocol::media::H264_CAPABILITY
+                            | nestlink_protocol::files::FILE_SESSION_CAPABILITY
+                    ),
                     _ => false,
                 };
                 !old.capabilities.contains(value) && !allowed_addition

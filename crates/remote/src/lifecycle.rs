@@ -394,7 +394,11 @@ impl LeaseControl {
         clock: RuntimeClock,
         lifecycle: SessionLifecycle,
     ) -> Result<Self, RemoteError> {
-        Self::new_inner(session, path, clock, lifecycle, true, Permission::View)
+        let required = nestlink_protocol::files::file_session_permission(
+            &session.current_verified_permit().claims().permissions,
+        )
+        .unwrap_or(Permission::View);
+        Self::new_inner(session, path, clock, lifecycle, true, required)
     }
 
     pub(crate) fn new(
@@ -403,7 +407,11 @@ impl LeaseControl {
         clock: RuntimeClock,
         lifecycle: SessionLifecycle,
     ) -> Result<Self, RemoteError> {
-        Self::new_inner(session, path, clock, lifecycle, false, Permission::View)
+        let required = nestlink_protocol::files::file_session_permission(
+            &session.current_verified_permit().claims().permissions,
+        )
+        .unwrap_or(Permission::View);
+        Self::new_inner(session, path, clock, lifecycle, false, required)
     }
 
     pub(crate) fn new_file_only(
@@ -413,18 +421,8 @@ impl LeaseControl {
         lifecycle: SessionLifecycle,
     ) -> Result<Self, RemoteError> {
         let permissions = &session.current_verified_permit().claims().permissions;
-        if permissions.is_empty()
-            || permissions.iter().any(|permission| {
-                !matches!(
-                    Permission::try_from(*permission),
-                    Ok(Permission::FileRead | Permission::FileWrite)
-                )
-            })
-        {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-        }
-        let required = Permission::try_from(permissions[0])
-            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+        let required = nestlink_protocol::files::file_session_permission(permissions)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
         Self::new_inner(session, path, clock, lifecycle, false, required)
     }
 
