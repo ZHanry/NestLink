@@ -1,4 +1,4 @@
-"""Run the production Web/native integration on an ephemeral GitHub Linux runner.
+"""Run the production Web/native integration on an ephemeral GitHub runner.
 
 No compilation happens here. CI supplies the same-run release site and optimized
 native fixture. Private readiness, TLS, browser and database files never enter
@@ -21,7 +21,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -711,22 +713,28 @@ def run(args):
     def spawn(name, arguments, env):
         log = (private / (name + ".log")).open("xb")
         logs.append(log)
-        process = subprocess.Popen([str(arg) for arg in arguments], stdout=log, stderr=log,
-                                   env=env, start_new_session=not windows)
-        if windows:
-            import win32job
-            job = win32job.CreateJobObject(None, None)
-            try:
+        job = None
+        process = None
+        try:
+            if windows:
+                import win32job
+                # pywin32 311 requires a Unicode object for the underlying job name.
+                job = win32job.CreateJobObject(None, f"NestLink-browser-test-{uuid4().hex}")
                 limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
                 limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
+            process = subprocess.Popen([str(arg) for arg in arguments], stdout=log, stderr=log,
+                                       env=env, start_new_session=not windows)
+            if job is not None:
                 win32job.AssignProcessToJobObject(job, int(process._handle))
-            except Exception:
-                job.Close()
+                process.nestlink_job = job
+        except BaseException:
+            if process is not None:
                 process.kill()
                 process.wait(timeout=10)
-                raise
-            process.nestlink_job = job
+            if job is not None:
+                job.Close()
+            raise
         processes[name] = process
         return process
 
@@ -807,6 +815,10 @@ def run(args):
         facts["exit_codes"]["browser"] = browser.wait(timeout=240)
     except Exception as error:
         facts["error"] = sanitize(f"{type(error).__name__}: {error}", secrets)
+        facts["runner_error_frames"] = [
+            {"function": frame.name, "line": frame.lineno}
+            for frame in traceback.extract_tb(error.__traceback__) if frame.filename == __file__
+        ]
     finally:
         # Keep teardown independent: a failed browser termination must still
         # stop the native owner and proxy, and can never yield a passing receipt.
