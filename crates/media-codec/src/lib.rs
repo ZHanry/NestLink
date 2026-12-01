@@ -1,6 +1,8 @@
 //! Native media primitives. Run synchronous codec work on a dedicated media
 //! worker; these types neither grant permissions nor validate session epochs.
 mod h264;
+#[cfg(windows)]
+pub mod minirtc;
 mod opus;
 mod quality;
 mod scale;
