@@ -236,7 +236,10 @@ async fn rebind(address: SocketAddr) -> Result {
 async fn endpoint(role: &str) -> Result {
     let root = fixture()?;
     let case = std::env::var("NESTLINK_NETWORK_CASE")?;
-    assert!(["success", "blackhole", "cancel", "port_change"].contains(&case.as_str()));
+    assert!(matches!(
+        case.as_str(),
+        "success" | "blackhole" | "cancel" | "port_change" | "stun_failover"
+    ));
     let controller = role == "controller";
     let index = if controller { 1 } else { 2 };
     let other = if controller { "host" } else { "controller" };
