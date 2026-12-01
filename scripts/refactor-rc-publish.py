@@ -470,8 +470,10 @@ def deferred_acceptance(bundle, revision, checksum, source_root):
 
 def deferred_release_body(revision, checksum):
     return (f"NestLink {VERSION} 预发布。\n\n"
-            "Windows 和 Web 工作台以远程连接、权限和会话操作为主。原生路径使用受管 STUN 冗余发现，"
-            "并发准备直连及策略允许的中继。直连、经中继接通和实际首帧分别计量。\n\n"
+            "两台支持 MiniRTC 的 Windows 在允许直连时优先使用 CrossDesk 的 MiniRTC 传输。"
+            "Web 可接收 Windows 被控端的签名 offer。独立文件模式按已批准权限开放下载、上传。\n\n"
+            "受管 STUN 探测与已授权的中继回退支持跨网连接。可从控制端导出的诊断分别统计直连率、"
+            "仅中继接通率和画面与键鼠均已就绪的比例。\n\n"
             "安装前备份并同时升级服务器、Web 与双方客户端。既有设备身份、路径策略和逐通道授权继续生效。"
             "已经写入新授权状态的数据库应前向修复。\n\n"
             "rc-acceptance-status.json 绑定源码和候选清单。GPU/HDR、两处独立公网 NAT 及 24 小时长稳状态见随附材料。"
