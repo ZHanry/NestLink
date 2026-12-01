@@ -54,6 +54,8 @@ jobs:
       - name: Prepare pinned source
         shell: pwsh
         run: |
+          python -B third-party/minirtc/test_source_notices.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python third-party/minirtc/stage.py upstream-minirtc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory out

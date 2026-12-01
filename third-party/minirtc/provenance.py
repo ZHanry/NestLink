@@ -1,5 +1,6 @@
 """Package precisely the source inputs of the DLL built in this hosted job."""
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import subprocess
 import tarfile
 import tempfile
+from source_notices import original_notices
 
 root = Path(os.environ["GITHUB_WORKSPACE"])
 output = root / "out"
@@ -32,21 +34,6 @@ def metadata(path):
         return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
 
 
-def license_files(source):
-    roots = [source, *[p for p in sorted(source.iterdir()) if p.is_dir() and p.name != ".git"]]
-    terms = set()
-    for level in roots:
-        # REUSE projects such as GLib point COPYING at LICENSES/LGPL-*.txt.
-        # Windows archive extraction need not preserve that upstream symlink.
-        for folder in (level / "LICENSES", level / "LICENCES"):
-            if folder.is_dir():
-                terms.update(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in {"", ".txt", ".md", ".rst"})
-        for p in sorted(level.glob("*")):
-            if p.is_file() and re.fullmatch(r"(?:licen[sc]e|copying|copyright|notices?|patents)(?:[-._].+)?", p.name, re.I):
-                terms.add(p)
-    return sorted(terms)
-
-
 def source_archives(directory):
     return [p for p in sorted(directory.iterdir()) if p.is_file() and p.name.lower().endswith(
         (".tar", ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".zip", ".7z", ".tar.lz"))]
@@ -65,7 +52,8 @@ with tarfile.open(source_file, "w:gz", compresslevel=4) as archive:
         if "nvcodec" not in part.parts:
             archive.add(upstream / part, "minirtc/" + part.as_posix(), recursive=False)
     archive.add(upstream / "nestlink", "minirtc/nestlink")
-    archive.add(adapter, "adapter")
+    for path in git_files(adapter):
+        archive.add(adapter / path, "adapter/" + path.as_posix(), recursive=False)
     # Include the immutable registry, including every applied package recipe and patch.
     with tempfile.TemporaryDirectory() as directory:
         recipes = Path(directory) / "xmake-packages.tar"
@@ -101,21 +89,15 @@ with tarfile.open(source_file, "w:gz", compresslevel=4) as archive:
                 file = checkout / path
                 if file.is_file():
                     archive.add(file, destination + "/source/" + path.as_posix(), recursive=False)
-        terms = list(license_files(source))
-        # Some release archives put a dedication or license in their public header/README.
-        if not terms:
-            alternatives = {"sqlite3": ["sqlite3.h"], "zlib": ["README", "zlib.h"], "ca-certificates": ["cacert.pem"]}
-            for filename in alternatives.get(name, []):
-                terms.extend(source.rglob(filename))
-                if terms:
-                    break
+        terms = original_notices(source, downloads, name)
         if not terms:
             raise RuntimeError(f"cannot identify license material for {name} {version}")
         notices.append(f"\n## {name} {version}\n")
-        for term in terms:
-            data = term.read_bytes()
-            archive.add(term, destination + "/licenses/" + term.relative_to(source).as_posix())
-            if term.suffix.lower() in {".h", ".pem"}:
+        for filename, data in terms:
+            info = tarfile.TarInfo(destination + "/licenses/" + filename)
+            info.size = len(data)
+            archive.addfile(info, BytesIO(data))
+            if Path(filename).suffix.lower() in {".h", ".pem"}:
                 data = b"\n".join(data.splitlines()[:40])
             notices.append(data.decode("utf-8", errors="replace"))
     expected = {"libnice", "libdatachannel", "glib", "libsoup", "gupnp", "gssdp", "gupnp-igd", "dav1d", "libopus", "openh264", "svt-av1"}
