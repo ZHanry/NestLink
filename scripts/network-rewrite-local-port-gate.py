@@ -57,6 +57,28 @@ def snapshot(value: dict) -> dict:
     return {"table": tables[0], "chains": sorted(chains, key=lambda row: row["name"]), "rules": rules}
 
 
+def foreign_rule_preserved(before: dict, after: dict, marker: str) -> bool:
+    """Account for live nft counters while matching every rule handle and expression."""
+    counters = []
+    for state in (before, after):
+        rules = [rule for rule in state["rules"] if rule.get("comment") == marker]
+        if len(rules) != 1 or len(rules[0].get("expr", [])) != 1:
+            return False
+        expression = rules[0]["expr"][0]
+        counter = expression.get("counter")
+        if set(expression) != {"counter"} or not isinstance(counter, dict) or set(counter) != {"packets", "bytes"}:
+            return False
+        if any(type(value) is not int or value < 0 for value in counter.values()):
+            return False
+        counters.append(counter)
+    old, current = counters
+    if any(current[key] < old[key] for key in old):
+        return False
+    # The caller retains both raw observations on disk.
+    current.update(old)
+    return before == after
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
@@ -301,7 +323,7 @@ def main() -> int:
                 foreign = snapshot(nft(name + "-foreign-before", ["list", "table", "inet", table]))
                 code, diagnostic = execute(name + "-foreign-recovery-denied", role("recover", root))
                 if (code == 0 or "gate object handles/configuration changed" not in diagnostic
-                    or snapshot(nft(name + "-foreign-after", ["list", "table", "inet", table])) != foreign):
+                    or not foreign_rule_preserved(foreign, snapshot(nft(name + "-foreign-after", ["list", "table", "inet", table])), marker)):
                     raise ValueError("recovery deleted or modified foreign gate configuration")
                 rules = [rule for rule in foreign["rules"] if rule.get("comment") == marker]
                 if len(rules) != 1:
