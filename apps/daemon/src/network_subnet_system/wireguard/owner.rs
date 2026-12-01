@@ -14,7 +14,7 @@ pub(crate) struct PortalArgs {
     owner: SubnetArgs,
     #[arg(long)]
     binding: String,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     approve_binding_digest: String,
     /// Stable portal X25519 public key, independently chosen by administrator.
     #[arg(long)]

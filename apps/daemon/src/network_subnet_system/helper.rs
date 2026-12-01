@@ -36,18 +36,18 @@ enum Action {
         wait_seconds: u16,
         #[arg(long)]
         journal_dir: PathBuf,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         authority: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         approve_access_digest: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         approve_mapping_digest: String,
         #[arg(long)]
         lan_interface: u32,
         #[arg(long)]
         lan_gateway: std::net::Ipv4Addr,
         /// Required only for a standard WireGuard ingress plan.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         approve_wireguard_binding_digest: Option<String>,
         #[arg(long)]
         wireguard_client_endpoint: Option<std::net::SocketAddrV4>,

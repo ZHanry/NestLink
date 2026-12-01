@@ -16,6 +16,41 @@ mod lab;
 mod wireguard;
 
 pub(super) const ROLE_TEST: &str = "network_subnet_system::native_tests::hosted_native_role";
+
+#[test]
+fn subnet_apply_parses_hyphen_prefixed_public_pins() -> Result {
+    use clap::Parser;
+    for prefix in [[0xf9, 0xc0], [0xfb, 0xe0]] {
+        let mut bytes = [0_u8; 32];
+        bytes[..2].copy_from_slice(&prefix);
+        let encoded = URL_SAFE_NO_PAD.encode(bytes);
+        assert!(encoded.starts_with("-c") || encoded.starts_with("--"));
+        assert_eq!(owner::pin(&encoded)?, bytes);
+        crate::Args::try_parse_from([
+            "nestlink-daemon",
+            "network-subnet-system",
+            "apply",
+            "--plan",
+            "/unused-test-plan",
+            "--journal-dir",
+            "/unused-test-journal",
+            "--authority",
+            &encoded,
+            "--approve-access-digest",
+            &encoded,
+            "--approve-mapping-digest",
+            &encoded,
+            "--approve-wireguard-binding-digest",
+            &encoded,
+            "--lan-interface",
+            "1",
+            "--lan-gateway",
+            "192.0.2.1",
+        ])?;
+    }
+    Ok(())
+}
+
 fn lab_only() -> Result {
     if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || std::env::var("NESTLINK_SUBNET_NATIVE_LAB").as_deref() != Ok("1")

@@ -20,11 +20,11 @@ pub(crate) struct SubnetArgs {
     pub(super) space: String,
     #[arg(long)]
     pub(super) grant: String,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub(super) authority: String,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub(super) approve_access_digest: String,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub(super) approve_mapping_digest: String,
     /// The original physical carrier interface; never an overlay interface.
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]

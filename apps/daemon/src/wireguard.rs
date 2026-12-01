@@ -29,7 +29,7 @@ struct Account {
     #[arg(long)]
     space: String,
     /// Independently provisioned space authority, URL-safe unpadded base64.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     authority: String,
 }
 #[derive(clap::Subcommand)]
@@ -88,9 +88,9 @@ enum Action {
         server_public_key: String,
         #[arg(long)]
         endpoint: SocketAddr,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         approve_binding_digest: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         approve_access_digest: String,
         #[arg(long)]
         output: PathBuf,
