@@ -47,6 +47,8 @@ jobs:
           source, sequence, repository = (os.environ[key] for key in ("CANDIDATE_SOURCE", "CANDIDATE_SEQUENCE", "CANDIDATE_REPOSITORY"))
           if not re.fullmatch(r"[0-9a-f]{40}", source) or not re.fullmatch(r"[1-9][0-9]{0,2}", sequence):
               raise SystemExit("Full lowercase source SHA and sequence 1 through 999 are required")
+          if source != os.environ["GITHUB_SHA"] or source != os.environ["GITHUB_WORKFLOW_SHA"]:
+              raise SystemExit("Dispatch from the exact source commit used for the candidate and its MiniRTC build")
           if not re.fullmatch(r"ubuntu:24\.04@sha256:[0-9a-f]{64}", os.environ["CANDIDATE_OCI_BASE"]):
               raise SystemExit("Reviewed Ubuntu 24.04 index digest is required")
           if repository != "ZHanry/NestLink":

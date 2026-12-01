@@ -57,7 +57,7 @@ class CandidateTests(unittest.TestCase):
     def make_part(self, name):
         artifacts = []
         for role in sorted(P.EXPECTED[name]):
-            raw = {"packages": []} if role == "sbom-input" else (role + " fixture").encode()
+            raw = {"packages": [], "relationships": []} if role == "sbom-input" else (role + " fixture").encode()
             path = self.write(self.bundle / "files" / (role + ".bin"), raw)
             artifacts.append(P.record(self.bundle, path, role, SOURCE))
         payload = []
@@ -65,12 +65,22 @@ class CandidateTests(unittest.TestCase):
             for role in P.NATIVE[name][2]:
                 path = self.write(self.bundle / "native" / name / ("nestlink-" + role), (name + role).encode())
                 payload.append(P.record(self.bundle, path, "native-" + name + "-" + role, SOURCE))
+        libraries = {}
+        if name == "windows-x64":
+            for filename in ("nestlink_minirtc.dll", "fixture-dependency.dll"):
+                path = self.write(self.bundle / "native" / P.NATIVE[name][1] / filename, filename.encode())
+                library = P.record(self.bundle, path, "native-windows-x64-library-" + filename, SOURCE)
+                payload.append(library)
+                libraries["install/bin/" + filename] = {key: library[key] for key in ("bytes", "sha256")}
         evidence = []
         for filename in sorted(P.EVIDENCE[name]):
             raw = {"fixture": name}
             if filename == name + "-readback.json" and name.startswith("oci-"):
                 raw = {"manifest_digest": "sha256:" + "4" * 64,
                        "os_packages": [{"name": "libc6", "version": "2.39-fixture", "source": "glibc"}]}
+            if filename == "minirtc-origin.json":
+                raw = {"files": libraries, "xmake_packages": [
+                    {"name": "fixture-ice", "version": "2.0", "manifest_sha256": "3" * 64}]}
             path = self.write(self.bundle / "evidence" / filename, raw)
             evidence.append(P.record(self.bundle, path, "evidence-" + filename.replace(".", "-"), SOURCE))
         receipt = {"schema_version": 1, "kind": "nestlink-development-candidate-part", "part": name,
@@ -150,6 +160,13 @@ class CandidateTests(unittest.TestCase):
         self.write(self.bundle / "parts/linux-arm64.json", receipt)
         with self.assertRaisesRegex(ValueError, "executable matrix"):
             P.read_parts(self.cohort_path, self.bundle, {"linux-arm64"})
+
+    def test_native_materials_cannot_omit_a_shipped_minirtc_dependency(self):
+        receipt = self.make_part("windows-x64")
+        receipt["payload"] = [item for item in receipt["payload"] if not item["path"].endswith("fixture-dependency.dll")]
+        self.write(self.bundle / "parts/windows-x64.json", receipt)
+        with self.assertRaisesRegex(ValueError, "native library"):
+            P.read_parts(self.cohort_path, self.bundle, {"windows-x64"})
 
     def test_collision_traversal_and_unrecorded_oci_provenance_are_rejected(self):
         receipt = self.make_part("windows-x64")
@@ -278,8 +295,8 @@ class CandidateTests(unittest.TestCase):
             origin["files"][name] = {"bytes": len(content), "sha256": P.digest(path)}
         self.write(source / "origin.json", origin)
         staged, evidence = self.root / "payload", self.root / "proof"
-        P.stage_minirtc(source, staged, evidence, self.value)
-        self.assertEqual((staged / "minirtc/runtime/nestlink_minirtc.dll").read_bytes(), files[dll])
+        self.assertEqual(P.stage_minirtc(source, staged, evidence, self.value), [staged / "nestlink_minirtc.dll"])
+        self.assertEqual((staged / "nestlink_minirtc.dll").read_bytes(), files[dll])
         self.assertEqual((evidence / P.MINIRTC_SOURCE).read_bytes(), files[P.MINIRTC_SOURCE])
         self.assertEqual((evidence / P.MINIRTC_INTEROP).read_bytes(), files[P.MINIRTC_INTEROP])
         cases[2]["codec"] = "video/H264"
@@ -413,6 +430,16 @@ class CandidateTests(unittest.TestCase):
         with zipfile.ZipFile(output / "files/NestLink-candidate-materials.zip") as archive:
             self.assertEqual(P.digest(self.cohort_path.parent / "oci-base-index.json"), hashlib.sha256(archive.read("oci-base-index.json")).hexdigest())
             self.assertTrue(any(name.startswith("native/linux-arm64/") for name in archive.namelist()))
+            native = P.read_json(output / "files/NestLink-candidate-native-payload.json")["artifacts"]
+            libraries = [item for item in native if item["path"].endswith(".dll")]
+            self.assertEqual(len(libraries), 2)
+            for library in libraries:
+                self.assertEqual(hashlib.sha256(archive.read(library["path"])).hexdigest(), library["sha256"])
+        sbom = P.read_json(output / "files/NestLink-candidate-sbom.spdx.json")
+        dependency = next(package for package in sbom["packages"] if package["name"] == "fixture-ice")
+        self.assertIn("dependencies/fixture-ice/2.0/", dependency["sourceInfo"])
+        self.assertIn({"spdxElementId": dependency["SPDXID"], "relationshipType": "BUILD_DEPENDENCY_OF",
+                       "relatedSpdxElement": "SPDXRef-MiniRTC"}, sbom["relationships"])
         payload = P.read_json(output / "files/NestLink-candidate-native-payload.json")
         self.assertEqual(payload["purpose"], "development-candidate-native-payload")
         self.assertFalse(payload["production_update_eligible"])

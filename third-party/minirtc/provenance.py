@@ -45,7 +45,7 @@ if os.environ["RUNNER_ENVIRONMENT"] != "github-hosted":
     raise RuntimeError("hosted build provenance is required")
 
 notices = [ (upstream / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8") ]
-packages = set()
+packages = {}
 source_file = output / "minirtc-corresponding-source.tar.gz"
 with tarfile.open(source_file, "w:gz", compresslevel=4) as archive:
     for part in git_files(upstream):
@@ -69,7 +69,7 @@ with tarfile.open(source_file, "w:gz", compresslevel=4) as archive:
         info = manifest.read_text(encoding="utf-8")
         if re.search(r'\bkind\s*=\s*"binary"', info):
             continue
-        packages.add((name, version))
+        packages[name, version] = metadata(manifest)["sha256"]
         destination = f"dependencies/{name}/{version}"
         archive.add(manifest, destination + "/xmake-manifest.txt")
         choices = list(cache.glob(f"*/{name[0]}/{name}/{version}/source"))
@@ -114,5 +114,7 @@ if not any(p.name.lower() == "nestlink_minirtc.dll" for p in files):
 origin = {"source_revision": os.environ["GITHUB_SHA"], "upstream_revision": rev(upstream),
           "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
           "runner_environment": os.environ["RUNNER_ENVIRONMENT"],
+          "xmake_packages": [{"name": name, "version": version, "manifest_sha256": checksum}
+                             for (name, version), checksum in sorted(packages.items())],
           "files": {p.relative_to(output).as_posix(): metadata(p) for p in files}}
 (output / "origin.json").write_text(json.dumps(origin, indent=2) + "\n", encoding="utf-8")

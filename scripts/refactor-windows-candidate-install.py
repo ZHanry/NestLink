@@ -76,7 +76,7 @@ def qualify(value, output, payload, installers, producer, execute):
                 directory = Path(temporary) / role
                 expected = {"nestlink-" + name + ".exe": producer.digest(payload / ("nestlink-" + name + ".exe"))
                             for name in (("desktop", "daemon", "privileged") if role == "privileged" else ("desktop", "daemon"))}
-                expected.update({path.name: producer.digest(path) for path in (payload / "minirtc/runtime").glob("*.dll")})
+                expected.update({path.name: producer.digest(path) for path in payload.glob("*.dll")})
                 expected_notices = {path.name: producer.digest(path) for path in (payload / "minirtc/licenses").iterdir()}
                 installer = installers[role]
                 owned = False

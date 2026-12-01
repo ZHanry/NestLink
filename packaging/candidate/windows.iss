@@ -60,7 +60,7 @@ Source: "..\windows\languages\LICENSE.Inno-Setup.txt"; DestDir: "{app}\licenses"
 Source: "..\windows\languages\README.md"; DestDir: "{app}\licenses"; DestName: "ChineseSimplified-translation.md"; Flags: ignoreversion
 Source: "{#PayloadDir}\nestlink-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\nestlink-daemon.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\minirtc\runtime\*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\minirtc\licenses\*"; DestDir: "{app}\licenses\minirtc"; Flags: ignoreversion
 Source: "{#PayloadDir}\README.candidate.txt"; DestDir: "{app}"; Flags: ignoreversion
 #if Privileged == "1"

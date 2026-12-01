@@ -420,7 +420,7 @@ def stage_minirtc(root, destination, evidence, value):
     for binary in binaries:
         source = checked(binary.relative_to(root).as_posix())
         TOOLS.pe_x64(source)
-        copy_fixed(source, destination / "minirtc/runtime" / binary.name)
+        copy_fixed(source, destination / binary.name)
     for name in MINIRTC_NOTICES:
         source = checked(name)
         copy_fixed(source, destination / "minirtc/licenses" / name)
@@ -432,6 +432,7 @@ def stage_minirtc(root, destination, evidence, value):
     copy_fixed(receipt, evidence / MINIRTC_INTEROP)
     copy_fixed(checked(MINIRTC_SOURCE), evidence / MINIRTC_SOURCE)
     copy_fixed(TOOLS.artifact(root, "origin.json"), evidence / "minirtc-origin.json")
+    return [destination / binary.name for binary in binaries]
 
 
 def collect_native(args):
@@ -459,7 +460,8 @@ def collect_native(args):
     evidence = args.output / "evidence"
     evidence.mkdir()
     if args.target == "windows-x64":
-        stage_minirtc(args.minirtc, destination, evidence, value)
+        for library in stage_minirtc(args.minirtc, destination, evidence, value):
+            payload.append(record(args.output, library, "native-windows-x64-library-" + library.name, value["source_revision"]))
     (destination / "README.candidate.txt").write_text(candidate_readme(value), encoding="utf-8")
     artifacts = []
     installers = {}
@@ -585,7 +587,7 @@ def read_parts(cohort_path, bundle, names=None):
                 and len(receipt["artifacts"]) == len(EXPECTED[name])
                 and {item.get("role") for item in receipt["artifacts"]} == EXPECTED[name], "Required candidate platform/ABI role is absent")
         require(isinstance(receipt.get("payload"), list) and isinstance(receipt.get("evidence"), list) and receipt["evidence"], "Candidate provenance is missing")
-        require(len(receipt["payload"]) <= 16 and len(receipt["evidence"]) <= 32,
+        require(len(receipt["payload"]) <= (256 if name == "windows-x64" else 16) and len(receipt["evidence"]) <= 32,
                 "Candidate part inventory exceeds its budget")
         for item in receipt["artifacts"] + receipt["payload"] + receipt["evidence"]:
             verify_record(bundle, item, value["source_revision"])
@@ -595,8 +597,24 @@ def read_parts(cohort_path, bundle, names=None):
         require({"evidence/" + filename for filename in EVIDENCE[name]} <= {item["path"] for item in receipt["evidence"]},
                 "Required candidate build provenance is missing")
         if name in NATIVE:
+            require(len({item["role"] for item in receipt["payload"]}) == len(receipt["payload"]),
+                    "Candidate native payload has duplicate roles")
             raw = {item["role"] for item in receipt["payload"] if not item["role"].endswith("-readme")}
-            require(raw == {"native-" + name + "-" + role for role in NATIVE[name][2]}, "Candidate native executable matrix is incomplete")
+            expected = {"native-" + name + "-" + role for role in NATIVE[name][2]}
+            if name == "windows-x64":
+                origin = read_json(TOOLS.artifact(bundle, "evidence/minirtc-origin.json"))
+                libraries = {path.removeprefix("install/bin/"): metadata for path, metadata in origin["files"].items()
+                             if path.startswith("install/bin/") and path.lower().endswith(".dll")}
+                require("nestlink_minirtc.dll" in {filename.lower() for filename in libraries}, "Missing MiniRTC runtime origin")
+                by_role = {item["role"]: item for item in receipt["payload"]}
+                for filename, metadata in libraries.items():
+                    role = "native-windows-x64-library-" + filename
+                    library = by_role.get(role, {})
+                    require(library.get("path") == "native/" + NATIVE[name][1] + "/" + filename
+                            and library["bytes"] == metadata["bytes"] and library["sha256"] == metadata["sha256"],
+                            "Candidate native library differs from MiniRTC runtime origin")
+                    expected.add(role)
+            require(raw == expected, "Candidate native executable matrix is incomplete")
         result[name] = receipt
     return value, result
 
@@ -676,6 +694,18 @@ def freeze(args):
         "versionInfo": upstream["revision"], "downloadLocation": upstream["repository"],
         "licenseDeclared": upstream["license"], "licenseConcluded": upstream["license"],
         "filesAnalyzed": False, "sourceInfo": "Corresponding source and runtime origin manifest are in the license archive."})
+    origin = read_json(TOOLS.artifact(args.bundle, "evidence/minirtc-origin.json"))
+    require(origin["xmake_packages"], "MiniRTC build dependency inventory is missing")
+    for index, package in enumerate(origin["xmake_packages"]):
+        name, version = package["name"], package["version"]
+        identifier = "SPDXRef-MiniRTC-Xmake-" + str(index)
+        sbom["packages"].append({"SPDXID": identifier, "name": name, "versionInfo": version,
+            "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+            "licenseDeclared": "NOASSERTION", "licenseConcluded": "NOASSERTION",
+            "sourceInfo": "Source and original license texts in " + MINIRTC_SOURCE + ", dependencies/"
+                          + name + "/" + version + "/. Xmake manifest SHA-256: " + package["manifest_sha256"]})
+        sbom["relationships"].append({"spdxElementId": identifier, "relationshipType": "BUILD_DEPENDENCY_OF",
+                                      "relatedSpdxElement": "SPDXRef-MiniRTC"})
     write_json(files / "NestLink-candidate-sbom.spdx.json", sbom)
     artifacts.append(record(args.output, files / "NestLink-candidate-sbom.spdx.json", "sbom", value["source_revision"]))
     with tempfile.TemporaryDirectory(prefix="candidate-licenses-") as scratch:
