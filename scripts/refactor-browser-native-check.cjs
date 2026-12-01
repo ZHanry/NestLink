@@ -236,6 +236,21 @@ async function main() {
       window.__nativeProbeDiagnostics = [];
       window.__nativeProbeNetworkEvents = [];
       window.__nativeProbeControls = [];
+      window.__nativeProbeFileEvents = [];
+      const fileEvent = (event, channel = null, bytes = null, captureCaller = false) => {
+        const events = window.__nativeProbeFileEvents;
+        if (events.length >= 256) events.shift();
+        const observation = { monotonic_ms: performance.now(), event, label: channel?.label ?? null,
+          stream_id: channel?.id ?? null, state: channel?.readyState ?? null, bytes };
+        if (captureCaller) {
+          // Only instruction offsets from this exact WASM build. URLs, JS
+          // stack text and any application-provided values are excluded.
+          observation.wasm_frames = (new Error().stack || '').match(/wasm-function\[\d+\]:0x[0-9a-f]+/gi)?.slice(0, 8) ?? [];
+        }
+        events.push(observation);
+      };
+      window.addEventListener('pagehide', () => fileEvent('pagehide'));
+      document.addEventListener('freeze', () => fileEvent('freeze'));
       const observeControl = (direction, data, sendMethod = null) => {
         if (window.__nativeProbeControls.length >= 512) return;
         try {
@@ -324,11 +339,16 @@ async function main() {
             if (this.connectionState === 'closed') clearInterval(timer);
           }, profile.duration_seconds > 120 ? 1000 : 250);
         }
+        close() {
+          fileEvent('peer_close_called', null, null, true);
+          return super.close();
+        }
         createDataChannel(...configuration) {
           const channel = super.createDataChannel(...configuration);
+          const sendMethods = ['send', 'sendWithArrayBuffer', 'sendWithArrayBufferView',
+            'sendWithBlob', 'sendWithString', 'sendWithU8Array'];
           if (channel.label === 'nestlink-control-v1') {
-            for (const method of ['send', 'sendWithArrayBuffer', 'sendWithArrayBufferView',
-              'sendWithBlob', 'sendWithString', 'sendWithU8Array']) {
+            for (const method of sendMethods) {
               const send = channel[method];
               if (typeof send !== 'function') continue;
               channel[method] = function(...args) {
@@ -338,6 +358,35 @@ async function main() {
               };
             }
             channel.addEventListener('message', event => observeControl('received', event.data));
+          }
+          if (['nestlink-file-read-v1', 'nestlink-file-write-v1'].includes(channel.label)) {
+            fileEvent('created', channel);
+            for (const event of ['open', 'closing', 'close', 'error']) {
+              channel.addEventListener(event, () => fileEvent(event, channel));
+            }
+            // Retain only size, stream and ordering. File contents and names
+            // stay inside the production stream and the owned fixture checks.
+            const length = data => data?.byteLength ?? data?.size ?? null;
+            channel.addEventListener('message', event => fileEvent('received', channel, length(event.data)));
+            for (const method of sendMethods) {
+              const send = channel[method];
+              if (typeof send !== 'function') continue;
+              channel[method] = function(...args) {
+                try {
+                  const result = Reflect.apply(send, this, args);
+                  fileEvent('sent', channel, length(args[0]));
+                  return result;
+                } catch (error) {
+                  fileEvent('send_threw', channel, length(args[0]));
+                  throw error;
+                }
+              };
+            }
+            const close = channel.close;
+            channel.close = function(...args) {
+              fileEvent('channel_close_called', channel, null, true);
+              return Reflect.apply(close, this, args);
+            };
           }
           return channel;
         }
@@ -570,6 +619,7 @@ async function main() {
       try {
         report.connection_diagnostics = await page.evaluate(() => window.__nativeProbeDiagnostics || []);
         report.control_diagnostics = await page.evaluate(() => window.__nativeProbeControls || []);
+        report.file_channel_events = await page.evaluate(() => window.__nativeProbeFileEvents || []);
         report.network_events = await page.evaluate(() => window.__nativeProbeNetworkEvents || []);
       }
       catch { report.connection_diagnostics_unavailable = true; }

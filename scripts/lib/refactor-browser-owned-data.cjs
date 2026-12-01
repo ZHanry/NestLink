@@ -406,11 +406,14 @@ async function transferFiles(page, ready, args, data) {
   check((await privateFiles(page)).length === 0, 'Actual private staging directory was not deleted');
   data.private_stage_removed = true;
 
+  data.stage = 'approving-upload-direction';
   await page.locator(`${approvals} label:nth-of-type(2) input`).click();
+  data.stage = 'loading-upload-roots';
   await page.locator(`${write} .remote-data-actions > button.secondary`).click();
   await page.waitForFunction(write => document.querySelectorAll(write + ' select option').length === 2, {}, write);
   const writeRoot = await page.$eval(`${write} select`, select => select.options[1].value);
   check(await page.$eval(`${write} select`, select => select.options[1].textContent) === 'Owned upload sandbox', 'Unexpected native receiving root');
+  data.stage = 'uploading-owned-file';
   await page.select(`${write} select`, writeRoot);
   const chooser = await page.$(`${write} input[type="file"]`);
   check(chooser, 'Actual file selection control unavailable');
