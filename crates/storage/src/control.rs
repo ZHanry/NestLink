@@ -1108,21 +1108,23 @@ impl Store {
                 .map(|json| serde_json::from_str(&json))
                 .transpose()?
                 .unwrap_or_default();
-            for feature in [
-                nestlink_protocol::ice::TRICKLE_CAPABILITY,
-                nestlink_protocol::ice::SETUP_CAPABILITY,
-                nestlink_protocol::ice::HOST_OFFER_CAPABILITY,
-            ] {
-                // Direct checks start with the initial SDP. Relay forwarding
-                // stays closed until both complete candidate snapshots have
-                // been bound by the two endpoint signatures.
-                if features.iter().any(|value| value == feature)
+            use nestlink_protocol::ice::{HOST_OFFER_CAPABILITY, SETUP_CAPABILITY, TRICKLE_CAPABILITY};
+            let both_support = |feature: &str| {
+                features.iter().any(|value| value == feature)
                     && c.capabilities.iter().any(|value| value == feature)
-                    && (feature != nestlink_protocol::ice::HOST_OFFER_CAPABILITY ||
-                        required_capabilities.iter().any(|value| value == nestlink_protocol::ice::TRICKLE_CAPABILITY))
-                {
+            };
+            for feature in [TRICKLE_CAPABILITY, SETUP_CAPABILITY] {
+                if both_support(feature) {
                     required_capabilities.push(feature.into());
                 }
+            }
+            // MiniRTC's TURN/TCP socket is plaintext. Preserve verified TLS on
+            // deployments that offer TURNS through the compatible host engine.
+            if both_support(HOST_OFFER_CAPABILITY)
+                && both_support(TRICKLE_CAPABILITY)
+                && !self.browser_session_uses_turn_tls(&actor.account_id, &view.paths, now.saturating_mul(1000))?
+            {
+                required_capabilities.push(HOST_OFFER_CAPABILITY.into());
             }
         }
         if sequence > 1 {

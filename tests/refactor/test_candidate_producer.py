@@ -419,7 +419,16 @@ class CandidateTests(unittest.TestCase):
         self.assertIn('"--locked=true"', workflow)
         self.assertNotIn("apps/android", workflow)
         self.assertNotIn("gradle", workflow)
-        for reference in re.findall(r"uses: ([^\s]+)", workflow):
+        # Local reusable workflows execute at the candidate commit. Their
+        # external actions must meet the same immutable-reference requirement.
+        local_workflow = "./.github/workflows/minirtc-windows.yml"
+        references = re.findall(r"uses: ([^\s]+)", workflow)
+        self.assertEqual(references.count(local_workflow), 1)
+        references.remove(local_workflow)
+        minirtc = (ROOT / local_workflow).read_text(encoding="utf-8")
+        self.assertIn("workflow_call:", minirtc)
+        references.extend(re.findall(r"uses: ([^\s]+)", minirtc))
+        for reference in references:
             self.assertRegex(reference, r"@[0-9a-f]{40}$")
         # Compile every embedded Python action without executing CI commands.
         lines, blocks = workflow.splitlines(), []

@@ -232,6 +232,43 @@ impl Store {
         }
         Ok(())
     }
+    /// Read the same live, quota-eligible node used by the first allocation.
+    /// A peer with an existing grant still shares its partner's exact node.
+    fn preferred_turn_node(
+        &self,
+        account: &str,
+        now_ms: u64,
+    ) -> Result<Option<(String, TurnEndpointConfig)>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT e.node_id FROM turn_endpoints e JOIN data_nodes n ON n.id=e.node_id WHERE n.revoked=0 ORDER BY e.node_id LIMIT 128",
+        )?;
+        for id in statement.query_map([], |r| r.get::<_, String>(0))? {
+            let id = id?;
+            if let Ok(node) = self.turn_node(&id, now_ms)
+                && let Ok((_, config)) = self.turn_config(&id)
+                && !config.endpoints.is_empty()
+                && self.reserve_turn_capacity(account, &id, node.maximum, now_ms).is_ok()
+            {
+                return Ok(Some((id, config)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn browser_session_uses_turn_tls(
+        &self,
+        account: &str,
+        paths: &[i32],
+        now_ms: u64,
+    ) -> Result<bool, StorageError> {
+        if !paths.contains(&(Path::Relay as i32)) {
+            return Ok(false);
+        }
+        Ok(self.preferred_turn_node(account, now_ms)?.is_some_and(|(_, config)| {
+            config.endpoints.iter().any(|endpoint| endpoint.starts_with("turns:"))
+        }))
+    }
+
     pub fn turn_credentials(
         &mut self,
         lifecycle: &RelayLifecycle,
@@ -318,27 +355,9 @@ impl Store {
                 params![session,request.device_id,now_ms], |r|r.get(0)).optional()?;
             match peer {
                 Some(id) => id,
-                None => {
-                    let candidates: Vec<String> = tx.prepare("SELECT e.node_id FROM turn_endpoints e JOIN data_nodes n ON n.id=e.node_id WHERE n.revoked=0 ORDER BY e.node_id LIMIT 128")?
-                    .query_map([],|r|r.get(0))?.collect::<Result<_,_>>()?;
-                    candidates
-                        .into_iter()
-                        .find(|id| {
-                            self.turn_node(id, now_ms).is_ok()
-                                && self
-                                    .turn_config(id)
-                                    .is_ok_and(|(_, c)| !c.endpoints.is_empty())
-                                && self
-                                    .reserve_turn_capacity(
-                                        &actor.account_id,
-                                        id,
-                                        self.turn_node(id, now_ms).map_or(0, |n| n.maximum),
-                                        now_ms,
-                                    )
-                                    .is_ok()
-                        })
-                        .ok_or(StorageError::RateLimited)?
-                }
+                None => self.preferred_turn_node(&actor.account_id, now_ms)?
+                    .map(|(node_id, _)| node_id)
+                    .ok_or(StorageError::RateLimited)?,
             }
         };
         let node = self.turn_node(&node_id, now_ms)?;

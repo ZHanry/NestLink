@@ -130,6 +130,25 @@ impl Fixture {
 }
 
 #[test]
+fn browser_tls_fallback_depends_on_granted_path_and_managed_turn_scheme() -> Result {
+    let mut f = Fixture::permanent_browser_turn()?;
+    let direct = nestlink_protocol::Path::Direct as i32;
+    let relay = nestlink_protocol::Path::Relay as i32;
+    assert!(!f.s.browser_session_uses_turn_tls(&f.admin.account_id, &[direct], NOW)?);
+    assert!(f.s.browser_session_uses_turn_tls(&f.admin.account_id, &[direct, relay], NOW)?);
+    assert!(f.s.browser_session_uses_turn_tls(&f.admin.account_id, &[relay], NOW)?);
+    let current = f.s.turn_endpoints(&f.admin, &f.node_id, NOW)?;
+    let mut config = current.config;
+    config.endpoints = vec!["turn:turn.example.test:443?transport=tcp".into()];
+    f.s.set_turn_endpoints(&f.admin, &f.node_id, TurnEndpointsUpdate {
+        expected_revision: current.revision,
+        config,
+    }, NOW)?;
+    assert!(!f.s.browser_session_uses_turn_tls(&f.admin.account_id, &[relay], NOW)?);
+    Ok(())
+}
+
+#[test]
 fn permanent_browser_turn_credentials_are_permit_bounded_and_revocable() -> Result {
     let mut f = Fixture::permanent_browser_turn()?;
     let vault = VaultKey::from_bytes([7; 32]);
