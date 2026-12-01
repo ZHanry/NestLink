@@ -149,19 +149,28 @@ async function pages(page, args, report) {
     }
     if (name === 'accounts') {
       const rows = '.list-pane .records button.record';
+      facts.account_directory_step = 'load_rows';
       await page.waitForSelector(rows, { visible: true });
       const count = await page.$$eval(rows, elements => elements.length);
       await page.locator(rows).click();
+      facts.account_directory_step = 'filter_selected_row';
       await page.locator('#record-filter').fill('no-match-' + Date.now());
       await page.waitForFunction(selector => !document.querySelector(selector), {}, rows);
       check(await page.$('.detail-pane button.danger') === null, 'A hidden account kept its revocation action');
-      await page.locator('#record-filter').fill('');
+      facts.account_directory_step = 'clear_filter';
+      // Clearing the DOM value directly can omit the input event. Exercise
+      // the same keyboard edit that updates the user's reactive directory.
+      await page.focus('#record-filter');
+      await page.keyboard.down('Control');
+      try { await page.keyboard.press('a'); } finally { await page.keyboard.up('Control'); }
+      await page.keyboard.press('Backspace');
       await page.waitForFunction((selector, count) => document.querySelectorAll(selector).length === count, {}, rows, count);
       if (await page.$(rows + '[aria-pressed="true"]')) throw new Error('Filtering restored a stale account selection');
       let creates = 0;
       const observe = request => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v3/accounts') creates++; };
       page.on('request', observe);
       try {
+        facts.account_directory_step = 'open_creation_dialog';
         await page.locator('[data-action="create-account"]').click();
         await page.waitForSelector('.task-dialog[open] .account-create-form', { visible: true });
         await page.locator('#new-account').fill('cancelled-review-draft');
@@ -171,6 +180,7 @@ async function pages(page, args, report) {
         await page.waitForFunction(() => !document.querySelector('.task-dialog[open]'));
         check(creates === 0 && await page.$eval('#new-account-password', element => element.value === ''), 'Cancelling account creation must clear the password without creating an account');
         facts.account_create_cancel_is_safe = true;
+        facts.account_directory_step = 'complete';
       } finally { page.off('request', observe); }
     }
   }
