@@ -432,7 +432,12 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(all(0 < int(limit) <= 90 for limit in limits))
         self.assertNotIn("secrets.", workflow)
         self.assertNotIn("contents: write", workflow)
-        self.assertNotIn("cargo test", workflow)
+        # Exercise the binary DLL shipped by this producer with the real SDK
+        # peers. The normal quality matrix continues to run before packaging.
+        self.assertEqual(re.findall(r"^\s*(cargo test[^\n]+)$", workflow, re.MULTILINE), [
+            "cargo test --release --locked --target $env:RUST_TARGET -p nestlink-sdk --test native_session "
+            "-- --ignored --exact packaged_minirtc_native_endpoints_prove_and_exchange_authorized_frames --nocapture"
+        ])
         self.assertNotIn("refactor-release-publish.py", workflow)
         self.assertNotIn("R_kgDOTz-mRQ", workflow)
         self.assertNotIn("ZHanry/home-tunnel", workflow)
