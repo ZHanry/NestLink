@@ -2152,7 +2152,7 @@ mod wasm {
 
         async fn answer_host_offer(&mut self, signal: &SignalPayload, deadline: f64) -> Result<(), PeerError> {
             let description = signal.description.as_ref().ok_or(PeerError::SignalRejected)?;
-            if description.kind != "offer" || description.in_reply_to_sequence.is_some()
+            if !self.trickle_enabled() || description.kind != "offer" || description.in_reply_to_sequence.is_some()
                 || signal.description_sequence() <= self.remote_answer_sequence
             {
                 return Err(PeerError::SignalRejected);
@@ -2194,9 +2194,6 @@ mod wasm {
                 JsFuture::from(self.peer.set_local_description(&answer)).await.map_err(|_| PeerError::BrowserOperation)
             }, deadline).await?;
             self.diagnostics.mark(ConnectionStage::LocalDescriptionSet);
-            if !self.trickle_enabled() {
-                self.wait_for_ice_gathering(deadline).await?;
-            }
             let local = self.peer.local_description().ok_or(PeerError::BrowserOperation)?;
             let answer = web_description(Some(signal.description_sequence()), local.sdp(), self.permit.claims())?;
             self.publish_description(answer, generation, deadline).await?;
