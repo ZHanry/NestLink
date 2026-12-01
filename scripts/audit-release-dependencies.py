@@ -1,0 +1,46 @@
+"""Audit both locked graphs with the upstream dalek workaround tied to the actual release inputs."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import tomllib
+
+
+def audit():
+    version = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    compiler = subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
+    if version != "1.96.0" or f"release: {version}" not in compiler:
+        raise ValueError("The reviewed curve25519-dalek configuration requires the pinned stable compiler")
+    if any(os.environ.get(key) for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_BOOTSTRAP", "CARGO_BUILD_RUSTFLAGS")):
+        raise ValueError("Unexpected compiler override for the reviewed stable build")
+    config = tomllib.loads(Path(".cargo/config.toml").read_text())
+    flags = config["target"]['cfg(target_arch = "x86_64")']["rustflags"]
+    if flags != ["--cfg", 'curve25519_dalek_backend="serial"']:
+        raise ValueError("Reviewed x86_64 dalek backend selection changed")
+
+    manifests = [Path("Cargo.toml"), Path("scripts/fixtures/browser-native-host/Cargo.toml")]
+    for manifest in manifests:
+        packages = tomllib.loads(manifest.with_name("Cargo.lock").read_text())["package"]
+        dalek = [(p["version"], p.get("source"), p.get("checksum")) for p in packages if p["name"] == "curve25519-dalek"]
+        if dalek != [("4.1.3", "registry+https://github.com/rust-lang/crates.io-index",
+                      "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be")]:
+            raise ValueError(f"Re-review the dalek dependency in {manifest}")
+
+    # https://rustsec.org/advisories/RUSTSEC-2026-0620 documents both stable and serial as workarounds.
+    # cargo-deny matches advisories by version, independent of the compiled backend.
+    # Only grant this advisory exception after verifying the exact source, compiler and workaround.
+    policy = Path("deny.toml").read_text()
+    marker = "ignore = ["
+    if policy.count(marker) != 1:
+        raise ValueError("Review the advisory policy layout")
+    exception = '{ id = "RUSTSEC-2026-0620", reason = "Reviewed stable 4.1.3 serial backend excludes AVX-512" },'
+    with tempfile.TemporaryDirectory() as directory:
+        checked = Path(directory) / "deny.toml"
+        checked.write_text(policy.replace(marker, marker + "\n    " + exception))
+        for manifest in manifests:
+            subprocess.run(["cargo", "deny", "--manifest-path", str(manifest), "--locked", "--all-features",
+                            "--config", str(checked), "check"], check=True)
+
+
+if __name__ == "__main__":
+    audit()

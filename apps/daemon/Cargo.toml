@@ -60,4 +60,4 @@ nestlink-platform-session.workspace = true
 workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
-etherparse = "=0.21.0"
+etherparse = "=0.21.1"
