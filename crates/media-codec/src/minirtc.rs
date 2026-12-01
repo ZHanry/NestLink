@@ -35,6 +35,7 @@ type Remote = unsafe extern "C" fn(Handle, *const u8, usize) -> i32;
 type Poll = unsafe extern "C" fn(Handle, *mut RawHeader, *mut u8, usize) -> i32;
 type SendData = unsafe extern "C" fn(Handle, *const c_char, *const u8, usize) -> i32;
 type Video = unsafe extern "C" fn(Handle, u32, u32, *const u8, usize) -> i32;
+type VideoSettings = unsafe extern "C" fn(Handle, i32, i32, i32) -> i32;
 type Close = unsafe extern "C" fn(Handle);
 
 struct Api {
@@ -45,6 +46,9 @@ struct Api {
     poll: Poll,
     send: SendData,
     video: Video,
+    video_bgra: Video,
+    keyframe: Start,
+    video_settings: VideoSettings,
     audio: Remote,
     close: Close,
 }
@@ -76,6 +80,9 @@ impl Api {
                 poll: *library.get(b"nl_rtc_poll\0").map_err(io::Error::other)?,
                 send: *library.get(b"nl_rtc_send\0").map_err(io::Error::other)?,
                 video: *library.get(b"nl_rtc_video\0").map_err(io::Error::other)?,
+                video_bgra: *library.get(b"nl_rtc_video_bgra\0").map_err(io::Error::other)?,
+                keyframe: *library.get(b"nl_rtc_keyframe\0").map_err(io::Error::other)?,
+                video_settings: *library.get(b"nl_rtc_video_settings\0").map_err(io::Error::other)?,
                 audio: *library.get(b"nl_rtc_audio\0").map_err(io::Error::other)?,
                 close: *library.get(b"nl_rtc_close\0").map_err(io::Error::other)?,
                 _library: library,
@@ -209,6 +216,17 @@ impl Transport {
         self.call(move |p| checked(unsafe {
             (p.api.audio)(p.handle.as_ptr(), pcm.as_ptr(), pcm.len())
         }))
+    }
+    pub fn video_bgra(&self, width: u32, height: u32, pixels: zeroize::Zeroizing<Vec<u8>>) -> io::Result<()> {
+        self.call(move |p| checked(unsafe {
+            (p.api.video_bgra)(p.handle.as_ptr(), width, height, pixels.as_ptr(), pixels.len())
+        }))
+    }
+    pub fn keyframe(&self) -> io::Result<()> {
+        self.call(|p| checked(unsafe { (p.api.keyframe)(p.handle.as_ptr()) }))
+    }
+    pub fn video_settings(&self, quality: i32, fps: i32, preference: i32) -> io::Result<()> {
+        self.call(move |p| checked(unsafe { (p.api.video_settings)(p.handle.as_ptr(), quality, fps, preference) }))
     }
 }
 

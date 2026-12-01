@@ -514,7 +514,9 @@ pub async fn run_browser_host(
             permit
         } else {
             ensure_not_cancelled(&cancel)?;
-            sdk.mark_browser_host_ready(&installation, &request).await?;
+            sdk.mark_browser_host_ready_with_engine(
+                &installation, &request, nestlink_sdk::webrtc_host::minirtc_host_available(),
+            ).await?;
             diagnostic_stage = BrowserHostDiagnosticStage::FetchHostPermit;
             config.report(BrowserHostDiagnostic {
                 request_sha256,
@@ -1052,7 +1054,9 @@ fn validate_host_claims(
         !(matches!(
             capability.as_str(),
             "vp8" | "webrtc-trickle-v1" | "setup-budget-v1"
-        ) || (supported_audio && capability == "opus"))
+        ) || (supported_audio && capability == "opus")
+            || (capability == nestlink_protocol::ice::HOST_OFFER_CAPABILITY
+                && nestlink_sdk::webrtc_host::minirtc_host_available()))
     }) {
         return Err(BrowserHostError::UnsupportedPermission);
     }
@@ -1098,7 +1102,7 @@ fn session_binding(permit: &VerifiedPermit) -> Result<SessionBinding, BrowserHos
             .filter(|capability| {
                 matches!(
                     capability.as_str(),
-                    "vp8" | "opus" | "webrtc-trickle-v1" | "setup-budget-v1"
+                    "vp8" | "opus" | "webrtc-trickle-v1" | "setup-budget-v1" | nestlink_protocol::ice::HOST_OFFER_CAPABILITY
                 )
             })
             .cloned()

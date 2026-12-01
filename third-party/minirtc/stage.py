@@ -38,7 +38,26 @@ for filename in ("nestlink_minirtc.cpp", "nestlink_minirtc.h", "browser_channels
     shutil.copy2(adapter / filename, overlay / filename)
 
 connection = source / "src/pc/datachannel_connection.cpp"
+header = connection.with_suffix(".h")
+declarations = header.read_text(encoding="utf-8")
+anchor = "  int Init() override;"
+assert declarations.count(anchor) == 1
+header.write_text(declarations.replace(anchor, anchor + '''
+  bool NestLinkSelectedPair(std::string& local_line, std::string& remote_line) const {
+    if (!dc_transport_) return false;
+    ::rtc::Candidate local, remote;
+    if (!dc_transport_->GetPeerConnection()->getSelectedCandidatePair(&local, &remote)) return false;
+    local_line = local.candidate();
+    remote_line = remote.candidate();
+    return true;
+  }'''), encoding="utf-8")
 code = connection.read_text(encoding="utf-8")
+direction = "setDirection(::rtc::Description::Direction::SendRecv)"
+assert code.count(direction) == 2
+code = code.replace(direction, "setDirection(::rtc::Description::Direction::SendOnly)")
+old = '  dc_transport_->SendVideoFrame(video_frame, stream_id);\n  return 0;'
+assert code.count(old) == 1
+code = code.replace(old, '  return dc_transport_->SendVideoFrame(video_frame, stream_id);')
 start = code.index("    // Keep existing control/input aliases")
 end = code.index("    dc_transport->GetPeerConnection()->setLocalDescription();", start)
 code = code[:start] + '#include "../../nestlink/browser_channels.inc"\n' + code[end:]

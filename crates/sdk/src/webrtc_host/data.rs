@@ -1,5 +1,5 @@
 //! Proved, permission-scoped WebRTC data channel owners.
-use super::{WebRtcHostError, ensure_live};
+use super::{HostChannel, WebRtcHostError, ensure_live};
 use bytes::Bytes;
 use nestlink_identity::VerifiedPermit;
 use nestlink_protocol::{
@@ -69,12 +69,12 @@ pub type HostDataFactory = Box<
 >;
 
 pub(super) struct PendingDataChannel {
-    channel: Arc<RTCDataChannel>,
-    messages: mpsc::Receiver<Vec<u8>>,
+    pub(super) channel: HostChannel,
+    pub(super) messages: mpsc::Receiver<Vec<u8>>,
 }
 impl PendingDataChannel {
     #[cfg(test)]
-    pub(super) fn into_parts(self) -> (Arc<RTCDataChannel>, mpsc::Receiver<Vec<u8>>) {
+    pub(super) fn into_parts(self) -> (HostChannel, mpsc::Receiver<Vec<u8>>) {
         (self.channel, self.messages)
     }
 }
@@ -110,7 +110,7 @@ pub(super) async fn register_channel(
         channels.insert(
             kind,
             PendingDataChannel {
-                channel: channel.clone(),
+                channel: channel.clone().into(),
                 messages: receiver,
             },
         );
@@ -398,11 +398,12 @@ pub(super) fn spawn_data_worker(
     peer: Arc<RTCPeerConnection>,
     cancel: watch::Sender<bool>,
     mut permit: watch::Receiver<VerifiedPermit>,
-    channel: Arc<RTCDataChannel>,
+    channel: impl Into<HostChannel>,
     mut incoming: mpsc::Receiver<Vec<u8>>,
     mut port: ExternalDataChannelPort,
     binding: WebRtcDataBinding,
 ) -> JoinHandle<Result<(), RemoteError>> {
+    let channel = channel.into();
     tokio::spawn(async move {
         let result = async {
             let mut fragmenter = WebRtcDataFragmenter::new(binding.clone());

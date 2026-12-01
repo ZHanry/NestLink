@@ -3,6 +3,7 @@
 #include "minirtc_connection.h"
 #include "datachannel_connection.h"
 #include "ice_utils.h"
+#include <libyuv/convert_from_argb.h>
 #include <algorithm>
 #include <cstring>
 #include <deque>
@@ -40,6 +41,13 @@ struct nl_rtc_peer {
     size_t pending{};
     bool failed{}, closing{};
     std::unique_ptr<ConnectionInterface> engine;
+    std::string local_candidate, remote_candidate;
+    bool same_route() const {
+        if (local_candidate.empty()) return true;
+        std::string local, remote;
+        return static_cast<DataChannelConnection*>(engine.get())->NestLinkSelectedPair(local, remote)
+            && local == local_candidate && remote == remote_candidate;
+    }
     ~nl_rtc_peer() {
         { std::lock_guard guard(lock); closing = true; }
         if (engine) { engine->ReleaseAllIceTransmission(); engine.reset(); }
@@ -176,7 +184,7 @@ int nl_rtc_start(nl_rtc_peer* p) {
     try {
         if (!p || p->started) return -1;
         p->started = true;
-        if (p->offerer) p->engine->ProcessIceWorkMsg(p->message(IceWorkMsg::UserJoinTransmission));
+        if (p->offerer) p->engine->ProcessIceWorkMsg(p->message(IceWorkMsg::Type::UserJoinTransmission));
         return 0;
     } catch (...) { return -1; }
 }
@@ -186,9 +194,14 @@ int nl_rtc_remote(nl_rtc_peer* p, const uint8_t* bytes, size_t size) {
         if (!p || !p->started || !bytes || !size || size > max_description) return -1;
         auto j = json::parse(bytes, bytes + size);
         const auto type = j.at("type").get<std::string>();
-        if (type == "answer" || type == "offer") {
+        if (type == "authorize_pair") {
+            if (!p->browser || !p->description_applied || !p->local_candidate.empty()) return -1;
+            p->local_candidate = j.at("local").get<std::string>();
+            p->remote_candidate = j.at("remote").get<std::string>();
+            if (p->local_candidate.empty() || p->remote_candidate.empty() || !p->same_route()) return -1;
+        } else if (type == "answer" || type == "offer") {
             if (p->description_applied || (type == "answer") != p->offerer) return -1;
-            auto m = p->message(p->offerer ? IceWorkMsg::Answer : IceWorkMsg::Offer);
+            auto m = p->message(p->offerer ? IceWorkMsg::Type::Answer : IceWorkMsg::Type::Offer);
             m.remote_sdp = j.at("sdp").get<std::string>();
             const auto fp = j.at("fingerprint").get<std::string>();
             if (fp.size() != 95 || m.remote_sdp.find('\0') != std::string::npos) return -1;
@@ -206,7 +219,7 @@ int nl_rtc_remote(nl_rtc_peer* p, const uint8_t* bytes, size_t size) {
             p->engine->ProcessIceWorkMsg(m);
             p->description_applied = true;
         } else if (type == "candidate") {
-            auto m = p->message(p->browser ? IceWorkMsg::NewCandidateMid : IceWorkMsg::NewCandidate);
+            auto m = p->message(p->browser ? IceWorkMsg::Type::NewCandidateMid : IceWorkMsg::Type::NewCandidate);
             m.candidate = j.at("candidate").get<std::string>();
             m.new_candidate = m.candidate;
             m.mid = j.at("mid").get<std::string>();
@@ -219,6 +232,7 @@ int nl_rtc_remote(nl_rtc_peer* p, const uint8_t* bytes, size_t size) {
 
 int nl_rtc_poll(nl_rtc_peer* p, nl_rtc_event* e, uint8_t* dst, size_t cap) {
     if (!p || !e) return -1;
+    try { if (!p->same_route()) return -1; } catch (...) { return -1; }
     std::lock_guard guard(p->lock);
     if (p->failed || p->closing) return -1;
     if (p->queue.empty()) return 0;
@@ -231,22 +245,46 @@ int nl_rtc_poll(nl_rtc_peer* p, nl_rtc_event* e, uint8_t* dst, size_t cap) {
 
 int nl_rtc_send(nl_rtc_peer* p, const char* label, const uint8_t* data, size_t size) {
     try {
-        if (!p || !label || !data || !size || size > max_file_chunk || !p->streams.data.count(label)) return -1;
+        if (!p || !label || !data || !size || size > max_file_chunk || !p->streams.data.count(label) || !p->same_route()) return -1;
         return p->engine->SendReliableDataFrame(reinterpret_cast<const char*>(data), size, label);
     } catch (...) { return -1; }
 }
 int nl_rtc_video(nl_rtc_peer* p, uint32_t w, uint32_t h, const uint8_t* data, size_t size) {
     try {
         if (!p || p->streams.video.empty() || !data || !w || !h || (w | h) % 2 ||
-            w > 4096 || h > 4096 || size != size_t(w) * h * 3 / 2) return -1;
+            w > 4096 || h > 4096 || size != size_t(w) * h * 3 / 2 || !p->same_route()) return -1;
         MiniRtcVideoFrame frame{};
         frame.width = w; frame.height = h; frame.data = reinterpret_cast<const char*>(data); frame.size = size;
         return p->engine->SendVideoFrame(&frame, "screen");
     } catch (...) { return -1; }
 }
+int nl_rtc_video_bgra(nl_rtc_peer* p, uint32_t w, uint32_t h, const uint8_t* data, size_t size) {
+    try {
+        if (!p || p->streams.video.empty() || !w || !h || !data || w > 4096 || h > 4096 ||
+            (w | h) % 2 || size != size_t(w) * h * 4) return -1;
+        const size_t y_size = size_t(w) * h;
+        std::vector<uint8_t> nv12(y_size + y_size / 2);
+        const int width = static_cast<int>(w), height = static_cast<int>(h);
+        if (libyuv::ARGBToNV12(data, width * 4, nv12.data(), width,
+                nv12.data() + y_size, width, width, height)) return -1;
+        return nl_rtc_video(p, w, h, nv12.data(), nv12.size());
+    } catch (...) { return -1; }
+}
+int nl_rtc_keyframe(nl_rtc_peer* p) {
+    try { return p && !p->streams.video.empty() ? p->engine->RequestAllVideoKeyFrames() : -1; }
+    catch (...) { return -1; }
+}
+int nl_rtc_video_settings(nl_rtc_peer* p, int quality, int fps, int preference) {
+    try {
+        if (!p || p->streams.video.empty() || quality < 0 || quality > 2 ||
+            fps <= 0 || fps > 60 || preference < 0 || preference > 2) return -1;
+        return p->engine->UpdateVideoSettings(static_cast<MiniRtcVideoQuality>(quality), fps,
+            static_cast<MiniRtcVideoDegradationPreference>(preference));
+    } catch (...) { return -1; }
+}
 int nl_rtc_audio(nl_rtc_peer* p, const uint8_t* data, size_t size) {
     try {
-        if (!p || p->streams.audio.empty() || !data || size != 960) return -1;
+        if (!p || p->streams.audio.empty() || !data || size != 960 || !p->same_route()) return -1;
         MiniRtcAudioFrame frame{}; frame.data = reinterpret_cast<const char*>(data); frame.size = size;
         return p->engine->SendAudioFrame(&frame, "audio");
     } catch (...) { return -1; }

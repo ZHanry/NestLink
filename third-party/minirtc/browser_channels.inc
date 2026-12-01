@@ -12,12 +12,12 @@ for (const auto& [label, reliable] : media_stream_ids_.data) {
     options.negotiated = true;
     options.id = negotiated_ids.at(label);
     auto channel = peer_connection->createDataChannel(label, options);
-    channel->onMessage([callbacks = callbacks_, label, remote_user_id](auto message) {
+    channel->onMessage([callbacks = callbacks_, source = label, remote_user_id](auto message) {
         if (!std::holds_alternative<::rtc::binary>(message) || !callbacks.on_receive_data_buffer) return;
         const auto& data = std::get<::rtc::binary>(message);
         if (data.empty() || data.size() > 65536) return;
         callbacks.on_receive_data_buffer(reinterpret_cast<const char*>(data.data()), data.size(),
-            remote_user_id.data(), remote_user_id.size(), label.data(), label.size(), callbacks.user_data);
+            remote_user_id.data(), remote_user_id.size(), source.data(), source.size(), callbacks.user_data);
     });
     dc_transport->AddDataStream(label, channel);
     if (options.id == 0) {

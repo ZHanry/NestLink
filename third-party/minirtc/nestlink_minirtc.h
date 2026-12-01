@@ -37,6 +37,10 @@ NL_RTC int nl_rtc_send(nl_rtc_peer*, const char* registered_source,
                         const uint8_t* bytes, size_t length);
 NL_RTC int nl_rtc_video(nl_rtc_peer*, uint32_t width, uint32_t height,
                          const uint8_t* packed_nv12, size_t length);
+NL_RTC int nl_rtc_video_bgra(nl_rtc_peer*, uint32_t width, uint32_t height,
+                             const uint8_t* packed_bgra, size_t length);
+NL_RTC int nl_rtc_keyframe(nl_rtc_peer*);
+NL_RTC int nl_rtc_video_settings(nl_rtc_peer*, int quality, int fps, int preference);
 NL_RTC int nl_rtc_audio(nl_rtc_peer*, const uint8_t* mono_s16le_48khz, size_t length);
 NL_RTC void nl_rtc_close(nl_rtc_peer*);
 #ifdef __cplusplus

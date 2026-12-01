@@ -6,6 +6,10 @@
 //! `Sdk::publish_signal`. Media capture must already have been attached to the
 //! authorized session's capture controllers before it is passed here.
 
+mod channel;
+use channel::HostChannel;
+#[cfg(windows)]
+mod minirtc;
 mod data;
 mod ingress;
 mod input;
@@ -17,11 +21,25 @@ mod video;
 use nestlink_protocol::webrtc::video::VideoFormat;
 pub use video::HostVideoPreflight;
 mod turn_policy;
+mod turn_stream;
 pub use data::{HostDataClaims, HostDataFactory, HostDataOwner};
 use data::{HostDataRuntime, PendingDataChannel};
 use input::{InputPermitResolver, InputPermitWindows};
 use rate::RateController;
 use turn_policy::{bounded_turn_operation, optional_turn_result};
+
+/// Whether this installation can negotiate the MiniRTC browser host engine on
+/// the current network. Explicit interface binding is supplied by the Rust ICE backend.
+pub fn minirtc_host_available() -> bool {
+    #[cfg(windows)]
+    {
+        nestlink_media_codec::minirtc::available()
+            && nestlink_platform_network::path::NetworkPathManager::from_default()
+                .is_ok_and(|paths| paths.selected.is_none())
+    }
+    #[cfg(not(windows))]
+    { false }
+}
 
 use super::{DeviceIdentity, Sdk, SdkError, SignalCursor, TurnCredentials};
 use bytes::Bytes;
@@ -786,6 +804,8 @@ impl HostMediaSources {
 /// The native host-side WebRTC session. It answers subsequent signed browser
 /// offers on the same peer connection, including browser-requested ICE restarts.
 pub struct WebRtcHostPeer {
+    #[cfg(windows)]
+    mini: Option<minirtc::MiniHost>,
     peer: Arc<RTCPeerConnection>,
     permit_tx: watch::Sender<VerifiedPermit>,
     permit_rx: watch::Receiver<VerifiedPermit>,
@@ -794,7 +814,7 @@ pub struct WebRtcHostPeer {
     display_transaction_gate: Arc<Mutex<()>>,
     state_rx: watch::Receiver<RTCPeerConnectionState>,
     cancel_tx: watch::Sender<bool>,
-    control: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+    control: Arc<Mutex<Option<HostChannel>>>,
     pending_data_channels: Arc<Mutex<HashMap<WebRtcDataChannel, PendingDataChannel>>>,
     proof_messages: mpsc::Receiver<Bytes>,
     input_messages: Option<mpsc::Receiver<Bytes>>,
@@ -1087,14 +1107,7 @@ impl WebRtcHostPeer {
         let business_data_proof_complete = Arc::new(AtomicBool::new(false));
         let display_authorized = Arc::new(AtomicBool::new(false));
 
-        install_peer_handlers(
-            &peer,
-            &control,
-            &pending_data_channels,
-            &cancel_tx,
-            &state_tx,
-            &permit_rx,
-            PeerHandlerMessages {
+        let handlers = PeerHandlerMessages {
                 proof_messages: proof_tx,
                 input_messages: input_tx,
                 display_messages: display_tx,
@@ -1105,8 +1118,15 @@ impl WebRtcHostPeer {
                     .claims()
                     .permissions
                     .contains(&(Permission::Input as i32)),
-            },
-        );
+            };
+        #[cfg(windows)]
+        let mini = if fresh.claims().required_capabilities.iter().any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY) {
+            if !minirtc_host_available() { return Err(WebRtcHostError::Permit); }
+            Some(minirtc::MiniHost::open(&fresh, &stun_urls, turn_credentials.as_ref(), handlers.clone(),
+                &control, &pending_data_channels, &state_tx, &cancel_tx, &selected_path_rx,
+                path_authority_tx.subscribe(), permit_rx.clone()).await?)
+        } else { None };
+        install_peer_handlers(&peer, &control, &pending_data_channels, &cancel_tx, &state_tx, &permit_rx, handlers);
         let lifecycle_stop = setup.lifecycle.stop.clone();
         let stop_monitor = spawn_peer_guard(PeerGuardWorker {
             peer: peer.clone(),
@@ -1121,6 +1141,8 @@ impl WebRtcHostPeer {
         let clock = setup.clock.clone();
 
         Ok(Self {
+            #[cfg(windows)]
+            mini,
             peer,
             permit_tx,
             permit_rx,
@@ -1179,6 +1201,8 @@ impl WebRtcHostPeer {
     }
 
     pub fn connection_state(&self) -> RTCPeerConnectionState {
+        #[cfg(windows)]
+        if self.mini.is_some() { return *self.state_rx.borrow(); }
         self.peer.connection_state()
     }
 
@@ -1225,6 +1249,8 @@ impl WebRtcHostPeer {
         }
         let permit = self.current_permit();
         ensure_live(&permit)?;
+        #[cfg(windows)]
+        if self.mini.is_some() { return self.advance_minirtc(sdk, installation).await; }
         let signals = sdk
             .peer_signals(installation, &permit, &mut self.cursor)
             .await?;
@@ -1514,11 +1540,7 @@ impl WebRtcHostPeer {
         if channel.ready_state() != RTCDataChannelState::Open {
             return Ok(false);
         }
-        if channel.label() != WEBRTC_CONTROL_LABEL
-            || !channel.ordered()
-            || channel.max_retransmits().is_some()
-            || channel.max_packet_lifetime().is_some()
-        {
+        if !channel.is_reliable_control() {
             return Err(WebRtcHostError::ControlChannelUnavailable);
         }
         let view = sdk.remote(&claims.session_id).await?;
@@ -1568,9 +1590,16 @@ impl WebRtcHostPeer {
                 return Err(WebRtcHostError::Closed);
             }
             ensure_live(&permit.borrow().clone())?;
-            match self.peer.connection_state() {
+            match self.connection_state() {
                 RTCPeerConnectionState::Connected => {
-                    let (path, local, remote) = selected_ice_pair(&self.peer).await?;
+                    let pair = async { selected_ice_pair(&self.peer).await };
+                    #[cfg(windows)]
+                    let (path, local, remote) = match &self.mini {
+                        Some(mini) => mini.selected()?,
+                        None => pair.await?,
+                    };
+                    #[cfg(not(windows))]
+                    let (path, local, remote) = pair.await?;
                     self.validate_selected_pair(path, &local, &remote)?;
                     ensure_live(&permit.borrow().clone())?;
                     return Ok(());
@@ -2928,6 +2957,10 @@ impl WebRtcHostPeer {
                 self.clock.clone(),
             ));
         }
+        #[cfg(windows)]
+        if self.mini.is_some() {
+            return self.start_minirtc_media(video, sources.audio, display_input);
+        }
         let handle = Handle::current();
         let mut cancellation = self.cancel_tx.subscribe();
         let state = self.state_rx.clone();
@@ -3485,6 +3518,7 @@ async fn make_peer_with_configuration(
         let filter = paths.clone();
         settings.set_ip_filter(Box::new(move |address| filter.allows_ip(address)));
     }
+    ephemeral.set_turn_stream_factory(turn_stream::factory(Arc::clone(&paths))?);
     ephemeral.set_socket_factory(Arc::new(move |address| paths.bind_udp(address)));
     settings.set_udp_network(webrtc::ice::udp_network::UDPNetwork::Ephemeral(ephemeral));
 
@@ -3726,7 +3760,7 @@ fn input_layout_message(
 }
 
 async fn send_host_control(
-    channel: &Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+    channel: &Arc<Mutex<Option<HostChannel>>>,
     permit: &VerifiedPermit,
     message: WebRtcControl,
 ) -> Result<(), WebRtcHostError> {
@@ -3744,7 +3778,7 @@ async fn send_host_control(
 }
 
 async fn send_host_display(
-    channel: &Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+    channel: &Arc<Mutex<Option<HostChannel>>>,
     permit: &VerifiedPermit,
     message: DisplayEnvelope,
 ) -> Result<(), WebRtcHostError> {
@@ -3773,7 +3807,7 @@ struct DisplaySelectionWorker {
     peer: Arc<RTCPeerConnection>,
     cancel_tx: watch::Sender<bool>,
     lease: LeaseControl,
-    channel: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+    channel: Arc<Mutex<Option<HostChannel>>>,
     permits: watch::Receiver<VerifiedPermit>,
     messages: mpsc::Receiver<Bytes>,
     catalog: DisplayCatalogKey,
@@ -3978,6 +4012,7 @@ fn validate_display_selection_ack(
     Ok(())
 }
 
+#[derive(Clone)]
 struct PeerHandlerMessages {
     proof_messages: mpsc::Sender<Bytes>,
     input_messages: mpsc::Sender<Bytes>,
@@ -3990,7 +4025,7 @@ struct PeerHandlerMessages {
 
 fn install_peer_handlers(
     peer: &Arc<RTCPeerConnection>,
-    control: &Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+    control: &Arc<Mutex<Option<HostChannel>>>,
     pending_data_channels: &Arc<Mutex<HashMap<WebRtcDataChannel, PendingDataChannel>>>,
     cancel: &watch::Sender<bool>,
     state: &watch::Sender<RTCPeerConnectionState>,
@@ -4112,7 +4147,7 @@ fn install_peer_handlers(
                 }
                 return;
             }
-            *slot = Some(channel.clone());
+            *slot = Some(channel.clone().into());
             drop(slot);
 
             let cancel_message = cancel.clone();
@@ -4796,14 +4831,14 @@ fn validate_offer(offer: &SignalPayload, permit: &VerifiedPermit) -> Result<(), 
     validate_media_sdp(&description.sdp, &claims.permissions)?;
     data::validate_sctp_message_size(&description.sdp)?;
     validate_offer_directions(&description.sdp)?;
+    validate_track_counts(&description.sdp, claims)
+}
+
+fn validate_track_counts(sdp: &str, claims: &nestlink_protocol::PermitClaims) -> Result<(), WebRtcHostError> {
     let mut video = 0;
     let mut audio = 0;
     let mut application = 0;
-    for line in description
-        .sdp
-        .lines()
-        .filter(|line| line.starts_with("m="))
-    {
+    for line in sdp.lines().filter(|line| line.starts_with("m=")) {
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
         if fields.len() < 4 || fields[1] == "0" {
             return Err(WebRtcHostError::InvalidOffer);
@@ -4866,7 +4901,7 @@ fn validate_offer_directions(sdp: &str) -> Result<(), WebRtcHostError> {
             return Err(WebRtcHostError::InvalidOffer);
         }
     }
-    if video != 1 || application != 1 || audio > 1 {
+    if video > 1 || application != 1 || audio > 1 {
         return Err(WebRtcHostError::InvalidOffer);
     }
     Ok(())
@@ -5426,6 +5461,8 @@ mod tests {
         drop(proof_tx);
         drop(input_tx);
         Ok(WebRtcHostPeer {
+            #[cfg(windows)]
+            mini: None,
             peer,
             permit_tx,
             permit_rx,
@@ -5816,6 +5853,8 @@ mod tests {
         .await??;
 
         let mut host_peer_state = WebRtcHostPeer {
+            #[cfg(windows)]
+            mini: None,
             peer: host_peer.clone(),
             permit_tx,
             permit_rx,
@@ -6244,6 +6283,8 @@ mod tests {
 
         let clock = host_setup.clock.clone();
         let mut host_peer_state = WebRtcHostPeer {
+            #[cfg(windows)]
+            mini: None,
             peer: host_peer.clone(),
             permit_tx,
             permit_rx,
