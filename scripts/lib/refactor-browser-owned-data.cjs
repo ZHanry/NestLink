@@ -454,6 +454,13 @@ async function filesOnly(page, ready, args, report) {
   check(session.peers === 1 && session.sctp === 'connected' && session.transceivers === 0 && session.tracks === 0
     && !session.screen_visible && !session.media_sdp && session.data_sdp, 'The independent session must negotiate only SCTP');
   data.negotiated = session;
+  if (args['require-minirtc-host-offer'] === 'true') {
+    data.browser_answered_host_offer = await page.evaluate(() => {
+      const peer = window.__nativeProbePeers[0];
+      return peer.localDescription?.type === 'answer' && peer.remoteDescription?.type === 'offer';
+    });
+    check(data.browser_answered_host_offer, 'The production page did not answer the Windows MiniRTC host offer');
+  }
   await transferFiles(page, ready, args, data);
   const permitDeadline = performance.now() + 8000;
   while (!report.initial_permits.length && performance.now() < permitDeadline) await sleep(25);

@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CADDY_SHA256 = "678ade3bfc088749c81a681adc603333ee0bb023b6a6cfe3c0f58bef8ff854e9"
+WINDOWS_CADDY_SHA256 = "5f93a9bd555f3aac9d33af2756ba14b3519d8cca4ffd55256bdaeab444c9db2a"
 PUPPETEER_VERSION = "25.14.0"
 PRIVATE_PREFIX = "nestlink-browser-e2e-"
 JSON_RECEIPTS = (
@@ -654,6 +655,12 @@ def stop_process_group(process):
     if process is None:
         return False
     forced = process.poll() is None
+    if os.name == "nt":
+        # Every descendant stays in this private Job Object even after its
+        # original parent exits. Closing the job retires only that owned tree.
+        process.nestlink_job.Close()
+        process.wait(timeout=10)
+        return forced
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -673,8 +680,11 @@ def stop_process_group(process):
 
 
 def run(args):
-    if sys.platform != "linux" or os.environ.get("GITHUB_ACTIONS") != "true":
-        raise ValueError("Run this integration on an ephemeral GitHub Linux runner")
+    if sys.platform not in ("linux", "win32") or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise ValueError("Run this integration on an ephemeral GitHub runner")
+    windows = os.name == "nt"
+    if args.require_minirtc_host_offer and (not windows or not args.files_only):
+        raise ValueError("The packaged MiniRTC file test requires the Windows host and file-only entry")
     temporary_root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -702,22 +712,39 @@ def run(args):
         log = (private / (name + ".log")).open("xb")
         logs.append(log)
         process = subprocess.Popen([str(arg) for arg in arguments], stdout=log, stderr=log,
-                                   env=env, start_new_session=True)
+                                   env=env, start_new_session=not windows)
+        if windows:
+            import win32job
+            job = win32job.CreateJobObject(None, "")
+            try:
+                limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+                limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
+                win32job.AssignProcessToJobObject(job, int(process._handle))
+            except Exception:
+                job.Close()
+                process.kill()
+                process.wait(timeout=10)
+                raise
+            process.nestlink_job = job
         processes[name] = process
         return process
 
     try:
         site, fixture, caddy, chrome, tools = (Path(value).resolve(strict=True) for value in
                                                (args.site, args.fixture, args.caddy, args.chrome, args.tools))
-        if sha256(caddy.read_bytes()) != CADDY_SHA256:
-            raise ValueError("Use the pinned Caddy v2.11.7 Linux amd64 executable")
+        caddy_hash = WINDOWS_CADDY_SHA256 if windows else CADDY_SHA256
+        if sha256(caddy.read_bytes()) != caddy_hash:
+            raise ValueError("Use the pinned Caddy v2.11.7 executable for this platform")
         if read_json(tools / "package.json").get("version") != PUPPETEER_VERSION:
             raise ValueError("Use the reviewed puppeteer-core 25.14.0 runtime")
         if not (site / "index.html").is_file() or not fixture.is_file() or not chrome.is_file():
             raise ValueError("The same-run release site and native/browser executables are required")
-        facts["inputs"] = {"native_sha256": sha256(fixture.read_bytes()), "caddy_sha256": CADDY_SHA256,
+        facts["inputs"] = {"native_sha256": sha256(fixture.read_bytes()), "caddy_sha256": caddy_hash,
                            "site_index_sha256": sha256((site / "index.html").read_bytes()),
                            "runner_sha256": sha256(Path(__file__).read_bytes())}
+        if args.require_minirtc_host_offer:
+            facts["inputs"]["minirtc_dll_sha256"] = sha256((fixture.parent / "nestlink_minirtc.dll").read_bytes())
         browser_source = read_json(Path(args.browser_source).resolve(strict=True)) if args.browser_source else None
         if args.browser_product == "firefox":
             lock = read_json(ROOT / "docs/refactor/firefox-stable-linux.lock.json")
@@ -742,6 +769,8 @@ def run(args):
             (private / name).mkdir()
         env = dict(os.environ, TMPDIR=str(private / "runtime"),
                    XDG_CONFIG_HOME=str(private / "xdg-config"), XDG_DATA_HOME=str(private / "xdg-data"))
+        if windows:
+            env.update(TEMP=str(private / "runtime"), TMP=str(private / "runtime"))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             origin = f"https://127.0.0.1:{listener.getsockname()[1]}"
@@ -769,7 +798,7 @@ def run(args):
         browser = spawn("browser", ["node", ROOT / "scripts/refactor-browser-native-check.cjs",
             "--ready", private / "native/ready.json", "--report", private / "probe/browser-report.json",
             "--tools", tools, "--executable", chrome, "--engine", "firefox" if args.browser_product == "firefox" else "chrome", "--tls", private / "tls.json",
-            "--browser-product", args.browser_product,
+            "--browser-product", args.browser_product, "--require-minirtc-host-offer", str(args.require_minirtc_host_offer).lower(),
             "--expected-browser-version", browser_source["version"] if args.browser_product == "firefox" else "runner-stable",
             "--owned-data", "true", "--files-only", str(args.files_only).lower(), "--upload-fixture", private / "selected-upload.bin",
             "--download-directory", private / "received"], env)
@@ -818,6 +847,10 @@ def run(args):
             validate = validate_file_receipts if args.files_only else validate_receipts
             facts["validation_failures"].extend(validate(
                 *receipts, facts["exit_codes"], expected_browser_product=args.browser_product))
+            if args.require_minirtc_host_offer and (
+                    receipts[0].get("owned_data", {}).get("browser_answered_host_offer") is not True
+                    or not any(p.get("minirtc_host_offer") is True for p in receipts[0].get("initial_permits", []))):
+                facts["validation_failures"].append("actual-signed-minirtc-host-offer")
             if receipts[0].get("executable_sha256") != facts.get("browser_source", {}).get("executable_sha256"):
                 facts["validation_failures"].append("browser-executable-source")
         except Exception as error:
@@ -854,6 +887,7 @@ def main():
     parser.add_argument("--browser-executable", "--chrome", dest="chrome", required=True)
     parser.add_argument("--browser-product", choices=("chrome", "edge", "firefox"), default="chrome")
     parser.add_argument("--files-only", action="store_true", help="Use an independent file-only native host and no media")
+    parser.add_argument("--require-minirtc-host-offer", action="store_true", help="Require the signed host-offer permit and observe the browser's actual SDP direction")
     parser.add_argument("--browser-source", help="Verified official Firefox archive/executable receipt")
     return run(parser.parse_args())
 

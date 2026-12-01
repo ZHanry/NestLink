@@ -112,7 +112,7 @@ with tarfile.open(source_file, "w:gz", compresslevel=4) as archive:
             if term.suffix.lower() in {".h", ".pem"}:
                 data = b"\n".join(data.splitlines()[:40])
             notices.append(data.decode("utf-8", errors="replace"))
-    expected = {"libnice", "libdatachannel", "glib", "libsoup", "gupnp", "gssdp", "gupnp-igd", "dav1d", "libopus", "openh264"}
+    expected = {"libnice", "libdatachannel", "glib", "libsoup", "gupnp", "gssdp", "gupnp-igd", "dav1d", "libopus", "openh264", "svt-av1"}
     missing = expected - {name for name, _ in packages}
     if missing:
         raise RuntimeError("missing linked source packages: " + ", ".join(sorted(missing)))
