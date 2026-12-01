@@ -22,7 +22,16 @@ new = '''target("nestlink_minirtc")
 '''
 if recipe.count(old) != 1:
     raise SystemExit("unexpected MiniRTC build target")
-project.write_text(recipe.replace(old, new), encoding="utf-8")
+recipe = recipe.replace(old, new)
+libyuv_config = '    add_requireconfs("libyuv", {configs = {toolchains = "clang-cl"}})'
+if recipe.count(libyuv_config) != 1:
+    raise SystemExit("unexpected Windows x64 toolchain configuration")
+# dav1d 1.4.3 uses __has_include_next in its C11 atomics shim. clang-cl
+# implements that operator and uses the same x64 MSVC ABI as the other packages.
+recipe = recipe.replace(libyuv_config, libyuv_config + '''
+    add_requireconfs("dav1d", {configs = {toolchains = "clang-cl"}})
+    add_requireconfs("**.python", {system = true})''')
+project.write_text(recipe, encoding="utf-8")
 overlay = source / "nestlink"
 overlay.mkdir()
 for filename in ("nestlink_minirtc.cpp", "nestlink_minirtc.h", "browser_channels.inc", "UPSTREAM.json"):

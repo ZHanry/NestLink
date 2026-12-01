@@ -3,11 +3,18 @@ name: Build and exercise the Windows MiniRTC transport
 on:
   workflow_dispatch:
   workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - 'third-party/minirtc/**'
+      - 'crates/media-codec/src/minirtc.rs'
+      - 'crates/sdk/src/webrtc_host/minirtc.rs'
+      - '.github/workflows/minirtc-windows.yml'
   pull_request:
     paths:
       - 'third-party/minirtc/**'
       - 'crates/media-codec/src/minirtc.rs'
-      - 'crates/sdk/src/minirtc_host.rs'
+      - 'crates/sdk/src/webrtc_host/minirtc.rs'
       - '.github/workflows/minirtc-windows.yml'
 permissions:
   contents: read
@@ -29,6 +36,12 @@ jobs:
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a
         with:
           xmake-version: '3.1.1'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11.9'
+      - name: Prepare host Python for Xmake and Meson
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check setuptools==80.9.0 wheel==0.45.1
       - name: Prepare pinned source and capture corresponding source before the build
         shell: pwsh
         run: |
