@@ -349,7 +349,11 @@ fn native_status_and_expanded_navigation_fit_supported_window_sizes() {
 
 #[test]
 fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
-    let mut workspace = Workspace::new(enrolled_snapshot());
+    let mut snapshot = enrolled_snapshot();
+    let hosts = Arc::get_mut(snapshot.devices.data.as_mut().unwrap()).unwrap();
+    hosts[1].device.capabilities.push(nestlink_protocol::files::FILE_SESSION_CAPABILITY.to_owned());
+    let host_id = hosts[1].device.id.clone();
+    let mut workspace = Workspace::new(snapshot);
     let size = egui::vec2(1280., 900.);
     for _ in 0..5 {
         workspace.frame(size, vec![]);
@@ -370,20 +374,17 @@ fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
     assert!(workspace.bounds("更多").is_empty());
     workspace.click(size, "文件传输");
     assert!(workspace.bounds("发起连接").is_empty());
-    assert_eq!(workspace.bounds("选择远程设备").len(), 1);
-    workspace.click(size, "选择远程设备");
-    assert_eq!(
-        super::remote::selected(&workspace.app.remote.permissions),
-        vec![
-            nestlink_protocol::Permission::View as i32,
-            nestlink_protocol::Permission::FileRead as i32,
-            nestlink_protocol::Permission::FileWrite as i32
-        ],
-        "file entry must request file permissions without adding clipboard permissions"
-    );
+    workspace.click(size, "Test computer 2");
     workspace.frame(size, vec![]);
-    workspace.frame(size, vec![]);
-    assert_eq!(workspace.bounds("发起连接").len(), 1);
+    workspace.click(size, "上传文件");
+    workspace.click(size, "请求文件传输");
+    let scope = std::iter::from_fn(|| workspace.app.bridge.layout_submission())
+        .find_map(|(_, command)| match command {
+            Command::Submit { action: Action::RequestRemote { host_device_id, permissions, .. } } if host_device_id == host_id => Some(permissions),
+            _ => None,
+        }).expect("file entry submitted an actual request for the selected host");
+    assert_eq!(scope, vec![nestlink_protocol::Permission::FileRead as i32, nestlink_protocol::Permission::FileWrite as i32]);
+
 }
 
 #[test]
