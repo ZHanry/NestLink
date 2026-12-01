@@ -21,10 +21,25 @@ screen capture or input. Application-level responses determine transfer results.
 
 ## Building the DLL
 
-Check out the revision from UPSTREAM.json in a separate directory. Run
-`python stage.py <checkout>` once, then run `xmake f -p windows -a x64 -m release --USE_CUDA=false -y`
-and `xmake b -y nestlink_minirtc` in that directory. The CI workflow builds and
-exercises the DLL on Windows. Place the DLL beside the NestLink executable.
+The Windows release uses Xmake 3.1.1 and Python 3.11.9. To rebuild from the
+corresponding source archive, extract it into a new folder, make an
+`xmake-packages` directory in that folder and extract `xmake-packages.tar`
+into it. Its sibling `minirtc` directory contains the staged source used by
+the release. From `minirtc`, configure and build the replacement DLL:
+
+```powershell
+xmake f -p windows -a x64 -m release --USE_CUDA=false -y
+xmake b -y nestlink_minirtc
+xmake install -o ../install nestlink_minirtc
+```
+
+To start with Git checkouts, place `kunkundi/minirtc` and
+`xmake-io/xmake-repo` in sibling directories named `upstream-minirtc`
+and `xmake-packages`. Check out `revision` and `xmake_repo_revision`
+from `UPSTREAM.json`, respectively. Run `python stage.py <upstream-minirtc-path>`
+from this adapter directory once, then use the same build commands from the
+staged checkout. The release workflow records and exercises the actual DLL.
+Install the replacement beside the NestLink executable.
 
 The adapter sources carry LGPL-3.0-only notices. The corresponding build source
 includes the upstream source used in the build, the NestLink overlay and patches,
