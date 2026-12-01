@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -145,6 +147,22 @@ class AmfHeaderRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, message, headers, newurl)
 
 
+def open_archive(spec):
+    headers = {"User-Agent": "NestLink-native-codec-supplier/1", "Accept-Encoding": "identity"}
+    official_asset = spec["name"] == "amf" and spec["url"] == AMF_HEADER_URL
+    opener = urllib.request.build_opener(AmfHeaderRedirect()).open if official_asset else urllib.request.urlopen
+    try:
+        return opener(urllib.request.Request(spec["url"], headers=headers), timeout=60)
+    except urllib.error.HTTPError as problem:
+        if not official_asset or problem.code != 618:
+            raise
+        problem.close()
+    # A cached GitHub redirect can outlive its signed release-asset URL.
+    # Request a fresh redirect at the pinned origin; verify the original lock below.
+    fresh = AMF_HEADER_URL + "?retry=" + str(time.time_ns())
+    return opener(urllib.request.Request(fresh, headers={**headers, "Cache-Control": "no-cache"}), timeout=60)
+
+
 def get_archive(cache, spec, offline=False):
     cache.mkdir(parents=True, exist_ok=True)
     path = cache / f"{spec['name']}-{spec['commit']}.tar.gz"
@@ -152,11 +170,9 @@ def get_archive(cache, spec, offline=False):
         verify_archive(path, spec)
         return path
     require(not offline, f"Offline archive missing: {path}")
-    request = urllib.request.Request(spec["url"], headers={"User-Agent": "NestLink-native-codec-supplier/1", "Accept-Encoding": "identity"})
     temporary = None
     try:
-        opener = urllib.request.build_opener(AmfHeaderRedirect()).open if spec["name"] == "amf" and spec["url"] == AMF_HEADER_URL else urllib.request.urlopen
-        with opener(request, timeout=60) as response:
+        with open_archive(spec) as response:
             require(source_download_url(spec, response.geturl()), "Unexpected source download redirect")
             length = response.headers.get("Content-Length")
             require(length is None or int(length) == spec["archive_bytes"], "HTTP source size differs from lock")

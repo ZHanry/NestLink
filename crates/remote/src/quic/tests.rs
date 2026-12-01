@@ -252,6 +252,28 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn ordinary_quic_file_session_proves_both_peers_without_media_authority() -> Result {
+    let fixture = Fixture::new(vec![Permission::FileWrite])?;
+    let (_controller_owner, controller_stop) = watch::channel(None);
+    let (host_owner, host_stop) = watch::channel(None);
+    let (mut controller, mut host, _) = fixture.runtimes(controller_stop, host_stop).await?;
+    assert!(controller.claim_channel(Channel::Video).is_err());
+    assert!(host.claim_channel(Channel::Input).is_err());
+    assert!(host.claim_channel(Channel::Audio).is_err());
+    assert!(host.claim_channel(Channel::FileRead).is_err());
+    let mut file = host.claim_channel(Channel::FileWrite)?;
+    controller.send(Channel::FileWrite, b"approved file bytes").await?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), file.receive()).await??.payload,
+        b"approved file bytes"
+    );
+    host_owner.send_replace(Some(StopReason::Revoked));
+    tokio::time::timeout(Duration::from_secs(2), host.wait_stopped()).await??;
+    assert!(file.receive().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn actual_quic_blocked_file_does_not_block_input_audio_renewal_or_revoke() -> Result {
     let mut fixture = Fixture::new(vec![
         Permission::View,
