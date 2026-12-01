@@ -2028,6 +2028,10 @@ mod wasm {
             Ok(self.data.clone())
         }
 
+        pub fn approved_paths(&self) -> &[i32] {
+            &self.permit.claims().paths
+        }
+
         pub fn connection_generation(&self) -> u64 {
             self.permit.claims().connection_generation
         }

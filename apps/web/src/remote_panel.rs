@@ -151,6 +151,7 @@ struct PasswordSubmission {
 struct SessionUi {
     phase: RwSignal<u8>,
     status: RwSignal<String>,
+    approved_paths: RwSignal<Vec<i32>>,
     picture: RwSignal<bool>,
     generation: RwSignal<u64>,
     revision: u64,
@@ -447,6 +448,7 @@ pub fn RemotePanel(
     let active = RwSignal::new(false);
     let phase = RwSignal::new(0_u8);
     let picture = RwSignal::new(false);
+    let approved_paths = RwSignal::new(Vec::<i32>::new());
     let data_ready = RwSignal::new(false);
     let audio_ready = RwSignal::new(false);
     let muted = RwSignal::new(false);
@@ -480,6 +482,7 @@ pub fn RemotePanel(
         active.set(false);
         phase.set(0);
         picture.set(false);
+        approved_paths.set(Vec::new());
         data_ready.set(false);
         audio_ready.set(false);
         muted.set(false);
@@ -607,6 +610,7 @@ pub fn RemotePanel(
                     picture,
                     generation,
                     revision,
+                    approved_paths,
                     data_ready,
                     audio_ready,
                     displays,
@@ -638,6 +642,7 @@ pub fn RemotePanel(
                 let _ = last_diagnostic
                     .try_set_value(Some(run.diagnostic_snapshot(statistics.get_untracked())));
                 let _ = picture.try_set(false);
+                let _ = approved_paths.try_set(Vec::new());
                 let _ = data_ready.try_set(false);
                 let _ = audio_ready.try_set(false);
                 let _ = displays.try_set(None);
@@ -939,7 +944,11 @@ pub fn RemotePanel(
                 </Show>
                 </div>
                 <footer class="remote-footer">
-                    <div class="remote-permission-controls"><button class="secondary" type="button" aria-controls="remote-permissions" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限与连接方式", "Access and connection")}</button><span>{move || t("权限按本次请求授予", "Access is granted per request")}</span></div>
+                    <div class="remote-permission-controls"><button class="secondary" type="button" aria-controls="remote-permissions" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限与连接方式", "Access and connection")}</button><span>{move || approved_paths.with(|paths| if paths.is_empty() {
+                        t("权限按本次请求授予", "Access is granted per request").to_owned()
+                    } else {
+                        localized_format!("获准路径：{}", "Approved paths: {}", password_paths(paths))
+                    })}</span></div>
                     <div id="remote-permissions" class="remote-permissions" hidden=move || !options_open.get()>
                         <span class="remote-access-label">{move || t("本次访问权限", "Access for this session")}<small>{move || if files_only() { t("仅传文件", "Files only") } else { t("包含查看画面", "Screen viewing included") }}</small></span>
                         <AccessFields options disabled=Signal::derive(move || active.get()) />
@@ -1137,6 +1146,7 @@ async fn run_session(
     run.diagnostics.mark(ConnectionStage::PeerCreated);
     *run.peer.borrow_mut() = Some(peer.cancellation());
     run.check()?;
+    let _ = ui.approved_paths.try_set(peer.approved_paths().to_vec());
     let track_run = run.clone();
     peer.on_remote_track(move |track| {
         if requested.files_only || track_run.check().is_err() {
@@ -1270,6 +1280,9 @@ async fn run_session(
         peer.renew_from_host()
             .await
             .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
+        if ui.approved_paths.try_with_untracked(|paths| paths.as_slice() != peer.approved_paths()) == Some(true) {
+            let _ = ui.approved_paths.try_set(peer.approved_paths().to_vec());
+        }
         peer.maintain_turn()
             .await
             .map_err(|problem| diagnosed_peer_error(&peer, problem))?;

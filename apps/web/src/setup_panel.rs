@@ -99,8 +99,11 @@ async fn read_checks(
         let discovery = sdk.native_discovery_config().await;
         check_current()?;
         checks.push(Check::result(UiCopy::new("原生 STUN 配置", "Native STUN configuration"), discovery.map(|config| {
-            let count = config.stun_servers.len();
-            UiCopy::new(format!("部署返回 {count} 个地址；此读取未测试 UDP 可达性，也未更改本机批准。"), format!("The deployment returned {count} endpoints. This read does not test UDP reachability or change local consent."))
+            if config.stun_servers.is_empty() {
+                return UiCopy::new("部署未登记 STUN 地址。此读取未测试 UDP 可达性。", "No deployment STUN addresses registered. This read does not test UDP reachability.");
+            }
+            let addresses = config.stun_servers.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+            UiCopy::new(format!("部署配置的地址：{addresses}。此读取未测试 UDP 可达性。"), format!("Configured deployment addresses: {addresses}. This read does not test UDP reachability."))
         }))?);
     }
     if purpose == Purpose::Private || purpose == Purpose::Public {
@@ -129,6 +132,7 @@ pub(super) fn SetupPanel(
     session_revision: RwSignal<u64>,
     auth_failure: Callback<SdkHandle>,
     load: Callback<String>,
+    is_admin: bool,
 ) -> impl IntoView {
     let purpose = RwSignal::new(Purpose::Remote);
     let reports = RwSignal::new(Vec::<Check>::new());
@@ -204,6 +208,9 @@ pub(super) fn SetupPanel(
                     {move || reports.get().into_iter().map(|check| view! { <li><strong>{check.title.current()}</strong><p class:danger=check.failed>{check.detail.current()}</p></li> }).collect_view()}
                 </ul>
                 <p class="muted">{move || t("结果来自最近一次读取，不代表持续健康。尚未测试的连通性保持未知；保存、主机批准、建立连接和公网可达分别确认。", "Results reflect the last read, not continuous health. Untested reachability remains unknown. Saving, host approval, connection establishment and public reachability are confirmed separately.")}</p>
+                <Show when=move || is_admin && matches!(purpose.get(), Purpose::Remote | Purpose::Network)>
+                    <button class="secondary" type="button" on:click=move |_| load.run(Section::Nodes.key().to_owned())>{move || t("查看节点 TURN 配置", "Inspect node TURN settings")}</button>
+                </Show>
                 {move || match purpose.get() {
                     Purpose::Remote => view! {
                         <p>{move || t("先登记双方设备并批准本次权限。浏览器使用 WebRTC：实际会话才会检查 ICE、STUN 和获准的 TURN；原生客户端也可在本机设置中选择仅直连或批准指定中继。默认远控无需虚拟网卡。", "Enroll both devices and approve this session's permissions. The browser uses WebRTC; ICE, STUN and authorized TURN are checked during an actual session. Native clients can choose direct-only paths or approve specified relays in local settings. Ordinary remote access needs no virtual adapter.")}</p>

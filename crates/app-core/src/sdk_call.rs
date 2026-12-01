@@ -72,6 +72,8 @@ pub(crate) enum Patch {
     RelayQuota(RelayQuota),
     RelayUsage(RelayUsage),
     Nodes(Vec<NodeView>),
+    NativeDiscovery(NativeDiscoveryConfig),
+    TurnEndpoints(TurnEndpointsView),
     NodeUsage(NodeUsagePage),
     Audit(AuditPage),
     AuditRetention(AuditRetention),
@@ -115,6 +117,8 @@ impl Patch {
             Self::RelayQuota(value) => view.relay_quota.replace(value),
             Self::RelayUsage(value) => view.relay_usage.replace(value),
             Self::Nodes(value) => view.nodes.replace(value),
+            Self::NativeDiscovery(value) => view.native_discovery.replace(value),
+            Self::TurnEndpoints(value) => view.turn_endpoints.replace(value),
             Self::NodeUsage(value) => view.node_usage.replace(value),
             Self::Audit(value) => view.audit.replace(value),
             Self::AuditRetention(value) => view.audit_retention.replace(value),
@@ -353,6 +357,7 @@ async fn execute(
             Page::PathLimits => Patch::PathLimits(read(sdk.path_limits(), fence).await?),
             Page::RelayQuota => Patch::RelayQuota(read(sdk.relay_quota(), fence).await?),
             Page::RelayUsage => Patch::RelayUsage(read(sdk.relay_usage(), fence).await?),
+            Page::NativeDiscovery => Patch::NativeDiscovery(read(sdk.native_discovery_config(), fence).await?),
             Page::Nodes => Patch::Nodes(read(sdk.nodes(), fence).await?),
             Page::AuditRetention => {
                 Patch::AuditRetention(read(sdk.audit_retention(), fence).await?)
@@ -423,6 +428,7 @@ async fn execute(
         } => patches.push(Patch::Audit(
             read(sdk.audit_page(after_sequence, limit), fence).await?,
         )),
+        Action::LoadTurnEndpoints { node_id } => patches.push(Patch::TurnEndpoints(read(sdk.turn_endpoints(&node_id), fence).await?)),
         Action::LoadNodeUsage {
             node_id,
             after_generation,

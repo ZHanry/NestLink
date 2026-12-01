@@ -249,6 +249,35 @@ impl DesktopApp {
                 if snapshot.native_network.use_deployment_stun { "STUN：已允许当前设备使用部署地址；可达性需在实际会话中确认。" } else { "STUN：当前设备未启用部署地址发现。" },
                 if snapshot.native_network.use_deployment_stun { "STUN: deployment discovery is allowed on this device; reachability is confirmed during an actual session." } else { "STUN: deployment discovery is disabled on this device." },
             ));
+            if ui.add_enabled(signed_in && snapshot.native_discovery.loading.is_none(),
+                egui::Button::new(self.t("读取部署 STUN 地址", "Read deployment STUN addresses"))).clicked() {
+                self.load(snapshot, nestlink_app_core::Page::NativeDiscovery);
+            }
+            widgets::section(ui, &snapshot.native_discovery, self.english);
+            if let Some(config) = &snapshot.native_discovery.data {
+                if config.stun_servers.is_empty() {
+                    ui.label(self.t("部署未登记 STUN 地址。", "No deployment STUN addresses are registered."));
+                } else {
+                    ui.small(self.t("已配置的地址 · UDP 可达性未经本次读取验证", "Configured addresses · UDP reachability untested by this read"));
+                    for address in &config.stun_servers { ui.monospace(address.to_string()); }
+                }
+            }
+            if snapshot.principal.as_ref().is_some_and(|principal| principal.is_admin) {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(snapshot.policy.loading.is_none(), egui::Button::new(self.t("读取部署策略", "Read deployment policy"))).clicked() {
+                        self.load(snapshot, nestlink_app_core::Page::Policy);
+                    }
+                    if ui.button(self.t("查看节点 TURN 配置", "Inspect node TURN settings")).clicked() {
+                        self.navigate(Screen::Nodes, snapshot);
+                    }
+                });
+                widgets::section(ui, &snapshot.policy, self.english);
+                if let Some(view) = &snapshot.policy.data {
+                    ui.label(format!("{} {} · {} · {}", self.t("策略版本", "Policy revision"), view.revision,
+                        crate::management::policy_choice(&view.policy.peer_path_mode, self.english),
+                        crate::management::policy_choice(&view.policy.server_forwarding, self.english)));
+                }
+            }
             ui.label(if snapshot.native_network.space_path.is_some() {
                 self.t("空间路径：本机已保存仅直连批准。直连失败时停止。", "Space path: direct-only consent is saved locally. A failed direct connection stops.")
             } else if snapshot.native_network.route_set.is_some() {
@@ -260,6 +289,9 @@ impl DesktopApp {
                 ui.label(self.t(if durable { "本机配置：已确认保存。" } else { "本机配置：已应用，持久保存尚未确认。" }, if durable { "Local configuration: persistence confirmed." } else { "Local configuration: applied; persistence unconfirmed." }));
             }
             if let Some(session) = snapshot.native_session.data.as_ref().filter(|session| session.status == nestlink_app_core::NativeSessionStatus::Connected) {
+                if let Some(request) = crate::remote::native_session_request(snapshot, &session.request_id, session.connection_generation) {
+                    ui.label(format!("{} · {}", self.t("本次批准路径", "Approved paths for this session"), crate::remote::remote_paths(&request.paths, self.english)));
+                }
                 ui.label(match session.path {
                     Some(1) => self.t("当前远控：实际直连已建立。", "Current remote session: a direct connection is established."),
                     Some(2) => self.t("当前远控：实际中继连接已建立。", "Current remote session: a relayed connection is established."),

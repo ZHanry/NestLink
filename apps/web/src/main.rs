@@ -1169,7 +1169,7 @@ fn App() -> impl IntoView {
                                 </button>
                             </header>
                             <Feedback error notice />
-                            <div hidden=move || section.get() != Section::Diagnostics><setup_panel::SetupPanel api session_revision auth_failure load /></div>
+                            <div hidden=move || section.get() != Section::Diagnostics><setup_panel::SetupPanel api session_revision auth_failure load is_admin /></div>
                             <Show when=move || matches!(section.get(), Section::Desktop | Section::Hosts | Section::Requests)>
                                 <div class="workspace-tabs" role="group" aria-label=move || t("远程桌面页面", "Remote desktop pages")>
                                     <NavButton section current=Section::Desktop load busy />
@@ -1308,7 +1308,10 @@ fn App() -> impl IntoView {
                                                 <dt>{move || t("资源 ID", "Resource ID")}</dt><dd><code>{item.id.clone()}</code></dd>
                                             </dl>
                                             {(is_admin && item.is_edge_node).then(|| view! { <edge_namespace_panel::EdgeNamespacePanel api node_id=item.id.clone() session_revision auth_failure /> })}
-                                            {(is_admin && item.is_relay_node).then(|| view! { <node_relay_attributes_panel::NodeRelayAttributesPanel api node_id=item.id.clone() session_revision auth_failure /> })}
+                                            {(is_admin && item.is_relay_node).then(|| view! {
+                                                <node_relay_attributes_panel::TurnEndpointsPanel api node_id=item.id.clone() session_revision auth_failure />
+                                                <node_relay_attributes_panel::NodeRelayAttributesPanel api node_id=item.id.clone() session_revision auth_failure />
+                                            })}
                                             {item.connectable.then(|| {
                                                 let id = item.id.clone();
                                                 let name = item.title.clone();
@@ -1712,16 +1715,16 @@ async fn load_records(
                         status: if view.revoked {
                             UiCopy::new("已撤销", "Revoked")
                         } else if view.runtime_id.is_some() {
-                            UiCopy::new("在线", "Online")
+                            UiCopy::new("已登记运行实例", "Runtime registered")
                         } else {
                             UiCopy::new("等待节点", "Waiting for node")
                         },
                         kind: "node",
-                        is_relay_node: view
+                        is_relay_node: !view.revoked && view
                             .node
                             .roles
                             .contains(&(nestlink_protocol::NodeRole::NodeRelay as i32)),
-                        is_edge_node: view
+                        is_edge_node: !view.revoked && view
                             .node
                             .roles
                             .contains(&(nestlink_protocol::NodeRole::NodeEdge as i32)),

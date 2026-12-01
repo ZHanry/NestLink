@@ -12,7 +12,7 @@ pub(crate) struct PolicyDraft {
     ingress: String,
 }
 
-fn policy_choice(value: &str, english: bool) -> &str {
+pub(super) fn policy_choice(value: &str, english: bool) -> &str {
     match (value, english) {
         ("allow", false) => "允许转发",
         ("allow", true) => "Allow forwarding",
@@ -670,10 +670,7 @@ impl DesktopApp {
     pub(crate) fn nodes_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         widgets::page_header(
             ui,
-            self.t(
-                "转发节点，连接的另一条路",
-                "Relay nodes, another way to connect",
-            ),
+            self.t("转发节点", "Relay nodes"),
             self.t(
                 "管理公网入口与中继节点，按实际能力提供连接。",
                 "Manage public entries and relay nodes using their registered capabilities.",
@@ -710,6 +707,23 @@ impl DesktopApp {
         ui.add_space(10.);
         widgets::notice(ui, self.t("节点可用不代表会话已经使用中继。连接路径仅在会话完成路径选择后显示。", "Node availability does not mean a session is relayed. The actual path is shown after session path selection."));
         widgets::section(ui, &snapshot.nodes, self.english);
+        if snapshot.principal.as_ref().is_some_and(|p| p.is_admin) {
+            if snapshot.turn_endpoints.loading.is_some() || snapshot.turn_endpoints.error.is_some() {
+                widgets::section(ui, &snapshot.turn_endpoints, self.english);
+            }
+            if let Some(endpoints) = &snapshot.turn_endpoints.data
+                && let Some(node) = snapshot.nodes.data.as_deref().and_then(|nodes| nodes.iter().find(|node| !node.revoked && node.node.id == endpoints.node_id)) {
+                widgets::surface(ui).show(ui, |ui| {
+                    ui.strong(format!("{} · TURN · {}", node.node.name, endpoints.revision));
+                    if endpoints.config.endpoints.is_empty() {
+                        ui.label(self.t("未登记 TURN 地址", "No TURN endpoints registered"));
+                    } else {
+                        ui.small(self.t("已登记；分配和连通性尚待实测。", "Registered endpoints. Allocation and connectivity require a session test."));
+                        for endpoint in &endpoints.config.endpoints { ui.monospace(endpoint); }
+                    }
+                });
+            }
+        }
         self.edge_namespace_panel(ui, snapshot);
         if snapshot.node_usage.data.is_some()
             || snapshot.node_usage.loading.is_some()
@@ -833,6 +847,13 @@ impl DesktopApp {
                         ));
                     }
                 });
+                if !view.revoked && view.node.roles.contains(&(nestlink_protocol::NodeRole::NodeRelay as i32))
+                    && snapshot.principal.as_ref().is_some_and(|p| p.is_admin)
+                    && ui.add_enabled(snapshot.turn_endpoints.loading.is_none(),
+                        egui::Button::new(self.t("读取 TURN 端点", "Read TURN endpoints"))).clicked()
+                {
+                    self.action(snapshot, Action::LoadTurnEndpoints { node_id: view.node.id.clone() });
+                }
                 ui.add(
                     egui::Label::new(egui::RichText::new(&view.node.id).small().monospace())
                         .truncate(),

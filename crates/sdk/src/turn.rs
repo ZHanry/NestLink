@@ -45,12 +45,16 @@ impl TurnCredentials {
 }
 impl Sdk {
     pub async fn turn_endpoints(&self, node_id: &str) -> Result<TurnEndpointsView, SdkError> {
-        self.required(
+        let view: TurnEndpointsView = self.required(
             Method::GET,
             &format!("{}/turn-endpoints", resource("nodes", node_id)?),
             None::<&()>,
-        )
-        .await
+        ).await?;
+        if view.node_id != node_id {
+            return Err(SdkError::Trust);
+        }
+        view.config.validate()?;
+        Ok(view)
     }
     pub async fn configure_turn_endpoints(
         &self,

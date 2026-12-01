@@ -150,3 +150,66 @@ pub(super) fn NodeRelayAttributesPanel(
         </section>
     }
 }
+
+#[component]
+pub(super) fn TurnEndpointsPanel(
+    api: Api,
+    node_id: String,
+    session_revision: RwSignal<u64>,
+    auth_failure: Callback<SdkHandle>,
+) -> impl IntoView {
+    let node = StoredValue::new(node_id);
+    let endpoints = RwSignal::new(None::<(u64, Vec<String>)>);
+    let busy = RwSignal::new(false);
+    let problem = RwSignal::new(String::new());
+    let alive = Arc::new(AtomicBool::new(true));
+    let cleanup = alive.clone();
+    on_cleanup(move || cleanup.store(false, Ordering::Release));
+    let read = Callback::new(move |()| {
+        let Some(sdk) = api.get_value() else { return };
+        if busy.get_untracked() { return; }
+        let session = session_revision.get_untracked();
+        let id = node.get_value();
+        let alive = alive.clone();
+        busy.set(true);
+        problem.set(String::new());
+        endpoints.set(None);
+        spawn_local(async move {
+            let current = || alive.load(Ordering::Acquire) && session_revision.try_get_untracked() == Some(session);
+            let result = {
+                let client = sdk.lock().await;
+                if !current() { return; }
+                client.turn_endpoints(&id).await
+            };
+            if !current() { return; }
+            busy.set(false);
+            match result {
+                Ok(view) => endpoints.set(Some((view.revision, view.config.endpoints))),
+                Err(SdkError::SignIn) => auth_failure.run(sdk),
+                Err(SdkError::Api(status, _)) if status.as_u16() == 401 => auth_failure.run(sdk),
+                Err(error) => problem.set(sdk_error(&error).to_owned()),
+            }
+        });
+    });
+    Effect::new(move |_| {
+        let _ = session_revision.get();
+        endpoints.set(None);
+        busy.set(false);
+        problem.set(String::new());
+    });
+    view! {
+        <section class="form-stack" aria-label="TURN" aria-busy=move || busy.get().to_string()>
+            <h3>{move || t("已登记的 TURN 地址", "Registered TURN addresses")}</h3>
+            <button class="secondary" type="button" disabled=move || busy.get() on:click=move |_| read.run(())>{move || t("读取 TURN 端点", "Read TURN endpoints")}</button>
+            <Show when=move || !problem.get().is_empty()><p role="alert">{move || problem.get()}</p></Show>
+            {move || endpoints.get().map(|(revision, addresses)| {
+                let empty = addresses.is_empty();
+                view! {
+                    <p>{move || nestlink_web::localized_format!("配置版本 {}", "Configuration revision {}", revision)}</p>
+                    <p class="muted">{move || if empty { t("该节点未登记 TURN 地址。", "No TURN endpoints registered for this node.") } else { t("以下为已配置地址。分配与连通性需在获准会话中实测。", "These endpoints are configured. Allocation and connectivity require an authorized session test.") }}</p>
+                    <ul>{addresses.into_iter().map(|address| view! { <li><code>{address}</code></li> }).collect_view()}</ul>
+                }
+            })}
+        </section>
+    }
+}

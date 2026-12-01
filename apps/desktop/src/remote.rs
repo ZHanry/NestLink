@@ -2505,7 +2505,7 @@ fn selected_paths(values: &[bool; 2]) -> Vec<i32> {
         .collect()
 }
 
-fn remote_paths(paths: &[i32], english: bool) -> String {
+pub(super) fn remote_paths(paths: &[i32], english: bool) -> String {
     let labels: Vec<_> = paths
         .iter()
         .filter_map(|path| match *path {

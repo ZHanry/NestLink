@@ -169,6 +169,14 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     check(initial.revision === 0 && initial.attributes.region === null && initial.attributes.cost_weight === null,
       'New relay metadata did not start with revision zero and explicit unknown values');
     facts.default_unknown_revision_zero = true;
+    const turnPanel = '[aria-label="TURN"]';
+    const turnRead = page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/v3/nodes/' + node.id + '/turn-endpoints');
+    await page.locator(turnPanel + ' button').click();
+    check((await turnRead).status() === 200, 'TURN configuration was not read from the selected node');
+    await page.waitForFunction(selector => document.querySelector(selector)?.innerText
+      .includes('No TURN endpoints registered for this node.'), { timeout: 8000 }, turnPanel);
+    facts.unconfigured_turn_read_from_server = true;
     sibling = await page.browserContext().newPage();
     sibling.setDefaultTimeout(8000);
     sibling.on('pageerror', error => report.page_errors.push(String(error.message).slice(0, 500)));

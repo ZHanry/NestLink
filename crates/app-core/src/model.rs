@@ -622,6 +622,10 @@ pub struct Snapshot {
     pub path_limits: Section<Vec<PathLimit>>,
     pub relay_quota: Section<RelayQuota>,
     pub relay_usage: Section<RelayUsage>,
+    #[serde(default)]
+    pub native_discovery: Section<NativeDiscoveryConfig>,
+    #[serde(default)]
+    pub turn_endpoints: Section<TurnEndpointsView>,
     pub nodes: Section<Vec<NodeView>>,
     pub node_usage: Section<NodeUsagePage>,
     pub audit: Section<AuditPage>,
@@ -672,6 +676,8 @@ impl Default for Snapshot {
             path_limits: Section::default(),
             relay_quota: Section::default(),
             relay_usage: Section::default(),
+            native_discovery: Section::default(),
+            turn_endpoints: Section::default(),
             nodes: Section::default(),
             node_usage: Section::default(),
             audit: Section::default(),

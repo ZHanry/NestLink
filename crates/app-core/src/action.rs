@@ -44,6 +44,7 @@ pub enum Page {
     RelayQuota,
     RelayUsage,
     Nodes,
+    NativeDiscovery,
     AuditRetention,
 }
 
@@ -115,6 +116,9 @@ pub enum Action {
     LoadAudit {
         after_sequence: u64,
         limit: u16,
+    },
+    LoadTurnEndpoints {
+        node_id: String,
     },
     LoadNodeUsage {
         node_id: String,
@@ -269,6 +273,7 @@ impl Action {
             | Self::LoadServicesPage { .. }
             | Self::InspectService { .. }
             | Self::LoadAudit { .. }
+            | Self::LoadTurnEndpoints { .. }
             | Self::LoadNodeUsage { .. }
             | Self::InspectRemote { .. }
             | Self::LoadTrustedDevices { .. }
@@ -385,7 +390,7 @@ impl Action {
             Self::LoadServicesPage { after_id, limit } => {
                 (1..=100).contains(limit) && after_id.as_ref().is_none_or(|id| valid_id(id))
             }
-            Self::LoadServiceEdgeNamespace { node_id } => valid_id(node_id),
+            Self::LoadServiceEdgeNamespace { node_id } | Self::LoadTurnEndpoints { node_id } => valid_id(node_id),
             Self::SetServiceEdgeNamespace { node_id, update } => {
                 valid_id(node_id)
                     && update.expected_revision < i64::MAX as u64
@@ -554,6 +559,7 @@ impl Action {
             | Self::UpdateService { .. }
             | Self::RevokeService { .. } => SectionKey::SelectedService,
             Self::LoadAudit { .. } => SectionKey::Audit,
+            Self::LoadTurnEndpoints { .. } => SectionKey::TurnEndpoints,
             Self::LoadNodeUsage { .. } => SectionKey::NodeUsage,
             Self::EnrollLocalDevice { .. } | Self::RevokeDevice { .. } => SectionKey::Devices,
             Self::ApproveRemote { .. }
@@ -605,6 +611,8 @@ pub(crate) enum SectionKey {
     RelayQuota,
     RelayUsage,
     Nodes,
+    TurnEndpoints,
+    NativeDiscovery,
     NodeUsage,
     Audit,
     AuditRetention,
@@ -628,6 +636,7 @@ impl From<Page> for SectionKey {
             Page::PathLimits => Self::PathLimits,
             Page::RelayQuota => Self::RelayQuota,
             Page::RelayUsage => Self::RelayUsage,
+            Page::NativeDiscovery => Self::NativeDiscovery,
             Page::Nodes => Self::Nodes,
             Page::AuditRetention => Self::AuditRetention,
         }
@@ -689,6 +698,14 @@ impl SectionKey {
             Self::PathLimits => set!(path_limits),
             Self::RelayQuota => set!(relay_quota),
             Self::RelayUsage => set!(relay_usage),
+            Self::NativeDiscovery => {
+                if loading.is_some() || error.is_some() { view.native_discovery.data = None; }
+                set!(native_discovery);
+            }
+            Self::TurnEndpoints => {
+                if loading.is_some() || error.is_some() { view.turn_endpoints.data = None; }
+                set!(turn_endpoints);
+            }
             Self::Nodes => set!(nodes),
             Self::NodeUsage => set!(node_usage),
             Self::Audit => set!(audit),
