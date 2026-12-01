@@ -318,12 +318,19 @@ impl Transport {
 }
 
 fn checked(status: i32) -> io::Result<()> {
-    if status == 0 { Ok(()) } else { Err(status_error(status)) }
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(status_error(status))
+    }
 }
 
 fn status_error(status: i32) -> io::Error {
     if status == -2 {
-        io::Error::new(io::ErrorKind::PermissionDenied, "MiniRTC selected path changed")
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "MiniRTC selected path changed",
+        )
     } else {
         error()
     }

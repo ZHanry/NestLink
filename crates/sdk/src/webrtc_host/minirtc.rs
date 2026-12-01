@@ -269,8 +269,11 @@ impl MiniHost {
             if let Err(error) = run {
                 use WebRtcHostDiagnosticReason as Reason;
                 let (reason, kind) = match error {
-                    WebRtcHostError::Io(error) if error.kind() == io::ErrorKind::PermissionDenied =>
-                        (Reason::MiniRtcPathRejected, Some(error.kind())),
+                    WebRtcHostError::Io(error)
+                        if error.kind() == io::ErrorKind::PermissionDenied =>
+                    {
+                        (Reason::MiniRtcPathRejected, Some(error.kind()))
+                    }
                     WebRtcHostError::Io(error) => (Reason::MiniRtcIoFailed, Some(error.kind())),
                     WebRtcHostError::TurnBinding => (Reason::MiniRtcPathRejected, None),
                     WebRtcHostError::Closed => (Reason::MiniRtcStateClosed, None),

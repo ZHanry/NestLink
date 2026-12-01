@@ -1,5 +1,7 @@
 //! Proved, permission-scoped WebRTC data channel owners.
-use super::{HostChannel, PeerDiagnosticRecorder, WebRtcHostDiagnosticReason, WebRtcHostError, ensure_live};
+use super::{
+    HostChannel, PeerDiagnosticRecorder, WebRtcHostDiagnosticReason, WebRtcHostError, ensure_live,
+};
 use bytes::Bytes;
 use nestlink_identity::VerifiedPermit;
 use nestlink_protocol::{
@@ -482,9 +484,14 @@ pub(super) fn spawn_data_worker(
         if let Err(error) = &result {
             use WebRtcHostDiagnosticReason as Reason;
             let (reason, cause) = match error {
-                RemoteError::Io(error) | RemoteError::Cleanup(error) => (Reason::DataWorkerFailed(kind), Some(error.kind())),
+                RemoteError::Io(error) | RemoteError::Cleanup(error) => {
+                    (Reason::DataWorkerFailed(kind), Some(error.kind()))
+                }
                 RemoteError::Authorization(e) => (Reason::DataContractRejected(kind, e.code), None),
-                RemoteError::Stopped => (Reason::DataWorkerFailed(kind), Some(io::ErrorKind::Interrupted)),
+                RemoteError::Stopped => (
+                    Reason::DataWorkerFailed(kind),
+                    Some(io::ErrorKind::Interrupted),
+                ),
             };
             diagnostics.record(reason, cause);
             cancel.send_replace(true);
