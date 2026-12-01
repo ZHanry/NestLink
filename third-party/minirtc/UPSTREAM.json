@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/kunkundi/minirtc",
+  "revision": "eb20825de6b58335d9e5a14981efc252c6749dec",
+  "used_by": "https://github.com/kunkundi/crossdesk/tree/v1.7.8-20261201",
+  "license": "LGPL-3.0-only",
+  "cuda": false,
+  "abi": 1
+}

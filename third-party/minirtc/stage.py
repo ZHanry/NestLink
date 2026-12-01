@@ -1,0 +1,53 @@
+"""Stage the pinned source tree for a replaceable MiniRTC shared library."""
+from pathlib import Path
+import json
+import shutil
+import subprocess
+import sys
+
+adapter = Path(__file__).resolve().parent
+source = Path(sys.argv[1]).resolve(strict=True)
+manifest = json.loads((adapter / "UPSTREAM.json").read_text())
+revision = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
+if revision != manifest["revision"]:
+    raise SystemExit("MiniRTC checkout does not match UPSTREAM.json")
+project = source / "xmake.lua"
+recipe = project.read_text(encoding="utf-8")
+old = 'target("minirtc")\n    set_kind("static")'
+new = '''target("nestlink_minirtc")
+    set_kind("shared")
+    add_defines("NL_RTC_BUILD")
+    add_files("nestlink/nestlink_minirtc.cpp")
+    add_includedirs("nestlink")
+'''
+if recipe.count(old) != 1:
+    raise SystemExit("unexpected MiniRTC build target")
+project.write_text(recipe.replace(old, new), encoding="utf-8")
+overlay = source / "nestlink"
+overlay.mkdir()
+for filename in ("nestlink_minirtc.cpp", "nestlink_minirtc.h", "browser_channels.inc", "UPSTREAM.json"):
+    shutil.copy2(adapter / filename, overlay / filename)
+
+connection = source / "src/pc/datachannel_connection.cpp"
+code = connection.read_text(encoding="utf-8")
+start = code.index("    // Keep existing control/input aliases")
+end = code.index("    dc_transport->GetPeerConnection()->setLocalDescription();", start)
+code = code[:start] + '#include "../../nestlink/browser_channels.inc"\n' + code[end:]
+gather = 'LOG_INFO("Gathering state: Complete");'
+assert code.count(gather) == 1
+code = code.replace(gather, '''if (auto sink = wws.lock()) {
+              sink->Send(json{{"type","gather_complete"}}.dump());
+            }''')
+route = 'clock, peer_connection, info_.user_id, remote_user_id, offer_peer_,\n      callbacks_.on_selected_route'
+assert code.count(route) == 1
+code = code.replace(route, '''clock, peer_connection, info_.user_id, remote_user_id, offer_peer_,
+      [wws, wpc = make_weak_ptr(peer_connection)](bool relay) {
+        auto sink = wws.lock();
+        auto pc = wpc.lock();
+        ::rtc::Candidate local, remote;
+        if (sink && pc && pc->getSelectedCandidatePair(&local, &remote)) {
+          sink->Send(json{{"type","selected_pair"},{"relay",relay},{"local",local.candidate()},
+                          {"remote",remote.candidate()}}.dump());
+        }
+      }''')
+connection.write_text(code, encoding="utf-8")
