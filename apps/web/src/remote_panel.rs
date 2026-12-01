@@ -1,12 +1,17 @@
 //! The page owns authorization, media and stop cleanup for a persistent browser
 //! installation. Access methods retain their explicit authorization boundaries.
-use crate::{Api, RemoteTarget, SdkHandle, remote_access::{AccessFields, RequestedPermissions, SessionOptions}};
+use crate::{
+    Api, RemoteTarget, SdkHandle,
+    remote_access::{AccessFields, RequestedPermissions, SessionOptions},
+};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use nestlink_auth::Secret;
-use nestlink_protocol::diagnostics::{ConnectionFailure, ConnectionStage, ConnectionTimeline, ControlAttempt};
-use nestlink_protocol::webrtc_data::WebRtcDataChannel;
 use nestlink_protocol::api::{RemotePasswordView, RemoteRequest, RemoteView};
+use nestlink_protocol::diagnostics::{
+    ConnectionFailure, ConnectionStage, ConnectionTimeline, ControlAttempt,
+};
+use nestlink_protocol::webrtc_data::WebRtcDataChannel;
 use nestlink_sdk::DeviceIdentity;
 use nestlink_web::browser_clipboard::BrowserClipboard;
 use nestlink_web::browser_data::{LocalDataApproval, LocalDataConsent};
@@ -36,10 +41,10 @@ mod data_panel;
 use data_panel::RemoteDataPanel;
 mod display_selector;
 mod video_settings;
-use video_settings::RemoteVideoSettings;
+use display_selector::RemoteDisplaySelector;
 use nestlink_protocol::webrtc::quality::Operation as QualityOperation;
 use nestlink_web::browser_peer::{QualitySnapshot, QualityStatus};
-use display_selector::RemoteDisplaySelector;
+use video_settings::RemoteVideoSettings;
 
 thread_local! {
     // A stopped page cannot discard a browser disk owner whose cleanup failed.
@@ -541,7 +546,13 @@ pub fn RemotePanel(
         };
         let selected = options.get_untracked();
         if !selected.permissions.valid() {
-            problem.set(t("请选择至少一个文件传输方向。", "Select at least one file direction.").into());
+            problem.set(
+                t(
+                    "请选择至少一个文件传输方向。",
+                    "Select at least one file direction.",
+                )
+                .into(),
+            );
             return;
         }
         let Some(requested_access) = AccessMethod::parse(&selected.access_method) else {
@@ -681,8 +692,15 @@ pub fn RemotePanel(
             }
             // MiniRTC pins its selected pair and DTLS lifetime. A changed route
             // starts a fresh approval flow only after the previous owner is gone.
-            if run.reconnect_after_cleanup.get() && generation.try_get_untracked() == Some(revision) {
-                let _ = status.try_set(t("网络已变化，正在等待联网并重新申请会话…", "Network changed. Waiting to reconnect and request a new session…").into());
+            if run.reconnect_after_cleanup.get() && generation.try_get_untracked() == Some(revision)
+            {
+                let _ = status.try_set(
+                    t(
+                        "网络已变化，正在等待联网并重新申请会话…",
+                        "Network changed. Waiting to reconnect and request a new session…",
+                    )
+                    .into(),
+                );
                 for _ in 0..120 {
                     if !run.reconnect_after_cleanup.get()
                         || generation.try_get_untracked() != Some(revision)
@@ -700,7 +718,9 @@ pub fn RemotePanel(
                 let _ = active.try_set(false);
                 if !run.has_pending_cleanup() {
                     let _ = owner.try_set_value(None);
-                    if !was_cancelled && run.reconnect_after_cleanup.get() && cleanup.is_empty()
+                    if !was_cancelled
+                        && run.reconnect_after_cleanup.get()
+                        && cleanup.is_empty()
                         && web_sys::window().is_some_and(|w| w.navigator().on_line())
                     {
                         let _ = reconnect_generation.try_set(Some(revision));
@@ -832,9 +852,13 @@ pub fn RemotePanel(
     };
 
     let submit_video_settings = Callback::new(move |operation: QualityOperation| {
-        if active.get_untracked() && !display_switching.get_untracked()
-            && let Some(run) = owner.get_value() && run.check().is_ok()
-            && run.quality_request.get().is_none() && quality.get_untracked().status != QualityStatus::Waiting {
+        if active.get_untracked()
+            && !display_switching.get_untracked()
+            && let Some(run) = owner.get_value()
+            && run.check().is_ok()
+            && run.quality_request.get().is_none()
+            && quality.get_untracked().status != QualityStatus::Waiting
+        {
             run.quality_request.set(Some(operation));
             quality.update(|state| state.status = QualityStatus::Waiting);
         }
@@ -1165,7 +1189,10 @@ async fn run_session(
     }
     run.diagnostics.mark(ConnectionStage::ApprovalGranted);
     let _ = ui.phase.try_set(1);
-    ui.status(t("权限已批准，主机正在准备会话…", "Access approved. The host is preparing the session…"));
+    ui.status(t(
+        "权限已批准，主机正在准备会话…",
+        "Access approved. The host is preparing the session…",
+    ));
     let preparation_deadline = performance_ms()? + 60_000.0;
     run.diagnostics.mark(ConnectionStage::AwaitHostReadiness);
     loop {
@@ -1194,8 +1221,13 @@ async fn run_session(
         if nestlink_protocol::files::file_session_permission(granted).is_none()
             || !granted.iter().all(|value| allowed.contains(value))
         {
-            run.diagnostics.failure(ConnectionFailure::InvalidAuthorization);
-            return Err(t("主机授予的权限与文件请求不匹配。", "The file grant does not match this request.").into());
+            run.diagnostics
+                .failure(ConnectionFailure::InvalidAuthorization);
+            return Err(t(
+                "主机授予的权限与文件请求不匹配。",
+                "The file grant does not match this request.",
+            )
+            .into());
         }
     }
     run.diagnostics.bind_authority(permit.claims());
@@ -1290,15 +1322,20 @@ async fn run_session(
         let _ = ui.display_switching.try_set(false);
         Some(selected_display)
     };
-    let channels = peer.data_channels().map_err(|problem| diagnosed_peer_error(&peer, problem))?;
+    let channels = peer
+        .data_channels()
+        .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
     let rpc = BrowserRpc::new(channels.clone(), peer.connection_generation())
-    .map_err(|problem| problem.to_string())?;
+        .map_err(|problem| problem.to_string())?;
     *run.files.borrow_mut() = Some(BrowserFiles::new(rpc.clone()));
     if !requested.files_only {
         *run.clipboard.borrow_mut() = Some(BrowserClipboard::new(rpc));
     }
     if requested.files_only {
-        ui.status(t("设备身份已验证，正在打开文件通道…", "Device identity verified. Opening the file channel…"));
+        ui.status(t(
+            "设备身份已验证，正在打开文件通道…",
+            "Device identity verified. Opening the file channel…",
+        ));
     } else {
         let _ = ui.data_ready.try_set(true);
         let _ = ui.phase.try_set(3);
@@ -1311,7 +1348,10 @@ async fn run_session(
     let mut last_media_time = run.video.current_time();
     let mut previous_media_sample = None;
     loop {
-        if peer.host_is_offerer() && network.generation.get() != observed_network && !run.cancelled.get() {
+        if peer.host_is_offerer()
+            && network.generation.get() != observed_network
+            && !run.cancelled.get()
+        {
             run.diagnostics.mark(ConnectionStage::IceRestart);
             run.reconnect_after_cleanup.set(true);
             return Ok(());
@@ -1329,7 +1369,9 @@ async fn run_session(
         }
         if !requested.files_only {
             let current = peer.video_settings();
-            if ui.quality.try_get_untracked() != Some(current) { let _ = ui.quality.try_set(current); }
+            if ui.quality.try_get_untracked() != Some(current) {
+                let _ = ui.quality.try_set(current);
+            }
         }
         if let Some(source) = run.display_request.take() {
             peer.reset_video_settings();
@@ -1374,7 +1416,11 @@ async fn run_session(
         peer.renew_from_host()
             .await
             .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
-        if ui.approved_paths.try_with_untracked(|paths| paths.as_slice() != peer.approved_paths()) == Some(true) {
+        if ui
+            .approved_paths
+            .try_with_untracked(|paths| paths.as_slice() != peer.approved_paths())
+            == Some(true)
+        {
             let _ = ui.approved_paths.try_set(peer.approved_paths().to_vec());
         }
         peer.maintain_turn()
@@ -1382,7 +1428,9 @@ async fn run_session(
             .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
         let current_network = network.generation.get();
         if current_network != observed_network {
-            if peer.host_is_offerer() { continue; }
+            if peer.host_is_offerer() {
+                continue;
+            }
             // Consume only the generation used to create this offer. A newer
             // online/offline event during signaling or path verification must
             // remain pending and trigger one follow-up restart.
@@ -1423,7 +1471,10 @@ async fn run_session(
             }
             last_media_time = run.video.current_time();
         }
-        if requested.files_only && !ui.data_ready.try_get_untracked().unwrap_or(false) && channels.file_streams_ready() {
+        if requested.files_only
+            && !ui.data_ready.try_get_untracked().unwrap_or(false)
+            && channels.file_streams_ready()
+        {
             let _ = ui.data_ready.try_set(true);
             let _ = ui.phase.try_set(3);
             ui.status(session_status(path, false, true));
@@ -1436,7 +1487,9 @@ async fn run_session(
             last_control_check = now;
             // Diagnostics are optional observations. An unavailable statistic
             // cannot extend a lease or turn a healthy session into an error.
-            if !requested.files_only && let Ok(sample) = peer.media_sample().await {
+            if !requested.files_only
+                && let Ok(sample) = peer.media_sample().await
+            {
                 let stats =
                     MediaStatistics::between(sample.clone(), previous_media_sample.as_ref());
                 previous_media_sample = Some(sample);
@@ -1456,7 +1509,8 @@ async fn run_session(
             if let Some(cancel) = run.peer.borrow().as_ref() {
                 cancel.observe_video_progress();
             }
-            if input_capture.is_some() && !run.input_paused.get()
+            if input_capture.is_some()
+                && !run.input_paused.get()
                 && peer.input_sender().is_ok()
                 && let Some(attempt) = run.control_attempt.borrow_mut().as_mut()
             {

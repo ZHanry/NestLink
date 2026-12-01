@@ -1,14 +1,22 @@
 use leptos::prelude::*;
 use nestlink_protocol::webrtc::quality::{Operation, VideoQuality, VideoSettings};
-use nestlink_web::{browser_peer::{QualitySnapshot, QualityStatus}, i18n::text as t};
+use nestlink_web::{
+    browser_peer::{QualitySnapshot, QualityStatus},
+    i18n::text as t,
+};
 
 #[component]
-pub(super) fn RemoteVideoSettings(snapshot: RwSignal<QualitySnapshot>, submit: Callback<Operation>) -> impl IntoView {
+pub(super) fn RemoteVideoSettings(
+    snapshot: RwSignal<QualitySnapshot>,
+    submit: Callback<Operation>,
+) -> impl IntoView {
     let preset = RwSignal::new(VideoQuality::Balanced);
     let requested_fps = RwSignal::new(30_u8);
     let fps = move || {
         let maximum = snapshot.get().maximum_fps.unwrap_or(0);
-        [60, 30, 15].into_iter().find(|value| *value <= maximum && *value <= requested_fps.get())
+        [60, 30, 15]
+            .into_iter()
+            .find(|value| *value <= maximum && *value <= requested_fps.get())
     };
     let disabled = move || snapshot.get().status == QualityStatus::Waiting || fps().is_none();
     view! {

@@ -1053,9 +1053,8 @@ mod tests {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use super::*;
     use super::browser_quality::QualityControl;
-    use nestlink_protocol::webrtc::quality::{self, Operation as QualityOperation, VideoSettings};
+    use super::*;
     use crate::browser_data::{BrowserDataChannels, BrowserDataError};
     use crate::browser_diagnostics::BrowserConnectionDiagnostics;
     use crate::browser_displays::{DisplayClientState, DisplayPermitWindow, PendingDisplayCatalog};
@@ -1069,6 +1068,7 @@ mod wasm {
     use nestlink_protocol::diagnostics::{ConnectionFailure, ConnectionStage, ConnectionTimeline};
     use nestlink_protocol::native_displays::DisplayEnvelope;
     use nestlink_protocol::turn::TURN_BINDING_BYTES;
+    use nestlink_protocol::webrtc::quality::{self, Operation as QualityOperation, VideoSettings};
     use nestlink_protocol::{
         NativeProof, Permission, PermitClaims,
         api::{Candidate, SignalPayload, WebRtcDescription},
@@ -2171,28 +2171,68 @@ mod wasm {
             }
         }
 
-        async fn answer_host_offer(&mut self, signal: &SignalPayload, deadline: f64) -> Result<(), PeerError> {
-            let description = signal.description.as_ref().ok_or(PeerError::SignalRejected)?;
-            if !self.trickle_enabled() || description.kind != "offer" || description.in_reply_to_sequence.is_some()
+        async fn answer_host_offer(
+            &mut self,
+            signal: &SignalPayload,
+            deadline: f64,
+        ) -> Result<(), PeerError> {
+            let description = signal
+                .description
+                .as_ref()
+                .ok_or(PeerError::SignalRejected)?;
+            if !self.trickle_enabled()
+                || description.kind != "offer"
+                || description.in_reply_to_sequence.is_some()
                 || signal.description_sequence() <= self.remote_answer_sequence
             {
                 return Err(PeerError::SignalRejected);
             }
-            let has_view = self.permit.claims().permissions.contains(&(Permission::View as i32));
-            let has_audio = self.permit.claims().permissions.contains(&(Permission::Audio as i32));
-            let lines: Vec<_> = description.sdp.lines().filter(|line| line.starts_with("m=")).collect();
+            let has_view = self
+                .permit
+                .claims()
+                .permissions
+                .contains(&(Permission::View as i32));
+            let has_audio = self
+                .permit
+                .claims()
+                .permissions
+                .contains(&(Permission::Audio as i32));
+            let lines: Vec<_> = description
+                .sdp
+                .lines()
+                .filter(|line| line.starts_with("m="))
+                .collect();
             if lines.len() != 1 + usize::from(has_view) + usize::from(has_audio)
-                || lines.iter().filter(|line| line.starts_with("m=application ")).count() != 1
-                || lines.iter().filter(|line| line.starts_with("m=video ")).count() != usize::from(has_view)
-                || lines.iter().filter(|line| line.starts_with("m=audio ")).count() != usize::from(has_audio)
+                || lines
+                    .iter()
+                    .filter(|line| line.starts_with("m=application "))
+                    .count()
+                    != 1
+                || lines
+                    .iter()
+                    .filter(|line| line.starts_with("m=video "))
+                    .count()
+                    != usize::from(has_view)
+                || lines
+                    .iter()
+                    .filter(|line| line.starts_with("m=audio "))
+                    .count()
+                    != usize::from(has_audio)
             {
                 return Err(PeerError::SignalRejected);
             }
             let remote = rtc_description(description, self.permit.claims())?;
-            self.await_bounded(async {
-                JsFuture::from(self.peer.set_remote_description(&remote)).await.map_err(|_| PeerError::BrowserOperation)
-            }, deadline).await?;
-            self.diagnostics.signal(ConnectionStage::RemoteDescriptionSet, signal);
+            self.await_bounded(
+                async {
+                    JsFuture::from(self.peer.set_remote_description(&remote))
+                        .await
+                        .map_err(|_| PeerError::BrowserOperation)
+                },
+                deadline,
+            )
+            .await?;
+            self.diagnostics
+                .signal(ConnectionStage::RemoteDescriptionSet, signal);
             let generation = if self.remote_answer_sequence == 0 {
                 self.network_generation
             } else {
@@ -2201,25 +2241,53 @@ mod wasm {
             self.remote_answer_sequence = signal.description_sequence();
             self.remote_ice.reset();
             self.apply_remote_ice(signal).await?;
-            let answer = self.await_bounded(async {
-                JsFuture::from(self.peer.create_answer()).await.map_err(|_| PeerError::BrowserOperation)
-            }, deadline).await?;
-            let answer = rtc_session_description_init(answer, RtcSdpType::Answer).map_err(|_| PeerError::BrowserOperation)?;
+            let answer = self
+                .await_bounded(
+                    async {
+                        JsFuture::from(self.peer.create_answer())
+                            .await
+                            .map_err(|_| PeerError::BrowserOperation)
+                    },
+                    deadline,
+                )
+                .await?;
+            let answer = rtc_session_description_init(answer, RtcSdpType::Answer)
+                .map_err(|_| PeerError::BrowserOperation)?;
             restrict_local_description(&answer, self.permit.claims())?;
             if has_view {
                 let answer_sdp = answer.get_sdp().ok_or(PeerError::BrowserOperation)?;
-                nestlink_protocol::webrtc::video::validate_minirtc_answer(&description.sdp, &answer_sdp)
-                    .map_err(|_| PeerError::CodecUnavailable)?;
+                nestlink_protocol::webrtc::video::validate_minirtc_answer(
+                    &description.sdp,
+                    &answer_sdp,
+                )
+                .map_err(|_| PeerError::CodecUnavailable)?;
             }
-            self.await_bounded(async {
-                JsFuture::from(self.peer.set_local_description(&answer)).await.map_err(|_| PeerError::BrowserOperation)
-            }, deadline).await?;
+            self.await_bounded(
+                async {
+                    JsFuture::from(self.peer.set_local_description(&answer))
+                        .await
+                        .map_err(|_| PeerError::BrowserOperation)
+                },
+                deadline,
+            )
+            .await?;
             self.diagnostics.mark(ConnectionStage::LocalDescriptionSet);
-            let local = self.peer.local_description().ok_or(PeerError::BrowserOperation)?;
-            let answer = web_description(Some(signal.description_sequence()), local.sdp(), self.permit.claims())?;
-            self.publish_description(answer, generation, deadline).await?;
+            let local = self
+                .peer
+                .local_description()
+                .ok_or(PeerError::BrowserOperation)?;
+            let answer = web_description(
+                Some(signal.description_sequence()),
+                local.sdp(),
+                self.permit.claims(),
+            )?;
+            self.publish_description(answer, generation, deadline)
+                .await?;
             self.remote_answer_set = true;
-            self.input_state.borrow_mut().scroll_supported = description.sdp.lines().any(|l| l == "a=nestlink-scroll:120");
+            self.input_state.borrow_mut().scroll_supported = description
+                .sdp
+                .lines()
+                .any(|l| l == "a=nestlink-scroll:120");
             Ok(())
         }
 
@@ -2407,7 +2475,8 @@ mod wasm {
                     if description.kind != "offer" {
                         return Err(PeerError::SignalRejected);
                     }
-                    self.diagnostics.signal(ConnectionStage::SignalConsumed, &signal);
+                    self.diagnostics
+                        .signal(ConnectionStage::SignalConsumed, &signal);
                     if self.remote_answer_sequence == signal.description_sequence() {
                         self.apply_remote_ice(&signal).await?;
                         if self.remote_answer_set {
@@ -2442,9 +2511,17 @@ mod wasm {
                     .peer
                     .local_description()
                     .ok_or(PeerError::SignalRejected)?;
-                if self.permit.claims().permissions.contains(&(Permission::View as i32)) {
-                    nestlink_protocol::webrtc::video::validate_answer(&local.sdp(), &description.sdp)
-                        .map_err(|_| PeerError::CodecUnavailable)?;
+                if self
+                    .permit
+                    .claims()
+                    .permissions
+                    .contains(&(Permission::View as i32))
+                {
+                    nestlink_protocol::webrtc::video::validate_answer(
+                        &local.sdp(),
+                        &description.sdp,
+                    )
+                    .map_err(|_| PeerError::CodecUnavailable)?;
                 }
                 self.input_state.borrow_mut().scroll_supported = description
                     .sdp
@@ -2710,28 +2787,46 @@ mod wasm {
 
         pub fn video_settings(&self) -> QualitySnapshot {
             let authority = self.authority.borrow();
-            if !quality::supported(authority.permit.claims()) || !self.proof_complete.get() || !authority.path.ready() {
+            if !quality::supported(authority.permit.claims())
+                || !self.proof_complete.get()
+                || !authority.path.ready()
+            {
                 return QualitySnapshot::default();
             }
             let mut control = self.quality.borrow_mut();
-            if let Ok(now) = monotonic_ms() { control.expire(now); }
+            if let Ok(now) = monotonic_ms() {
+                control.expire(now);
+            }
             control.snapshot()
         }
 
         /// Query once after display selection or explicitly retry a failed query.
         /// Applying a preset stays pending until the encoder responds.
         pub fn request_video_settings(&self, settings: Option<VideoSettings>) {
-            if self.ensure_live().is_err() { return; }
+            if self.ensure_live().is_err() {
+                return;
+            }
             let authority = self.authority.borrow();
             let permit = authority.permit.claims();
-            if !self.proof_complete.get() || !authority.path.ready() || !quality::supported(permit) { return; }
+            if !self.proof_complete.get() || !authority.path.ready() || !quality::supported(permit)
+            {
+                return;
+            }
             let mut control = self.quality.borrow_mut();
-            let Ok(now) = monotonic_ms() else { return; };
-            let operation = settings.map_or(QualityOperation::Query, |settings| QualityOperation::Set { settings });
-            let Some(message) = control.begin(permit, operation, now) else { return; };
+            let Ok(now) = monotonic_ms() else {
+                return;
+            };
+            let operation = settings.map_or(QualityOperation::Query, |settings| {
+                QualityOperation::Set { settings }
+            });
+            let Some(message) = control.begin(permit, operation, now) else {
+                return;
+            };
             if self.control_channel.ready_state() != web_sys::RtcDataChannelState::Open
                 || self.control_channel.buffered_amount() > 1_048_576
-                || !message.encode(permit).is_ok_and(|bytes| self.control_channel.send_with_u8_array(&bytes).is_ok())
+                || !message
+                    .encode(permit)
+                    .is_ok_and(|bytes| self.control_channel.send_with_u8_array(&bytes).is_ok())
             {
                 control.unconfirmed();
             }
@@ -3865,8 +3960,8 @@ mod wasm {
         claims: &PermitClaims,
     ) -> Result<(), PeerError> {
         let sdp = description.get_sdp().ok_or(PeerError::BrowserOperation)?;
-        let restricted = restrict_permitted_sdp(&sdp, claims)
-            .map_err(|_| PeerError::CodecUnavailable)?;
+        let restricted =
+            restrict_permitted_sdp(&sdp, claims).map_err(|_| PeerError::CodecUnavailable)?;
         description.set_sdp(&restricted);
         Ok(())
     }
@@ -3928,11 +4023,15 @@ mod wasm {
             };
             if bytes.starts_with(quality::MAGIC) {
                 let live = authority.borrow();
-                if binary && proof_complete.get() && live.path.ready()
+                if binary
+                    && proof_complete.get()
+                    && live.path.ready()
                     && let Ok(message) = quality::Message::decode(&bytes)
                     && message.valid_for(live.permit.claims())
                 {
-                    quality.borrow_mut().receive(&message, live.last_monotonic_ms);
+                    quality
+                        .borrow_mut()
+                        .receive(&message, live.last_monotonic_ms);
                 }
                 return;
             }
@@ -4278,7 +4377,12 @@ mod wasm {
             .ok_or(PeerError::SignalRejected)?
             .map_err(|_| PeerError::SignalRejected)?;
         let description = WebRtcDescription {
-            kind: if in_reply_to_sequence.is_some() { "answer" } else { "offer" }.into(),
+            kind: if in_reply_to_sequence.is_some() {
+                "answer"
+            } else {
+                "offer"
+            }
+            .into(),
             sdp,
             dtls_sha256: fingerprint,
             in_reply_to_sequence,
