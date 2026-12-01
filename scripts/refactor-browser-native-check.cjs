@@ -48,6 +48,19 @@ const report = { schema_version: 1, scope: 'Production Web UI to native Core, re
   started_at_utc: new Date().toISOString(), passed: false, engine: args.engine, executable_sha256: digest(args.executable),
   browser_product: args['browser-product'] || args.engine, browser_product_verified: false,
   probe_sha256: digest(__filename), initial_permits: [], renewals: [], successful_revocations: [], samples: [], page_errors: [], api_failures: [], response_inspection_errors: [], cleanup_requested: false, error: null };
+// Node exits immediately on a fatal asynchronous error. Retain only fixed
+// categories and source locations, with neither response bodies nor URLs.
+function fatalReceipt(error, origin) {
+  if (fs.existsSync(args.report)) return;
+  const frames = String(error?.stack || '').split('\n').slice(1).flatMap(line => {
+    const match = line.match(/\b((?:refactor-browser-[\w-]+\.cjs|Deferred\.js|WaitTask\.js|Page\.js)):(\d+):(\d+)/);
+    return match ? [match[1] + ':' + match[2] + ':' + match[3]] : [];
+  }).slice(0, 8);
+  const name = ['Error', 'TypeError', 'TimeoutError', 'ProtocolError', 'TargetCloseError', 'RangeError'].includes(error?.name) ? error.name : 'OtherError';
+  fs.writeFileSync(args.report, JSON.stringify({ ...report, passed: false, error: 'Browser probe terminated',
+    fatal: { origin, name, frames }, finished_at_utc: new Date().toISOString() }, null, 2) + '\n', { flag: 'wx' });
+}
+process.on('uncaughtExceptionMonitor', (error, origin) => fatalReceipt(error, origin === 'unhandledRejection' ? origin : 'uncaughtException'));
 report.capture_profile = profile;
 report.intervals = [];
 report.audio_intervals = [];
@@ -636,4 +649,4 @@ async function main() {
     process.stdout.write(JSON.stringify({ passed: report.passed, renewals: report.renewals.length, samples: report.samples.length, error: report.error }) + '\n');
   }
 }
-main().catch(error => { process.stderr.write(String(error.message) + '\n'); process.exitCode = 1; });
+main().catch(error => { fatalReceipt(error, 'main'); process.stderr.write(String(error.message) + '\n'); process.exitCode = 1; });
