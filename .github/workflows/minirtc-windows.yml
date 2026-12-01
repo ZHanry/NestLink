@@ -23,6 +23,9 @@ jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 180
+    env:
+      XMAKE_PKG_CACHEDIR: D:\nl-src
+      XMAKE_PKG_INSTALLDIR: D:\nl-pkgs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,6 +36,12 @@ jobs:
           ref: eb20825de6b58335d9e5a14981efc252c6749dec
           path: upstream-minirtc
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: xmake-io/xmake-repo
+          ref: fe2354fb70dd439085168d3f0903b3027fa150d0
+          path: xmake-packages
+          persist-credentials: false
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a
         with:
           xmake-version: '3.1.1'
@@ -42,15 +51,13 @@ jobs:
       - name: Prepare host Python for Xmake and Meson
         shell: pwsh
         run: python -m pip install --disable-pip-version-check setuptools==80.9.0 wheel==0.45.1
-      - name: Prepare pinned source and capture corresponding source before the build
+      - name: Prepare pinned source
         shell: pwsh
         run: |
           python third-party/minirtc/stage.py upstream-minirtc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory out
           Copy-Item third-party/minirtc/UPSTREAM.json,upstream-minirtc/LICENSE,upstream-minirtc/THIRD_PARTY_NOTICES.md out/
-          tar -czf out/minirtc-corresponding-source.tar.gz --exclude=.git --exclude=thirdparty/nvcodec --exclude=src/media/nvcodec -C upstream-minirtc .
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build MiniRTC with its patched libnice and libdatachannel
         working-directory: upstream-minirtc
         shell: pwsh
@@ -77,6 +84,8 @@ jobs:
           if ($dll.Count -ne 1) { throw "Missing or ambiguous MiniRTC DLL" }
           python third-party/minirtc/browser_interop.py $dll[0].FullName chrome msedge
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Record corresponding sources, dependency licenses and release provenance
+        run: python third-party/minirtc/provenance.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: nestlink-minirtc-windows-x64

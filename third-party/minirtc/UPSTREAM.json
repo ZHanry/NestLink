@@ -4,5 +4,6 @@
   "used_by": "https://github.com/kunkundi/crossdesk/tree/v1.7.8-20261201",
   "license": "LGPL-3.0-only",
   "cuda": false,
+  "xmake_repo_revision": "fe2354fb70dd439085168d3f0903b3027fa150d0",
   "abi": 1
 }

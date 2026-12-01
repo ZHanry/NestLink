@@ -23,6 +23,10 @@ new = '''target("nestlink_minirtc")
 if recipe.count(old) != 1:
     raise SystemExit("unexpected MiniRTC build target")
 recipe = recipe.replace(old, new)
+recipe = '''set_policy("package.precompiled", false)
+set_policy("package.keep_source", true)
+add_repositories("nestlink-locked " .. path.join(os.projectdir(), "../xmake-packages"))
+''' + recipe
 libyuv_config = '    add_requireconfs("libyuv", {configs = {toolchains = "clang-cl"}})'
 if recipe.count(libyuv_config) != 1:
     raise SystemExit("unexpected Windows x64 toolchain configuration")
