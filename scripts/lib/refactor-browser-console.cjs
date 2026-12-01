@@ -1,6 +1,7 @@
 // Production console -> SDK -> actual session service. No substituted responses.
 'use strict';
 function check(value, message) { if (!value) throw new Error('Console UI: ' + message); }
+const palette = require('../../config/ui-tokens.json');
 const devices = '[data-section="devices"]';
 async function entry(page, args, report, phase) {
   const facts = report.console_ui ??= { passed: false, entry_phases: [] };
@@ -95,10 +96,13 @@ async function pages(page, args, report) {
     const layout = await page.evaluate(() => ({ horizontal_overflow: document.documentElement.scrollWidth > innerWidth + 1,
       headings: document.querySelectorAll('.content > .page-head h1').length,
       sidebar_width: document.querySelector('.sidebar').getBoundingClientRect().width,
+      dark: matchMedia('(prefers-color-scheme: dark)').matches,
       sidebar_color: getComputedStyle(document.querySelector('.sidebar')).backgroundColor }));
     check(!layout.horizontal_overflow && layout.headings === 1 && layout.sidebar_width === 214,
       'Approved page frame is missing or overflows: ' + name);
-    check(layout.sidebar_color === 'rgb(238, 235, 245)', 'Sidebar must use the approved lilac token');
+    const sidebar = palette[layout.dark ? 'dark' : 'light'].sidebar;
+    const rgb = sidebar.slice(1).match(/../g).map(value => parseInt(value, 16));
+    check(layout.sidebar_color === 'rgb(' + rgb.join(', ') + ')', 'Sidebar must use the shared theme token');
     await page.screenshot({ path: args.report.replace(/\.json$/, '-console-' + name + '.png'), fullPage: false });
     facts.pages.push({ name, ...layout });
     if (name === 'devices') {
@@ -144,6 +148,16 @@ async function pages(page, args, report) {
       }
     }
     if (name === 'accounts') {
+      const rows = '.list-pane .records button.record';
+      await page.waitForSelector(rows, { visible: true });
+      const count = await page.$$eval(rows, elements => elements.length);
+      await page.locator(rows).click();
+      await page.locator('#record-filter').fill('no-match-' + Date.now());
+      await page.waitForFunction(selector => !document.querySelector(selector), {}, rows);
+      check(await page.$('.detail-pane button.danger') === null, 'A hidden account kept its revocation action');
+      await page.locator('#record-filter').fill('');
+      await page.waitForFunction((selector, count) => document.querySelectorAll(selector).length === count, {}, rows, count);
+      if (await page.$(rows + '[aria-pressed="true"]')) throw new Error('Filtering restored a stale account selection');
       let creates = 0;
       const observe = request => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v3/accounts') creates++; };
       page.on('request', observe);
@@ -159,6 +173,14 @@ async function pages(page, args, report) {
         facts.account_create_cancel_is_safe = true;
       } finally { page.off('request', observe); }
     }
+  }
+  for (const [name, content] of [['security', '#security-password'], ['diagnostics', '.setup-guide > summary']]) {
+    await page.locator('.sidebar-foot [data-section="' + name + '"]').click();
+    await page.waitForSelector(content, { visible: true });
+    await page.waitForSelector('.sidebar-foot [data-section="' + name + '"][aria-current="page"]');
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      'Settings page overflows: ' + name);
+    await page.screenshot({ path: args.report.replace(/\.json$/, '-console-' + name + '.png'), fullPage: false });
   }
   await page.locator('.language-selector button[lang="en"]').click();
   await page.locator('[data-section="desktop"]').click();

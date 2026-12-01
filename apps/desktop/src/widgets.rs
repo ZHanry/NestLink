@@ -648,7 +648,13 @@ pub fn capability_option(
     }
     response.on_hover_text(format!("{label} · {caption}"))
 }
-pub fn theme_choice(ui: &mut egui::Ui, label: &str, mode: usize, selected: bool) -> egui::Response {
+pub fn theme_choice(
+    ui: &mut egui::Ui,
+    tokens: &crate::theme::Tokens,
+    label: &str,
+    mode: usize,
+    selected: bool,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(138., 116.), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -674,26 +680,25 @@ pub fn theme_choice(ui: &mut egui::Ui, label: &str, mode: usize, selected: bool)
         rect.min + egui::vec2(5., 5.),
         rect.max - egui::vec2(5., 34.),
     );
-    let light = crate::theme::color("#F6F5FA");
-    let dark = crate::theme::color("#1C1922");
+    let palette = if mode == 1 { &tokens.dark } else { &tokens.light };
     ui.painter()
-        .rect_filled(preview, 6., if mode == 1 { dark } else { light });
+        .rect_filled(preview, 6., crate::theme::color(&palette.canvas));
     if mode == 2 {
         ui.painter().rect_filled(
             egui::Rect::from_min_max(preview.center_top(), preview.right_bottom()),
             0.,
-            dark,
+            crate::theme::color(&tokens.dark.canvas),
         );
     }
     ui.painter().rect_filled(
         egui::Rect::from_min_size(preview.min, egui::vec2(34., preview.height())),
         5.,
-        crate::theme::color(if mode == 1 { "#342B40" } else { "#E5DDEE" }),
+        crate::theme::color(&palette.sidebar),
     );
     ui.painter().rect_filled(
         egui::Rect::from_min_size(preview.min + egui::vec2(45., 15.), egui::vec2(62., 44.)),
         4.,
-        crate::theme::color(if mode == 1 { "#393140" } else { "#FFFFFF" }),
+        crate::theme::color(&palette.surface),
     );
     ui.painter().text(
         rect.left_bottom() + egui::vec2(12., -15.),

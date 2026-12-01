@@ -1,9 +1,9 @@
 name: Windows desktop UI regression
 on:
   push:
-    branches: [main, ui/0.8.1-rc-desktop, ui/0.8.1-rc2]
+    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', '.github/workflows/desktop-ui.yml']
   pull_request:
-    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', '.github/workflows/desktop-ui.yml']
+    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', '.github/workflows/desktop-ui.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -293,6 +293,7 @@ pub(super) fn ServicesPanel(
 ) -> impl IntoView {
     let page = RwSignal::new(None::<ServicePage>);
     let hosts = RwSignal::new(Vec::<(String, String)>::new());
+    let query = RwSignal::new(String::new());
     let edges = RwSignal::new(Vec::<(String, String)>::new());
     let editor = RwSignal::new(None::<Editor>);
     let confirmation = RwSignal::new(None::<ServiceView>);
@@ -450,9 +451,27 @@ pub(super) fn ServicesPanel(
                 <div class="section-heading tunnel-heading"><div><h2>{move || t("我的穿透服务", "My tunnels")}</h2><p>{move || t("查看入口、主机授权和发布状态。", "Review ingress, host approval, and publication status.")}</p></div>
                     <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| { baseline.set(Editor::new().fingerprint()); editor.set(Some(Editor::new())); confirmation.set(None); }>{move || t("新建服务", "New service")}</button>
                 </div>
+                <label class="directory-filter" for="tunnel-filter">{move || t("筛选当前页", "Filter this page")}
+                    <input id="tunnel-filter" type="search" autocomplete="off" placeholder=move || t("服务名称、主机或入口", "Service name, host or ingress") prop:value=move || query.get() on:input=move |ev| query.set(event_target_value(&ev)) />
+                </label>
                 <div class="tunnel-records" aria-busy=move || busy.get().to_string()>
-                    {move || page.get().map(|value| if value.services.is_empty() {
-                        view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Services /><h3>{move || t("让内网服务拥有访问入口", "Give an internal service an ingress")}</h3><p>{move || t("新建服务，选择主机、协议和入口，再到主机确认内网目标。", "Create a service, choose its host, protocol, and ingress, then approve the internal target on the host.")}</p></div> }.into_any()
+                    {move || page.get().map(|mut value| {
+                        let query = query.get().trim().to_lowercase();
+                        let has_services = !value.services.is_empty();
+                        if !query.is_empty() {
+                            hosts.with(|hosts| value.services.retain(|service| {
+                                let host = &service.definition.host_device_id;
+                                service.definition.name.to_lowercase().contains(&query)
+                                    || service.id.to_lowercase().contains(&query)
+                                    || host.to_lowercase().contains(&query)
+                                    || ingress_label(&service.definition.requested_ingress).to_lowercase().contains(&query)
+                                    || hosts.iter().any(|(id, name)| id == host && name.to_lowercase().contains(&query))
+                            }));
+                        }
+                        if value.services.is_empty() && has_services {
+                            view! { <p class="empty-state">{move || t("本页没有匹配的服务。", "No matching services on this page.")}</p> }.into_any()
+                        } else if value.services.is_empty() {
+                        view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Services /><h3>{move || t("尚无穿透服务", "No tunnels yet")}</h3><p>{move || t("新建服务，选择主机、协议和入口，再到主机确认内网目标。", "Create a service, choose its host, protocol, and ingress, then approve the internal target on the host.")}</p></div> }.into_any()
                     } else {
                         value.services.into_iter().map(|service| {
                             let edit = service.clone();
@@ -460,11 +479,12 @@ pub(super) fn ServicesPanel(
                             let status = approval_label(service.approval);
                             let publication_status = publication_label(service.publication);
                             let ingress = ingress_label(&service.definition.requested_ingress);
+                            let host_name = hosts.with(|hosts| hosts.iter().find(|(id, _)| id == &service.definition.host_device_id).map(|(_, name)| name.clone())).unwrap_or_else(|| service.definition.host_device_id.clone());
                             let revoked = service.approval == ServiceApprovalState::Revoked;
                             let stop_publication = StoredValue::new((service.id.clone(), service.revision));
                             view! { <article class="tunnel-record">
                                 <header class="tunnel-record-head"><super::WorkspaceIcon kind=super::Section::Services /><h3 title=service.definition.name.clone()>{service.definition.name.clone()}</h3><span class="status-label">{publication_status}</span></header>
-                                <div class="tunnel-route"><div><span>{move || t("配置入口", "Configured ingress")}</span><code>{ingress}</code></div><span class="route-connector" aria-hidden="true"></span><div><span>{move || t("目标主机", "Target host")}</span><code>{service.definition.host_device_id.clone()}</code></div></div>
+                                <div class="tunnel-route"><div><span>{move || t("配置入口", "Configured ingress")}</span><code>{ingress}</code></div><span class="route-connector" aria-hidden="true"></span><div><span>{move || t("目标主机", "Target host")}</span><code title=service.definition.host_device_id.clone()>{host_name}</code></div></div>
                                 <footer class="tunnel-record-foot"><p>{status} <small>{move || t("配置版本 ", "Configuration revision ")}{service.revision}</small></p><div class="tunnel-actions">
                                 <Show when=move || service.publication != ServicePublicationStatus::NotPublished>
                                     <button class="danger" type="button" disabled=move || busy.get() on:click=move |_| { let (id, revision) = stop_publication.get_value(); submit.run(Command::StopPublication { id, revision }); }>{move || t("停止发布", "Stop publication")}</button>
@@ -474,6 +494,7 @@ pub(super) fn ServicesPanel(
                                 </div></footer>
                             </article> }
                         }).collect_view().into_any()
+                        }
                     })}
                 </div>
                 <div class="audit-pagination">
@@ -501,9 +522,9 @@ pub(super) fn ServicesPanel(
             <exposure::ServiceExposurePanel api page session_revision auth_failure />
             <private_web::PrivateWebPanel api session_revision auth_failure active />
             <aside class="tunnel-guide" aria-label=move || t("发布流程", "Publishing steps")>
-                <h2>{move || t("从内网到访问入口", "From internal service to ingress")}</h2>
+                <details><summary>{move || t("如何发布服务", "How to publish a service")}</summary>
                 <ol><li><strong>{move || t("配置入口", "Configure ingress")}</strong><p>{move || t("选择已登记的主机、边缘节点和协议。", "Choose a registered host, edge node, and protocol.")}</p></li><li><strong>{move || t("主机确认目标", "Approve the target")}</strong><p>{move || t("在 Windows 客户端选择内网地址并批准。", "Choose and approve the internal address in the Windows client.")}</p></li><li><strong>{move || t("核对发布状态", "Check publication")}</strong><p>{move || t("以服务返回的发布状态为准；保存配置不等于已发布。", "Use the service's reported publication status. Saving a configuration does not publish it.")}</p></li></ol>
-                <p class="muted">{move || t("修改配置后，原目标批准会失效。", "Changing a configuration invalidates its previous target approval.")}</p>
+                <p class="muted">{move || t("修改配置后，原目标批准会失效。", "Changing a configuration invalidates its previous target approval.")}</p></details>
                 <Show when=move || editor.with(Option::is_some)>
                     <super::TaskDialog open=Signal::derive(move || editor.with(Option::is_some))
                         label=Signal::derive(move || t("入口配置", "Ingress configuration").to_owned()) on_close=editor_close>

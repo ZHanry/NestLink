@@ -1286,8 +1286,15 @@ impl DesktopApp {
                     }
                 },
             );
-            self.native_display_panel(ui, snapshot);
-            if !session.host_view_authorized
+            let file_request = native_session_request(snapshot, &session.request_id, session.connection_generation)
+                .filter(|request| nestlink_protocol::files::file_session_permission(&request.permissions).is_some());
+            if file_request.is_some() {
+                ui.label(self.t("独立文件会话", "File transfer session"));
+            } else {
+                self.native_display_panel(ui, snapshot);
+            }
+            let file_host = file_request.is_some_and(|request| snapshot.installation.as_ref().is_some_and(|local| local.device_id == request.host_device_id));
+            if !file_host && !session.host_view_authorized
                 && matches!(
                     session.status,
                     NativeSessionStatus::Establishing | NativeSessionStatus::Connected
@@ -1295,7 +1302,7 @@ impl DesktopApp {
                 && ui
                     .add_enabled(
                         self.remote_window_cleanup.is_none(),
-                        egui::Button::new(self.t("打开独立远控窗口", "Open remote control window")),
+                        egui::Button::new(if file_request.is_some() { self.t("打开文件会话窗口", "Open file session window") } else { self.t("打开独立远控窗口", "Open remote control window") }),
                     )
                     .clicked()
             {
@@ -2308,6 +2315,19 @@ impl DesktopApp {
     }
 }
 
+pub(super) fn native_session_request<'a>(
+    snapshot: &'a Snapshot,
+    id: &str,
+    generation: u64,
+) -> Option<&'a RemoteView> {
+    let local = &snapshot.installation.as_ref()?.device_id;
+    snapshot.selected_request.data.as_deref().into_iter()
+        .chain(snapshot.requests.data.as_deref().into_iter().flatten())
+        .find(|request| request.id == id && request.connection_generation == generation)
+        .filter(|request| request.status == "approved"
+            && (local == &request.host_device_id || local == &request.controller_device_id))
+}
+
 pub(super) fn incoming_requests(snapshot: &Snapshot) -> impl Iterator<Item = &RemoteView> {
     let local = snapshot
         .installation
@@ -2523,6 +2543,23 @@ mod tests {
             },
             revoked,
         }
+    }
+
+    #[test]
+    fn file_entry_requires_a_capable_host_and_only_sends_selected_file_permissions() {
+        let capable = device(HOST_ID, &["host", nestlink_protocol::files::FILE_SESSION_CAPABILITY], false);
+        let mut form = RemoteForm {
+            tab: RemoteTab::Files,
+            permissions: [true; 7],
+            ..RemoteForm::default()
+        };
+        assert_eq!(form.request_permissions(None), None);
+        assert_eq!(form.request_permissions(Some(&device(HOST_ID, &["host"], false))), None);
+        assert_eq!(form.request_permissions(Some(&capable)), Some(vec![Permission::FileRead as i32]));
+        form.file_directions = [false, true];
+        assert_eq!(form.request_permissions(Some(&capable)), Some(vec![Permission::FileWrite as i32]));
+        form.file_directions = [false; 2];
+        assert_eq!(form.request_permissions(Some(&capable)), None);
     }
 
     fn request(status: &str) -> RemoteView {

@@ -186,6 +186,13 @@ struct Record {
     is_edge_node: bool,
 }
 
+impl Record {
+    fn matches_filter(&self, query: &str) -> bool {
+        query.is_empty() || [&self.title, &self.id, &self.detail.chinese, &self.detail.english,
+            &self.status.chinese, &self.status.english].iter().any(|field| field.to_lowercase().contains(query))
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct PanelData {
     rows: Vec<Record>,
@@ -307,6 +314,11 @@ fn App() -> impl IntoView {
         })
     });
     let rows = RwSignal::new(Vec::<Record>::new());
+    let record_query = RwSignal::new(String::new());
+    let visible_records = Memo::new(move |_| {
+        let query = record_query.get().trim().to_lowercase();
+        rows.with(|rows| rows.iter().filter(|record| record.matches_filter(&query)).cloned().collect::<Vec<_>>())
+    });
     let audit_page = RwSignal::new(None::<AuditPageInfo>);
     let empty_text = RwSignal::new(UiCopy::new(
         "尚无设备。设备注册由已批准的 NestLink 客户端发起。",
@@ -345,6 +357,7 @@ fn App() -> impl IntoView {
     let clear_workspace = Callback::new(move |_: ()| {
         remote_target.set(None);
         principal.set(None);
+        record_query.set(String::new());
         rows.set(Vec::new());
         audit_page.set(None);
         empty_text.set(UiCopy::new(
@@ -480,6 +493,7 @@ fn App() -> impl IntoView {
                 let _ = storage.set_item("nestlink.management-section", current.key());
             }
             if navigating {
+                record_query.set(String::new());
                 pending_revoke.set(None);
                 selected.set(None);
                 rows.set(Vec::new());
@@ -1073,7 +1087,6 @@ fn App() -> impl IntoView {
                 <EntryBrand />
                 <Brand />
                 <section class="entry-panel" aria-labelledby="trust-title">
-                    <p class="entry-eyebrow">"WELCOME BACK"</p>
                     <h1 id="trust-title">{move || t("连接你的控制中心", "Connect your control center")}</h1>
                     <p class="muted">{move || t("通过 HTTPS 自动读取当前服务器配置，连接后即可登录。", "Discover this server over HTTPS, then sign in with your account.")}</p>
                     <form on:submit=move |event| verify_server.run(event) class="form-stack">
@@ -1092,7 +1105,6 @@ fn App() -> impl IntoView {
                 <EntryBrand />
                 <Brand />
                 <section class="entry-panel" aria-labelledby="signin-title">
-                    <p class="entry-eyebrow">"WELCOME BACK"</p>
                     <h1 id="signin-title">{move || t("连接你的控制中心", "Connect your control center")}</h1>
                     <p class="origin-note"><code>{move || display_origin.get_value()}</code></p>
                     <form on:submit=sign_in class="form-stack">
@@ -1139,10 +1151,10 @@ fn App() -> impl IntoView {
                                 } else { ().into_any() }}
                             </nav>
                             <div class="sidebar-foot">
-                                <button class="text-button" type="button" data-section="diagnostics" on:click=move |_| load.run(Section::Diagnostics.key().into())>{move || t("连接诊断", "Connection diagnostics")}</button>
+                                <button class="text-button" type="button" data-section="diagnostics" aria-current=move || (section.get() == Section::Diagnostics).then_some("page") on:click=move |_| load.run(Section::Diagnostics.key().into())>{move || t("连接诊断", "Connection diagnostics")}</button>
                                 <span class="user-name">{user.as_ref().map(|v| v.1.clone()).unwrap_or_default()}</span>
                                 <span class="user-role">{move || if is_admin { t("管理员", "Administrator") } else { t("账号", "Account") }}</span>
-                                <button class="text-button" type="button" aria-current=move || (section.get() == Section::Security).then_some("page") disabled=move || busy.get() on:click=move |_| load.run(Section::Security.key().to_owned())>{move || t("账号与安全", "Account and security")}</button>
+                                <button class="text-button" type="button" data-section="security" aria-current=move || (section.get() == Section::Security).then_some("page") disabled=move || busy.get() on:click=move |_| load.run(Section::Security.key().to_owned())>{move || t("账号与安全", "Account and security")}</button>
                                 <button class="text-button" type="button" on:click=move |_| sign_out.run(()) disabled=move || busy.get()>{move || t("退出登录", "Sign out")}</button>
                             </div>
                         </aside>
@@ -1230,14 +1242,24 @@ fn App() -> impl IntoView {
                                         </TaskDialog>
                                     })}
                                     <div hidden=move || section.get() == Section::Network><div class="section-heading list-heading">
-                                        <div><h2>{move || list_heading(section.get())}</h2><p>{move || localized_format!("{} 项", "{} items", rows.with(Vec::len))}</p></div>
+                                        <div><h2>{move || list_heading(section.get())}</h2><p>{move || localized_format!("{} 项", "{} items", visible_records.with(Vec::len))}</p></div>
                                         {move || (section.get() == Section::Accounts && is_admin).then(|| view! {
                                             <button class="primary" type="button" data-action="create-account" disabled=move || busy.get() on:click=move |_| account_create_open.set(true)>{move || t("创建账号", "Create account")}</button>
                                         })}
                                     </div>
+                                    <label class="directory-filter" for="record-filter">{move || t("筛选已加载的记录", "Filter loaded records")}
+                                        <input id="record-filter" type="search" autocomplete="off" placeholder=move || t("名称、标识或状态", "Name, identifier or status") prop:value=move || record_query.get() on:input=move |ev| {
+                                            let value = event_target_value(&ev);
+                                            let query = value.trim().to_lowercase();
+                                            if selected.with_untracked(|record| record.as_ref().is_some_and(|record| !record.matches_filter(&query))) {
+                                                selected.set(None);
+                                            }
+                                            record_query.set(value);
+                                        } />
+                                    </label>
                                     <div class="records" aria-live="polite">
-                                        <Show when=move || rows.with(Vec::is_empty)><p class="empty-state">{move || empty_text.get().current()}</p></Show>
-                                        <For each=move || rows.get() key=|item| item.key.clone() children=move |item| {
+                                        <Show when=move || visible_records.with(Vec::is_empty)><p class="empty-state">{move || if rows.with(Vec::is_empty) { empty_text.get().current() } else { t("没有匹配的记录。", "No matching records.").to_owned() }}</p></Show>
+                                        <For each=move || visible_records.get() key=|item| item.key.clone() children=move |item| {
                                             let row = item.clone();
                                             let active_key = item.key.clone();
                                             let pressed_key = item.key.clone();
@@ -1273,7 +1295,7 @@ fn App() -> impl IntoView {
                                     </div>
                                 </section>
                                 <aside hidden=move || section.get() == Section::Network class="detail-pane" aria-label=move || t("所选项目详情", "Selected item details") aria-live="polite" aria-atomic="true">
-                                    {move || if let Some(item) = selected.get() {
+                                    {move || if let Some(item) = selected.get().filter(|record| record.matches_filter(&record_query.get().trim().to_lowercase())) {
                                         let revocable = matches!(item.kind, "device" | "node" | "account");
                                         let detail = item.detail.clone();
                                         let status = item.status.clone();

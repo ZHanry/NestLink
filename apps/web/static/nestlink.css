@@ -143,8 +143,9 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .back-to-devices { display: none; }
 
 /* Tunnel ingress, host and publication state, without invented metrics. */
-.tunnel-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 24px; padding-bottom: 24px; }
-.tunnel-directory { min-width: 0; }
+.tunnel-workspace { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 24px; padding-bottom: 24px; }
+.tunnel-directory { grid-column: 1 / -1; min-width: 0; }
+.directory-filter { display: grid; gap: 6px; margin: 0 0 12px; color: var(--subtle); font-size: var(--text-small); }
 .tunnel-heading { min-height: 68px; margin-bottom: 16px; }
 .tunnel-heading h2 { font-size: 16px; }
 .tunnel-heading > .primary { flex: 0 0 auto; }
@@ -167,13 +168,13 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .tunnel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tunnel-actions button { min-height: 34px; padding: 6px 10px; font-size: var(--text-small); }
 .tunnel-actions .danger { color: var(--danger-text); background: transparent; border-color: var(--divider); }
-.tunnel-guide { min-width: 0; padding: 20px 0 0 22px; border-left: 1px solid var(--divider); }
-.tunnel-guide h2 { font-size: 15px; }
-.tunnel-guide ol { display: grid; gap: 20px; padding-left: 18px; margin: 24px 0; }
+.tunnel-guide { grid-column: 1 / -1; min-width: 0; padding-top: 16px; border-top: 1px solid var(--divider); }
+.tunnel-guide summary { width: fit-content; font-weight: 600; cursor: pointer; }
+.tunnel-guide ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; padding-left: 18px; margin: 24px 0; }
 .tunnel-guide li { padding-left: 4px; color: var(--subtle); font-size: var(--text-small); }
 .tunnel-guide li strong { color: var(--ink); font-weight: 600; }
 .tunnel-guide li p { margin: 6px 0 0; }
-.tunnel-guide > .muted { font-size: var(--text-small); }
+.tunnel-guide .muted { font-size: var(--text-small); }
 
 /* Reserved validation slot and independently scrolling editor. */
 .task-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 24px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-window); overflow: auto; }
@@ -290,8 +291,6 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .desktop-workspace { grid-template-columns: 230px minmax(0, 1fr); }
   .desktop-detail-head, .desktop-detail-body, .desktop-detail-actions { padding-inline: 20px; }
   .tunnel-workspace { grid-template-columns: minmax(0, 1fr); }
-  .tunnel-guide { padding: 20px 0 0; border-left: 0; border-top: 1px solid var(--divider); }
-  .tunnel-guide ol { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 30px; }
   .remote-toolbar { gap: 14px; }
   .remote-actions { max-width: 450px; }
   .remote-permissions { grid-template-columns: repeat(2, minmax(0, 1fr)); }

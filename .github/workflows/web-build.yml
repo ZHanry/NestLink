@@ -16,6 +16,7 @@ on:
       - "docs/refactor/firefox-stable-linux.lock.json"
       - "scripts/fixtures/browser-native-host/**"
       - "scripts/refactor-browser-native-*"
+      - "scripts/refactor-web-security-check.cjs"
       - "scripts/lib/refactor-browser-*.cjs"
       - "scripts/refactor-native-codecs.py"
       - "docs/refactor/native-codecs.lock.json"
@@ -39,6 +40,7 @@ on:
       - "docs/refactor/firefox-stable-linux.lock.json"
       - "scripts/fixtures/browser-native-host/**"
       - "scripts/refactor-browser-native-*"
+      - "scripts/refactor-web-security-check.cjs"
       - "scripts/lib/refactor-browser-*.cjs"
       - "scripts/refactor-native-codecs.py"
       - "docs/refactor/native-codecs.lock.json"
@@ -66,6 +68,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tests/refactor -p "test_browser_native_runner.py" 2>&1 | tee "$RUNNER_TEMP/nestlink-browser-contracts-python.log"
           node --check scripts/refactor-browser-native-check.cjs
+          node --check scripts/refactor-web-security-check.cjs
           node --check scripts/lib/refactor-browser-owned-data.cjs
           node --check scripts/lib/refactor-browser-console.cjs
           node --check scripts/lib/refactor-browser-workspace-ui.cjs

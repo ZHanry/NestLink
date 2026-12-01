@@ -29,13 +29,10 @@ impl DesktopApp {
                     && session.connection_generation == target.connection_generation
             })
         });
-        let files_only = target.as_ref().is_some_and(|target| {
-            snapshot.selected_request.data.as_deref().into_iter()
-                .chain(snapshot.requests.data.as_deref().into_iter().flatten())
-                .any(|request| request.id == target.request_id
-                    && request.connection_generation == target.connection_generation
-                    && nestlink_protocol::files::file_session_permission(&request.permissions).is_some())
-        });
+        let request = session.and_then(|session| crate::remote::native_session_request(
+            snapshot, &session.request_id, session.connection_generation));
+        let files_only = request.is_some_and(|request|
+            nestlink_protocol::files::file_session_permission(&request.permissions).is_some());
         let mut action = RemoteViewportAction::None;
         egui::Panel::top("session-toolbar")
             .exact_size(62.)
@@ -58,15 +55,7 @@ impl DesktopApp {
                                 icons::badge(ui, icons::Icon::Monitor, 38.);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 3.;
-                                    let name = target
-                                        .as_ref()
-                                        .and_then(|target| {
-                                            snapshot
-                                                .selected_request
-                                                .data
-                                                .as_ref()
-                                                .filter(|request| request.id == target.request_id)
-                                        })
+                                    let name = request
                                         .and_then(|request| {
                                             snapshot.devices.data.as_deref()?.iter().find(
                                                 |device| device.device.id == request.host_device_id,
@@ -75,6 +64,8 @@ impl DesktopApp {
                                         .map(|device| device.device.name.as_str())
                                         .unwrap_or(if snapshot.native_offline.is_some() {
                                             self.t("离线仅直连", "Offline · direct only")
+                                        } else if files_only {
+                                            self.t("文件会话", "File session")
                                         } else {
                                             self.t("远程桌面", "Remote desktop")
                                         });

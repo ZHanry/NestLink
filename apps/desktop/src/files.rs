@@ -874,23 +874,8 @@ impl super::DesktopApp {
             connection_generation: session.connection_generation,
         });
         let request = session.and_then(|session| {
-            snapshot
-                .selected_request
-                .data
-                .as_deref()
-                .filter(|request| request.id == session.request_id && request.connection_generation == session.connection_generation)
-                .or_else(|| {
-                    snapshot.requests.data.as_ref().and_then(|requests| {
-                        requests
-                            .iter()
-                            .find(|request| request.id == session.request_id && request.connection_generation == session.connection_generation)
-                    })
-                })
+            crate::remote::native_session_request(snapshot, &session.request_id, session.connection_generation)
         });
-        let request = request.filter(|request| request.status == "approved"
-            && snapshot.installation.as_ref().is_some_and(|local| {
-                local.device_id == request.host_device_id || local.device_id == request.controller_device_id
-            }));
         let file_only = request.is_some_and(|request| nestlink_protocol::files::file_session_permission(&request.permissions).is_some());
         let files =
             runtime_id

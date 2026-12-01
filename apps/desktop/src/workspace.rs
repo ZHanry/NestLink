@@ -194,10 +194,6 @@ impl DesktopApp {
         widgets::surface(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.strong(self.t("外观", "Appearance"));
-            ui.small(self.t(
-                "柔和的紫色，让熟悉的工作台焕然一新。",
-                "A soft purple appearance for your everyday workspace.",
-            ));
             ui.add_space(12.);
             let current = if self.workspace.preferences.follow_system {
                 2
@@ -210,7 +206,7 @@ impl DesktopApp {
                     (1, "深色", "Dark"),
                     (2, "跟随系统", "System"),
                 ] {
-                    if widgets::theme_choice(ui, self.t(zh, en), index, current == index).clicked()
+                    if widgets::theme_choice(ui, &self.tokens, self.t(zh, en), index, current == index).clicked()
                     {
                         self.workspace.preferences.follow_system = index == 2;
                         self.dark = if index == 2 {
@@ -223,21 +219,6 @@ impl DesktopApp {
                 }
             });
             ui.add_space(12.);
-            widgets::settings_row(
-                ui,
-                self.t("品牌强调色", "Brand accent"),
-                self.t(
-                    "与原版 NestLink LOGO 一致的品牌紫。",
-                    "The purple accent matches the original NestLink logo.",
-                ),
-                160.,
-                |ui| {
-                    ui.colored_label(
-                        ui.visuals().hyperlink_color,
-                        self.t("品牌紫 #7850B2", "Brand purple #7850B2"),
-                    );
-                },
-            );
             ui.separator();
             widgets::settings_row(
                 ui,
@@ -352,10 +333,10 @@ impl DesktopApp {
     pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         widgets::page_heading(
             ui,
-            self.t("管理外观、账号和本机连接", "Manage appearance, account and local connections"),
+            self.t("设置", "Settings"),
             self.t(
-                "让 NestLink 更贴合你的日常习惯。",
-                "Make NestLink fit your daily routine.",
+                "管理外观、账号安全与本机连接。",
+                "Manage appearance, account security and local connections.",
             ),
         );
         let labels = if self.english {

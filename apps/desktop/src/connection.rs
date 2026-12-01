@@ -15,7 +15,6 @@ impl DesktopApp {
                 }
                 ui.set_width(330.);
                 ui.add_space(((ui.ctx().content_rect().height() - 620.) / 2.).max(0.));
-                ui.label(RichText::new("WELCOME BACK").size(10.).color(ui.visuals().hyperlink_color));
                 ui.add_space(12.);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.t("连接你的控制中心", "Connect your control center")).font(crate::theme::heading_font(25.)));
@@ -383,7 +382,6 @@ impl DesktopApp {
                 }
                 ui.set_width(330.);
                 ui.add_space(((ui.ctx().content_rect().height() - 620.) / 2.).max(0.));
-                ui.label(RichText::new("WELCOME BACK").size(10.).color(ui.visuals().hyperlink_color));
                 ui.add_space(if compact { 8. } else { 12. });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.t("连接你的控制中心", "Connect your control center")).font(crate::theme::heading_font(if compact { 22. } else { 25. })));
