@@ -259,6 +259,12 @@ async function activeLayouts(page, args, report) {
     assertStable(baseline, restored, Object.keys(SESSION));
     facts.active_layouts.push({ viewport, baseline, drawer, options, restored });
     if (viewport.width === 390) {
+      const clippedLabels = await page.evaluate(() =>
+        [...document.querySelectorAll('.remote-actions button, .remote-progress li')]
+          .filter(element => element.getClientRects().length &&
+            (element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1))
+          .map(element => element.textContent.trim()));
+      check(clippedLabels.length === 0, 'Narrow session labels are clipped: ' + clippedLabels.join(', '));
       await page.screenshot({ path: picturePath(args, 'remote-narrow'), fullPage: false });
       facts.screenshots.push('remote-narrow');
     }

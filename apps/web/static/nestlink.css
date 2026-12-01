@@ -359,15 +359,16 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .service-editor-body, .dialog-head, .dialog-actions { padding-inline: 20px; }
   .form-columns { grid-template-columns: minmax(0, 1fr); }
   .entry-panel { padding: 26px; }
-  .remote-session { width: 100vw; height: 100dvh; border: 0; border-radius: 0; grid-template-rows: 132px 44px minmax(0, 1fr) 68px 42px; }
-  .remote-toolbar { grid-template-columns: minmax(0, 1fr); grid-template-rows: 44px 58px; align-items: start; gap: 8px; padding: 10px 12px; }
+  .remote-session { width: 100vw; height: 100dvh; border: 0; border-radius: 0; grid-template-rows: 148px 44px minmax(0, 1fr) 68px 42px; }
+  .remote-toolbar { grid-template-columns: minmax(0, 1fr); grid-template-rows: 44px 73px; align-items: start; gap: 8px; padding: 10px 12px; }
   .remote-heading h2 { font-size: 15px; margin-bottom: 3px; }
   .remote-heading > p { height: 20px; font-size: 11px; }
-  .remote-actions { width: 100%; max-width: none; grid-auto-rows: 26px; align-content: start; gap: 5px; }
-  .remote-actions button { min-height: 26px; padding: 5px 8px; font-size: 11px; }
-  .retry-cleanup-slot { min-height: 26px; }
+  .remote-actions { width: 100%; max-width: none; grid-auto-rows: 34px; align-content: start; gap: 5px; }
+  .remote-actions button { min-height: 34px; padding: 2px 5px; white-space: normal; line-height: 1.2; font-size: 11px; }
+  .retry-cleanup-slot { min-height: 34px; }
   .remote-progress-slot { padding-inline: 12px; }
-  .remote-progress { gap: 10px; font-size: 10px; }
+  .remote-progress { gap: 6px; font-size: 11px; }
+  .remote-progress li { padding-top: 4px; white-space: normal; line-height: 1.25; }
   .remote-footer { grid-template-columns: minmax(0, 1fr) 100px; gap: 12px; padding: 12px; }
   .remote-permission-controls > span { display: none; }
   .remote-permission-controls > button { padding-inline: 9px; font-size: var(--text-small); }
