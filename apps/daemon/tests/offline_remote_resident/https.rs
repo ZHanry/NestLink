@@ -30,13 +30,39 @@ impl std::fmt::Display for DnsReadinessTimeout {
 }
 impl std::error::Error for DnsReadinessTimeout {}
 
+#[derive(Debug)]
+struct RegistrationRateLimited;
+
+impl std::fmt::Display for RegistrationRateLimited {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("quick tunnel provisioning returned HTTP 429")
+    }
+}
+
+impl std::error::Error for RegistrationRateLimited {}
+
+fn reported_registration_limit(bytes: &[u8]) -> bool {
+    String::from_utf8_lossy(bytes).lines().any(|line| {
+        line.trim_start()
+            .starts_with("quick tunnel provisioning failed with status 429:")
+    })
+}
+
+fn cooldown(attempt: usize) -> Duration {
+    let seconds = if attempt == 1 { 30 } else { 60 };
+    Duration::from_secs(seconds + u64::from(std::process::id() % 11))
+}
+
 fn setup_diagnostic(message: std::fmt::Arguments<'_>) {
     // libtest hides eprintln! output for successful tests. Write the original
     // preparation failures directly so a recovered fixture still retains them.
     let _ = writeln!(std::io::stderr().lock(), "{message}");
 }
 
-async fn prepare_with_dns_retry<T, F, Fut>(mut prepare: F) -> Result<T>
+async fn prepare_with_retry<T, F, Fut>(
+    next_start: &mut Option<tokio::time::Instant>,
+    mut prepare: F,
+) -> Result<T>
 where
     F: FnMut(usize) -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
@@ -44,17 +70,37 @@ where
     const MAX_ATTEMPTS: usize = 3;
     let mut attempt = 1;
     loop {
-        let result = prepare(attempt).await;
-        match &result {
-            Err(error) if error.is::<DnsReadinessTimeout>() && attempt < MAX_ATTEMPTS => {
-                setup_diagnostic(format_args!(
-                    "original_https_fixture_retry completed_attempt={attempt} maximum_attempts={MAX_ATTEMPTS} category=system_dns_before_product_setup reason={error}"
-                ));
-                attempt += 1;
-            }
-            _ => return result,
+        if let Some(when) = *next_start {
+            tokio::time::sleep_until(when).await;
         }
+        *next_start = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+        let result = prepare(attempt).await;
+        let Err(error) = &result else { return result };
+        let category = if error.is::<RegistrationRateLimited>() {
+            *next_start = Some(tokio::time::Instant::now() + cooldown(attempt));
+            "registration_http_429"
+        } else if error.is::<DnsReadinessTimeout>() {
+            "system_dns_before_product_setup"
+        } else {
+            return result;
+        };
+        if attempt == MAX_ATTEMPTS {
+            return result;
+        }
+        setup_diagnostic(format_args!(
+            "original_https_fixture_retry completed_attempt={attempt} maximum_attempts={MAX_ATTEMPTS} category={category} reason={error}"
+        ));
+        attempt += 1;
     }
+}
+
+fn log_tail(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(16_384);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(16_384).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 // Keep a bounded copy in the original harness stderr before TempDir cleanup.
@@ -78,15 +124,7 @@ impl Drop for StartupDiagnostic {
             self.started.elapsed().as_millis(),
             self.origin
         ));
-        let tail = (|| -> io::Result<Vec<u8>> {
-            let mut file = std::fs::File::open(&self.log)?;
-            let start = file.metadata()?.len().saturating_sub(16_384);
-            file.seek(SeekFrom::Start(start))?;
-            let mut bytes = Vec::new();
-            file.take(16_384).read_to_end(&mut bytes)?;
-            Ok(bytes)
-        })();
-        match tail {
+        match log_tail(&self.log) {
             Ok(bytes) => setup_diagnostic(format_args!(
                 "original_https_fixture_tunnel_log_tail={}",
                 String::from_utf8_lossy(&bytes)
@@ -241,7 +279,12 @@ pub(super) async fn start(
     upstream: SocketAddr,
     area: &Path,
 ) -> Result<(tokio::process::Child, String)> {
-    prepare_with_dns_retry(|attempt| start_once(upstream, area, attempt)).await
+    // The four resident cases own independent running tunnels. Coordinate only
+    // their preparation and retain a provider cooldown across test boundaries.
+    static NEXT_START: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+        tokio::sync::Mutex::const_new(None);
+    let mut next = NEXT_START.lock().await;
+    prepare_with_retry(&mut next, |attempt| start_once(upstream, area, attempt)).await
 }
 
 async fn start_once(
@@ -290,7 +333,12 @@ async fn start_once(
     }
     let origin = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            if child.try_wait()?.is_some() {
+            if let Some(status) = child.try_wait()? {
+                // try_wait reaps an exited child. Use only the pinned helper's
+                // provisioning diagnostic before any origin or SDK exists.
+                if !status.success() && reported_registration_limit(&log_tail(&log)?) {
+                    return Err(RegistrationRateLimited.into());
+                }
                 return Err(io::Error::other(
                     "temporary HTTPS fixture tool stopped before publishing its origin",
                 )
@@ -316,7 +364,17 @@ async fn start_once(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
-    .await??;
+    .await
+    .unwrap_or_else(|timeout| Err(timeout.into()));
+    let origin = match origin {
+        Ok(origin) => origin,
+        Err(error) => {
+            if child.try_wait()?.is_none() {
+                child.kill().await?;
+            }
+            return Err(error);
+        }
+    };
     diagnostic.stage = "system_dns";
     diagnostic.origin = Some(origin.clone());
     // Tunnel registration precedes public DNS publication. Wait on the real
@@ -411,10 +469,10 @@ pub(super) async fn login(
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dns_preparation_stops_at_three_attempts() -> Result {
         let mut attempts = Vec::new();
-        let result = prepare_with_dns_retry(|attempt| {
+        let result = prepare_with_retry(&mut None, |attempt| {
             attempts.push(attempt);
             std::future::ready(Err::<(), _>(DnsReadinessTimeout("not ready".into()).into()))
         })
@@ -427,10 +485,10 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dns_preparation_returns_only_the_ready_origin() -> Result {
         let mut attempts = Vec::new();
-        let result = prepare_with_dns_retry(|attempt| {
+        let result = prepare_with_retry(&mut None, |attempt| {
             attempts.push(attempt);
             std::future::ready(if attempt == 3 {
                 Ok("prepared origin")
@@ -441,6 +499,32 @@ mod tests {
         .await;
         assert_eq!(attempts, [1, 2, 3]);
         assert_eq!(result?, "prepared origin");
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn provisioning_429_backs_off_and_preserves_cooldown_for_the_next_case() -> Result {
+        const LIMIT: &[u8] = b"quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed";
+        assert!(reported_registration_limit(LIMIT));
+        assert!(!reported_registration_limit(b"SDK returned status 429"));
+        assert!(!reported_registration_limit(b"quick tunnel provisioning failed with status 403: denied"));
+        let mut next = None;
+        let mut starts = Vec::new();
+        let result = prepare_with_retry(&mut next, |_| {
+            starts.push(tokio::time::Instant::now());
+            std::future::ready(Err::<(), _>(RegistrationRateLimited.into()))
+        })
+        .await;
+        assert!(result.is_err_and(|e| e.is::<RegistrationRateLimited>()));
+        assert_eq!(starts.len(), 3);
+        for (i, pair) in starts.windows(2).enumerate() {
+            assert!(pair[1] - pair[0] >= cooldown(i + 1));
+        }
+        let ready = prepare_with_retry(&mut next, |_| {
+            std::future::ready(Ok(tokio::time::Instant::now()))
+        })
+        .await?;
+        assert!(ready - starts[2] >= cooldown(3));
         Ok(())
     }
 
@@ -455,7 +539,7 @@ mod tests {
             let expected = error.to_string();
             let mut error = Some(error);
             let mut attempts = Vec::new();
-            let result = prepare_with_dns_retry(|attempt| {
+            let result = prepare_with_retry(&mut None, |attempt| {
                 attempts.push(attempt);
                 std::future::ready(Err::<(), _>(match error.take() {
                     Some(error) => error,

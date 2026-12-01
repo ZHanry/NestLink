@@ -24,6 +24,7 @@ RESIDENT_TESTS = {
     "resident_tls_original_http_consume_real_pixels_files_rebuild_and_ipc_exit",
     "support::https::tests::dns_preparation_stops_at_three_attempts",
     "support::https::tests::dns_preparation_returns_only_the_ready_origin",
+    "support::https::tests::provisioning_429_backs_off_and_preserves_cooldown_for_the_next_case",
     "support::https::tests::registration_io_and_sdk_failures_are_never_retried",
 }
 CORE_TESTS = {
