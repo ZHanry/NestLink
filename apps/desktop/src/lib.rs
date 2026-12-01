@@ -766,7 +766,8 @@ impl DesktopApp {
                 }
                 egui::Event::PointerMoved(position) if self.native_control_enabled => {
                     if response.interact_rect.contains(position)
-                        && let Some(point) = native_input::pointer_to_logical(position, image_rect, layout)
+                        && let Some(point) =
+                            native_input::pointer_to_logical(position, image_rect, layout)
                         && self.native_pointer_position != Some(point)
                         && self
                             .last_native_pointer_send
@@ -798,7 +799,11 @@ impl DesktopApp {
                         return;
                     }
                     let usage = native_input::pointer_button(button);
-                    let mapped_point = response.interact_rect.contains(pos).then(|| native_input::pointer_to_logical(pos, image_rect, layout)).flatten();
+                    let mapped_point = response
+                        .interact_rect
+                        .contains(pos)
+                        .then(|| native_input::pointer_to_logical(pos, image_rect, layout))
+                        .flatten();
                     let point = mapped_point.or(self.native_pointer_position);
                     let Some(point) = point else {
                         if !pressed && self.native_pressed_buttons.contains(&usage) {

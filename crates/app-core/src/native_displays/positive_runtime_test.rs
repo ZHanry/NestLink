@@ -748,19 +748,55 @@ async fn positive_signed_software_core_ack_au() -> TestResult {
         .await?;
     until(|| Ok(host.native_displays(&session_binding)?.selected.as_ref() == Some(&selection)))
         .await?;
-    until(|| Ok(controller.native_displays(&session_binding)?.selected.as_ref() == Some(&selection))).await?;
+    until(|| {
+        Ok(controller
+            .native_displays(&session_binding)?
+            .selected
+            .as_ref()
+            == Some(&selection))
+    })
+    .await?;
     let preset = nestlink_protocol::webrtc::quality::VideoSettings {
-        quality: nestlink_protocol::webrtc::quality::VideoQuality::High, fps: config.fps as u8,
+        quality: nestlink_protocol::webrtc::quality::VideoQuality::High,
+        fps: config.fps as u8,
     };
-    host.advertise_native_video_settings(&session_binding, &selection, vec![preset]).await?;
-    until(|| Ok(controller.native_displays(&session_binding)?.video_settings.is_some())).await?;
-    assert!(controller.set_native_video_settings(&session_binding, &selection, nestlink_protocol::webrtc::quality::VideoSettings { fps: 60, ..preset }).await.is_err());
-    controller.set_native_video_settings(&session_binding, &selection, preset).await?;
+    host.advertise_native_video_settings(&session_binding, &selection, vec![preset])
+        .await?;
+    until(|| {
+        Ok(controller
+            .native_displays(&session_binding)?
+            .video_settings
+            .is_some())
+    })
+    .await?;
+    assert!(
+        controller
+            .set_native_video_settings(
+                &session_binding,
+                &selection,
+                nestlink_protocol::webrtc::quality::VideoSettings { fps: 60, ..preset }
+            )
+            .await
+            .is_err()
+    );
+    controller
+        .set_native_video_settings(&session_binding, &selection, preset)
+        .await?;
     let mut command = None;
-    until(|| { command = host.take_native_video_settings(&session_binding, &selection)?; Ok(command.is_some()) }).await?;
+    until(|| {
+        command = host.take_native_video_settings(&session_binding, &selection)?;
+        Ok(command.is_some())
+    })
+    .await?;
     let (setting_id, requested) = command.ok_or("missing native quality command")?;
     assert_eq!(requested, preset);
-    assert_eq!(controller.native_displays(&session_binding)?.video_settings.and_then(|v| v.confirmed), None);
+    assert_eq!(
+        controller
+            .native_displays(&session_binding)?
+            .video_settings
+            .and_then(|v| v.confirmed),
+        None
+    );
     assert!(video.gate.is_active()); // Actual encoder may progress before NLMF ACK.
     let capture_origin = Arc::new(Mutex::new(Instant::now()));
     let encoder = ActualEncoder::start(
@@ -903,8 +939,16 @@ async fn positive_signed_software_core_ack_au() -> TestResult {
         "fixture send: phase=initial request=0 send_us={}",
         send_started.elapsed().as_micros()
     );
-    host.finish_native_video_settings(&session_binding, &selection, setting_id, true).await?;
-    until(|| Ok(controller.native_displays(&session_binding)?.video_settings.and_then(|v| v.confirmed) == Some(preset))).await?;
+    host.finish_native_video_settings(&session_binding, &selection, setting_id, true)
+        .await?;
+    until(|| {
+        Ok(controller
+            .native_displays(&session_binding)?
+            .video_settings
+            .and_then(|v| v.confirmed)
+            == Some(preset))
+    })
+    .await?;
     let mut decoded = None;
     // Some software decoders buffer; submit additional real independent IDRs.
     for request in 1..=8 {

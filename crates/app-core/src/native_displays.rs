@@ -1279,7 +1279,10 @@ impl CoreHandle {
         binding: &NativeSessionBinding,
     ) -> io::Result<NativeDisplayState> {
         let route = self.display_route(binding)?;
-        let mut state = route.state.lock().map_err(|_| io::Error::other("display state poisoned"))?;
+        let mut state = route
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("display state poisoned"))?;
         state.expire_quality();
         let view = state.view.clone();
         route.check()?;

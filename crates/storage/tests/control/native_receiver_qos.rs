@@ -16,7 +16,9 @@ fn enroll_qos(
     ];
     if supports {
         capabilities.push(CAPABILITY.into());
-        if platform == "windows" { capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into()); }
+        if platform == "windows" {
+            capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into());
+        }
     }
     let mut body = DeviceRegistration {
         challenge_id: challenge.id,
@@ -117,7 +119,10 @@ fn receiver_qos_requires_both_signed_native_declarations_and_keeps_original_perm
         );
         assert_eq!(initial.permissions, vec![Permission::View as i32]);
         assert_eq!(
-            initial.required_capabilities.iter().any(|cap| cap == nestlink_protocol::native_quality::CAPABILITY),
+            initial
+                .required_capabilities
+                .iter()
+                .any(|cap| cap == nestlink_protocol::native_quality::CAPABILITY),
             controller_supports && host_supports && !browser && host_platform == "windows"
         );
         assert_eq!(initial.paths, vec![Path::Direct as i32]);

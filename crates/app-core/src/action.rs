@@ -390,7 +390,9 @@ impl Action {
             Self::LoadServicesPage { after_id, limit } => {
                 (1..=100).contains(limit) && after_id.as_ref().is_none_or(|id| valid_id(id))
             }
-            Self::LoadServiceEdgeNamespace { node_id } | Self::LoadTurnEndpoints { node_id } => valid_id(node_id),
+            Self::LoadServiceEdgeNamespace { node_id } | Self::LoadTurnEndpoints { node_id } => {
+                valid_id(node_id)
+            }
             Self::SetServiceEdgeNamespace { node_id, update } => {
                 valid_id(node_id)
                     && update.expected_revision < i64::MAX as u64
@@ -699,11 +701,15 @@ impl SectionKey {
             Self::RelayQuota => set!(relay_quota),
             Self::RelayUsage => set!(relay_usage),
             Self::NativeDiscovery => {
-                if loading.is_some() || error.is_some() { view.native_discovery.data = None; }
+                if loading.is_some() || error.is_some() {
+                    view.native_discovery.data = None;
+                }
                 set!(native_discovery);
             }
             Self::TurnEndpoints => {
-                if loading.is_some() || error.is_some() { view.turn_endpoints.data = None; }
+                if loading.is_some() || error.is_some() {
+                    view.turn_endpoints.data = None;
+                }
                 set!(turn_endpoints);
             }
             Self::Nodes => set!(nodes),

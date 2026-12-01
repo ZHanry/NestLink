@@ -797,7 +797,10 @@ async fn serve_requests(
                     binding,
                     selection,
                     settings,
-                } => match core.set_native_video_settings(&binding, &selection, settings).await {
+                } => match core
+                    .set_native_video_settings(&binding, &selection, settings)
+                    .await
+                {
                     Ok(state) => Reply::NativeDisplays {
                         binding,
                         state: Some(state),

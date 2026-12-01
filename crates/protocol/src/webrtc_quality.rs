@@ -30,7 +30,6 @@ pub enum Operation {
     Rejected,
 }
 
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
@@ -117,10 +116,7 @@ mod tests {
                 fps,
             };
             let message = Message::new(&permit, 3, Operation::Set { settings });
-            assert_eq!(
-                Message::decode(&message.encode(&permit)?)?,
-                message
-            );
+            assert_eq!(Message::decode(&message.encode(&permit)?)?, message);
             for wrong in [
                 PermitClaims {
                     connection_generation: 4,

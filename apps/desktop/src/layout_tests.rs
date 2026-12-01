@@ -350,7 +350,8 @@ fn native_status_and_expanded_navigation_fit_supported_window_sizes() {
 #[test]
 fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
     let mut snapshot = enrolled_snapshot();
-    let hosts = Arc::get_mut(snapshot.devices.data.as_mut().expect("fixture devices")).expect("exclusive device fixture");
+    let hosts = Arc::get_mut(snapshot.devices.data.as_mut().expect("fixture devices"))
+        .expect("exclusive device fixture");
     hosts[1]
         .device
         .capabilities
@@ -380,11 +381,26 @@ fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
     assert!(workspace.bounds("发起连接").is_empty());
     workspace.click(size, "Test computer 2");
     workspace.frame(size, vec![]);
-    assert_eq!(workspace.app.remote.host_device_id.as_deref(), Some(host_id.as_str()), "file workspace did not select its host");
+    assert_eq!(
+        workspace.app.remote.host_device_id.as_deref(),
+        Some(host_id.as_str()),
+        "file workspace did not select its host"
+    );
     workspace.click(size, "上传文件");
     let snapshot = workspace.app.bridge.snapshot();
-    let host = snapshot.devices.data.as_ref().and_then(|hosts| hosts.iter().find(|host| host.device.id == host_id));
-    assert_eq!(workspace.app.remote.request_permissions(host), Some(vec![nestlink_protocol::Permission::FileRead as i32, nestlink_protocol::Permission::FileWrite as i32]), "file controls did not update the request scope");
+    let host = snapshot
+        .devices
+        .data
+        .as_ref()
+        .and_then(|hosts| hosts.iter().find(|host| host.device.id == host_id));
+    assert_eq!(
+        workspace.app.remote.request_permissions(host),
+        Some(vec![
+            nestlink_protocol::Permission::FileRead as i32,
+            nestlink_protocol::Permission::FileWrite as i32
+        ]),
+        "file controls did not update the request scope"
+    );
     workspace.click(size, "请求文件传输");
     let scope = std::iter::from_fn(|| workspace.app.bridge.layout_submission())
         .find_map(|(_, command)| match command {

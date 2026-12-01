@@ -15,7 +15,14 @@ use nestlink_sdk::{
 use nestlink_server::{AppState, router};
 use nestlink_session::StopReason;
 use nestlink_storage::Store;
-use std::{net::IpAddr, sync::{Arc, atomic::{AtomicU8, Ordering}}, time::Duration};
+use std::{
+    net::IpAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Duration,
+};
 use tokio::sync::watch;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -85,43 +92,79 @@ async fn exercise_coordinator(minirtc: bool, delay_host_proof: bool) -> Result {
     let delay_phase = Arc::new(AtomicU8::new(0));
     let app = if delay_host_proof {
         let phase = delay_phase.clone();
-        app.layer(axum::middleware::from_fn(move |mut request: axum::extract::Request, next: axum::middleware::Next| {
-            let phase = phase.clone();
-            async move {
-                let path = request.uri().path();
-                let publish = request.method() == axum::http::Method::POST && path.ends_with("/signals");
-                let host_lease = request.method() == axum::http::Method::GET && path.ends_with("/permit");
-                if publish {
-                    let (parts, body) = request.into_parts();
-                    let bytes = axum::body::to_bytes(body, 128 * 1024).await.unwrap_or_default();
-                    let submitted = serde_json::from_slice::<nestlink_protocol::api::SignalSubmission>(&bytes).ok();
-                    request = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
-                    let response = next.run(request).await;
-                    if response.status().is_success() && let Some(submitted) = submitted {
-                        let description = submitted.payload.description.as_ref().map(|s| s.kind.as_str());
-                        match description {
-                            Some("answer") => { let _ = phase.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst); }
-                            None => {
-                                // A legacy signal before the host reaches its path's
-                                // pre-proof lease check is not the fault under test.
-                                let _ = phase.compare_exchange(1, 4, Ordering::SeqCst, Ordering::SeqCst);
-                                let _ = phase.compare_exchange(2, 3, Ordering::SeqCst, Ordering::SeqCst);
+        app.layer(axum::middleware::from_fn(
+            move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+                let phase = phase.clone();
+                async move {
+                    let path = request.uri().path();
+                    let publish =
+                        request.method() == axum::http::Method::POST && path.ends_with("/signals");
+                    let host_lease =
+                        request.method() == axum::http::Method::GET && path.ends_with("/permit");
+                    if publish {
+                        let (parts, body) = request.into_parts();
+                        let bytes = axum::body::to_bytes(body, 128 * 1024)
+                            .await
+                            .unwrap_or_default();
+                        let submitted = serde_json::from_slice::<
+                            nestlink_protocol::api::SignalSubmission,
+                        >(&bytes)
+                        .ok();
+                        request =
+                            axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
+                        let response = next.run(request).await;
+                        if response.status().is_success()
+                            && let Some(submitted) = submitted
+                        {
+                            let description = submitted
+                                .payload
+                                .description
+                                .as_ref()
+                                .map(|s| s.kind.as_str());
+                            match description {
+                                Some("answer") => {
+                                    let _ = phase.compare_exchange(
+                                        0,
+                                        1,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
+                                    );
+                                }
+                                None => {
+                                    // A legacy signal before the host reaches its path's
+                                    // pre-proof lease check is not the fault under test.
+                                    let _ = phase.compare_exchange(
+                                        1,
+                                        4,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
+                                    );
+                                    let _ = phase.compare_exchange(
+                                        2,
+                                        3,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
+                                    );
+                                }
+                                _ => (),
                             }
-                            _ => (),
                         }
+                        return response;
                     }
-                    return response;
+                    let delay = host_lease
+                        && phase
+                            .compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok();
+                    let response = next.run(request).await;
+                    if delay {
+                        // The real pair is selected. Delay only this host's current
+                        // lease read beyond the controller's three-second proof budget.
+                        tokio::time::sleep(Duration::from_millis(4100)).await;
+                    }
+                    response
                 }
-                let delay = host_lease && phase.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok();
-                let response = next.run(request).await;
-                if delay {
-                    // The real pair is selected. Delay only this host's current
-                    // lease read beyond the controller's three-second proof budget.
-                    tokio::time::sleep(Duration::from_millis(4100)).await;
-                }
-                response
-            }
-        }))
+            },
+        ))
     } else {
         app
     };
@@ -307,7 +350,11 @@ async fn exercise_coordinator(minirtc: bool, delay_host_proof: bool) -> Result {
     assert!(controller_session.uses_bilateral_ice());
     assert!(host_session.uses_bilateral_ice());
     if delay_host_proof {
-        assert_eq!(delay_phase.load(Ordering::SeqCst), 3, "expected signed answer, delayed host lease read, and signed fallback");
+        assert_eq!(
+            delay_phase.load(Ordering::SeqCst),
+            3,
+            "expected signed answer, delayed host lease read, and signed fallback"
+        );
     }
     let mut observations = Vec::new();
     for (session, observation) in [

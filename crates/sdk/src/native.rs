@@ -1193,7 +1193,12 @@ impl NativeEndpoint {
                     // retires the half-open stream before business is exposed.
                     let mut peer_cancel = cancel.clone();
                     let proof = self.authorize_candidate(
-                        sdk, local, options.clone(), media.as_ref(), connection, cancel.clone(),
+                        sdk,
+                        local,
+                        options.clone(),
+                        media.as_ref(),
+                        connection,
+                        cancel.clone(),
                     );
                     tokio::select! {
                         biased;

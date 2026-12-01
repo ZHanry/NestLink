@@ -1042,8 +1042,15 @@ impl Store {
                 (0, Vec::new(), Vec::new())
             };
         let mut required_capabilities = vec!["vp8".to_owned()];
-        if c.platform == "windows" && h.platform == "windows" && view.permissions.contains(&(Permission::View as i32))
-            && [&c, &h].iter().all(|endpoint| endpoint.capabilities.iter().any(|v| v == nestlink_protocol::native_quality::CAPABILITY))
+        if c.platform == "windows"
+            && h.platform == "windows"
+            && view.permissions.contains(&(Permission::View as i32))
+            && [&c, &h].iter().all(|endpoint| {
+                endpoint
+                    .capabilities
+                    .iter()
+                    .any(|v| v == nestlink_protocol::native_quality::CAPABILITY)
+            })
         {
             required_capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into());
         }

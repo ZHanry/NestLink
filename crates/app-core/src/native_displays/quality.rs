@@ -1,5 +1,8 @@
 use super::*;
-use nestlink_protocol::{native_quality::{Action, CAPABILITY, Frame, NativeVideoSettingsState, Status}, webrtc::quality::VideoSettings};
+use nestlink_protocol::{
+    native_quality::{Action, CAPABILITY, Frame, NativeVideoSettingsState, Status},
+    webrtc::quality::VideoSettings,
+};
 
 #[derive(Default)]
 pub(super) struct Transaction {
@@ -10,11 +13,17 @@ pub(super) struct Transaction {
 
 impl State {
     pub(super) fn expire_quality(&mut self) {
-        let Some(view) = &mut self.view.video_settings else { return; };
+        let Some(view) = &mut self.view.video_settings else {
+            return;
+        };
         if self.view.selected.as_ref() != Some(&view.selection) || self.view.pending.is_some() {
             self.quality.pending = None;
             self.view.video_settings = None;
-        } else if self.quality.pending.is_some_and(|(_, _, until)| Instant::now() >= until) {
+        } else if self
+            .quality
+            .pending
+            .is_some_and(|(_, _, until)| Instant::now() >= until)
+        {
             self.quality.pending = None;
             view.confirmed = None;
             view.status = Status::Unconfirmed;
@@ -25,43 +34,90 @@ impl State {
 impl NativeDisplayRoute {
     fn quality_capability(&self) -> io::Result<bool> {
         self.check()?;
-        self.lease.media_capability(CAPABILITY).map_err(io::Error::other)
+        self.lease
+            .media_capability(CAPABILITY)
+            .map_err(io::Error::other)
     }
 
     async fn send_quality(&self, msg: &Frame) -> io::Result<()> {
-        if !self.quality_capability()? { return Err(denied("native video settings unavailable")); }
+        if !self.quality_capability()? {
+            return Err(denied("native video settings unavailable"));
+        }
         let bytes = msg.encode()?;
-        tokio::time::timeout(DISPLAY_SEND_BUDGET, self.sender.send(Channel::VideoFeedback, &bytes))
-            .await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "video settings delivery timed out"))?.map_err(io::Error::other)?;
+        tokio::time::timeout(
+            DISPLAY_SEND_BUDGET,
+            self.sender.send(Channel::VideoFeedback, &bytes),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "video settings delivery timed out"))?
+        .map_err(io::Error::other)?;
         self.check()
     }
 
     pub(super) fn receive_quality(&self, bytes: &[u8]) -> io::Result<()> {
-        if !self.quality_capability()? { return Err(denied("video settings were not negotiated")); }
+        if !self.quality_capability()? {
+            return Err(denied("video settings were not negotiated"));
+        }
         let frame = Frame::decode(bytes)?;
-        let mut state = self.state.lock().map_err(|_| invalid("display state poisoned"))?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| invalid("display state poisoned"))?;
         state.expire_quality();
-        let Some(selection) = state.view.selected.clone() else { return Ok(()); };
-        if state.view.pending.is_some() || Frame::selection_key(&selection)? != frame.selection { return Ok(()); }
+        let Some(selection) = state.view.selected.clone() else {
+            return Ok(());
+        };
+        if state.view.pending.is_some() || Frame::selection_key(&selection)? != frame.selection {
+            return Ok(());
+        }
         match (state.view.is_host, frame.action) {
             (false, Action::Available(options)) => {
                 state.quality.pending = None;
-                state.view.video_settings = Some(NativeVideoSettingsState { selection, options, status: Status::Ready, confirmed: None });
+                state.view.video_settings = Some(NativeVideoSettingsState {
+                    selection,
+                    options,
+                    status: Status::Ready,
+                    confirmed: None,
+                });
             }
             (true, Action::Set(settings)) => {
-                if frame.sequence <= state.quality.last_id || state.quality.pending.is_some() { return Ok(()); }
-                if !state.view.video_settings.as_ref().is_some_and(|view| view.options.contains(&settings)) { return Ok(()); }
+                if frame.sequence <= state.quality.last_id || state.quality.pending.is_some() {
+                    return Ok(());
+                }
+                if !state
+                    .view
+                    .video_settings
+                    .as_ref()
+                    .is_some_and(|view| view.options.contains(&settings))
+                {
+                    return Ok(());
+                }
                 state.quality.last_id = frame.sequence;
-                state.quality.pending = Some((frame.sequence, settings, Instant::now() + DISPLAY_HANDSHAKE_BUDGET));
+                state.quality.pending = Some((
+                    frame.sequence,
+                    settings,
+                    Instant::now() + DISPLAY_HANDSHAKE_BUDGET,
+                ));
                 state.quality.taken = false;
             }
             (false, action @ (Action::Applied(_) | Action::Rejected)) => {
-                let Some((id, expected, _)) = state.quality.pending else { return Ok(()); };
-                if id != frame.sequence { return Ok(()); }
-                let Some(view) = state.view.video_settings.as_mut() else { return Ok(()); };
+                let Some((id, expected, _)) = state.quality.pending else {
+                    return Ok(());
+                };
+                if id != frame.sequence {
+                    return Ok(());
+                }
+                let Some(view) = state.view.video_settings.as_mut() else {
+                    return Ok(());
+                };
                 match action {
-                    Action::Applied(value) if value == expected => { view.confirmed = Some(value); view.status = Status::Applied; }
-                    Action::Rejected => { view.status = Status::Rejected; }
+                    Action::Applied(value) if value == expected => {
+                        view.confirmed = Some(value);
+                        view.status = Status::Applied;
+                    }
+                    Action::Rejected => {
+                        view.status = Status::Rejected;
+                    }
                     _ => return Ok(()),
                 }
                 state.quality.pending = None;
@@ -73,66 +129,160 @@ impl NativeDisplayRoute {
 }
 
 impl CoreHandle {
-    pub async fn set_native_video_settings(&self, binding: &NativeSessionBinding, selection: &DisplaySelection, settings: VideoSettings) -> io::Result<NativeDisplayState> {
+    pub async fn set_native_video_settings(
+        &self,
+        binding: &NativeSessionBinding,
+        selection: &DisplaySelection,
+        settings: VideoSettings,
+    ) -> io::Result<NativeDisplayState> {
         let route = self.display_route(binding)?;
         let _order = route.order.lock().await;
-        if !route.quality_capability()? { return Err(denied("native video settings unavailable")); }
+        if !route.quality_capability()? {
+            return Err(denied("native video settings unavailable"));
+        }
         let id = {
-            let mut state = route.state.lock().map_err(|_| invalid("display state poisoned"))?;
+            let mut state = route
+                .state
+                .lock()
+                .map_err(|_| invalid("display state poisoned"))?;
             state.expire_quality();
-            if state.view.is_host || state.view.pending.is_some() || state.view.selected.as_ref() != Some(selection)
-                || state.quality.pending.is_some() || !state.view.video_settings.as_ref().is_some_and(|v| v.options.contains(&settings)) {
+            if state.view.is_host
+                || state.view.pending.is_some()
+                || state.view.selected.as_ref() != Some(selection)
+                || state.quality.pending.is_some()
+                || !state
+                    .view
+                    .video_settings
+                    .as_ref()
+                    .is_some_and(|v| v.options.contains(&settings))
+            {
                 return Err(denied("video settings unavailable for this selection"));
             }
-            let id = state.quality.last_id.checked_add(1).ok_or_else(|| invalid("video settings sequence exhausted"))?;
+            let id = state
+                .quality
+                .last_id
+                .checked_add(1)
+                .ok_or_else(|| invalid("video settings sequence exhausted"))?;
             state.quality.last_id = id;
             state.quality.pending = Some((id, settings, Instant::now() + DISPLAY_HANDSHAKE_BUDGET));
-            if let Some(view) = state.view.video_settings.as_mut() { view.status = Status::Waiting; }
+            if let Some(view) = state.view.video_settings.as_mut() {
+                view.status = Status::Waiting;
+            }
             id
         };
-        route.send_quality(&Frame { selection: Frame::selection_key(selection)?, sequence: id, action: Action::Set(settings) }).await?;
+        route
+            .send_quality(&Frame {
+                selection: Frame::selection_key(selection)?,
+                sequence: id,
+                action: Action::Set(settings),
+            })
+            .await?;
         self.native_displays(binding)
     }
 
     /// Only the capture/encoder owner advertises a combination it can execute.
-    pub async fn advertise_native_video_settings(&self, binding: &NativeSessionBinding, selection: &DisplaySelection, options: Vec<VideoSettings>) -> io::Result<()> {
+    pub async fn advertise_native_video_settings(
+        &self,
+        binding: &NativeSessionBinding,
+        selection: &DisplaySelection,
+        options: Vec<VideoSettings>,
+    ) -> io::Result<()> {
         let route = self.display_route(binding)?;
         let _order = route.order.lock().await;
-        if !route.quality_capability()? { return Ok(()); }
-        {
-            let mut state = route.state.lock().map_err(|_| invalid("display state poisoned"))?;
-            state.expire_quality();
-            if !state.view.is_host || state.view.pending.is_some() || state.view.selected.as_ref() != Some(selection) { return Ok(()); }
-            state.quality.pending = None;
-            state.view.video_settings = Some(NativeVideoSettingsState { selection: selection.clone(), options: options.clone(), confirmed: None, status: Status::Ready });
+        if !route.quality_capability()? {
+            return Ok(());
         }
-        route.send_quality(&Frame { selection: Frame::selection_key(selection)?, sequence: 0, action: Action::Available(options) }).await
+        {
+            let mut state = route
+                .state
+                .lock()
+                .map_err(|_| invalid("display state poisoned"))?;
+            state.expire_quality();
+            if !state.view.is_host
+                || state.view.pending.is_some()
+                || state.view.selected.as_ref() != Some(selection)
+            {
+                return Ok(());
+            }
+            state.quality.pending = None;
+            state.view.video_settings = Some(NativeVideoSettingsState {
+                selection: selection.clone(),
+                options: options.clone(),
+                confirmed: None,
+                status: Status::Ready,
+            });
+        }
+        route
+            .send_quality(&Frame {
+                selection: Frame::selection_key(selection)?,
+                sequence: 0,
+                action: Action::Available(options),
+            })
+            .await
     }
 
-    pub fn take_native_video_settings(&self, binding: &NativeSessionBinding, selection: &DisplaySelection) -> io::Result<Option<(u64, VideoSettings)>> {
+    pub fn take_native_video_settings(
+        &self,
+        binding: &NativeSessionBinding,
+        selection: &DisplaySelection,
+    ) -> io::Result<Option<(u64, VideoSettings)>> {
         let route = self.display_route(binding)?;
-        let mut state = route.state.lock().map_err(|_| invalid("display state poisoned"))?;
+        let mut state = route
+            .state
+            .lock()
+            .map_err(|_| invalid("display state poisoned"))?;
         state.expire_quality();
-        if state.view.is_host && state.view.selected.as_ref() == Some(selection) && !state.quality.taken
-            && let Some((id, settings, _)) = state.quality.pending {
+        if state.view.is_host
+            && state.view.selected.as_ref() == Some(selection)
+            && !state.quality.taken
+            && let Some((id, settings, _)) = state.quality.pending
+        {
             state.quality.taken = true;
             return Ok(Some((id, settings)));
         }
         Ok(None)
     }
 
-    pub async fn finish_native_video_settings(&self, binding: &NativeSessionBinding, selection: &DisplaySelection, id: u64, applied: bool) -> io::Result<()> {
+    pub async fn finish_native_video_settings(
+        &self,
+        binding: &NativeSessionBinding,
+        selection: &DisplaySelection,
+        id: u64,
+        applied: bool,
+    ) -> io::Result<()> {
         let route = self.display_route(binding)?;
         let _order = route.order.lock().await;
         let action = {
-            let mut state = route.state.lock().map_err(|_| invalid("display state poisoned"))?;
+            let mut state = route
+                .state
+                .lock()
+                .map_err(|_| invalid("display state poisoned"))?;
             state.expire_quality();
-            if !state.view.is_host || state.view.selected.as_ref() != Some(selection) || !state.quality.taken { return Ok(()); }
-            let Some((pending, settings, _)) = state.quality.pending else { return Ok(()); };
-            if pending != id { return Ok(()); }
+            if !state.view.is_host
+                || state.view.selected.as_ref() != Some(selection)
+                || !state.quality.taken
+            {
+                return Ok(());
+            }
+            let Some((pending, settings, _)) = state.quality.pending else {
+                return Ok(());
+            };
+            if pending != id {
+                return Ok(());
+            }
             state.quality.pending = None;
-            if applied { Action::Applied(settings) } else { Action::Rejected }
+            if applied {
+                Action::Applied(settings)
+            } else {
+                Action::Rejected
+            }
         };
-        route.send_quality(&Frame { selection: Frame::selection_key(selection)?, sequence: id, action }).await
+        route
+            .send_quality(&Frame {
+                selection: Frame::selection_key(selection)?,
+                sequence: id,
+                action,
+            })
+            .await
     }
 }

@@ -422,7 +422,10 @@ impl Bridge {
             state.pending = mailbox.local_pending.clone();
         }
         if let Some(quality) = state.video_settings.as_mut()
-            && mailbox.queued_quality.as_ref().is_some_and(|(_, selection)| selection == &quality.selection)
+            && mailbox
+                .queued_quality
+                .as_ref()
+                .is_some_and(|(_, selection)| selection == &quality.selection)
         {
             quality.status = QualityStatus::Waiting;
         }
@@ -445,22 +448,32 @@ impl Bridge {
         settings: VideoSettings,
     ) -> bool {
         let view = self.snapshot();
-        if view.generation != generation || !view.native_session.data.as_ref().is_some_and(|session| {
-            session.status == nestlink_app_core::NativeSessionStatus::Connected
-                && session.request_id == selection.catalog.request_id
-                && session.connection_generation == selection.catalog.connection_generation
-        }) {
+        if view.generation != generation
+            || !view.native_session.data.as_ref().is_some_and(|session| {
+                session.status == nestlink_app_core::NativeSessionStatus::Connected
+                    && session.request_id == selection.catalog.request_id
+                    && session.connection_generation == selection.catalog.connection_generation
+            })
+        {
             return false;
         }
-        let Ok(mut mailbox) = self.displays.lock() else { return false };
-        let Some(state) = mailbox.state.as_ref() else { return false };
-        if mailbox.local_pending.is_some() || mailbox.queued_quality.is_some() || state.is_host
-            || state.pending.is_some() || !state.catalog_acknowledged
+        let Ok(mut mailbox) = self.displays.lock() else {
+            return false;
+        };
+        let Some(state) = mailbox.state.as_ref() else {
+            return false;
+        };
+        if mailbox.local_pending.is_some()
+            || mailbox.queued_quality.is_some()
+            || state.is_host
+            || state.pending.is_some()
+            || !state.catalog_acknowledged
             || state.catalog.as_ref() != Some(&selection.catalog)
             || state.selected.as_ref() != Some(selection)
             || !state.approved_sources.contains(&selection.source)
             || !state.video_settings.as_ref().is_some_and(|quality| {
-                quality.selection == *selection && quality.status != QualityStatus::Waiting
+                quality.selection == *selection
+                    && quality.status != QualityStatus::Waiting
                     && quality.options.contains(&settings)
             })
         {
@@ -474,7 +487,9 @@ impl Bridge {
             selection: selection.clone(),
             settings,
         };
-        let Some(id) = self.submit_tracked(generation, command) else { return false };
+        let Some(id) = self.submit_tracked(generation, command) else {
+            return false;
+        };
         mailbox.queued_quality = Some((id, selection.clone()));
         true
     }
@@ -934,7 +949,10 @@ async fn run(
                 .await
                 .map_err(io::Error::other)?;
             if let Ok(mut mailbox) = displays.lock()
-                && mailbox.queued_quality.as_ref().is_some_and(|(id, _)| *id == command.submission_id)
+                && mailbox
+                    .queued_quality
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == command.submission_id)
             {
                 if let Reply::NativeDisplays { state, .. } = &response.result {
                     mailbox.state = state.clone();
@@ -2005,8 +2023,11 @@ mod video_bridge_tests {
     }
 
     #[test]
-    fn native_video_settings_send_only_advertised_options_for_the_visible_selection() -> TestResult {
-        use nestlink_protocol::{native_quality::NativeVideoSettingsState, webrtc::quality::VideoQuality};
+    fn native_video_settings_send_only_advertised_options_for_the_visible_selection() -> TestResult
+    {
+        use nestlink_protocol::{
+            native_quality::NativeVideoSettingsState, webrtc::quality::VideoQuality,
+        };
 
         let mut snapshot = connected_snapshot();
         snapshot.generation = 7;
@@ -2014,10 +2035,20 @@ mod video_bridge_tests {
         bridge.layout_enable_commands();
         let mut state = controller_display();
         let selected = state.selected.clone().ok_or("no selection")?;
-        let low = VideoSettings { quality: VideoQuality::Low, fps: 15 };
-        let unsupported = VideoSettings { quality: VideoQuality::High, fps: 60 };
+        let low = VideoSettings {
+            quality: VideoQuality::Low,
+            fps: 15,
+        };
+        let unsupported = VideoSettings {
+            quality: VideoQuality::High,
+            fps: 60,
+        };
         let publish = |state: &NativeDisplayState| -> TestResult {
-            bridge.displays.lock().map_err(|_| "fixture poisoned")?.state = Some(state.clone());
+            bridge
+                .displays
+                .lock()
+                .map_err(|_| "fixture poisoned")?
+                .state = Some(state.clone());
             Ok(())
         };
         publish(&state)?;
@@ -2040,11 +2071,16 @@ mod video_bridge_tests {
         assert!(bridge.layout_submission().is_none());
         assert!(bridge.set_native_video_settings(7, &selected, low));
         assert!(!bridge.set_native_video_settings(7, &selected, low));
-        let visible = bridge.native_displays().and_then(|s| s.video_settings).ok_or("no visible settings")?;
+        let visible = bridge
+            .native_displays()
+            .and_then(|s| s.video_settings)
+            .ok_or("no visible settings")?;
         assert_eq!(visible.status, QualityStatus::Waiting);
         assert_eq!(visible.confirmed, None);
-        assert!(matches!(bridge.layout_submission(), Some((_, Command::SetNativeVideoSettings { binding, selection, settings }))
-            if binding.request_id == REQUEST_ID && binding.connection_generation == 9 && selection == selected && settings == low));
+        assert!(
+            matches!(bridge.layout_submission(), Some((_, Command::SetNativeVideoSettings { binding, selection, settings }))
+            if binding.request_id == REQUEST_ID && binding.connection_generation == 9 && selection == selected && settings == low)
+        );
         Ok(())
     }
 

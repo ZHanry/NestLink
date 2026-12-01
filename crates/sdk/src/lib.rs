@@ -1000,8 +1000,18 @@ impl Sdk {
         let capabilities = {
             let mut capabilities = capabilities;
             #[cfg(windows)]
-            if platform == "windows" && self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 1)
-                && !capabilities.iter().any(|v| v == nestlink_protocol::native_quality::CAPABILITY) {
+            if platform == "windows"
+                && self
+                    .health
+                    .version
+                    .split('.')
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .is_some_and(|v| v >= 1)
+                && !capabilities
+                    .iter()
+                    .any(|v| v == nestlink_protocol::native_quality::CAPABILITY)
+            {
                 capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into());
             }
             #[cfg(windows)]
@@ -1135,9 +1145,21 @@ impl Sdk {
         #[cfg(windows)]
         if descriptor.platform == "windows" && descriptor.id == installation.device_id {
             let count = descriptor.capabilities.len();
-            if self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 1)
-                && !descriptor.capabilities.iter().any(|v| v == nestlink_protocol::native_quality::CAPABILITY) {
-                descriptor.capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into());
+            if self
+                .health
+                .version
+                .split('.')
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|v| v >= 1)
+                && !descriptor
+                    .capabilities
+                    .iter()
+                    .any(|v| v == nestlink_protocol::native_quality::CAPABILITY)
+            {
+                descriptor
+                    .capabilities
+                    .push(nestlink_protocol::native_quality::CAPABILITY.into());
             }
             if self
                 .health
