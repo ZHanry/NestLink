@@ -2254,6 +2254,17 @@ fn session_binding(
             .supported_capabilities
             .push(nestlink_protocol::native_ice::CAPABILITY.into());
     }
+    #[cfg(windows)]
+    if !options
+        .supported_capabilities
+        .iter()
+        .any(|value| value == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
+        && crate::webrtc_host::minirtc_host_available()
+    {
+        options
+            .supported_capabilities
+            .push(nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into());
+    }
     let claims = permit.claims();
     let media = match (
         nestlink_protocol::media_authority::permit_formats(claims)?,

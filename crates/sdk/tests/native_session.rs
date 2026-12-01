@@ -234,10 +234,14 @@ async fn exercise_coordinator(minirtc: bool, delay_host_proof: bool) -> Result {
             .any(|cap| cap == engine),
         minirtc
     );
-    let mut capabilities = vec!["vp8".into()];
-    if minirtc {
-        capabilities.push(engine.into());
-    }
+    assert!(
+        !permit
+            .claims()
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == nestlink_protocol::native_quality::CAPABILITY)
+    );
+    let capabilities = vec!["vp8".into()];
     let original_permit_digest = permit.digest();
     let original_business_generation = permit.claims().connection_generation;
     assert_eq!(

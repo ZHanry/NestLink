@@ -290,6 +290,15 @@ async fn execute(
     let effect = &mut response.effect;
     let patches = &mut response.patches;
     let local = || identity.ok_or_else(|| Failure::local(FailureKind::LocalIdentityRequired));
+    let supports_native_quality = || {
+        cfg!(windows)
+            && native.is_some_and(|config| {
+                config
+                    .supported_capabilities
+                    .iter()
+                    .any(|value| value == nestlink_protocol::native_quality::CAPABILITY)
+            })
+    };
     match action {
         Action::PreviewNativeSpace { request } => {
             return native_space::preview(
@@ -339,7 +348,11 @@ async fn execute(
                         .iter()
                         .find(|entry| entry.device.id == identity.device_id && !entry.revoked)
                     && write(
-                        sdk.refresh_native_media_features(identity, entry.device.clone()),
+                        sdk.refresh_native_media_features_with_quality(
+                            identity,
+                            entry.device.clone(),
+                            supports_native_quality(),
+                        ),
                         effect,
                         fence,
                     )
@@ -460,9 +473,26 @@ async fn execute(
         Action::EnrollLocalDevice {
             name,
             platform,
-            capabilities,
+            mut capabilities,
             path_mode,
         } => {
+            let quality = nestlink_protocol::native_quality::CAPABILITY;
+            if platform == "windows"
+                && supports_native_quality()
+                && sdk
+                    .health()
+                    .version
+                    .split('.')
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .is_some_and(|major| major >= 1)
+            {
+                if !capabilities.iter().any(|value| value == quality) {
+                    capabilities.push(quality.into());
+                }
+            } else {
+                capabilities.retain(|value| value != quality);
+            }
             write(
                 sdk.enroll(local()?, name, platform, capabilities, path_mode),
                 effect,

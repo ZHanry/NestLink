@@ -144,8 +144,7 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    /// Upgrade allowed browser protocol / Windows media features on a saved key,
-    /// changing its role, extending its lifetime, or reviving a revoked device.
+    /// Refresh browser protocol and Windows media features on the existing signing key.
     pub fn refresh_browser_features(
         &mut self,
         actor: &Principal,
@@ -171,10 +170,11 @@ impl Store {
             || new.name != old.name
             || new.public_key != old.public_key
             || new.path_mode != old.path_mode
-            || old
-                .capabilities
-                .iter()
-                .any(|value| !new.capabilities.contains(value))
+            || old.capabilities.iter().any(|value| {
+                let may_withdraw =
+                    old.platform == "windows" && value == nestlink_protocol::native_quality::CAPABILITY;
+                !may_withdraw && !new.capabilities.contains(value)
+            })
             || new.capabilities.iter().any(|value| {
                 let allowed_addition = match old.platform.as_str() {
                     "web" => matches!(

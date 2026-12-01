@@ -90,7 +90,7 @@ fn enroll_browser(
 }
 
 #[test]
-fn native_media_upgrade_is_same_key_additive_and_cannot_revive_revoked_devices() -> Result {
+fn native_media_refresh_preserves_roles_and_revocation_and_can_withdraw_quality() -> Result {
     let (mut store, _, _, actor, _) = fixture()?;
     let identity = InstallationIdentity::generate();
     let id = enroll(&mut store, &actor, &identity, "native media")?;
@@ -104,6 +104,8 @@ fn native_media_upgrade_is_same_key_additive_and_cannot_revive_revoked_devices()
     upgraded
         .capabilities
         .push(nestlink_protocol::media::H264_CAPABILITY.into());
+    let quality = nestlink_protocol::native_quality::CAPABILITY;
+    upgraded.capabilities.push(quality.into());
     let challenge = store.enrollment_challenge(&actor, 1001)?;
     let mut submission = DeviceRegistration {
         challenge_id: challenge.id,
@@ -150,12 +152,28 @@ fn native_media_upgrade_is_same_key_additive_and_cannot_revive_revoked_devices()
         .device;
     assert_eq!(saved.public_key, original.public_key);
     assert_eq!(saved.capabilities, upgraded.capabilities);
+    upgraded.capabilities.retain(|value| value != quality);
     let challenge = store.enrollment_challenge(&actor, 1002)?;
     let mut submission = DeviceRegistration {
         challenge_id: challenge.id,
         device: upgraded,
         signature: String::new(),
     };
+    submission.signature = URL_SAFE_NO_PAD.encode(
+        identity.sign_action(&store.registration_transcript(&actor, &submission, 1002)?)?,
+    );
+    let mut dropped_role = submission.clone();
+    dropped_role.device.capabilities.retain(|value| value != "host");
+    dropped_role.signature = URL_SAFE_NO_PAD.encode(
+        identity.sign_action(&store.registration_transcript(&actor, &dropped_role, 1002)?)?,
+    );
+    assert!(
+        store
+            .refresh_browser_features(&actor, &id, dropped_role, 1002)
+            .is_err()
+    );
+    store.refresh_browser_features(&actor, &id, submission.clone(), 1002)?;
+    submission.challenge_id = store.enrollment_challenge(&actor, 1002)?.id;
     submission.signature = URL_SAFE_NO_PAD.encode(
         identity.sign_action(&store.registration_transcript(&actor, &submission, 1002)?)?,
     );

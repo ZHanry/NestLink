@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)] [string]$EvidenceDirectory
 )
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 $scratch = $env:RUNNER_TEMP
 $dir = Join-Path $scratch 'minirtc-product-browser'
 New-Item -ItemType Directory -Path $dir | Out-Null
@@ -21,7 +22,7 @@ $deps = Join-Path $env:CARGO_TARGET_DIR "$env:RUST_TARGET/release/deps"
 New-Item -ItemType Directory -Force -Path $deps | Out-Null
 $dlls | Copy-Item -Destination $deps
 cargo test --release --locked --target $env:RUST_TARGET -p nestlink-sdk --test native_session -- --ignored --exact packaged_minirtc_native_endpoints_prove_and_exchange_authorized_frames --nocapture
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$nativeExit = $LASTEXITCODE
 $release = Join-Path $env:CARGO_TARGET_DIR "$env:RUST_TARGET/release"
 cargo build --release --locked --target $env:RUST_TARGET --manifest-path scripts/fixtures/browser-native-host/Cargo.toml
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -37,4 +38,14 @@ npm install --prefix $dir --ignore-scripts --no-audit --no-fund --package-lock=f
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $chrome = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
 python scripts/refactor-browser-native-run.py --files-only --require-minirtc-host-offer --site $SiteDirectory --fixture "$release/nestlink-browser-native-host-fixture.exe" --caddy "$dir/caddy.exe" --browser-executable $chrome --tools "$dir/node_modules/puppeteer-core" --output $EvidenceDirectory
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$browserExit = $LASTEXITCODE
+if (Test-Path -LiteralPath $EvidenceDirectory -PathType Container) {
+    @{
+        passed = ($nativeExit -eq 0)
+        exit_code = $nativeExit
+        source_revision = $checkout
+        minirtc_dll_sha256 = $origin.files['install/bin/nestlink_minirtc.dll'].sha256
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'native-sdk-result.json')
+}
+if ($nativeExit) { exit $nativeExit }
+exit $browserExit

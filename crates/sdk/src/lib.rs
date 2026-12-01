@@ -1008,21 +1008,6 @@ impl Sdk {
                     .next()
                     .and_then(|v| v.parse::<u32>().ok())
                     .is_some_and(|v| v >= 1)
-                && !capabilities
-                    .iter()
-                    .any(|v| v == nestlink_protocol::native_quality::CAPABILITY)
-            {
-                capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into());
-            }
-            #[cfg(windows)]
-            if platform == "windows"
-                && self
-                    .health
-                    .version
-                    .split('.')
-                    .next()
-                    .and_then(|v| v.parse::<u32>().ok())
-                    .is_some_and(|v| v >= 1)
                 && webrtc_host::minirtc_host_available()
                 && !capabilities
                     .iter()
@@ -1123,12 +1108,22 @@ impl Sdk {
             .await
     }
 
-    /// Add only the probed media feature to an existing Windows signing key.
-    /// The server verifies the unchanged identity, roles and descriptor fields.
+    /// Refresh SDK-owned transport and media capabilities on an existing Windows key.
     pub async fn refresh_native_media_features(
         &self,
         installation: &DeviceIdentity,
+        descriptor: DeviceDescriptor,
+    ) -> Result<bool, SdkError> {
+        self.refresh_native_media_features_with_quality(installation, descriptor, false)
+            .await
+    }
+
+    /// The application supplies its actual native video quality protocol support.
+    pub async fn refresh_native_media_features_with_quality(
+        &self,
+        installation: &DeviceIdentity,
         mut descriptor: DeviceDescriptor,
+        supports_quality: bool,
     ) -> Result<bool, SdkError> {
         if self
             .health
@@ -1144,7 +1139,7 @@ impl Sdk {
         }
         #[cfg(windows)]
         if descriptor.platform == "windows" && descriptor.id == installation.device_id {
-            let count = descriptor.capabilities.len();
+            let previous = descriptor.capabilities.clone();
             if self
                 .health
                 .version
@@ -1152,14 +1147,13 @@ impl Sdk {
                 .next()
                 .and_then(|v| v.parse::<u32>().ok())
                 .is_some_and(|v| v >= 1)
-                && !descriptor
-                    .capabilities
-                    .iter()
-                    .any(|v| v == nestlink_protocol::native_quality::CAPABILITY)
             {
-                descriptor
-                    .capabilities
-                    .push(nestlink_protocol::native_quality::CAPABILITY.into());
+                let quality = nestlink_protocol::native_quality::CAPABILITY;
+                if !supports_quality {
+                    descriptor.capabilities.retain(|value| value != quality);
+                } else if !descriptor.capabilities.iter().any(|value| value == quality) {
+                    descriptor.capabilities.push(quality.into());
+                }
             }
             if self
                 .health
@@ -1207,7 +1201,7 @@ impl Sdk {
                     .capabilities
                     .push(nestlink_protocol::media::H264_CAPABILITY.into());
             }
-            if descriptor.capabilities.len() != count {
+            if descriptor.capabilities != previous {
                 let path = format!("{}/features", resource("devices", &installation.device_id)?);
                 self.enroll_descriptor(installation, descriptor, &path)
                     .await?;
@@ -1215,7 +1209,7 @@ impl Sdk {
             }
         }
         #[cfg(not(windows))]
-        let _ = (installation, &mut descriptor);
+        let _ = (installation, &mut descriptor, supports_quality);
         Ok(false)
     }
 
