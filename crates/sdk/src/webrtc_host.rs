@@ -5101,7 +5101,7 @@ fn unix_ms() -> Result<u64, WebRtcHostError> {
         .map_err(|_| WebRtcHostError::Permit)
 }
 
-fn dtls_fingerprint(sdp: &str) -> Result<Vec<u8>, WebRtcHostError> {
+pub(crate) fn dtls_fingerprint(sdp: &str) -> Result<Vec<u8>, WebRtcHostError> {
     let mut fingerprint = None;
     for line in sdp
         .lines()

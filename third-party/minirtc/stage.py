@@ -83,3 +83,47 @@ code = code.replace(route, '''clock, peer_connection, info_.user_id, remote_user
         }
       }''')
 connection.write_text(code, encoding="utf-8")
+
+
+def edit(relative, replacements):
+    path = source / relative
+    content = path.read_text(encoding="utf-8")
+    for before, after in replacements:
+        if content.count(before) != 1:
+            raise RuntimeError(f"unexpected pinned source in {relative}: {before}")
+        content = content.replace(before, after)
+    path.write_text(content, encoding="utf-8")
+
+
+edit("src/ice/ice_agent.cpp", [
+    ("const bool enable_upnp =\n        !direct_policy_.enabled() && !IsTurnForced(turn_mode_);",
+     "const bool enable_upnp = false; // Router mappings require local approval in NestLink."),
+])
+edit("src/pc/minirtc_connection.cpp", [
+    ('if (info_.direct_policy.enabled() && ice_status == "ready") return;',
+     'if (info_.enable_srtp && ice_status == "ready") return;'),
+])
+edit("src/transport/ice_transport.cpp", [
+    ("      if (direct_policy_.enabled()) {\n        if (!ice_transport_controller_->IsSrtpActive())",
+     "      if (enable_srtp_) {\n        if (!ice_transport_controller_->IsSrtpActive())"),
+    ("  if (on_selected_route_ && previous !=", '''  if (ice_ws_transport_) {
+    ice_ws_transport_->Send(json{{"type","native_pair"},{"relay",relay},
+      {"local",local_address},{"remote",remote_address}}.dump());
+  }
+  if (on_selected_route_ && previous !='''),
+])
+edit("src/transport/ice_transport.h", [
+    ("  int DestroyIceTransmission();", '''  int DestroyIceTransmission();
+  bool NestLinkSelectedPair(std::string& local, std::string& remote) {
+    std::lock_guard lock(selected_pair_mutex_);
+    local = local_endpoint_;
+    remote = remote_endpoint_;
+    return !local.empty() && !remote.empty();
+  }'''),
+])
+edit("src/pc/minirtc_connection.h", [
+    ("  int Init() override;", '''  int Init() override;
+  bool NestLinkSelectedPair(std::string& local, std::string& remote) const {
+    return ice_transport_ && ice_transport_->NestLinkSelectedPair(local, remote);
+  }'''),
+])

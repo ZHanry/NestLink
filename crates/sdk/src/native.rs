@@ -40,6 +40,8 @@ use dual_stack::AdditionalFamily;
 #[path = "native/failure.rs"]
 mod failure;
 pub mod ice;
+#[cfg(windows)]
+mod minirtc;
 
 const CONTROL_REQUEST_BUDGET: Duration = Duration::from_secs(5);
 const CANDIDATE_GATHER_BUDGET: Duration = Duration::from_secs(3);
@@ -542,6 +544,8 @@ pub struct ConnectedQuic {
     _endpoint: quinn::Endpoint,
 }
 pub enum NativeTransport {
+    #[cfg(windows)]
+    MiniRtc(minirtc::Carrier),
     Ice {
         connection: quinn::Connection,
         endpoint: quinn::Endpoint,
@@ -736,7 +740,16 @@ impl NativeConnection {
         setup.path = self.candidate.path();
         setup.lifecycle.network = Some(self.network);
         let native_ice = matches!(&self.transport, NativeTransport::Ice { .. });
+        #[cfg(windows)]
+        let native_ice = native_ice || matches!(&self.transport, NativeTransport::MiniRtc(_));
         let mut channels = match self.transport {
+            #[cfg(windows)]
+            NativeTransport::MiniRtc(carrier) => {
+                let (stream, owner, failure) = carrier.into_parts();
+                setup.lifecycle.carrier = Some(failure);
+                let channels = authorize_stream(stream, setup, &local.identity, peer_key).await?;
+                channels.with_transport_owner(owner)
+            }
             NativeTransport::Ice {
                 connection,
                 endpoint,
@@ -1151,6 +1164,27 @@ impl NativeEndpoint {
             && self.permit.claims().paths.contains(&(Path::Direct as i32));
         let relay_allowed = options.local_paths.contains(Path::Relay)
             && self.permit.claims().paths.contains(&(Path::Relay as i32));
+        #[cfg(windows)]
+        if direct_allowed && relay_node_id.is_none() && routes.is_empty() && pcp_gateway.is_none()
+            && self.network_direct.is_none()
+            && self.permit.claims().required_capabilities.iter().any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
+            && crate::webrtc_host::minirtc_host_available()
+        {
+            let deadline = tokio::time::Instant::from_std(self.authorization_deadline)
+                .min(tokio::time::Instant::now() + Duration::from_secs(6));
+            let attempt = tokio::select! {
+                biased;
+                _ = cancellation(&mut cancel) => return Err(SessionEstablishError::Cancelled),
+                result = tokio::time::timeout_at(deadline, minirtc::connect(self, sdk, local, &stun_servers)) => result,
+            };
+            match attempt {
+                Ok(Ok(Some(connection))) => {
+                    return self.authorize_candidate(sdk, local, options, media.as_ref(), connection, cancel).await;
+                }
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(None)) | Err(_) => self.check()?,
+            }
+        }
         let use_ice = direct_allowed
             && sdk.health().native_ice_version == nestlink_protocol::native_ice::VERSION
             && self
@@ -1458,17 +1492,21 @@ impl NativeEndpoint {
                 }
             }
         };
-        self.check()?;
-        self.ensure_current_permit(sdk, local, cancel.clone())
-            .await?;
+        self.authorize_candidate(sdk, local, options, media.as_ref(), connection, cancel).await
+    }
 
+    async fn authorize_candidate(&self, sdk: &Sdk, local: &DeviceIdentity, options: NativeSessionOptions,
+            media: Option<&NativeMediaEvidence>, connection: NativeConnection, mut cancel: watch::Receiver<bool>)
+            -> Result<NativeSession, SessionEstablishError> {
+        self.check()?;
+        self.ensure_current_permit(sdk, local, cancel.clone()).await?;
         let clock = RuntimeClock::default();
         let request_started_ms = clock.monotonic_ms();
         let sample = clock.sample().map_err(nestlink_remote::RemoteError::from)?;
         let binding = session_binding(
             &self.permit,
             options,
-            media.as_ref(),
+            media,
             self.role,
             sample.unix_ms,
         )?;

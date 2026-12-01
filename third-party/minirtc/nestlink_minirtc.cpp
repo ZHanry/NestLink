@@ -45,7 +45,10 @@ struct nl_rtc_peer {
     bool same_route() const {
         if (local_candidate.empty()) return true;
         std::string local, remote;
-        return static_cast<DataChannelConnection*>(engine.get())->NestLinkSelectedPair(local, remote)
+        const bool selected = browser
+            ? static_cast<DataChannelConnection*>(engine.get())->NestLinkSelectedPair(local, remote)
+            : static_cast<MiniRtcConnection*>(engine.get())->NestLinkSelectedPair(local, remote);
+        return selected
             && local == local_candidate && remote == remote_candidate;
     }
     ~nl_rtc_peer() {
@@ -110,7 +113,7 @@ nl_rtc_peer* nl_rtc_open(const uint8_t* bytes, size_t size) {
         if (policy < 0 || policy > 3) return nullptr;
         p.info.turn_mode = static_cast<MiniRtcTurnMode>(policy);
         p.info.enable_srtp = true;
-        p.info.trickle_ice = true;
+        p.info.trickle_ice = j.value("trickle", true);
         p.info.video_content_type = MiniRtcVideoContentType::ScreenContent;
         p.info.video_codec = MiniRtcVideoCodec::H264;
         p.info.video_quality = MiniRtcVideoQualityMedium;
@@ -195,7 +198,7 @@ int nl_rtc_remote(nl_rtc_peer* p, const uint8_t* bytes, size_t size) {
         auto j = json::parse(bytes, bytes + size);
         const auto type = j.at("type").get<std::string>();
         if (type == "authorize_pair") {
-            if (!p->browser || !p->description_applied || !p->local_candidate.empty()) return -1;
+            if (!p->description_applied || !p->local_candidate.empty()) return -1;
             p->local_candidate = j.at("local").get<std::string>();
             p->remote_candidate = j.at("remote").get<std::string>();
             if (p->local_candidate.empty() || p->remote_candidate.empty() || !p->same_route()) return -1;

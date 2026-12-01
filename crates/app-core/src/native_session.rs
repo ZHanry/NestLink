@@ -100,6 +100,10 @@ impl NativeSessionConfig {
                     nestlink_protocol::native_ice::CAPABILITY.into(),
                     nestlink_protocol::native_qos::CAPABILITY.into(),
                 ];
+                #[cfg(windows)]
+                if nestlink_sdk::webrtc_host::minirtc_host_available() {
+                    capabilities.push(nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into());
+                }
                 if nestlink_media_codec::h264_hardware_available() {
                     capabilities.push(nestlink_protocol::media::H264_CAPABILITY.into());
                 }

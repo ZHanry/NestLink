@@ -848,6 +848,7 @@ impl Sdk {
         };
         if host_offer_available && version.as_slice() >= [1, 0].as_slice() {
             protocol_features.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
+            if view.permissions.contains(&(Permission::View as i32)) { protocol_features.push(nestlink_protocol::webrtc::quality::CAPABILITY.into()); }
         }
         let proof = DeviceActionClaims {
             schema_version: SCHEMA_VERSION,
@@ -992,6 +993,13 @@ impl Sdk {
         #[cfg(not(target_arch = "wasm32"))]
         let capabilities = {
             let mut capabilities = capabilities;
+            #[cfg(windows)]
+            if platform == "windows" && self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 1)
+                && webrtc_host::minirtc_host_available()
+                && !capabilities.iter().any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
+            {
+                capabilities.push(nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into());
+            }
             if self.health.native_ice_version == nestlink_protocol::native_ice::VERSION
                 && matches!(
                     platform.as_str(),
@@ -1048,6 +1056,10 @@ impl Sdk {
         {
             descriptor.capabilities.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
         }
+        if descriptor.capabilities.iter().any(|v| v == nestlink_protocol::ice::HOST_OFFER_CAPABILITY)
+            && !descriptor.capabilities.iter().any(|v| v == nestlink_protocol::webrtc::quality::CAPABILITY) {
+            descriptor.capabilities.push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
+        }
         let path = format!("{}/features", resource("devices", &installation.device_id)?);
         self.enroll_descriptor(installation, descriptor, &path)
             .await
@@ -1075,6 +1087,12 @@ impl Sdk {
         #[cfg(windows)]
         if descriptor.platform == "windows" && descriptor.id == installation.device_id {
             let count = descriptor.capabilities.len();
+            if self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 1)
+                && webrtc_host::minirtc_host_available()
+                && !descriptor.capabilities.iter().any(|v| v == nestlink_protocol::native_ice::MINIRTC_CAPABILITY)
+            {
+                descriptor.capabilities.push(nestlink_protocol::native_ice::MINIRTC_CAPABILITY.into());
+            }
             if self.health.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|major| major >= 1)
                 && descriptor.capabilities.iter().any(|value| value == "host")
                 && !descriptor.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY)
