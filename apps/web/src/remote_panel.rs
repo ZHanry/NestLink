@@ -35,6 +35,10 @@ use zeroize::Zeroizing;
 mod data_panel;
 use data_panel::RemoteDataPanel;
 mod display_selector;
+mod video_settings;
+use video_settings::RemoteVideoSettings;
+use nestlink_protocol::webrtc::quality::Operation as QualityOperation;
+use nestlink_web::browser_peer::{QualitySnapshot, QualityStatus};
 use display_selector::RemoteDisplaySelector;
 
 thread_local! {
@@ -163,6 +167,7 @@ struct SessionUi {
     display_switching: RwSignal<bool>,
     password_offer: RwSignal<Option<PasswordOffer>>,
     statistics: RwSignal<Option<MediaStatistics>>,
+    quality: RwSignal<QualitySnapshot>,
 }
 impl SessionUi {
     fn status(self, message: impl Into<String>) {
@@ -184,6 +189,7 @@ struct RemoteRun {
     peer: RefCell<Option<PeerCancellation>>,
     request_created: Cell<bool>,
     display_request: Cell<Option<u32>>,
+    quality_request: Cell<Option<QualityOperation>>,
     input_paused: Rc<Cell<bool>>,
     stream: MediaStream,
     video: HtmlVideoElement,
@@ -210,6 +216,7 @@ impl RemoteRun {
     fn cancel(&self) {
         self.cancelled.set(true);
         self.display_request.set(None);
+        self.quality_request.set(None);
         self.password_submission.borrow_mut().take();
         self.input_paused.set(true);
         for approval in &self.data_consent {
@@ -460,6 +467,7 @@ pub fn RemotePanel(
     let displays = RwSignal::new(None::<PeerDisplaySnapshot>);
     let display_switching = RwSignal::new(false);
     let statistics = RwSignal::new(None::<MediaStatistics>);
+    let quality = RwSignal::new(QualitySnapshot::default());
     let tools_open = RwSignal::new(false);
     let options_open = RwSignal::new(true);
     let pending_cleanup = RwSignal::new(retained_count());
@@ -494,6 +502,7 @@ pub fn RemotePanel(
         displays.set(None);
         display_switching.set(false);
         statistics.set(None);
+        quality.set(QualitySnapshot::default());
         tools_open.set(false);
         password_offer.set(None);
         remote_password.set(Zeroizing::new(String::new()));
@@ -575,6 +584,7 @@ pub fn RemotePanel(
             peer: RefCell::new(None),
             request_created: Cell::new(false),
             display_request: Cell::new(None),
+            quality_request: Cell::new(None),
             input_paused: Rc::new(Cell::new(true)),
             stream,
             video,
@@ -622,6 +632,7 @@ pub fn RemotePanel(
                     display_switching,
                     password_offer,
                     statistics,
+                    quality,
                 },
             )
             .await;
@@ -656,6 +667,7 @@ pub fn RemotePanel(
                 let _ = displays.try_set(None);
                 let _ = display_switching.try_set(false);
                 let _ = statistics.try_set(None);
+                let _ = quality.try_set(QualitySnapshot::default());
                 let _ = password_offer.try_set(None);
                 let _ = remote_password.try_set(Zeroizing::new(String::new()));
                 let _ = status.try_set(t("连接已停止。", "Connection stopped.").into());
@@ -794,6 +806,14 @@ pub fn RemotePanel(
         }
     };
 
+    let submit_video_settings = Callback::new(move |operation: QualityOperation| {
+        if active.get_untracked() && !display_switching.get_untracked()
+            && let Some(run) = owner.get_value() && run.check().is_ok()
+            && run.quality_request.get().is_none() && quality.get_untracked().status != QualityStatus::Waiting {
+            run.quality_request.set(Some(operation));
+            quality.update(|state| state.status = QualityStatus::Waiting);
+        }
+    });
     let select_display = Callback::new(move |source: u32| {
         if !active.get_untracked() || display_switching.get_untracked() {
             return;
@@ -888,6 +908,7 @@ pub fn RemotePanel(
                     <section id="remote-operation-center" class="remote-operation-center" aria-label=move || t("操作中心", "Control center")>
                         <header class="operation-center-head"><h3>{move || t("操作中心", "Control center")}</h3><button class="text-button" type="button" on:click=move |_| tools_open.set(false)>{move || t("收起", "Hide")}</button></header>
                         <RemoteDisplaySelector snapshot=displays switching=display_switching active select=select_display />
+                        <RemoteVideoSettings snapshot=quality submit=submit_video_settings />
                         <div class="local-playback-controls">
                             <label>{move || t("画面缩放", "Display scale")}<select prop:value=move || if original_size.get() { "original" } else { "fit" } on:change=move |ev| original_size.set(event_target_value(&ev) == "original")>
                                 <option value="fit">{move || t("适应窗口", "Fit to window")}</option>
@@ -1229,6 +1250,7 @@ async fn run_session(
             .selected
             .clone()
             .ok_or_else(|| i18n::peer_error(&PeerError::SignalRejected))?;
+        peer.request_video_settings(None);
         let _ = ui.displays.try_set(Some(initial_display));
         let _ = ui.display_switching.try_set(false);
         Some(selected_display)
@@ -1258,7 +1280,20 @@ async fn run_session(
         if ui.generation.try_get_untracked() != Some(ui.revision) {
             return Err(t("连接页面已更换。", "The connection page changed.").into());
         }
+        if let Some(operation) = run.quality_request.take() {
+            match operation {
+                QualityOperation::Query => peer.request_video_settings(None),
+                QualityOperation::Set { settings } => peer.request_video_settings(Some(settings)),
+                _ => {}
+            }
+        }
+        if !requested.files_only {
+            let current = peer.video_settings();
+            if ui.quality.try_get_untracked() != Some(current) { let _ = ui.quality.try_set(current); }
+        }
         if let Some(source) = run.display_request.take() {
+            peer.reset_video_settings();
+            let _ = ui.quality.try_set(QualitySnapshot::default());
             // Drop first: release all old keys/buttons and unregister event
             // listeners before the ordered Select can reach the host.
             drop(input_capture.take());
@@ -1283,6 +1318,7 @@ async fn run_session(
             {
                 input_capture = attach_input_capture(&run, &peer, needs_input)?;
                 selected_display = Some(selection.clone());
+                peer.request_video_settings(None);
                 last_media_time = run.video.current_time();
                 ui.picture(false);
                 let _ = ui.display_switching.try_set(false);
@@ -1309,6 +1345,9 @@ async fn run_session(
             // Consume only the generation used to create this offer. A newer
             // online/offline event during signaling or path verification must
             // remain pending and trigger one follow-up restart.
+            peer.reset_video_settings();
+            run.quality_request.set(None);
+            let _ = ui.quality.try_set(QualitySnapshot::default());
             observed_network = current_network;
             previous_media_sample = None;
             let _ = ui.statistics.try_set(None);
@@ -1338,6 +1377,7 @@ async fn run_session(
             };
             path = verified_path;
             if !requested.files_only {
+                peer.request_video_settings(None);
                 ui.status(session_status(path, false, false));
             }
             last_media_time = run.video.current_time();
