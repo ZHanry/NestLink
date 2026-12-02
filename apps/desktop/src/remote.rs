@@ -721,8 +721,8 @@ impl DesktopApp {
                                 "系统声音"
                             },
                         );
-                        ui.add_space(10.);
-                        widgets::surface(ui).show(ui, |ui| {
+                        ui.separator();
+                        ui.vertical(|ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.strong(self.t("文件与剪贴板", "Files and clipboard"));
                                 ui.columns(2, |columns| {

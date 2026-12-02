@@ -329,7 +329,6 @@ fn App() -> impl IntoView {
     let nav_open = RwSignal::new(false);
     let nav_toggle = NodeRef::<leptos::html::Button>::new();
     let workspace_main = NodeRef::<leptos::html::Main>::new();
-    let menu_inert = move || nav_open.get().then_some("");
     let focus_workspace = move || {
         #[cfg(target_arch = "wasm32")]
         request_animation_frame(move || {
@@ -1143,7 +1142,7 @@ fn App() -> impl IntoView {
     };
 
     view! {
-        <header class="app-topbar" attr:inert=menu_inert class:entry-topbar=move || screen.get() != Screen::Workspace>
+        <header class="app-topbar" inert=move || nav_open.get() class:entry-topbar=move || screen.get() != Screen::Workspace>
             <Show when=move || screen.get() == Screen::Workspace>
                 <span class="topbar-context">
                     <WorkspaceIcon kind=Section::Nodes />
@@ -1212,7 +1211,7 @@ fn App() -> impl IntoView {
                                 close_menu();
                             }
                         }>
-                        <a class="skip-link" attr:inert=menu_inert href="#workspace-main">{move || t("跳到页面内容", "Skip to page content")}</a>
+                        <a class="skip-link" inert=move || nav_open.get() href="#workspace-main">{move || t("跳到页面内容", "Skip to page content")}</a>
                         <aside class="sidebar" class:nav-open=move || nav_open.get()>
                             <Brand />
                             <button class="mobile-nav-shade" type="button" tabindex="-1" aria-label=move || t("关闭导航", "Close navigation") on:click=move |_| close_menu()></button>
@@ -1245,7 +1244,7 @@ fn App() -> impl IntoView {
                                 <button class="text-button" type="button" on:click=move |_| sign_out.run(()) disabled=move || busy.get()>{move || t("退出登录", "Sign out")}</button>
                             </div>
                         </aside>
-                        <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1" attr:inert=menu_inert>
+                        <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1" inert=move || nav_open.get()>
                             <header class="page-head" class:has-tabs=move || group().is_some()>
                                 <div class="page-heading">
                                     <h1>{move || group().unwrap_or_else(|| section.get()).title()}</h1>

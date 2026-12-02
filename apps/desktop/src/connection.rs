@@ -434,8 +434,9 @@ impl DesktopApp {
                         ui.spacing_mut().interact_size.y = 22.;
                         ui.small(self.t("当前控制中心", "Current control center"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.link(self.t("连接其他服务器", "Connect to another server"))
-                                .clicked()
+                            let label = self.t("连接其他服务器", "Connect to another server");
+                            let text = RichText::new(label).color(ui.visuals().hyperlink_color);
+                            ui.add(egui::Button::new(text).frame(false)).clicked()
                         })
                         .inner
                     })
