@@ -541,7 +541,7 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
                 } else {
                     "已连接 · 直连"
                 };
-                assert_eq!(workspace.bounds(route).len(), 1);
+                assert_eq!(workspace.label_bounds(route).len(), 1);
                 let baseline = workspace.bounds(disconnect);
                 assert_eq!(baseline.len(), 1);
                 assert!(

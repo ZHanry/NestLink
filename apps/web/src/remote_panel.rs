@@ -938,6 +938,9 @@ pub fn RemotePanel(
             Some(key)
         })
     });
+    let progress_phase = move || {
+        (active.get() || problem.with(|text| !text.is_empty())).then(|| phase.get())
+    };
     view! {
         <Show when=move || target.get().is_some()>
             <dialog node_ref=remote_dialog id="remote-session" class="remote-session" aria-labelledby="remote-session-title" on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); reset(); target.set(None); }>
@@ -961,14 +964,12 @@ pub fn RemotePanel(
                     </div>
                 </header>
                 <div class="remote-progress-slot">
-                <Show when=move || active.get() || !problem.get().is_empty()>
                     <ol class="remote-progress" aria-label=move || t("连接进度", "Connection progress")>
-                        <li class:current={move || phase.get() == 0} class:done={move || phase.get() > 0} aria-current={move || (phase.get() == 0).then_some("step")}>{move || t("请求批准", "Request access")}</li>
-                        <li class:current={move || phase.get() == 1} class:done={move || phase.get() > 1} aria-current={move || (phase.get() == 1).then_some("step")}>{move || if files_only() { t("准备文件", "Prepare files") } else { t("准备屏幕", "Prepare screen") }}</li>
-                        <li class:current={move || phase.get() == 2} class:done={move || phase.get() > 2} aria-current={move || (phase.get() == 2).then_some("step")}>{move || t("建立连接", "Connect")}</li>
-                        <li class:current={move || phase.get() == 3} aria-current={move || (phase.get() == 3).then_some("step")}>{move || t("远程会话", "Remote session")}</li>
+                        <li class:current={move || progress_phase() == Some(0)} class:done={move || progress_phase().is_some_and(|step| step > 0)} aria-current={move || (progress_phase() == Some(0)).then_some("step")}>{move || t("请求批准", "Request access")}</li>
+                        <li class:current={move || progress_phase() == Some(1)} class:done={move || progress_phase().is_some_and(|step| step > 1)} aria-current={move || (progress_phase() == Some(1)).then_some("step")}>{move || if files_only() { t("准备文件", "Prepare files") } else { t("准备屏幕", "Prepare screen") }}</li>
+                        <li class:current={move || progress_phase() == Some(2)} class:done={move || progress_phase().is_some_and(|step| step > 2)} aria-current={move || (progress_phase() == Some(2)).then_some("step")}>{move || t("建立连接", "Connect")}</li>
+                        <li class:current={move || progress_phase() == Some(3)} aria-current={move || (progress_phase() == Some(3)).then_some("step")}>{move || t("远程会话", "Remote session")}</li>
                     </ol>
-                </Show>
                 </div>
                 <div class="remote-session-body">
                 <Show when=move || tools_open.get() && !files_only()>
@@ -1065,7 +1066,7 @@ pub fn RemotePanel(
                     </div>
                     <button class="primary" type="button" on:click=move |_| start() disabled=move || active.get() || !options.with(|draft| draft.permissions.valid())>{move || t("重新连接", "Reconnect")}</button>
                 </footer>
-                <div class="remote-error-slot"><Show when=move || !problem.get().is_empty()><p class="error-message remote-error" role="alert">{move || problem.get()}</p></Show></div>
+                <div class="remote-error-slot"><Show when=move || !problem.get().is_empty()><p class="error-message remote-error" role="alert" tabindex="0">{move || problem.get()}</p></Show></div>
             </dialog>
         </Show>
     }

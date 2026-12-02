@@ -121,10 +121,18 @@ jobs:
         run: python scripts/refactor-windows-normal-user.py cargo clippy --locked -p nestlink-desktop --all-targets -- -D warnings
       - name: Render Windows native UI previews
         id: previews
-        if: ${{ !cancelled() && steps.windows_ui_tests.outcome == 'success' }}
-        run: python scripts/refactor-windows-normal-user.py python scripts/render-native-review.py "$env:NESTLINK_UI_REVIEW_DIR"
+        if: ${{ !cancelled() && steps.windows_ui_tests.outcome != 'skipped' }}
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath (Join-Path $env:NESTLINK_UI_REVIEW_DIR 'remote-light.json'))) {
+            if ('${{ steps.windows_ui_tests.outcome }}' -eq 'success') { throw 'Expected Windows review frames' }
+            exit 0
+          }
+          python scripts/refactor-windows-normal-user.py python scripts/render-native-review.py "$env:NESTLINK_UI_REVIEW_DIR"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'rendered=true' >> $env:GITHUB_OUTPUT
       - name: Retain Windows native PNG previews
-        if: ${{ !cancelled() && steps.previews.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.previews.outputs.rendered == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: desktop-ui-windows-previews-${{ github.sha }}
