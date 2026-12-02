@@ -1,9 +1,9 @@
 name: Windows desktop UI regression
 on:
   push:
-    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', '.github/workflows/desktop-ui.yml']
+    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
   pull_request:
-    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', '.github/workflows/desktop-ui.yml']
+    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -108,6 +108,7 @@ jobs:
       - name: Compile production Windows desktop and server
         run: python scripts/refactor-windows-normal-user.py cargo check --locked -p nestlink-desktop -p nestlink-server
       - name: Run Windows fonts, geometry, interaction and login regressions
+        id: windows_ui_tests
         run: python scripts/refactor-windows-normal-user.py cargo test --locked -p nestlink-desktop --lib -p nestlink-storage --test control -- --test-threads=1
       - name: Retain Windows synthetic native frames
         if: always()
@@ -118,3 +119,14 @@ jobs:
           if-no-files-found: warn
       - name: Check Windows desktop warnings
         run: python scripts/refactor-windows-normal-user.py cargo clippy --locked -p nestlink-desktop --all-targets -- -D warnings
+      - name: Render Windows native UI previews
+        id: previews
+        if: ${{ !cancelled() && steps.windows_ui_tests.outcome == 'success' }}
+        run: python scripts/refactor-windows-normal-user.py python scripts/render-native-review.py "$env:NESTLINK_UI_REVIEW_DIR"
+      - name: Retain Windows native PNG previews
+        if: ${{ !cancelled() && steps.previews.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: desktop-ui-windows-previews-${{ github.sha }}
+          path: ${{ env.NESTLINK_UI_REVIEW_DIR }}/previews/*.png
+          if-no-files-found: error

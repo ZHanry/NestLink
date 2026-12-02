@@ -100,7 +100,7 @@ async function pages(page, args, report) {
       sidebar_color: getComputedStyle(document.querySelector('.sidebar')).backgroundColor }));
     check(!layout.horizontal_overflow && layout.headings === 1 && layout.sidebar_width === 214,
       'Approved page frame is missing or overflows: ' + name);
-    const sidebar = palette[layout.dark ? 'dark' : 'light'].sidebar;
+    const sidebar = palette[layout.dark ? 'dark' : 'light'].rail;
     const rgb = sidebar.slice(1).match(/../g).map(value => parseInt(value, 16));
     check(layout.sidebar_color === 'rgb(' + rgb.join(', ') + ')', 'Sidebar must use the shared theme token');
     await page.screenshot({ path: args.report.replace(/\.json$/, '-console-' + name + '.png'), fullPage: false });

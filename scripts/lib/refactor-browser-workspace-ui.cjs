@@ -143,10 +143,24 @@ async function workspaces(page, args, report) {
     if (viewport.width === 1440) {
       await page.screenshot({ path: picturePath(args, 'workspace'), fullPage: false });
       facts.screenshots.push('workspace');
+      if (args.engine === 'chrome') {
+        try {
+          await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
+          await afterPaint(page);
+          check(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches), 'Dark workspace theme did not activate');
+          await page.screenshot({ path: picturePath(args, 'workspace-dark'), fullPage: false });
+        } finally {
+          await page.emulateMediaFeatures([]);
+        }
+      }
     }
     if (viewport.width === 390) {
+      await page.waitForFunction(() => document.activeElement?.id === 'selected-device-title', { timeout: 3000 });
+      const selectedRow = await page.$eval('.device-record[aria-pressed="true"]', element => element.id);
+      await page.screenshot({ path: picturePath(args, 'workspace-phone'), fullPage: false });
       await namedClick(page, '.back-to-devices', ['返回设备', 'Back to devices']);
       await page.waitForSelector('.desktop-directory button.record', { visible: true, timeout: 5000 });
+      await page.waitForFunction(id => document.activeElement?.id === id, { timeout: 3000 }, selectedRow);
       check(await page.$eval('.desktop-detail', element => getComputedStyle(element).display) === 'none',
         'Narrow back navigation must return to the device directory');
     }
