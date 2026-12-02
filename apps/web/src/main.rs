@@ -341,7 +341,11 @@ fn App() -> impl IntoView {
     #[cfg(target_arch = "wasm32")]
     {
         let viewport_listener = window_event_listener(leptos::ev::resize, move |_| {
-            if nav_open.get_untracked() && nav_toggle.get().is_some_and(|button| button.client_width() == 0) {
+            if nav_open.get_untracked()
+                && nav_toggle
+                    .get()
+                    .is_some_and(|button| button.client_width() == 0)
+            {
                 nav_open.set(false);
                 focus_workspace();
             }

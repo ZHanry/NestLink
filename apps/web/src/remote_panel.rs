@@ -1180,10 +1180,9 @@ async fn run_session(
             "等待被控设备批准本次访问权限…",
             "Waiting for the remote device to approve this request…",
         ),
-        AccessMethod::TrustedDevice => t(
-            "正在核验受信设备授权…",
-            "Checking trusted-device approval…",
-        ),
+        AccessMethod::TrustedDevice => {
+            t("正在核验受信设备授权…", "Checking trusted-device approval…")
+        }
         AccessMethod::Password => t(
             "正在核验本次密码授权…",
             "Checking password approval for this request…",
