@@ -184,30 +184,26 @@ impl DesktopApp {
                 .iter()
                 .any(|view| Some(view.device.id.as_str()) == local_id && !view.revoked)
         });
-        let width = ui.available_width();
-        let height = ui.available_height().max(220.);
-        let navigation_width = (width * 0.34).clamp(208., 392.);
-        let detail_width = (width - navigation_width - 16.).max(220.);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.;
-            widgets::fixed_region(
-                ui,
-                "remote-device-directory",
-                egui::vec2(navigation_width, height),
-                |ui| {
-                    widgets::surface(ui)
-                        .inner_margin(if navigation_width < 250. { 10 } else { 16 })
-                        .show(ui, |ui| self.remote_device_list(ui, snapshot, local_id));
-                },
-            );
-            widgets::fixed_region(
-                ui,
-                "remote-device-inspector",
-                egui::vec2(detail_width, height),
-                |ui| {
+        widgets::surface(ui).inner_margin(0).show(ui, |ui| {
+            let width = ui.available_width();
+            let height = ui.available_height().max(200.);
+            let directory_width = (width * 0.30).clamp(202., 340.);
+            let detail_width = (width - directory_width - 1.).max(200.);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 1.;
+                widgets::fixed_region(ui, "remote-device-directory", egui::vec2(directory_width, height), |ui| {
+                    let bounds = ui.max_rect();
+                    ui.painter().vline(bounds.right(), bounds.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
+                    egui::Frame::new().inner_margin(if directory_width < 250. { 12 } else { 20 }).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = self.tokens.spacing.egui_item_horizontal;
+                        self.remote_device_list(ui, snapshot, local_id);
+                    });
+                });
+                widgets::fixed_region(ui, "remote-device-inspector", egui::vec2(detail_width, height), |ui| {
+                    ui.spacing_mut().item_spacing.x = self.tokens.spacing.egui_item_horizontal;
                     self.remote_connection_options(ui, snapshot, enrolled);
-                },
-            );
+                });
+            });
         });
     }
 
@@ -244,35 +240,6 @@ impl DesktopApp {
                 search.request_focus();
             }
         });
-        let state_width = ui.available_width();
-        widgets::fixed_region(
-            ui,
-            "device-directory-state",
-            egui::vec2(state_width, 28.),
-            |ui| {
-                let (text, error) = if let Some(error) = &snapshot.devices.error {
-                    (widgets::failure(error, self.english), true)
-                } else if snapshot.devices.loading.is_some() {
-                    (self.t("正在刷新设备", "Refreshing devices").into(), false)
-                } else {
-                    (
-                        self.t("登记状态不代表当前在线", "Enrollment does not imply online")
-                            .into(),
-                        false,
-                    )
-                };
-                let color = if error {
-                    ui.visuals().error_fg_color
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&text).small().color(color)).truncate(),
-                )
-                .on_hover_text(text);
-            },
-        );
-        ui.separator();
         let query = self.remote.search.trim().to_lowercase();
         let hosts: Vec<_> = snapshot
             .devices
@@ -288,6 +255,38 @@ impl DesktopApp {
                     || view.device.id.to_lowercase().contains(&query)
             })
             .collect();
+        let state_width = ui.available_width();
+        widgets::fixed_region(
+            ui,
+            "device-directory-state",
+            egui::vec2(state_width, 28.),
+            |ui| {
+                let (text, error) = if let Some(error) = &snapshot.devices.error {
+                    (widgets::failure(error, self.english), true)
+                } else if snapshot.devices.loading.is_some() {
+                    (self.t("正在刷新设备", "Refreshing devices").into(), false)
+                } else {
+                    (
+                        if self.english {
+                            format!("{} {}", hosts.len(), if hosts.len() == 1 { "computer" } else { "computers" })
+                        } else {
+                            format!("{} 台设备", hosts.len())
+                        },
+                        false,
+                    )
+                };
+                let color = if error {
+                    ui.visuals().error_fg_color
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&text).small().color(color)).truncate(),
+                )
+                .on_hover_text(text);
+            },
+        );
+        ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("remote-device-picker")
             .max_height(ui.available_height())
@@ -471,7 +470,7 @@ impl DesktopApp {
             });
         let spacious =
             ui.ctx().content_rect().width() >= 1000. && ui.ctx().content_rect().height() >= 700.;
-        widgets::surface(ui)
+        egui::Frame::new()
             .inner_margin(if spacious { 26 } else { 14 })
             .show(ui, |ui| {
                 egui::Panel::bottom("remote-connection-actions")
@@ -658,7 +657,7 @@ impl DesktopApp {
                                 }
                             });
                         } else if spacious && self.remote.inspector_tab == 0 {
-                            ui.small(self.t("可请求的会话权限", "Requested session permissions"));
+                            ui.label(egui::RichText::new(self.t("会话权限", "Session access")).font(theme::heading_font(17.)));
                             ui.columns(2, |columns| {
                                 if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, !self.remote.permissions[1], if self.english { "Host approval" } else { "首次批准" }).clicked() { self.remote.permissions[1] = false; }
                                 if widgets::capability_option(&mut columns[1], Icon::Devices, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions[1], if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.permissions[1] = !self.remote.permissions[1]; }
@@ -666,7 +665,7 @@ impl DesktopApp {
                                 if widgets::capability_option(&mut columns[1], Icon::Audit, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6], if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.inspector_tab = 2; }
                             });
                             ui.add_space(10.);
-                            ui.small(self.t("选择本次需要的权限，对方批准后即可进入远程桌面。文件与剪贴板的细分权限在「访问权限」中设置。", "Choose the permissions for this connection. The host must approve them. Configure individual file and clipboard permissions under Access permissions."));
+                            ui.small(self.t("文件与剪贴板的传输方向可在「访问权限」中选择。", "Choose file and clipboard transfer directions under Access permissions."));
                         } else {
                         ui.small(self.t("本次连接的权限", "Permissions for this connection"));
                         ui.horizontal(|ui| {
@@ -794,14 +793,9 @@ impl DesktopApp {
         }
     }
     pub(crate) fn remote_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        widgets::page_heading(
-            ui,
-            self.t("远程桌面", "Remote desktop"),
-            self.t(
-                "远程控制其他设备，并在获准的会话中传输文件。",
-                "Control remote devices and transfer files within an authorized session.",
-            ),
-        );
+        let short = ui.ctx().content_rect().height() < 700.;
+        let title_size = if short { 22. } else { self.tokens.typography.title };
+        ui.label(egui::RichText::new(self.t("远程桌面", "Remote desktop")).font(theme::heading_font(title_size)));
         reconcile_host_selection(&mut self.remote, snapshot);
         let waiting = incoming_requests(snapshot).count();
         let local_id = snapshot
@@ -881,14 +875,10 @@ impl DesktopApp {
             "local-identity-and-inbox",
             egui::vec2(
                 workspace_width,
-                if ui.ctx().content_rect().height() < 700. {
-                    72.
-                } else {
-                    86.
-                },
+                if short { 58. } else { 68. },
             ),
             |ui| {
-                widgets::surface(ui).inner_margin(12).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 4)).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal_top(|ui| {
                         let actions = if self.english { 268. } else { 228. };

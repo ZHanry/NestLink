@@ -11,7 +11,8 @@ import subprocess
 import tempfile
 
 
-FRAMES = ("remote-light", "remote-small", "remote-files", "session-dark", "signin-light")
+FRAMES = ("remote-light", "remote-dark", "remote-small", "remote-files", "session-dark",
+          "connect-light", "signin-light", "signin-error-small")
 VIEWER = r"""<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
 <script type="application/octet-stream" id="frame">FRAME_BASE64</script>

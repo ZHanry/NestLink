@@ -614,25 +614,23 @@ pub fn capability_option(
     });
     let border = if response.has_focus() {
         egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
-    } else if selected {
-        egui::Stroke::new(1., ui.visuals().hyperlink_color.gamma_multiply(0.6))
     } else {
-        ui.visuals().widgets.noninteractive.bg_stroke
+        egui::Stroke::NONE
     };
     let fill = if selected {
         ui.visuals().selection.bg_fill.gamma_multiply(0.08)
     } else if response.hovered() {
         ui.visuals().widgets.hovered.weak_bg_fill
     } else {
-        ui.visuals().window_fill
+        egui::Color32::TRANSPARENT
     };
     ui.painter()
-        .rect(rect, 7., fill, border, egui::StrokeKind::Inside);
+        .rect(rect, 6., fill, border, egui::StrokeKind::Inside);
     crate::icons::paint(
         ui,
         icon,
         rect.left_center() + egui::vec2(20., 0.),
-        16.,
+        18.,
         if selected {
             ui.visuals().hyperlink_color
         } else {
@@ -648,20 +646,21 @@ pub fn capability_option(
         text_rect.left_center() - egui::vec2(0., 8.),
         egui::Align2::LEFT_CENTER,
         label,
-        crate::theme::heading_font(12.),
+        crate::theme::heading_font(14.),
         ui.visuals().text_color(),
     );
     painter.text(
         text_rect.left_center() + egui::vec2(0., 9.),
         egui::Align2::LEFT_CENTER,
         caption,
-        egui::FontId::proportional(11.),
+        egui::FontId::proportional(12.),
         ui.visuals().weak_text_color(),
     );
     let center = rect.right_center() - egui::vec2(14., 0.);
+    let check = egui::Rect::from_center_size(center, egui::vec2(15., 15.));
     if selected {
         ui.painter()
-            .circle_filled(center, 7., ui.visuals().selection.bg_fill);
+            .rect_filled(check, 4., ui.visuals().selection.bg_fill);
         let ink = egui::Stroke::new(1.4, ui.visuals().selection.stroke.color);
         ui.painter().line_segment(
             [center + egui::vec2(-3.5, 0.), center + egui::vec2(-1., 2.5)],
@@ -676,7 +675,7 @@ pub fn capability_option(
         );
     } else {
         ui.painter()
-            .circle_stroke(center, 6.5, ui.visuals().widgets.inactive.bg_stroke);
+            .rect_stroke(check, 4., egui::Stroke::new(1., ui.visuals().weak_text_color()), egui::StrokeKind::Inside);
     }
     response.on_hover_text(format!("{label} · {caption}"))
 }
@@ -897,14 +896,18 @@ pub fn tab(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
     } else {
         egui::RichText::new(text)
     };
-    let button = egui::Button::new(label.color(color))
+    let response = ui.add(egui::Button::new(label.color(color))
         .selected(selected)
-        .min_size(egui::vec2(76., 34.));
+        .frame(false)
+        .min_size(egui::vec2(76., 34.)));
     if selected {
-        ui.add(button.fill(ui.visuals().selection.bg_fill.gamma_multiply(0.12)))
-    } else {
-        ui.add(button.frame(false))
+        let indicator = egui::Rect::from_center_size(
+            response.rect.center_bottom() - egui::vec2(0., 2.),
+            egui::vec2(22., 3.),
+        );
+        ui.painter().rect_filled(indicator, 2., ui.visuals().hyperlink_color);
     }
+    response
 }
 
 /// A measured value from a live snapshot, with a separate descriptive label.

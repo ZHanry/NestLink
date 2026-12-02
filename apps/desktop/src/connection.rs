@@ -3,123 +3,111 @@ use eframe::egui::{self, RichText};
 use nestlink_app_core::{Action, ApprovedServer, Authentication, Snapshot};
 use nestlink_app_ipc::wire::Command;
 
+fn entry_form(
+    ui: &mut egui::Ui,
+    standalone: bool,
+    icon: crate::icons::Icon,
+    title: &str,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let compact = ui.ctx().content_rect().height() < 700.;
+    let padding: i8 = if compact { 18 } else { 32 };
+    let inset = if standalone { f32::from(padding) * 2. + 2. } else { 0. };
+    let width = (ui.available_width() - inset).clamp(1., 408.);
+    let form = |ui: &mut egui::Ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = if compact { 5. } else { 9. };
+        ui.horizontal(|ui| {
+            crate::icons::badge(ui, icon, if compact { 32. } else { 40. });
+            ui.label(RichText::new(title).font(crate::theme::heading_font(if compact {
+                23.
+            } else {
+                28.
+            })));
+        });
+        ui.add_space(if compact { 2. } else { 8. });
+        contents(ui);
+    };
+    if standalone {
+        if !compact {
+            ui.add_space((ui.clip_rect().height() * 0.13).min(122.));
+        }
+        let mut bounds = ui.available_rect_before_wrap();
+        let left = bounds.center().x - (width + inset) * 0.5;
+        bounds.min.x = left;
+        bounds.max.x = left + width + inset;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(bounds)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| widgets::surface(ui).inner_margin(padding).show(ui, form),
+        );
+    } else {
+        ui.vertical(form);
+    }
+}
+
 impl DesktopApp {
     pub(crate) fn connection_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        ui.add_space(0.);
-        ui.horizontal_top(|ui| {
-            if ui.available_width()>900. { self.login_brand_panel(ui); }
-            ui.add_space(((ui.available_width() - 330.) / 2.).max(0.));
-            ui.vertical(|ui| {
-                if ui.ctx().content_rect().height() < 700. {
-                    ui.spacing_mut().item_spacing.y = 4.;
-                }
-                ui.set_width(330.);
-                ui.add_space(((ui.ctx().content_rect().height() - 620.) / 2.).max(0.));
-                ui.add_space(12.);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.t("连接你的控制中心", "Connect your control center")).font(crate::theme::heading_font(25.)));
-                });
-                ui.add_space(8.);
-                ui.label(
-                    RichText::new(self.t(
-                        "同一控制中心，管理远程桌面与内网穿透。",
-                        "One control center for remote desktop and intranet tunnels.",
-                    ))
-                    .color(ui.visuals().weak_text_color()),
-                );
-                ui.add_space(28.);
-                egui::Frame::new().inner_margin(0)
-                    .show(ui, |ui| {
-                        ui.set_width(330.);
-                        ui.label(self.t("服务器地址", "Server address"));
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.trust.origin)
-                                .hint_text("https://control.example.com")
-                                .desired_width(f32::INFINITY)
-                                .margin(egui::vec2(12., 10.))
-                                .char_limit(512),
-                        );
-                        ui.add_space(10.);
-                        let verifying = snapshot.authentication == Authentication::VerifyingServer;
-                        let ready =
-                            self.connected && !self.trust.origin.trim().is_empty() && !verifying;
-                        let enter = response.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        if widgets::primary_button(
-                            ui,
-                            self.t(
-                                if verifying {
-                                    "正在连接…"
-                                } else {
-                                    "连接服务器"
-                                },
-                                if verifying {
-                                    "Connecting…"
-                                } else {
-                                    "Connect to server"
-                                },
-                            ),
-                            ready,
-                        )
-                        .clicked()
-                            || (enter && ready)
-                        {
-                            self.clear_private_view(ui.ctx());
-                            self.send(
-                                snapshot,
-                                Command::Connect {
-                                    server: ApprovedServer::from_origin(
-                                        self.trust.origin.trim().into(),
-                                        self.trust.loopback,
-                                    ),
-                                },
-                            );
-                            self.screen = Screen::Remote;
-                        }
-                        let status_width = ui.available_width();
-                        widgets::fixed_region(ui, "server-verification-status", egui::vec2(status_width, 34.), |ui| {
-                            if verifying {
-                                ui.horizontal(|ui| { ui.spinner(); ui.small(self.t("正在验证服务器…", "Verifying the control center…")); });
-                            } else {
-                                ui.small(self.t("连接前会验证服务器身份。", "The server identity is verified before sign-in."));
-                            }
-                        });
-                        ui.add_space(12.);
-                        egui::CollapsingHeader::new(self.t("本地开发设置", "Local development"))
-                            .show(ui, |ui| {
-                                ui.checkbox(
-                                    &mut self.trust.loopback,
-                                    if self.english {
-                                        "Allow HTTP for a local loopback server"
-                                    } else {
-                                        "允许本机回环服务器使用 HTTP"
-                                    },
-                                );
-                            });
+        let standalone = snapshot.authentication != Authentication::SignedIn;
+        entry_form(
+            ui,
+            standalone,
+            crate::icons::Icon::Server,
+            self.t("连接控制中心", "Connect to a control center"),
+            |ui| {
+                let label = ui.label(self.t("服务器地址", "Server address"));
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.trust.origin)
+                        .hint_text("https://control.example.com")
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::vec2(12., 10.))
+                        .char_limit(512),
+                ).labelled_by(label.id);
+                let verifying = snapshot.authentication == Authentication::VerifyingServer;
+                let ready = self.connected && !self.trust.origin.trim().is_empty() && !verifying;
+                let enter = response.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let button = if verifying {
+                    self.t("正在连接…", "Connecting…")
+                } else {
+                    self.t("连接服务器", "Connect to server")
+                };
+                if widgets::primary_button(ui, button, ready).clicked() || (enter && ready) {
+                    self.clear_private_view(ui.ctx());
+                    self.send(snapshot, Command::Connect {
+                        server: ApprovedServer::from_origin(
+                            self.trust.origin.trim().into(),
+                            self.trust.loopback,
+                        ),
                     });
-                ui.add_space(18.);
-                ui.small(self.t(
-                    "使用控制中心的 HTTPS 地址。登录后可在设置中调整网络连接。",
-                    "Use your control center's HTTPS address. Network options are available in Settings after sign-in.",
-                ));
-                if let Some(server) = &snapshot.server {
-                    if let Some(error) = &server.error {
-                        ui.add_space(12.);
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            widgets::failure(error, self.english),
-                        );
-                    }
-                    if server.verified_health.is_some()
-                        && ui
-                            .button(self.t("返回工作台", "Back to workspace"))
-                            .clicked()
-                    {
-                        self.screen = Screen::Remote;
-                    }
+                    self.screen = Screen::Remote;
                 }
-            });
-        });
+                if let Some(error) = snapshot.server.as_ref().and_then(|server| server.error.as_ref()) {
+                    ui.colored_label(ui.visuals().error_fg_color, widgets::failure(error, self.english));
+                } else if verifying {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.small(self.t("正在验证服务器身份…", "Verifying the server identity…"));
+                    });
+                } else {
+                    ui.small(self.t("登录前将验证服务器身份。", "The server identity is verified before sign-in."));
+                }
+                ui.separator();
+                egui::CollapsingHeader::new(self.t("本地开发设置", "Local development"))
+                    .show(ui, |ui| {
+                        ui.checkbox(
+                            &mut self.trust.loopback,
+                            if self.english { "Allow HTTP for a local loopback server" } else { "允许本机回环服务器使用 HTTP" },
+                        );
+                    });
+                if snapshot.server.as_ref().is_some_and(|server| server.verified_health.is_some())
+                    && ui.button(self.t("返回工作台", "Back to workspace")).clicked()
+                {
+                    self.screen = Screen::Remote;
+                }
+            },
+        );
     }
 
     pub(crate) fn local_network_settings(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
@@ -403,119 +391,91 @@ impl DesktopApp {
     }
 
     pub(crate) fn sign_in_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        let compact = ui.ctx().content_rect().height() < 700.;
-        ui.add_space(0.);
-        ui.horizontal_top(|ui| {
-            if ui.available_width()>900. { self.login_brand_panel(ui); }
-            ui.add_space(((ui.available_width() - 330.) / 2.).max(0.));
-            ui.vertical(|ui| {
-                if compact {
-                    ui.spacing_mut().item_spacing.y = 4.;
-                }
-                ui.set_width(330.);
-                ui.add_space(((ui.ctx().content_rect().height() - 620.) / 2.).max(0.));
-                ui.add_space(if compact { 8. } else { 12. });
-                ui.label(RichText::new(self.t("登录 NestLink", "Sign in to NestLink"))
-                    .font(crate::theme::heading_font(if compact { 22. } else { 25. })));
-                ui.add_space(if compact { 12. } else { 28. });
-                egui::Frame::new().inner_margin(0)
-                    .show(ui, |ui| {
-                        ui.set_width(330.);
-                        if let Some(server) = &snapshot.server {
-                            ui.small(self.t("当前控制中心", "Current control center"));
-                            ui.add(egui::Label::new(egui::RichText::new(&server.origin).strong()).truncate()).on_hover_text(&server.origin);
-                            ui.add_space(if compact { 8. } else { 12. });
-                        }
-                        widgets::field(
-                            ui,
-                            self.t("账号", "Account"),
-                            &mut self.credentials.username,
-                            128,
-                        );
-                        ui.add_space(6.);
-                        widgets::secret_field(
-                            ui,
-                            self.t("密码", "Password"),
-                            &mut self.credentials.password,
-                            "password",
-                            self.generation,
-                            1024,
-                        );
-                        ui.add_space(if compact { 8. } else { 14. });
-                        ui.checkbox(
-                            &mut self.credentials.remember_login,
-                            if self.english {
-                                "Keep me signed in on this device"
-                            } else {
-                                "在此设备保持登录"
-                            },
-                        );
-                        let signing_in = snapshot.authentication == Authentication::SigningIn;
-                        let ready = self.connected
-                            && !signing_in
-                            && !self.credentials.username.trim().is_empty()
-                            && !self.credentials.password.is_empty();
-                        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        if widgets::primary_button(
-                            ui,
-                            self.t(
-                                if signing_in {
-                                    "正在登录…"
-                                } else {
-                                    "登录"
-                                },
-                                if signing_in {
-                                    "Signing in…"
-                                } else {
-                                    "Sign in"
-                                },
-                            ),
-                            ready,
-                        )
-                        .clicked()
-                            || (enter && ready)
-                        {
-                            let preference = self.directory.join("remember-login.json");
-                            if nestlink_platform_security::replace_private_metadata(&preference,
-                                if self.credentials.remember_login { b"true" } else { b"false" }).is_err() {
-                                self.set_message(self.t("无法保存登录设置，请检查本机数据目录。", "Could not save the sign-in setting. Check the local data directory.").into(), MessageTone::Danger);
-                                return;
-                            }
-                            let action = Action::SignIn {
-                                username: self.credentials.username.trim().into(),
-                                password: widgets::take_secret(&mut self.credentials.password),
-                                factor: None,
-                            };
-                            widgets::clear_secret_widgets(ui.ctx(), self.generation);
-                            self.action(snapshot, action);
-                        }
-                        let status_width = ui.available_width();
-                        let status_height = if compact { 44. } else { 56. };
-                        widgets::fixed_region(ui, "sign-in-status", egui::vec2(status_width, status_height), |ui| {
-                            if signing_in {
-                                ui.horizontal(|ui| { ui.spinner(); ui.label(self.t("正在验证账号…", "Verifying your account…")); });
-                            }
-                            if let Some(error) = &snapshot.authentication_error {
-                                egui::ScrollArea::vertical().id_salt("sign-in-error").max_height(status_height).show(ui, |ui| {
-                                    ui.colored_label(ui.visuals().error_fg_color, widgets::failure(error, self.english));
-                                });
-                            }
-                        });
-                    });
-                ui.add_space(if compact { 0. } else { 16. });
-                if ui
-                    .button(self.t("连接其他服务器", "Connect to another server"))
-                    .clicked()
-                {
+        entry_form(
+            ui,
+            true,
+            crate::icons::Icon::Account,
+            self.t("登录 NestLink", "Sign in to NestLink"),
+            |ui| {
+                let change_server = ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = 22.;
+                    ui.small(self.t("当前控制中心", "Current control center"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.link(self.t("连接其他服务器", "Connect to another server")).clicked()
+                    }).inner
+                }).inner;
+                if change_server {
                     self.credentials.clear();
                     self.screen = Screen::Server;
                     self.set_message(
-                        self.t("请输入新的服务器地址。", "Enter the new server address.")
-                            .into(),
+                        self.t("请输入新的服务器地址。", "Enter the new server address.").into(),
                         MessageTone::Neutral,
                     );
+                    return;
                 }
-            });
-        });
+                if let Some(server) = &snapshot.server {
+                    ui.add(egui::Label::new(RichText::new(&server.origin).strong()).truncate())
+                        .on_hover_text(&server.origin);
+                }
+                ui.separator();
+                widgets::field(ui, self.t("账号", "Account"), &mut self.credentials.username, 128);
+                widgets::secret_field(
+                    ui,
+                    self.t("密码", "Password"),
+                    &mut self.credentials.password,
+                    "password",
+                    self.generation,
+                    1024,
+                );
+                ui.checkbox(
+                    &mut self.credentials.remember_login,
+                    if self.english {
+                        "Keep me signed in on this device"
+                    } else {
+                        "在此设备保持登录"
+                    },
+                );
+                let signing_in = snapshot.authentication == Authentication::SigningIn;
+                let ready = self.connected
+                    && !signing_in
+                    && !self.credentials.username.trim().is_empty()
+                    && !self.credentials.password.is_empty();
+                let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let button = if signing_in {
+                    self.t("正在登录…", "Signing in…")
+                } else {
+                    self.t("登录", "Sign in")
+                };
+                if widgets::primary_button(ui, button, ready).clicked() || (enter && ready) {
+                    let preference = self.directory.join("remember-login.json");
+                    let remember: &[u8] = if self.credentials.remember_login { b"true" } else { b"false" };
+                    if nestlink_platform_security::replace_private_metadata(&preference, remember).is_err() {
+                        self.set_message(
+                            self.t("无法保存登录设置，请检查本机数据目录。", "Could not save the sign-in setting. Check the local data directory.").into(),
+                            MessageTone::Danger,
+                        );
+                        return;
+                    }
+                    let action = Action::SignIn {
+                        username: self.credentials.username.trim().into(),
+                        password: widgets::take_secret(&mut self.credentials.password),
+                        factor: None,
+                    };
+                    widgets::clear_secret_widgets(ui.ctx(), self.generation);
+                    self.action(snapshot, action);
+                }
+                if signing_in {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.small(self.t("正在验证账号…", "Verifying your account…"));
+                    });
+                }
+                if let Some(error) = &snapshot.authentication_error {
+                    egui::ScrollArea::vertical().id_salt("sign-in-error").max_height(56.).show(ui, |ui| {
+                        ui.colored_label(ui.visuals().error_fg_color, widgets::failure(error, self.english));
+                    });
+                }
+            },
+        );
     }
 }

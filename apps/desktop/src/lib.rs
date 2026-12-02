@@ -2187,11 +2187,7 @@ impl eframe::App for DesktopApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(if snapshot.authentication == Authentication::SignedIn {
-                        context.global_style().visuals.panel_fill
-                    } else {
-                        context.global_style().visuals.window_fill
-                    })
+                    .fill(context.global_style().visuals.panel_fill)
                     .inner_margin(if context.content_rect().height() < 700. {
                         16
                     } else if snapshot.authentication != Authentication::SignedIn {

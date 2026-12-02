@@ -106,7 +106,7 @@ pub fn apply_rail(ui: &mut egui::Ui, palette: &Palette) {
     visuals.panel_fill = color(&palette.rail);
     visuals.window_fill = selected;
     visuals.weak_text_color = Some(muted);
-    visuals.hyperlink_color = text;
+    visuals.hyperlink_color = color(&palette.primary_text);
     visuals.selection.bg_fill = color(&palette.rail_focus);
     visuals.widgets.noninteractive.fg_stroke.color = text;
     visuals.widgets.noninteractive.bg_stroke.color = hover;

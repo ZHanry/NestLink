@@ -73,7 +73,11 @@ impl DesktopApp {
         };
         let fill = theme::color(&palette.rail);
         let muted = theme::color(&palette.rail_muted);
-        let success = theme::color(&self.tokens.state.success.dark);
+        let success = theme::color(if self.dark {
+            &self.tokens.state.success.dark
+        } else {
+            &self.tokens.state.success.light
+        });
         let width = if compact {
             self.tokens.layout.sidebar_width_compact
         } else {
@@ -108,9 +112,7 @@ impl DesktopApp {
                         let signed_in = snapshot.principal.is_some();
                         if !short && !compact {
                             egui::Frame::new()
-                                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                                .corner_radius(9)
-                                .inner_margin(12)
+                                .inner_margin(egui::Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     // Information rows do not need the normal
@@ -163,7 +165,7 @@ impl DesktopApp {
                                     )
                                     .on_hover_text(origin);
                                 });
-                            ui.add_space(9.);
+                            ui.add_space(6.);
                         }
                         ui.add_enabled_ui(signed_in && self.connected && !self.exiting, |ui| {
                             if widgets::nav_button(
@@ -284,14 +286,14 @@ impl DesktopApp {
                         ui.label(RichText::new("NestLink").font(theme::heading_font(21.)));
                     }
                 });
-                ui.add_space(if short { 12. } else { 36. });
+                ui.add_space(if short { 12. } else { 24. });
                 egui::ScrollArea::vertical()
                     .id_salt("sidebar-navigation")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if !compact {
                             ui.label(
-                                RichText::new(self.t("主要功能", "WORKSPACE"))
+                                RichText::new(self.t("工作区", "Workspace"))
                                     .small()
                                     .color(muted),
                             );
@@ -319,7 +321,7 @@ impl DesktopApp {
                         ui.add_space(if short { 8. } else { 20. });
                         if !compact {
                             ui.label(
-                                RichText::new(self.t("管理控制台", "ADMINISTRATION"))
+                                RichText::new(self.t("管理控制台", "Administration"))
                                     .small()
                                     .color(muted),
                             );
