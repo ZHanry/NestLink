@@ -380,6 +380,23 @@ impl BrowserInputCapture {
         }) as Box<dyn FnMut(Event)>);
         self.listen(self.text.clone().into(), "input", text_input)?;
 
+        // Moving from the video into the text entry also ends physical input
+        // when the browser updates the active element without delivering blur.
+        let sink = self.sink.clone();
+        let pressed_keys = self.pressed_keys.clone();
+        let pressed_buttons = self.pressed_buttons.clone();
+        let input_document = document.clone();
+        let input_video: web_sys::Element = self.video.clone().into();
+        let switch_to_text = Closure::wrap(Box::new(move |_event: Event| {
+            if input_document
+                .active_element()
+                .is_some_and(|active| active == input_video)
+            {
+                release_all(&sink, &pressed_keys, &pressed_buttons);
+            }
+        }) as Box<dyn FnMut(Event)>);
+        self.listen(self.text.clone().into(), "pointerdown", switch_to_text)?;
+
         let sink = self.sink.clone();
         let pressed_keys = self.pressed_keys.clone();
         let pressed_buttons = self.pressed_buttons.clone();
