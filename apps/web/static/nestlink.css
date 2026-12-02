@@ -78,8 +78,6 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .setup-guide > section { padding: 16px; border-top: 1px solid var(--divider); }
 .setup-guide li p { overflow-wrap: anywhere; }
 .refresh-button { flex: 0 0 auto; min-width: 80px; }
-.deployment-foot { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; min-height: 44px; margin-top: auto; color: var(--subtle); font-size: 11px; }
-.deployment-foot code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .content-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(260px, .7fr); align-items: start; gap: 24px; padding: 4px 0 24px; }
 .list-pane, .detail-pane { min-width: 0; }
 .detail-pane { padding: 24px; border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--paper); }
@@ -379,7 +377,6 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .desktop-preview { padding-top: 8px; }
   .desktop-preview > .workspace-icon { width: 48px; height: 48px; padding: 10px; margin-bottom: 16px; }
   .desktop-detail-actions span { max-width: none; }
-  .deployment-foot { min-height: 40px; }
   .tunnel-guide ol { grid-template-columns: 1fr; gap: 18px; }
   .tunnel-route { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-block: 18px; }
   .route-connector { display: none; }

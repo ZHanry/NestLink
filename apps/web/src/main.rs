@@ -1097,8 +1097,14 @@ fn App() -> impl IntoView {
     };
 
     view! {
-        <header class="app-topbar">
-            <span class="topbar-context"><BrandMark small=true /><strong class="topbar-product">"NestLink"</strong><span class="topbar-location">{move || t("控制中心", "Control center")}</span></span>
+        <header class="app-topbar" class:entry-topbar=move || screen.get() != Screen::Workspace>
+            <Show when=move || screen.get() == Screen::Workspace>
+                <span class="topbar-context">
+                    <WorkspaceIcon kind=Section::Nodes />
+                    <span>{move || t("当前服务器", "Current server")}</span>
+                    <code title=move || display_origin.get_value()>{move || display_origin.get_value()}</code>
+                </span>
+            </Show>
             <LanguageSelector />
         </header>
         <Show when=move || screen.get() == Screen::Restoring>
@@ -1352,7 +1358,6 @@ fn App() -> impl IntoView {
                                 </aside>
                             </div>
                             </Show>
-                            <footer class="deployment-foot"><span>{move || t("当前服务器", "Current server")}</span><code>{move || display_origin.get_value()}</code></footer>
                         </main>
                     </div>
                 }
