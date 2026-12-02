@@ -415,17 +415,8 @@ impl DesktopApp {
                 ui.set_width(330.);
                 ui.add_space(((ui.ctx().content_rect().height() - 620.) / 2.).max(0.));
                 ui.add_space(if compact { 8. } else { 12. });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.t("连接你的控制中心", "Connect your control center")).font(crate::theme::heading_font(if compact { 22. } else { 25. })));
-                });
-                ui.add_space(if compact { 6. } else { 8. });
-                ui.label(
-                    RichText::new(self.t(
-                        "连接你的 Windows 电脑，访问内网服务。",
-                        "Connect to your Windows computers and intranet services.",
-                    ))
-                    .color(ui.visuals().weak_text_color()),
-                );
+                ui.label(RichText::new(self.t("登录 NestLink", "Sign in to NestLink"))
+                    .font(crate::theme::heading_font(if compact { 22. } else { 25. })));
                 ui.add_space(if compact { 12. } else { 28. });
                 egui::Frame::new().inner_margin(0)
                     .show(ui, |ui| {

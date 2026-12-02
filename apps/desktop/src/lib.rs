@@ -537,7 +537,6 @@ impl DesktopApp {
     }
 
     fn video_panel(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        ui.add_space(16.);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             let connected = snapshot.native_session.data.as_ref().is_some_and(|session| {
                 session.status == NativeSessionStatus::Connected
@@ -597,31 +596,6 @@ impl DesktopApp {
                 self.network_diagnostics.interactive(snapshot);
             }
             let control_was_enabled = self.native_control_enabled;
-            let mut toggle_control = false;
-            let control_width = ui.available_width();
-            widgets::fixed_region(ui, "video-input-toolbar", egui::vec2(control_width, 44.), |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(control_ready || self.native_control_enabled,
-                            egui::Button::new(if self.native_control_enabled {
-                                self.t("停止控制", "Stop control")
-                            } else { self.t("启用键鼠控制", "Enable keyboard and mouse") })
-                            .min_size(egui::vec2(if self.english { 210. } else { 156. }, 40.))).clicked() {
-                            toggle_control = true;
-                        }
-                        ui.add(egui::Label::new(status).truncate()).on_hover_text(status);
-                    });
-                });
-            });
-            if toggle_control {
-                if self.native_control_enabled {
-                    self.release_native_control();
-                } else if let Some(input) = &input {
-                    self.native_control_enabled = true;
-                    self.native_input_binding =
-                        Some((input.ui_generation, input.layout.binding.clone()));
-                }
-            }
             let hint = if input.is_none() {
                 let authorized = self.remote_viewport_target.as_ref().and_then(|target|
                     snapshot.selected_request.data.as_ref().filter(|request| request.id == target.request_id))
@@ -636,9 +610,31 @@ impl DesktopApp {
             } else {
                 self.t("输入通道已就绪，可启用键鼠控制。", "The input channel is ready. You can enable keyboard and mouse control.")
             };
-            widgets::fixed_region(ui, "video-input-hint", egui::vec2(control_width, 22.), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(hint).small()).truncate()).on_hover_text(hint);
+            let mut toggle_control = false;
+            let control_width = ui.available_width();
+            widgets::fixed_region(ui, "video-input-toolbar", egui::vec2(control_width, 44.), |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(control_ready || self.native_control_enabled,
+                            egui::Button::new(if self.native_control_enabled {
+                                self.t("停止控制", "Stop control")
+                            } else { self.t("启用键鼠控制", "Enable keyboard and mouse") })
+                            .min_size(egui::vec2(if self.english { 210. } else { 156. }, 40.))).clicked() {
+                            toggle_control = true;
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new(hint).small()).truncate()).on_hover_text(hint);
+                    });
+                });
             });
+            if toggle_control {
+                if self.native_control_enabled {
+                    self.release_native_control();
+                } else if let Some(input) = &input {
+                    self.native_control_enabled = true;
+                    self.native_input_binding =
+                        Some((input.ui_generation, input.layout.binding.clone()));
+                }
+            }
             let width = ui.available_width().max(1.);
             let height = (ui.available_height() - 12.).max(1.);
             let viewport = egui::vec2(width, height);
@@ -650,6 +646,7 @@ impl DesktopApp {
                     canvas_size,
                     egui::Sense::click_and_drag(),
                 );
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, ui.is_enabled(), status));
                 ui.painter().rect_filled(
                     rect,
                     self.tokens.shape.control,

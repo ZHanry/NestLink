@@ -2275,6 +2275,28 @@ fn selecting_devices_and_refreshing_long_names_keep_the_entry_visible_and_fixed(
             Some("00000000-0000-4000-8000-000000000002"),
             "device row did not accept click at {size:?}: {row:?}"
         );
+        workspace.frame(size, vec![]);
+        let status = if size.y < 700. {
+            "windows · 连接后确认可用状态"
+        } else {
+            "连接后确认可用状态"
+        };
+        let output = workspace.last_output.as_ref().expect("device output");
+        let mut status_painted = false;
+        for shape in &output.shapes {
+            let egui::Shape::Text(text) = &shape.shape else {
+                continue;
+            };
+            if text.galley.text() == status {
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                assert!(
+                    shape.clip_rect.expand(0.5).contains_rect(bounds),
+                    "device status is clipped at {size:?}: {bounds:?}"
+                );
+                status_painted = true;
+            }
+        }
+        assert!(status_painted, "selected device status is missing");
         for phase in 0..12 {
             let mut snapshot = enrolled_snapshot();
             if phase % 3 != 0 {

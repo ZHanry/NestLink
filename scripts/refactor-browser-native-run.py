@@ -45,6 +45,7 @@ PNG_RECEIPTS = (
         "desktop", "services", "spaces", "devices", "accounts", "network", "nodes", "audit")),
     "browser-report-video.png", "browser-report-failure.png",
     "browser-report-workspace.png", "browser-report-tunnel-editor.png", "browser-report-remote-narrow.png",
+    "browser-report-workspace-dark.png", "browser-report-workspace-phone.png",
 )
 NEGOTIATION_EVENTS = frozenset((
     "ice_remote_response_unmatched", "ice_remote_packet_unmatched", "dtls_flight",

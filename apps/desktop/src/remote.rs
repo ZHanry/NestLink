@@ -477,8 +477,10 @@ impl DesktopApp {
                 egui::Panel::bottom("remote-connection-actions")
                     .exact_size(56.)
                     .resizable(false)
-                    .show_separator_line(false)
-                    .frame(egui::Frame::new())
+                    .show_separator_line(true)
+                    .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin {
+                        top: 7, ..egui::Margin::ZERO
+                    }))
                     .show_inside(ui, |ui| {
                         #[cfg(test)]
                         { self.remote.entry_clip = Some(ui.clip_rect()); }
@@ -492,7 +494,9 @@ impl DesktopApp {
                                     self.t("由对方批准本次请求", "The host approves this request")
                                 };
                                 ui.add(egui::Label::new(approval).truncate()).on_hover_text(approval);
-                                ui.add(egui::Label::new(egui::RichText::new(self.t("实际路径在会话建立后显示", "The actual route appears after connection")).small().color(ui.visuals().weak_text_color())).truncate());
+                                if spacious {
+                                    ui.add(egui::Label::new(egui::RichText::new(self.t("实际路径在会话建立后显示", "The actual route appears after connection")).small().color(ui.visuals().weak_text_color())).truncate());
+                                }
                             }
                         });
                         ui.allocate_ui_with_layout(egui::vec2(140.,42.),egui::Layout::top_down(egui::Align::Min),|ui| {
@@ -519,41 +523,11 @@ impl DesktopApp {
                         });
                     });
                 egui::Panel::top("remote-device-heading")
-                    .exact_size(if ui.ctx().content_rect().height()<700. {66.} else if spacious {142.} else {84.})
+                    .exact_size(if spacious { 142. } else { 55. })
                     .resizable(false)
                     .show_separator_line(false)
                     .frame(egui::Frame::new())
                     .show_inside(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y=3.;
-                        ui.horizontal(|ui| {
-                        let header_icon = if self.remote.tab == RemoteTab::Files { Icon::Files } else { Icon::Monitor };
-                        icons::badge(ui, header_icon, if ui.ctx().content_rect().height()<700. {38.} else if spacious {52.} else {44.});
-                        ui.vertical(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    selected
-                                        .map(|view| view.device.name.as_str())
-                                        .unwrap_or(self.t("选择一台电脑", "Select a computer")),
-                                )
-                                .font(theme::heading_font(20.)),
-                            )
-                            .truncate(),
-                        );
-                        let subtitle = selected
-                            .map(|view| view.device.platform.as_str())
-                            .unwrap_or(self.t("从左侧设备列表选择", "Choose from the list"));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(subtitle)
-                                    .small()
-                                    .color(ui.visuals().weak_text_color()),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(subtitle);
-                        });
-                        });
                         let state = session.map(|session| session.status);
                         let status = match state {
                             Some(NativeSessionStatus::Connected) => {
@@ -592,14 +566,38 @@ impl DesktopApp {
                             Some(NativeSessionStatus::Failed) => ui.visuals().error_fg_color,
                             _ => ui.visuals().weak_text_color(),
                         };
+                        ui.spacing_mut().item_spacing.y = 3.;
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().interact_size.y = 16.;
-                            let (dot, _) = ui.allocate_exact_size(egui::vec2(7., 7.), egui::Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 3., status_color);
-                            ui.add(egui::Label::new(egui::RichText::new(status).small()).truncate())
-                                .on_hover_text(status);
+                            let header_icon = if self.remote.tab == RemoteTab::Files { Icon::Files } else { Icon::Monitor };
+                            icons::badge(ui, header_icon, if spacious { 52. } else { 38. });
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().interact_size.y = 16.;
+                                let name = selected.map(|view| view.device.name.as_str())
+                                    .unwrap_or(self.t("选择一台电脑", "Select a computer"));
+                                ui.add(egui::Label::new(egui::RichText::new(name).font(theme::heading_font(20.))).truncate())
+                                    .on_hover_text(name);
+                                let platform = selected.map(|view| view.device.platform.as_str())
+                                    .unwrap_or(self.t("从左侧设备列表选择", "Choose from the list"));
+                                let detail = if spacious {
+                                    platform.to_owned()
+                                } else if selected.is_some() {
+                                    format!("{platform} · {status}")
+                                } else {
+                                    status.to_owned()
+                                };
+                                ui.add(egui::Label::new(egui::RichText::new(&detail).small()
+                                    .color(if spacious { ui.visuals().weak_text_color() } else { status_color })).truncate())
+                                    .on_hover_text(detail);
+                            });
                         });
                         if spacious {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().interact_size.y = 16.;
+                                let (dot, _) = ui.allocate_exact_size(egui::vec2(7., 7.), egui::Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3., status_color);
+                                ui.add(egui::Label::new(egui::RichText::new(status).small()).truncate())
+                                    .on_hover_text(status);
+                            });
                             ui.add_space(8.);
                             ui.horizontal(|ui| {
                                 let tabs: &[(usize, &str, &str)] = if self.remote.tab == RemoteTab::Files {
@@ -618,6 +616,11 @@ impl DesktopApp {
                 egui::ScrollArea::vertical()
                     .id_salt("remote-connection-options")
                     .auto_shrink([false, false])
+                    .scroll_bar_visibility(if spacious {
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                    } else {
+                        egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+                    })
                     .show(ui, |ui| {
                         if spacious && self.remote.inspector_tab == 1 {
                             if let Some(view) = selected {

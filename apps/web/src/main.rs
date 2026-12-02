@@ -1163,7 +1163,7 @@ fn App() -> impl IntoView {
                             <Brand />
                             <nav aria-label=move || t("主导航", "Main navigation")>
                                 <p class="nav-label">{move || t("主要功能", "Workspace")}</p>
-                                <NavButton section current=Section::Desktop load busy include_children=true />
+                                <NavButton section current=Section::Desktop load busy />
                                 <NavButton section current=Section::Services load busy />
                                 <NavButton section current=Section::Spaces load busy />
                                 <NavButton section current=Section::Devices load busy />
@@ -1171,7 +1171,7 @@ fn App() -> impl IntoView {
                                     view! {
                                         <p class="nav-label nav-group">{move || t("管理控制台", "Administration")}</p>
                                         <NavButton section current=Section::Accounts load busy />
-                                        <NavButton section current=Section::Network load busy include_children=true />
+                                        <NavButton section current=Section::Network load busy />
                                         <NavButton section current=Section::Nodes load busy />
                                         <NavButton section current=Section::Audit load busy />
                                     }.into_any()
@@ -1199,13 +1199,13 @@ fn App() -> impl IntoView {
                             <div hidden=move || section.get() != Section::Diagnostics><setup_panel::SetupPanel api session_revision auth_failure load is_admin /></div>
                             <Show when=move || matches!(section.get(), Section::Desktop | Section::Hosts | Section::Requests)>
                                 <div class="workspace-tabs" role="group" aria-label=move || t("远程桌面页面", "Remote desktop pages")>
-                                    <NavButton section current=Section::Desktop load busy />
-                                    <NavButton section current=Section::Hosts load busy />
-                                    <NavButton section current=Section::Requests load busy />
+                                    <NavButton section current=Section::Desktop load busy workspace_tab=true />
+                                    <NavButton section current=Section::Hosts load busy workspace_tab=true />
+                                    <NavButton section current=Section::Requests load busy workspace_tab=true />
                                 </div>
                             </Show>
                             <Show when=move || matches!(section.get(), Section::Network | Section::Quotas)>
-                                <div class="workspace-tabs" role="group" aria-label=move || t("策略与配额页面", "Policy and quota pages")><NavButton section current=Section::Network load busy /><NavButton section current=Section::Quotas load busy /></div>
+                                <div class="workspace-tabs" role="group" aria-label=move || t("策略与配额页面", "Policy and quota pages")><NavButton section current=Section::Network load busy workspace_tab=true /><NavButton section current=Section::Quotas load busy workspace_tab=true /></div>
                             </Show>
                             <Show when=move || section.get() == Section::Devices>
                                 <login_devices_panel::LoginDevicesPanel api session_revision refresh=load_revision auth_failure sign_out error notice />
@@ -1633,11 +1633,18 @@ fn NavButton(
     current: Section,
     load: Callback<String>,
     busy: RwSignal<bool>,
-    #[prop(optional)] include_children: bool,
+    #[prop(optional)] workspace_tab: bool,
 ) -> impl IntoView {
     let _ = busy;
+    let label = move || {
+        if workspace_tab && current == Section::Desktop {
+            t("设备目录", "Device directory")
+        } else {
+            current.title()
+        }
+    };
     let in_group = move || {
-        include_children
+        !workspace_tab
             && matches!(
                 (current, section.get()),
                 (Section::Desktop, Section::Hosts | Section::Requests)
@@ -1648,12 +1655,12 @@ fn NavButton(
         <button
             type="button"
             data-section=current.key()
-            title=move || current.title()
+            title=label
             class=move || if section.get() == current || in_group() { "nav-item active" } else { "nav-item" }
             aria-current=move || if section.get() == current { Some("page") } else if in_group() { Some("location") } else { None }
             on:click=move |_| load.run(current.key().to_owned())
         >
-            <WorkspaceIcon kind=current /><span>{move || current.title()}</span>
+            <WorkspaceIcon kind=current /><span>{label}</span>
         </button>
     }
 }

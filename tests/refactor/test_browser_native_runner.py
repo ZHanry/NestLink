@@ -427,7 +427,8 @@ class NativeRunnerTests(unittest.TestCase):
             (private / "probe").mkdir(parents=True)
             output.mkdir()
             allowed = {"browser-report-workspace.png", "browser-report-tunnel-editor.png",
-                       "browser-report-remote-narrow.png"}
+                       "browser-report-remote-narrow.png", "browser-report-workspace-dark.png",
+                       "browser-report-workspace-phone.png"}
             for name in allowed | {"browser-report-unreviewed.png"}:
                 (private / "probe" / name).write_bytes(b"\x89PNG\r\n\x1a\nowned fixture")
             RUNNER.publish_receipts(private, output, [])
