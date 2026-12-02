@@ -338,7 +338,10 @@ impl OwnedData {
                 event["kind"] == "pointer" && event["button"] == 1 && event["down"] == true
             })
             && state.events.iter().any(|event| {
-                event["kind"] == "release" && event["button_type"] == "key" && event["code"] == 225
+                event["kind"] == "key" && event["code"] == 6 && event["down"] == true
+            })
+            && state.events.iter().any(|event| {
+                event["kind"] == "release" && event["button_type"] == "key" && event["code"] == 6
             })
             && text == EXPECTED_TEXT;
         let files_exact = source == payload(false)

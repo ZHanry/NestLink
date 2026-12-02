@@ -220,14 +220,17 @@ async function exercise(page, ready, args, report) {
   await waitRecords(args, values => values.some(item => item.kind === 'pointer' && item.button === 1 && item.down),
     'The trusted production video click did not reach the actual input recorder');
   await page.keyboard.press('a');
-  await page.keyboard.down('b');
-  await waitRecords(args, values => values.some(item => item.kind === 'key' && item.code === 5 && item.down),
-    'The actual host did not hold B before video focus loss');
+  const focusLossKey = 6; // USB HID KeyC, distinct from terminal cleanup's KeyB.
+  await page.keyboard.down('c');
+  await waitRecords(args, values => values.some(item => item.kind === 'key' && item.code === focusLossKey && item.down),
+    'The actual host did not hold C before video focus loss');
+  check(!records(args).some(item => item.kind === 'release' && item.button_type === 'key' && item.code === focusLossKey),
+    'The actual host released C before focus moved');
   await page.locator(text).click();
   await page.waitForFunction(() => document.activeElement?.id === 'remote-input-text', { timeout: 5000 });
-  await waitRecords(args, values => values.some(item => item.kind === 'release' && item.button_type === 'key' && item.code === 5),
+  await waitRecords(args, values => values.some(item => item.kind === 'release' && item.button_type === 'key' && item.code === focusLossKey),
     'The actual host did not receive release-all after video focus loss');
-  await page.keyboard.up('b');
+  await page.keyboard.up('c');
   data.text_entry_action = 'Trusted ordinary click that removed focus from the remote video';
   data.text_focus = await page.$eval(text, element => ({ active: document.activeElement === element,
     read_only: element.readOnly, disabled: element.disabled, tag: element.tagName, parent: element.parentElement.tagName,
