@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_revision:
-        description: Full clean final source commit with all public product versions already 1.0.0-rc.1
+        description: Full clean final source commit with all public product versions already 1.0.0-rc.2
         type: string
         required: true
       candidate_sequence:

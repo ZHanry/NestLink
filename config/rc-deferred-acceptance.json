@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "repository": "ZHanry/NestLink",
-  "version": "1.0.0-rc.1",
-  "authorization_version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
+  "authorization_version": "1.0.0-rc.2",
   "current_publication_authorization": "允许带待验项预发布",
   "current_publication_context": "本次 1.0.0 RC 先交付可运行、可核验的候选制品。真实设备和公网性能各自保留实测状态。",
   "prerelease_only": true,

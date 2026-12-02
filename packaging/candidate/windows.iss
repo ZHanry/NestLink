@@ -28,7 +28,7 @@ DefaultDirName={localappdata}\Programs\NestLink-RC
 PrivilegesRequired=lowest
 #endif
 AppVersion={#Version}
-VersionInfoVersion=1.0.0.1
+VersionInfoVersion=1.0.0.2
 UninstallDisplayIcon={app}\nestlink.ico
 AppPublisher=NestLink
 ArchitecturesAllowed=x64compatible

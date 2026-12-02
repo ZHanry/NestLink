@@ -54,8 +54,8 @@ def main():
     before = lock.read_bytes()
     (args.output / "before.lock").write_bytes(before)
     version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
-    if version != "1.0.0-rc.1":
-        raise ValueError("This derivation is restricted to the requested 0.8.1RC")
+    if version != "1.0.0-rc.2":
+        raise ValueError("This derivation is restricted to the requested 1.0.0 RC2")
     receipt = {"schema_version": 1, "purpose": "same-component-product-version-lock-derivation",
                "repository": os.environ["GITHUB_REPOSITORY"], "source_revision": source,
                "workflow": os.environ["GITHUB_WORKFLOW_REF"], "workflow_revision": os.environ["GITHUB_WORKFLOW_SHA"],

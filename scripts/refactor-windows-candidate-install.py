@@ -19,17 +19,21 @@ APP_IDS = {"desktop": "{4FA00357-4E53-495E-AB25-F5A18C15CA01}_is1",
            "privileged": "{4FA00357-4E53-495E-AB25-F5A18C15CA02}_is1"}
 
 
-def registered(role):
+def registered_version(role):
     import winreg
     name = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + APP_IDS[role]
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
             try:
-                with winreg.OpenKey(hive, name, 0, winreg.KEY_READ | view):
-                    return True
+                key = winreg.OpenKey(hive, name, 0, winreg.KEY_READ | view)
             except FileNotFoundError:
-                pass
-    return False
+                continue
+            with key:
+                try:
+                    return winreg.QueryValueEx(key, "DisplayVersion")[0]
+                except FileNotFoundError:
+                    return ""
+    return None
 
 
 def qualify(value, output, payload, installers, producer, execute):
@@ -64,7 +68,7 @@ def qualify(value, output, payload, installers, producer, execute):
             raise ValueError("original candidate installer operation failed: " + name)
 
     try:
-        if state.exists() or state.is_symlink() or any(registered(role) for role in APP_IDS):
+        if state.exists() or state.is_symlink() or any(registered_version(role) is not None for role in APP_IDS):
             raise ValueError("runner already contains candidate registration or user state")
         state.mkdir()
         state_owned = True
@@ -89,11 +93,15 @@ def qualify(value, output, payload, installers, producer, execute):
                         actual = {path.name: producer.digest(path) for path in directory.glob("nestlink-*.exe")}
                         actual.update({path.name: producer.digest(path) for path in directory.glob("*.dll")})
                         installed_notices = {path.name: producer.digest(path) for path in (directory / "licenses/minirtc").iterdir()}
-                        if actual != expected or installed_notices != expected_notices or not registered(role) or producer.digest(sentinel) != retained:
+                        display_version = registered_version(role)
+                        if display_version != value["version"]:
+                            raise ValueError(f"Windows lists {role} as {display_version!r}, expected {value['version']!r}")
+                        if actual != expected or installed_notices != expected_notices or producer.digest(sentinel) != retained:
                             raise ValueError("installed/reinstalled candidate bytes, registration or retained user data differ")
                     smoke = Path(__file__).resolve().parents[1] / "third-party/minirtc/smoke.py"
                     command(role + "-installed-minirtc", [sys.executable, str(smoke), str(directory / "nestlink_minirtc.dll")])
                     report["roles"][role] = {"installer_sha256": producer.digest(installer), "installed_payload_sha256": expected,
+                        "installed_display_version": display_version,
                         "install_and_reinstall_exact_bytes": True, "uninstall_passed": False}
                 finally:
                     if owned:
@@ -103,7 +111,7 @@ def qualify(value, output, payload, installers, producer, execute):
                         command(role + "-uninstall", [uninstaller, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
                             "/LOG=" + str(evidence / ("windows-" + role + "-uninstall-inno.log"))])
                         deadline = time.monotonic() + 30
-                        while registered(role) or any(directory.glob("*.exe")) or any(directory.glob("*.dll")):
+                        while registered_version(role) is not None or any(directory.glob("*.exe")) or any(directory.glob("*.dll")):
                             if time.monotonic() >= deadline:
                                 raise ValueError("original candidate uninstaller left payload bytes or registration")
                             time.sleep(0.05)

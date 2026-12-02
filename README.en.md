@@ -16,7 +16,7 @@ Sign in with the server address, account and password. Server configuration is v
 
 Remote desktop automatically prefers the physical network interface for direct connections. Authorized relay remains available when network conditions require it; the actual connection path must be reported honestly. Service publication includes source ACLs, quotas and revocation. See [server deployment](docs/refactor/SERVER.md) and [cross-network setup](docs/REMOTE-CONNECTION.md).
 
-The current candidate is **1.0.0 RC1** (`1.0.0-rc.1`). Windows and Web remote sessions, deployment, upgrades, and verification are covered in the [RC1 release notes](docs/RELEASE-1.0.0-RC1.md). The GitHub prerelease assets record the exact source, packages, and acceptance status.
+The current candidate is **1.0.0 RC2** (`1.0.0-rc.2`). Windows and Web remote sessions, deployment, upgrades, and verification are covered in the [RC2 release notes](docs/RELEASE-1.0.0-RC2.md). The GitHub prerelease assets record the exact source, packages, and acceptance status.
 
 All distribution builds and packaging run on GitHub Actions. User computers and deployment servers consume verified artifacts. One clean commit produces Windows, Web, backend, source, SBOM, licenses and build materials. [product-scope.json](config/product-scope.json) defines the current scope. Android sources, JNI, APK production and CI have been removed; old platform evidence remains historical.
 

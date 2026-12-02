@@ -27,7 +27,7 @@ import zipfile
 
 REPOSITORY = "ZHanry/NestLink"
 REPOSITORY_ID = "R_kgDOVNHMvg"
-VERSION = "1.0.0-rc.1"
+VERSION = "1.0.0-rc.2"
 TAG = "v" + VERSION
 MAX_ASSET_BYTES = 2 * 1024**3
 MANIFEST_NAME = "candidate-build-manifest.json"
@@ -470,6 +470,8 @@ def deferred_acceptance(bundle, revision, checksum, source_root):
 
 def deferred_release_body(revision, checksum):
     return (f"NestLink {VERSION} 预发布。\n\n"
+            "RC2 重构 Windows 和 Web 的设备目录、权限选择和会话工具栏。"
+            "手机可从底部导航选择设备和请求连接。浏览器切换到文本输入时会释放已按下的远端键鼠。\n\n"
             "两台支持 MiniRTC 的 Windows 在允许直连时优先使用 CrossDesk 的 MiniRTC 传输。"
             "Web 可接收 Windows 被控端的签名 offer。独立文件模式按已批准权限开放下载、上传。\n\n"
             "受管 STUN 探测与已授权的中继回退支持跨网连接。可从控制端导出的诊断分别统计直连率、"
@@ -478,7 +480,7 @@ def deferred_release_body(revision, checksum):
             "已经写入新授权状态的数据库应前向修复。\n\n"
             "rc-acceptance-status.json 绑定源码和候选清单。GPU/HDR、两处独立公网 NAT 及 24 小时长稳状态见随附材料。"
             "历史 Luanti 25秒检查、硬件媒体和容量失败保留原记录。正式签名待配置，预览不进入生产更新。\n\n"
-            f"发行说明和升级：https://github.com/{REPOSITORY}/blob/{revision}/docs/RELEASE-1.0.0-RC1.md\n"
+            f"发行说明和升级：https://github.com/{REPOSITORY}/blob/{revision}/docs/RELEASE-1.0.0-RC2.md\n"
             f"部署和连接诊断：https://github.com/{REPOSITORY}/blob/{revision}/docs/REMOTE-CONNECTION.md\n\n"
             f"Source commit: {revision}.\ncandidate-build-manifest.json SHA-256: {checksum}.\n"
             "Prerelease only. User acceptance pending. Production update eligibility: false.\n")
@@ -581,7 +583,7 @@ def verify_tag(github, revision):
 
 
 def validate_release(release, plan):
-    name = "NestLink 1.0.0 RC1" if plan.get("deferred_target_acceptance") else "NestLink " + VERSION
+    name = "NestLink 1.0.0 RC2" if plan.get("deferred_target_acceptance") else "NestLink " + VERSION
     require(isinstance(release, dict) and type(release.get("id")) is int and release["id"] > 0
             and release.get("tag_name") == TAG and type(release.get("draft")) is bool
             and release.get("prerelease") is True and release.get("name") == name
@@ -698,7 +700,7 @@ def promote(args, github=None):
         require(verify_tag(github, plan["source_revision"]), "Created RC tag failed readback")
     if release is None:
         release = github.request("POST", base + "/releases", value={"tag_name": TAG, "target_commitish": plan["source_revision"],
-            "name": "NestLink 1.0.0 RC1" if plan["deferred_target_acceptance"] else "NestLink " + VERSION,
+            "name": "NestLink 1.0.0 RC2" if plan["deferred_target_acceptance"] else "NestLink " + VERSION,
             "body": plan["body"], "draft": True, "prerelease": True, "make_latest": "false"})
         mutated = True
         validate_release(release, plan)

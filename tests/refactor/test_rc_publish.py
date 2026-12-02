@@ -463,7 +463,8 @@ class RCPublicationTests(unittest.TestCase):
         before = list(self.github.writes)
         original = dict(self.github.release)
         for changes in ({"body": "All formal signing and user acceptance passed."}, {"prerelease": False},
-                        {"tag_name": "v15.0.0"}, {"name": "Official stable release"}, {"id": True}):
+                        {"tag_name": "v15.0.0"}, {"tag_name": "v1.0.0-rc.1"},
+                        {"name": "Official stable release"}, {"id": True}):
             with self.subTest(changes=changes):
                 self.github.read_hook = None
                 self.github.release = {**original, **changes}
@@ -761,7 +762,9 @@ class DeferredRCPublicationTests(RCPublicationTests):
         self.assertEqual(result['report_remediation_acceptance'], 'not-qualified')
         self.assertEqual(result['network_rewrite_acceptance'], 'not-qualified')
         self.assertFalse(result['production_update_eligible'])
-        self.assertEqual(self.github.release['name'], 'NestLink 1.0.0 RC1')
+        self.assertEqual(self.github.release['name'], 'NestLink 1.0.0 RC2')
+        self.assertEqual(self.github.release['tag_name'], 'v1.0.0-rc.2')
+        self.assertIn('/docs/RELEASE-1.0.0-RC2.md', self.github.release['body'])
         disclosure = json.loads(self.github.assets[P.DEFERRED_NAME]['raw'])
         source = json.loads((self.args.source_root / 'docs/network-rewrite/NESTLINK-TASKS.json').read_bytes())
         self.assertEqual(disclosure['cases'], source['acceptance_cases'])
