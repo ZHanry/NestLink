@@ -555,7 +555,7 @@ impl DesktopApp {
                         });
                 }
                 egui::Panel::top("remote-device-heading")
-                    .exact_size(if spacious { 118. } else { 55. })
+                    .exact_size(if spacious { 118. } else { 58. })
                     .resizable(false)
                     .show_separator_line(false)
                     .frame(egui::Frame::new())
@@ -602,38 +602,42 @@ impl DesktopApp {
                         ui.horizontal_top(|ui| {
                             let header_icon = if self.remote.tab == RemoteTab::Files { Icon::Files } else { Icon::Monitor };
                             icons::badge(ui, header_icon, if spacious { 52. } else { 38. });
-                            let action_width = if spacious { 152. } else { 0. };
-                            let gap = if spacious { ui.spacing().item_spacing.x } else { 0. };
-                            let width = (ui.available_width() - action_width - gap).max(0.);
-                            widgets::fixed_region(ui, "selected-device-name", egui::vec2(width, if spacious { 62. } else { 40. }), |ui| {
+                            let identity = |ui: &mut egui::Ui| {
                                 ui.spacing_mut().interact_size.y = 16.;
                                 let name = selected.map(|view| view.device.name.as_str())
                                     .unwrap_or(self.t("选择一台电脑", "Select a computer"));
                                 ui.add(egui::Label::new(egui::RichText::new(name).font(theme::heading_font(20.))).truncate())
                                     .on_hover_text(name);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.;
-                                    let detail = match (spacious, selected) {
-                                        (false, Some(view)) => format!("{} · {status}", view.device.platform),
-                                        _ => status.to_owned(),
-                                    };
-                                    ui.add(egui::Label::new(egui::RichText::new(&detail).small()
-                                        .color(status_color)).truncate())
+                                if spacious {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.;
+                                        ui.add(egui::Label::new(egui::RichText::new(status).small().color(status_color)).truncate())
+                                            .on_hover_text(status);
+                                        if let Some(view) = selected && ui.available_width() > 45. {
+                                            ui.small("·");
+                                            ui.add(egui::Label::new(egui::RichText::new(&view.device.platform).small().weak()).truncate())
+                                                .on_hover_text(&view.device.platform);
+                                        }
+                                    });
+                                } else {
+                                    let detail = selected.map_or_else(|| status.to_owned(), |view|
+                                        format!("{} · {status}", view.device.platform));
+                                    ui.add(egui::Label::new(egui::RichText::new(&detail).small().color(status_color)).truncate())
                                         .on_hover_text(detail);
-                                    if spacious && let Some(view) = selected && ui.available_width() > 45. {
-                                        ui.small("·");
-                                        ui.add(egui::Label::new(egui::RichText::new(&view.device.platform).small().weak()).truncate())
-                                            .on_hover_text(&view.device.platform);
-                                    }
-                                });
-                            });
+                                }
+                            };
                             if spacious {
+                                let action_width = 152.;
+                                let width = (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
+                                widgets::fixed_region(ui, "selected-device-name", egui::vec2(width, 62.), identity);
                                 widgets::fixed_region(ui, "selected-device-action", egui::vec2(action_width, 62.), |ui| {
                                     self.remote_connection_action(ui, snapshot, target.as_ref(), ready);
                                     if target.is_none() {
                                         ui.add(egui::Label::new(egui::RichText::new(approval).small().weak()).truncate()).on_hover_text(approval);
                                     }
                                 });
+                            } else {
+                                ui.vertical(identity);
                             }
                         });
                         if spacious {
