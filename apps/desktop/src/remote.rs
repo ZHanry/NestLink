@@ -611,11 +611,21 @@ impl DesktopApp {
                                     .unwrap_or(self.t("选择一台电脑", "Select a computer"));
                                 ui.add(egui::Label::new(egui::RichText::new(name).font(theme::heading_font(20.))).truncate())
                                     .on_hover_text(name);
-                                let detail = selected.map_or_else(|| status.to_owned(), |view|
-                                    format!("{} · {status}", view.device.platform));
-                                ui.add(egui::Label::new(egui::RichText::new(&detail).small()
-                                    .color(status_color)).truncate())
-                                    .on_hover_text(detail);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.;
+                                    let detail = match (spacious, selected) {
+                                        (false, Some(view)) => format!("{} · {status}", view.device.platform),
+                                        _ => status.to_owned(),
+                                    };
+                                    ui.add(egui::Label::new(egui::RichText::new(&detail).small()
+                                        .color(status_color)).truncate())
+                                        .on_hover_text(detail);
+                                    if spacious && let Some(view) = selected && ui.available_width() > 45. {
+                                        ui.small("·");
+                                        ui.add(egui::Label::new(egui::RichText::new(&view.device.platform).small().weak()).truncate())
+                                            .on_hover_text(&view.device.platform);
+                                    }
+                                });
                             });
                             if spacious {
                                 widgets::fixed_region(ui, "selected-device-action", egui::vec2(action_width, 62.), |ui| {
