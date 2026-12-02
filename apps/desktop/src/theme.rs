@@ -20,6 +20,12 @@ pub struct Palette {
     pub primary_text: String,
     pub canvas: String,
     pub sidebar: String,
+    pub rail: String,
+    pub rail_text: String,
+    pub rail_muted: String,
+    pub rail_selected: String,
+    pub rail_hover: String,
+    pub rail_focus: String,
     pub surface: String,
     pub text: String,
     pub muted: String,
@@ -90,6 +96,27 @@ pub fn color(value: &str) -> Color32 {
 pub fn heading_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("system-heading".into()))
 }
+
+pub fn apply_rail(ui: &mut egui::Ui, palette: &Palette) {
+    let visuals = ui.visuals_mut();
+    let text = color(&palette.rail_text);
+    let muted = color(&palette.rail_muted);
+    let hover = color(&palette.rail_hover);
+    let selected = color(&palette.rail_selected);
+    visuals.panel_fill = color(&palette.rail);
+    visuals.window_fill = selected;
+    visuals.weak_text_color = Some(muted);
+    visuals.hyperlink_color = text;
+    visuals.selection.bg_fill = color(&palette.rail_focus);
+    visuals.widgets.noninteractive.fg_stroke.color = text;
+    visuals.widgets.noninteractive.bg_stroke.color = hover;
+    visuals.widgets.inactive.fg_stroke.color = text;
+    visuals.widgets.hovered.fg_stroke.color = text;
+    visuals.widgets.hovered.weak_bg_fill = hover;
+    visuals.widgets.active.fg_stroke.color = text;
+    visuals.widgets.active.weak_bg_fill = selected;
+}
+
 pub fn apply(context: &egui::Context, tokens: &Tokens, dark: bool) {
     context.set_theme(if dark {
         egui::Theme::Dark
@@ -145,8 +172,10 @@ pub fn apply(context: &egui::Context, tokens: &Tokens, dark: bool) {
     visuals.widgets.active.bg_fill = color(&palette.sidebar);
     visuals.widgets.active.fg_stroke.color = color(&palette.text);
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(tokens.shape.control);
-    visuals.widgets.hovered.weak_bg_fill = color(&palette.primary).gamma_multiply(0.08);
-    visuals.widgets.active.weak_bg_fill = color(&palette.primary).gamma_multiply(0.14);
+    visuals.widgets.hovered.weak_bg_fill = color(&palette.sidebar);
+    visuals.widgets.active.weak_bg_fill = color(&palette.sidebar);
+    visuals.widgets.hovered.expansion = 0.;
+    visuals.widgets.active.expansion = 0.;
     visuals.widgets.noninteractive.fg_stroke.color = color(&palette.text);
     visuals.extreme_bg_color = color(&palette.surface);
     visuals.faint_bg_color = color(&palette.sidebar);

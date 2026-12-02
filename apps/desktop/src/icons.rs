@@ -27,17 +27,31 @@ pub enum Icon {
 }
 
 pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
+    selectable_tool_button(ui, icon, label, false)
+}
+
+pub fn selectable_tool_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
     let response = ui.add(
         egui::Button::new("")
-            .frame(false)
-            .min_size(egui::vec2(34., 28.)),
+            .frame(selected)
+            .selected(selected)
+            .min_size(egui::vec2(34., 32.)),
     );
     paint(
         ui,
         icon,
         response.rect.center(),
         16.,
-        ui.style().interact(&response).text_color(),
+        if selected {
+            ui.visuals().selection.stroke.color
+        } else {
+            ui.style().interact(&response).text_color()
+        },
     );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)

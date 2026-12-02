@@ -475,6 +475,7 @@ pub fn RemotePanel(
     let statistics = RwSignal::new(None::<MediaStatistics>);
     let quality = RwSignal::new(QualitySnapshot::default());
     let tools_open = RwSignal::new(false);
+    let tools_toggle = NodeRef::<leptos::html::Button>::new();
     let options_open = RwSignal::new(true);
     let pending_cleanup = RwSignal::new(retained_count());
     let status = RwSignal::new(
@@ -941,12 +942,19 @@ pub fn RemotePanel(
         <Show when=move || target.get().is_some()>
             <dialog node_ref=remote_dialog id="remote-session" class="remote-session" aria-labelledby="remote-session-title" on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); reset(); target.set(None); }>
                 <header class="remote-toolbar">
-                    <div class="remote-heading"><h2 id="remote-session-title" title=move || target.get().map(|host| host.name).unwrap_or_default()>{move || target.get().map(|host| host.name).unwrap_or_default()}</h2>
-                        <p aria-live="polite">{move || status.get()}</p></div>
+                    <div class="remote-heading">
+                        <div class="remote-identity">
+                            <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+                                <path d=move || if files_only() { "M3 6h7l2 2h9v11H3z" } else { "M3 4h18v12H3z M8 21h8 M12 16v5" } />
+                            </svg>
+                            <h2 id="remote-session-title" title=move || target.get().map(|host| host.name).unwrap_or_default()>{move || target.get().map(|host| host.name).unwrap_or_default()}</h2>
+                        </div>
+                        <p role="status">{move || status.get()}</p>
+                    </div>
                     <div class="remote-actions">
                         <span class="retry-cleanup-slot"><Show when=move || pending_cleanup.get() != 0 && !active.get()><button class="secondary" type="button" title=move || t("重试清理", "Retry cleanup") on:click=retry_cleanup>{move || t("重试清理", "Retry cleanup")}</button></Show></span>
                         <button class="secondary" type="button" title=move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") } on:click=toggle_fullscreen>{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</button>
-                        <button hidden=files_only class="secondary" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)>{move || t("操作中心", "Control center")}</button>
+                        <button hidden=files_only node_ref=tools_toggle class="secondary" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)>{move || t("操作中心", "Control center")}</button>
                         <button hidden=files_only class="secondary" type="button" title=move || t("播放画面与声音", "Play video and audio") on:click=play disabled=move || !active.get()>{move || t("播放画面与声音", "Play video and audio")}</button>
                         <button class="danger" type="button" title=move || t("停止连接", "Stop connection") on:click=stop disabled=move || !active.get()>{move || t("停止连接", "Stop connection")}</button>
                         <button class="secondary" type="button" title=move || t("关闭", "Close") on:click=close>{move || t("关闭", "Close")}</button>
@@ -965,9 +973,13 @@ pub fn RemotePanel(
                 <div class="remote-session-body">
                 <Show when=move || tools_open.get() && !files_only()>
                     <section id="remote-operation-center" class="remote-operation-center" aria-label=move || t("操作中心", "Control center")>
-                        <header class="operation-center-head"><h3>{move || t("操作中心", "Control center")}</h3><button class="text-button" type="button" on:click=move |_| tools_open.set(false)>{move || t("收起", "Hide")}</button></header>
+                        <header class="operation-center-head"><h3>{move || t("操作中心", "Control center")}</h3><button class="text-button" type="button" on:click=move |_| {
+                            tools_open.set(false);
+                            if let Some(toggle) = tools_toggle.get() { let _ = toggle.focus(); }
+                        }>{move || t("收起", "Hide")}</button></header>
+                        <section class="operation-section" aria-labelledby="remote-playback-title">
+                        <h3 id="remote-playback-title">{move || t("显示与播放", "Display and playback")}</h3>
                         <RemoteDisplaySelector snapshot=displays switching=display_switching active select=select_display />
-                        <RemoteVideoSettings snapshot=quality submit=submit_video_settings />
                         <div class="local-playback-controls">
                             <label>{move || t("画面缩放", "Display scale")}<select prop:value=move || if original_size.get() { "original" } else { "fit" } on:change=move |ev| original_size.set(event_target_value(&ev) == "original")>
                                 <option value="fit">{move || t("适应窗口", "Fit to window")}</option>
@@ -975,8 +987,11 @@ pub fn RemotePanel(
                             </select></label>
                             <label><input type="checkbox" prop:checked=move || muted.get() disabled=move || !active.get() || !audio_ready.get() on:change=move |ev| muted.set(event_target_checked(&ev)) />{move || t("本机静音", "Mute playback")}</label>
                         </div>
-                        <div class="remote-performance">
-                            <h3>{move || t("连接与性能", "Connection and performance")}</h3>
+                        </section>
+                        <RemoteVideoSettings snapshot=quality submit=submit_video_settings />
+                        <RemoteDataPanel owner=owner ready=data_ready />
+                        <section class="remote-performance operation-section" aria-labelledby="remote-performance-title">
+                            <h3 id="remote-performance-title">{move || t("连接与性能", "Connection and performance")}</h3>
                             {move || statistics.get().map(|stats| {
                                 let value = |number: Option<f64>, suffix: &str| number.map(|value| format!("{value:.1} {suffix}")).unwrap_or_else(|| t("未观测", "Not observed").into());
                                 view! {
@@ -999,8 +1014,7 @@ pub fn RemotePanel(
                                     problem.set(t("诊断导出失败，请重试。", "Diagnostic export failed. Retry.").into());
                                 }
                             }>{move || t("导出脱敏诊断", "Export redacted diagnostics")}</button>
-                        </div>
-                        <RemoteDataPanel owner=owner ready=data_ready />
+                        </section>
                     </section>
                 </Show>
                 <Show when=files_only><section class="file-session-stage" aria-label=move || t("仅传文件", "Files only")><RemoteDataPanel owner=owner ready=data_ready files_only=true /></section></Show>
@@ -1010,7 +1024,16 @@ pub fn RemotePanel(
                         <textarea id="remote-input-text" class="remote-input-text" disabled=move || display_switching.get() || !data_ready.get() aria-label=move || t("发送到远程设备的文本", "Text to send to the remote device") placeholder=move || t("点击后输入文本或使用输入法", "Click to type text or use your input method") rows="1"></textarea>
                     </Show>
                     <Show when=move || !picture.get()>
-                        <div class="remote-wait" aria-live="polite"><super::WorkspaceIcon kind=super::Section::Desktop /><h3>{move || if active.get() { t("正在建立远程会话", "Connecting to the remote desktop") } else { t("远程桌面", "Remote desktop") }}</h3><p>{move || status.get()}</p></div>
+                        <div class="remote-wait"><super::WorkspaceIcon kind=super::Section::Desktop /><h3>{move || {
+                            if !active.get() { t("会话未连接", "Session disconnected") }
+                            else if display_switching.get() { t("正在切换显示器", "Switching displays") }
+                            else { match phase.get() {
+                                0 => t("等待主机授权", "Waiting for host approval"),
+                                1 => t("正在准备远程屏幕", "Preparing the remote screen"),
+                                2 => t("正在连接远程屏幕", "Connecting to the remote screen"),
+                                _ => t("等待画面", "Waiting for video"),
+                            } }
+                        }}</h3></div>
                     </Show>
                 </div>
                 <Show when=move || password_offer.get().is_some() && active.get()>
@@ -1038,7 +1061,6 @@ pub fn RemotePanel(
                         localized_format!("获准路径：{}", "Approved paths: {}", password_paths(paths))
                     })}</span></div>
                     <div id="remote-permissions" class="remote-permissions" hidden=move || !options_open.get()>
-                        <span class="remote-access-label">{move || t("本次访问权限", "Access for this session")}<small>{move || if files_only() { t("仅传文件", "Files only") } else { t("包含查看画面", "Screen viewing included") }}</small></span>
                         <AccessFields options disabled=Signal::derive(move || active.get()) />
                     </div>
                     <button class="primary" type="button" on:click=move |_| start() disabled=move || active.get() || !options.with(|draft| draft.permissions.valid())>{move || t("重新连接", "Reconnect")}</button>

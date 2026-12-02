@@ -248,8 +248,17 @@ impl FilePanel {
         let mut command = None;
         crate::widgets::surface(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong(text(english, "会话文件传输", "Session file transfer"));
-            ui.add_space(12.);
+            ui.horizontal(|ui| {
+                crate::icons::badge(ui, crate::icons::Icon::Files, 34.);
+                let heading = if session.is_host {
+                    text(english, "共享目录", "Shared folders")
+                } else {
+                    text(english, "文件传输", "File transfer")
+                };
+                ui.label(egui::RichText::new(heading).font(crate::theme::heading_font(18.)));
+            });
+            ui.add_space(6.);
+            ui.separator();
             if session.is_host {
                 self.host(ui, english, &session, &mut command);
             } else {
@@ -257,7 +266,7 @@ impl FilePanel {
             }
             self.task_list(ui, english, &mut command);
             if let Some(message) = &self.message {
-                ui.label(message);
+                ui.colored_label(ui.visuals().warn_fg_color, message);
             }
             if self.picker.is_some() {
                 ui.label(text(
@@ -309,12 +318,11 @@ impl FilePanel {
                     direction: FileDirection::Read,
                 });
             }
-            ui.label(text(
+            file_field(ui, text(
                 english,
                 "允许对方下载的本机目录",
                 "Local folder available for remote downloads",
-            ));
-            ui.text_edit_singleline(&mut self.read_directory);
+            ), &mut self.read_directory);
             self.select_button(
                 ui,
                 english,
@@ -322,12 +330,11 @@ impl FilePanel {
                 "选择共享目录",
                 "Choose shared folder",
             );
-            ui.label(text(
+            file_field(ui, text(
                 english,
                 "对方看到的目录名称",
                 "Folder label shown to the peer",
-            ));
-            ui.text_edit_singleline(&mut self.read_label);
+            ), &mut self.read_label);
             ui.checkbox(
                 &mut self.disclose_directory,
                 text(
@@ -370,12 +377,11 @@ impl FilePanel {
                     direction: FileDirection::Write,
                 });
             }
-            ui.label(text(
+            file_field(ui, text(
                 english,
                 "接收上传的新目录（不能是已有目录）",
                 "New receiving folder (must not already exist)",
-            ));
-            ui.text_edit_singleline(&mut self.write_directory);
+            ), &mut self.write_directory);
             self.select_button(
                 ui,
                 english,
@@ -388,8 +394,7 @@ impl FilePanel {
                 "在选定位置创建一个新的接收目录。",
                 "Create a new receiving folder inside the selected location.",
             ));
-            ui.label(text(english, "接收目录名称", "Receiving folder label"));
-            ui.text_edit_singleline(&mut self.write_label);
+            file_field(ui, text(english, "接收目录名称", "Receiving folder label"), &mut self.write_label);
             if ui
                 .add_enabled(
                     !self.pending
@@ -453,19 +458,15 @@ impl FilePanel {
     ) {
         if ui.available_width() >= 680. && session.read && session.write {
             ui.columns(2, |columns| {
-                crate::widgets::surface(&columns[0]).show(&mut columns[0], |ui| {
-                    ui.strong(text(english, "远程设备 · 下载", "Remote device · Download"));
-                    ui.add_space(12.);
-                    self.download_panel(ui, english, session, command);
-                });
-                crate::widgets::surface(&columns[1]).show(&mut columns[1], |ui| {
-                    ui.strong(text(english, "本机文件 · 上传", "Local files · Upload"));
-                    ui.add_space(12.);
-                    self.upload_panel(ui, english, session, command);
-                });
+                self.download_panel(&mut columns[0], english, session, command);
+                self.upload_panel(&mut columns[1], english, session, command);
             });
         } else {
             self.download_panel(ui, english, session, command);
+            if session.read && session.write {
+                ui.add_space(6.);
+                ui.separator();
+            }
             self.upload_panel(ui, english, session, command);
         }
     }
@@ -478,6 +479,7 @@ impl FilePanel {
         command: &mut Option<NativeFileCommand>,
     ) {
         if session.read {
+            ui.strong(text(english, "从远端下载", "Download from remote"));
             if ui
                 .add_enabled(
                     !self.pending && self.browse_id.is_none(),
@@ -570,14 +572,12 @@ impl FilePanel {
                         }
                     }
                 });
-            ui.label(text(
+            file_field(ui, text(
                 english,
                 "远端目录内的相对文件路径",
                 "Relative file path within the remote folder",
-            ));
-            ui.text_edit_singleline(&mut self.relative_path);
-            ui.label(text(english, "本机新下载目录", "New local download folder"));
-            ui.text_edit_singleline(&mut self.download_directory);
+            ), &mut self.relative_path);
+            file_field(ui, text(english, "本机新下载目录", "New local download folder"), &mut self.download_directory);
             self.select_button(
                 ui,
                 english,
@@ -590,19 +590,14 @@ impl FilePanel {
                 "在选定位置创建一个新的下载目录。",
                 "Create a new download folder inside the selected location.",
             ));
-            ui.label(text(english, "保存文件名", "Save filename"));
-            ui.text_edit_singleline(&mut self.download_name);
-            if ui
-                .add_enabled(
-                    !self.pending
-                        && self.browse_id.is_none()
-                        && self.selected_read.is_some()
-                        && !self.relative_path.is_empty()
-                        && !self.download_directory.is_empty()
-                        && !self.download_name.is_empty(),
-                    egui::Button::new(text(english, "下载此文件", "Download file")),
-                )
-                .clicked()
+            file_field(ui, text(english, "保存文件名", "Save filename"), &mut self.download_name);
+            let ready = !self.pending
+                && self.browse_id.is_none()
+                && self.selected_read.is_some()
+                && !self.relative_path.is_empty()
+                && !self.download_directory.is_empty()
+                && !self.download_name.is_empty();
+            if crate::widgets::primary_button(ui, text(english, "下载此文件", "Download file"), ready).clicked()
                 && let Some(root_id) = &self.selected_read
             {
                 *command = Some(NativeFileCommand::Download {
@@ -623,7 +618,7 @@ impl FilePanel {
         command: &mut Option<NativeFileCommand>,
     ) {
         if session.write {
-            ui.separator();
+            ui.strong(text(english, "上传到远端", "Upload to remote"));
             if ui
                 .add_enabled(
                     !self.pending,
@@ -642,8 +637,7 @@ impl FilePanel {
                 &mut self.selected_write,
                 english,
             );
-            ui.label(text(english, "本机要上传的文件", "Local file to upload"));
-            ui.text_edit_singleline(&mut self.upload_file);
+            file_field(ui, text(english, "本机要上传的文件", "Local file to upload"), &mut self.upload_file);
             self.select_button(
                 ui,
                 english,
@@ -651,21 +645,16 @@ impl FilePanel {
                 "选择上传文件",
                 "Choose upload file",
             );
-            ui.label(text(
+            file_field(ui, text(
                 english,
                 "远端目录内的相对保存路径",
                 "Relative destination path within the remote folder",
-            ));
-            ui.text_edit_singleline(&mut self.upload_path);
-            if ui
-                .add_enabled(
-                    !self.pending
-                        && self.selected_write.is_some()
-                        && !self.upload_file.is_empty()
-                        && !self.upload_path.is_empty(),
-                    egui::Button::new(text(english, "上传此文件", "Upload file")),
-                )
-                .clicked()
+            ), &mut self.upload_path);
+            let ready = !self.pending
+                && self.selected_write.is_some()
+                && !self.upload_file.is_empty()
+                && !self.upload_path.is_empty();
+            if crate::widgets::primary_button(ui, text(english, "上传此文件", "Upload file"), ready).clicked()
                 && let Some(root_id) = &self.selected_write
             {
                 *command = Some(NativeFileCommand::Upload {
@@ -794,6 +783,12 @@ impl FilePanel {
         english: bool,
         command: &mut Option<NativeFileCommand>,
     ) {
+        if self.tasks.is_empty() {
+            return;
+        }
+        ui.add_space(8.);
+        ui.separator();
+        ui.strong(text(english, "传输任务", "Transfers"));
         for task in &self.tasks {
             ui.horizontal_wrapped(|ui| {
                 ui.label(text(
@@ -847,8 +842,12 @@ impl FilePanel {
                     }
                 }
             });
+            if let Some(total) = task.total_bytes.filter(|total| *total > 0) {
+                let fraction = task.confirmed_bytes.min(total) as f32 / total as f32;
+                ui.add(egui::ProgressBar::new(fraction).desired_height(5.));
+            }
             if let Some(error) = &task.error {
-                ui.small(error);
+                ui.colored_label(ui.visuals().error_fg_color, error);
             }
         }
     }
@@ -1042,6 +1041,12 @@ impl super::DesktopApp {
             self.send_file_command(command);
         }
     }
+}
+
+fn file_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
+    let label = ui.label(label);
+    ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()))
+        .labelled_by(label.id);
 }
 
 fn root_choice(

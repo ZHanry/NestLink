@@ -420,16 +420,14 @@ impl DesktopApp {
         let width = ui.available_width() * 0.5;
         let height = ui.clip_rect().height().clamp(520., 1500.);
         widgets::fixed_region(ui, "login-brand-story", egui::vec2(width, height), |ui| {
+            let palette = if self.dark {
+                &self.tokens.dark
+            } else {
+                &self.tokens.light
+            };
+            crate::theme::apply_rail(ui, palette);
             let rect = ui.max_rect();
-            ui.painter().rect_filled(
-                rect,
-                19.,
-                crate::theme::color(if self.dark {
-                    &self.tokens.dark.sidebar
-                } else {
-                    &self.tokens.light.sidebar
-                }),
-            );
+            ui.painter().rect_filled(rect, 19., ui.visuals().panel_fill);
             let content = rect.shrink(43.);
             let mut story = ui.new_child(egui::UiBuilder::new().max_rect(content));
             story.horizontal(|ui| {

@@ -1,5 +1,4 @@
 use leptos::prelude::*;
-#[cfg(any(target_arch = "wasm32", test))]
 use nestlink_protocol::Permission;
 use nestlink_web::i18n::text as t;
 
@@ -15,7 +14,6 @@ pub(super) struct RequestedPermissions {
 }
 
 impl RequestedPermissions {
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn scope(self) -> Vec<i32> {
         [
             (!self.files_only, Permission::View),
@@ -67,19 +65,21 @@ pub(super) fn AccessFields(
     let files_only = move || options.with(|draft| draft.permissions.files_only);
     view! {
         <fieldset class="access-fields" disabled=move || disabled.get()>
-            <legend class="visually-hidden">{move || t("访问范围", "Access scope")}</legend>
-            <label hidden=files_only><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.audio) on:change=move |ev| options.update(|v| v.permissions.audio = event_target_checked(&ev)) />{move || t("请求系统声音", "Request system audio")}</label>
-            <label hidden=files_only><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.input) on:change=move |ev| options.update(|v| v.permissions.input = event_target_checked(&ev)) />{move || t("请求键盘和鼠标控制", "Request keyboard and mouse control")}</label>
-            <label><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.file_read) on:change=move |ev| options.update(|v| v.permissions.file_read = event_target_checked(&ev)) />{move || t("请求文件下载", "Request file downloads")}</label>
-            <label><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.file_write) on:change=move |ev| options.update(|v| v.permissions.file_write = event_target_checked(&ev)) />{move || t("请求文件上传", "Request file uploads")}</label>
-            <label hidden=files_only><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.clipboard_read) on:change=move |ev| options.update(|v| v.permissions.clipboard_read = event_target_checked(&ev)) />{move || t("请求接收设备剪贴板", "Request remote clipboard access")}</label>
-            <label hidden=files_only><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.clipboard_write) on:change=move |ev| options.update(|v| v.permissions.clipboard_write = event_target_checked(&ev)) />{move || t("请求发送本机剪贴板", "Request sending the local clipboard")}</label>
-            <label>{move || t("连接方式", "Connection mode")}<select disabled=move || disabled.get() prop:value=move || options.with(|v| v.path_mode.clone()) on:change=move |ev| options.update(|v| v.path_mode = event_target_value(&ev))>
+            <legend class="access-group-title">{move || t("本次访问权限", "Access for this session")}</legend>
+            <p class="connection-note access-hint">{move || if files_only() { t("文件会话只开放所选的传输方向。", "A file session opens only the transfer directions you choose.") } else { t("默认只查看屏幕。选择本次需要的其他权限。", "Screen viewing is included. Choose any additional access you need.") }}</p>
+            <label class="access-option" hidden=files_only><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.audio) on:change=move |ev| options.update(|v| v.permissions.audio = event_target_checked(&ev)) />{move || t("请求系统声音", "Request system audio")}</label>
+            <label class="access-option" hidden=files_only><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.input) on:change=move |ev| options.update(|v| v.permissions.input = event_target_checked(&ev)) />{move || t("请求键盘和鼠标控制", "Request keyboard and mouse control")}</label>
+            <label class="access-option"><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.file_read) on:change=move |ev| options.update(|v| v.permissions.file_read = event_target_checked(&ev)) />{move || t("请求文件下载", "Request file downloads")}</label>
+            <label class="access-option"><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.file_write) on:change=move |ev| options.update(|v| v.permissions.file_write = event_target_checked(&ev)) />{move || t("请求文件上传", "Request file uploads")}</label>
+            <label class="access-option" hidden=files_only><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.clipboard_read) on:change=move |ev| options.update(|v| v.permissions.clipboard_read = event_target_checked(&ev)) />{move || t("请求接收设备剪贴板", "Request remote clipboard access")}</label>
+            <label class="access-option" hidden=files_only><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.clipboard_write) on:change=move |ev| options.update(|v| v.permissions.clipboard_write = event_target_checked(&ev)) />{move || t("请求发送本机剪贴板", "Request sending the local clipboard")}</label>
+            <h3 class="access-group-title">{move || t("连接与授权", "Connection and authorization")}</h3>
+            <label class="access-choice">{move || t("连接方式", "Connection mode")}<select disabled=move || disabled.get() prop:value=move || options.with(|v| v.path_mode.clone()) on:change=move |ev| options.update(|v| v.path_mode = event_target_value(&ev))>
                 <option value="direct_preferred">{move || t("直连优先，允许中继", "Prefer direct, allow relay")}</option>
                 <option value="direct_only">{move || t("仅直连", "Direct only")}</option>
                 <option value="relay_only">{move || t("仅中继", "Relay only")}</option>
             </select></label>
-            <label>{move || t("授权方式", "Access method")}<select disabled=move || disabled.get() prop:value=move || options.with(|v| v.access_method.clone()) on:change=move |ev| options.update(|v| v.access_method = event_target_value(&ev))>
+            <label class="access-choice">{move || t("授权方式", "Access method")}<select disabled=move || disabled.get() prop:value=move || options.with(|v| v.access_method.clone()) on:change=move |ev| options.update(|v| v.access_method = event_target_value(&ev))>
                 <option value="local_approval">{move || t("在被控设备批准", "Approve on the host")}</option>
                 <option value="trusted_device">{move || t("已有受信设备授权", "Existing trusted-device approval")}</option>
                 <option value="password">{move || t("本次密码授权", "Password for this request")}</option>

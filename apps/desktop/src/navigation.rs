@@ -71,8 +71,9 @@ impl DesktopApp {
         } else {
             &self.tokens.light
         };
-        let fill = theme::color(&palette.sidebar);
-        let muted = theme::color(&palette.muted);
+        let fill = theme::color(&palette.rail);
+        let muted = theme::color(&palette.rail_muted);
+        let success = theme::color(&self.tokens.state.success.dark);
         let width = if compact {
             self.tokens.layout.sidebar_width_compact
         } else {
@@ -88,6 +89,14 @@ impl DesktopApp {
                     .inner_margin(egui::Margin::symmetric(13, if short { 12 } else { 24 })),
             )
             .show_inside(parent, |ui| {
+                theme::apply_rail(
+                    ui,
+                    if self.dark {
+                        &self.tokens.dark
+                    } else {
+                        &self.tokens.light
+                    },
+                );
                 ui.spacing_mut().item_spacing.y = if short { 2. } else { 4. };
                 egui::Panel::bottom("navigation-footer")
                     .exact_size(if short { 112. } else { 224. })
@@ -121,15 +130,7 @@ impl DesktopApp {
                                         ui.painter().circle_filled(
                                             rect.center(),
                                             3.,
-                                            if verified {
-                                                theme::color(if self.dark {
-                                                    "#82C6A7"
-                                                } else {
-                                                    "#278361"
-                                                })
-                                            } else {
-                                                muted
-                                            },
+                                            if verified { success } else { muted },
                                         );
                                         let status = self.t(
                                             if verified {
@@ -206,11 +207,26 @@ impl DesktopApp {
                                     label,
                                 )
                             });
+                            if response.hovered() || response.has_focus() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    8.,
+                                    ui.visuals().widgets.hovered.weak_bg_fill,
+                                );
+                            }
+                            if response.has_focus() {
+                                ui.painter().rect_stroke(
+                                    rect.shrink(1.),
+                                    8.,
+                                    egui::Stroke::new(1.5, ui.visuals().selection.bg_fill),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
                             let center = rect.left_center() + egui::vec2(26., 0.);
                             ui.painter().circle_filled(
                                 center,
                                 16.,
-                                ui.visuals().selection.bg_fill.gamma_multiply(0.16),
+                                ui.visuals().window_fill,
                             );
                             let initial: String =
                                 label.chars().take(2).flat_map(char::to_uppercase).collect();

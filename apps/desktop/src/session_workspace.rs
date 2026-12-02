@@ -51,14 +51,15 @@ impl DesktopApp {
             .show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
                 ui.horizontal_centered(|ui| {
-                    let identity_width = (ui.available_width() - 380.).max(80.);
+                    let tools_width = if files_only { 148. } else { 380. };
+                    let identity_width = (ui.available_width() - tools_width).max(80.);
                     widgets::fixed_region(
                         ui,
                         "session-identity",
                         egui::vec2(identity_width, 42.),
                         |ui| {
                             ui.horizontal(|ui| {
-                                icons::badge(ui, icons::Icon::Monitor, 38.);
+                                icons::badge(ui, if files_only { icons::Icon::Files } else { icons::Icon::Monitor }, 38.);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 3.;
                                     let name = request
@@ -78,7 +79,7 @@ impl DesktopApp {
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(name)
-                                                .font(theme::heading_font(15.)),
+                                                .font(theme::heading_font(17.)),
                                         )
                                         .truncate(),
                                     )
@@ -87,34 +88,24 @@ impl DesktopApp {
                                         self.t("正在断开", "Disconnecting")
                                     } else {
                                         match session.map(|session| session.status) {
-                                            Some(NativeSessionStatus::Connected) => {
-                                                self.t("会话进行中", "Session active")
-                                            }
-                                            Some(NativeSessionStatus::Establishing) => {
-                                                self.t("正在连接", "Connecting")
-                                            }
-                                            Some(NativeSessionStatus::Stopping) => {
-                                                self.t("正在断开", "Disconnecting")
-                                            }
-                                            Some(NativeSessionStatus::Stopped) => {
-                                                self.t("会话已结束", "Session ended")
-                                            }
-                                            Some(NativeSessionStatus::Failed) => {
-                                                self.t("会话失败", "Session failed")
-                                            }
-                                            None => {
-                                                self.t("等待会话状态", "Waiting for session state")
-                                            }
+                                            Some(NativeSessionStatus::Connected) => self.t("已连接", "Connected"),
+                                            Some(NativeSessionStatus::Establishing) if session.is_some_and(|session| session.is_recovering()) => self.t("正在恢复连接", "Recovering connection"),
+                                            Some(NativeSessionStatus::Establishing) => self.t("正在连接", "Connecting"),
+                                            Some(NativeSessionStatus::Stopping) => self.t("正在断开", "Disconnecting"),
+                                            Some(NativeSessionStatus::Stopped) => self.t("会话已结束", "Session ended"),
+                                            Some(NativeSessionStatus::Failed) => self.t("会话失败", "Session failed"),
+                                            None => self.t("等待会话状态", "Waiting for session state"),
                                         }
                                     };
+                                    let route = match session.and_then(|session| session.path) {
+                                        Some(1) => self.t("直连", "Direct"),
+                                        Some(2) => self.t("中继", "Relay"),
+                                        _ => self.t("路径待确认", "Path unconfirmed"),
+                                    };
+                                    let detail = format!("{status} · {route}");
                                     ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(status)
-                                                .small()
-                                                .color(ui.visuals().hyperlink_color),
-                                        )
-                                        .truncate(),
-                                    );
+                                        egui::Label::new(egui::RichText::new(&detail).small().color(ui.visuals().weak_text_color())).truncate()
+                                    ).on_hover_text(detail);
                                 });
                             });
                         },
@@ -186,10 +177,10 @@ impl DesktopApp {
                                 if files_only {
                                     continue;
                                 }
-                                if icons::tool_button(ui, icon, label).clicked() {
+                                let selected = self.remote_tools_open && self.workspace.remote_session_tool == tool;
+                                if icons::selectable_tool_button(ui, icon, label, selected).clicked() {
                                     self.release_native_control();
-                                    self.remote_tools_open = !(self.remote_tools_open
-                                        && self.workspace.remote_session_tool == tool);
+                                    self.remote_tools_open = !selected;
                                     self.workspace.remote_session_tool = tool;
                                 }
                             }
@@ -202,100 +193,45 @@ impl DesktopApp {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
         }
-        egui::Panel::bottom("session-control-dock")
-            .exact_size(58.)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(ui.visuals().window_fill)
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
-            )
-            .show_inside(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    let message_width = (ui.available_width() - if self.remote_window_cleanup.is_some() { 244. } else { 0. }).max(100.);
-                    widgets::fixed_region(
-                        ui,
-                        "session-state",
-                        egui::vec2(message_width, 42.),
-                        |ui| {
-                            if let Some(cleanup) = &self.remote_window_cleanup {
-                                let message = cleanup.error.as_deref().unwrap_or(if cleanup.offline {
-                                    self.t("正在终止原离线授权并清理资源…", "Ending the original offline authority and cleaning up…")
-                                } else {
-                                    self.t("正在结束会话并撤销访问…", "Ending the session and revoking access…")
-                                });
-                                ui.add(egui::Label::new(message).truncate())
-                                    .on_hover_text(message);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "{} {} / {} {}",
-                                            self.t("本地清理", "Local cleanup"),
-                                            cleanup_phase(cleanup.stop_status, self.english),
-                                            if cleanup.offline { self.t("本机授权终止", "Local authority stop") } else { self.t("访问撤销", "Revocation") },
-                                            cleanup_phase(cleanup.revoke_status, self.english)
-                                        ))
-                                        .small(),
-                                    )
-                                    .truncate(),
-                                );
+        if let Some(cleanup) = &self.remote_window_cleanup {
+            egui::Panel::bottom("session-control-dock")
+                .exact_size(58.)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin::symmetric(16, 8)))
+                .show_inside(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let message_width = (ui.available_width() - 162.).max(80.);
+                        widgets::fixed_region(ui, "session-state", egui::vec2(message_width, 42.), |ui| {
+                            let message = cleanup.error.as_deref().unwrap_or(if cleanup.offline {
+                                self.t("正在终止原离线授权并清理资源…", "Ending the original offline authority and cleaning up…")
                             } else {
-                                ui.strong(match session.map(|session| session.status) {
-                                    Some(NativeSessionStatus::Establishing) => {
-                                        if session.is_some_and(|session| session.is_recovering()) {
-                                            self.t("正在恢复连接", "Recovering connection")
-                                        } else {
-                                            self.t("正在建立连接", "Establishing connection")
-                                        }
-                                    }
-                                    Some(NativeSessionStatus::Connected) => {
-                                        self.t("已连接", "Connected")
-                                    }
-                                    Some(NativeSessionStatus::Stopping) => {
-                                        self.t("正在断开", "Disconnecting")
-                                    }
-                                    Some(NativeSessionStatus::Stopped) => {
-                                        self.t("会话已结束", "Session ended")
-                                    }
-                                    Some(NativeSessionStatus::Failed) => {
-                                        self.t("会话失败", "Session failed")
-                                    }
-                                    None => self.t("会话状态不可用", "Session state unavailable"),
-                                });
-                                ui.small(match session.and_then(|session| session.path) {
-                                    Some(1) => self.t(
-                                        "实际连接路径：直连",
-                                        "Observed connection path: direct",
-                                    ),
-                                    Some(2) => self
-                                        .t("实际连接路径：中继", "Observed connection path: relay"),
-                                    _ => {
-                                        self.t("连接路径尚未确认", "Connection path not confirmed")
-                                    }
-                                });
-                            }
-                        },
-                    );
-                    if let Some(cleanup) = &self.remote_window_cleanup
-                        && ui
-                            .add_enabled(
-                                cleanup.error.is_some() && self.connected,
-                                egui::Button::new(self.t("重试清理", "Retry cleanup"))
-                                    .min_size(egui::vec2(228., 40.)),
-                            )
-                            .clicked()
-                    {
-                        action = RemoteViewportAction::Retry;
-                    }
+                                self.t("正在结束会话并撤销访问…", "Ending the session and revoking access…")
+                            });
+                            ui.add(egui::Label::new(message).truncate()).on_hover_text(message);
+                            let details = format!("{} {} · {} {}",
+                                self.t("本地清理", "Local cleanup"), cleanup_phase(cleanup.stop_status, self.english),
+                                if cleanup.offline { self.t("本机授权终止", "Local authority stop") } else { self.t("访问撤销", "Revocation") },
+                                cleanup_phase(cleanup.revoke_status, self.english));
+                            ui.add(egui::Label::new(egui::RichText::new(&details).small()).truncate()).on_hover_text(details);
+                        });
+                        if ui.add_enabled(cleanup.error.is_some() && self.connected,
+                            egui::Button::new(self.t("重试清理", "Retry cleanup")).min_size(egui::vec2(144., 36.))).clicked() {
+                            action = RemoteViewportAction::Retry;
+                        }
+                    });
                 });
-            });
+        }
 
         if files_only {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("remote-files-only")
                     .show(ui, |ui| {
-                        ui.heading(self.t("文件传输", "File transfer"));
+                        ui.add_space(12.);
+                        if self.file_panel.session().is_none_or(|session| !session.read && !session.write) {
+                            ui.heading(self.t("文件传输", "File transfer"));
+                            ui.label(self.t("文件通道尚不可用。", "The file channel is unavailable."));
+                        }
                         self.session_files_panel(ui, snapshot);
                     });
             });

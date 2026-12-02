@@ -195,11 +195,8 @@ impl DesktopApp {
                 "remote-device-directory",
                 egui::vec2(navigation_width, height),
                 |ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().window_fill)
-                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                        .inner_margin(14)
-                        .corner_radius(13)
+                    widgets::surface(ui)
+                        .inner_margin(if navigation_width < 250. { 10 } else { 16 })
                         .show(ui, |ui| self.remote_device_list(ui, snapshot, local_id));
                 },
             );
@@ -220,19 +217,31 @@ impl DesktopApp {
         snapshot: &Snapshot,
         local_id: Option<&str>,
     ) {
-        let heading = ui.strong(self.t("可连接的设备", "Your computers"));
-        ui.add(
-            egui::TextEdit::singleline(&mut self.remote.search)
-                .desired_width(ui.available_width())
-                .hint_text(if self.english {
-                    "Search computers"
-                } else {
-                    "搜索名称或设备 ID"
-                })
-                .margin(egui::vec2(8., 8.))
-                .char_limit(128),
-        )
-        .labelled_by(heading.id);
+        let heading = ui.label(
+            egui::RichText::new(self.t("设备目录", "Your computers")).font(theme::heading_font(16.)),
+        );
+        ui.horizontal(|ui| {
+            let clear = !self.remote.search.is_empty();
+            let width = ui.available_width() - if clear { 44. } else { 0. };
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.remote.search)
+                    .desired_width(width.max(60.))
+                    .hint_text(if self.english {
+                        "Name or device ID"
+                    } else {
+                        "名称或设备 ID"
+                    })
+                    .margin(egui::vec2(8., 7.))
+                    .char_limit(128),
+            )
+            .labelled_by(heading.id);
+            if clear
+                && icons::tool_button(ui, Icon::Close, self.t("清除搜索", "Clear search")).clicked()
+            {
+                self.remote.search.clear();
+                search.request_focus();
+            }
+        });
         let state_width = ui.available_width();
         widgets::fixed_region(
             ui,
@@ -283,7 +292,10 @@ impl DesktopApp {
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
-                if hosts.is_empty() && snapshot.devices.loading.is_none() {
+                if hosts.is_empty()
+                    && snapshot.devices.loading.is_none()
+                    && snapshot.devices.error.is_none()
+                {
                     ui.add_space(12.);
                     ui.strong(self.t(
                         if query.is_empty() {
@@ -297,62 +309,74 @@ impl DesktopApp {
                             "No matching computers"
                         },
                     ));
-                    ui.label(self.t(
-                        "在另一台 Windows 电脑登录同一服务器，然后刷新。",
-                        "Sign in to the same server on another Windows computer, then refresh.",
-                    ));
+                    if query.is_empty() {
+                        ui.label(self.t(
+                            "在另一台 Windows 电脑登录同一服务器，然后刷新。",
+                            "Sign in to the same server on another Windows computer, then refresh.",
+                        ));
+                    }
                 }
                 for view in hosts {
                     ui.push_id(&view.device.id, |ui| {
                         let selected =
                             self.remote.host_device_id.as_deref() == Some(view.device.id.as_str());
-                        let response = ui
-                            .add_sized(
-                                egui::vec2(ui.available_width(), 66.),
-                                egui::Button::new("")
-                                    .fill(if selected {
-                                        ui.visuals().selection.bg_fill.gamma_multiply(0.1)
-                                    } else {
-                                        ui.visuals().window_fill
-                                    })
-                                    .stroke(egui::Stroke::new(
-                                        1.,
-                                        if selected {
-                                            ui.visuals().hyperlink_color.gamma_multiply(0.4)
-                                        } else {
-                                            ui.visuals().widgets.noninteractive.bg_stroke.color
-                                        },
-                                    )),
-                            )
-                            .on_hover_text(format!(
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 58.),
+                            egui::Sense::click(),
+                        );
+                        let response = response.on_hover_text(format!(
                                 "{}\n{}\n{}",
                                 view.device.name, view.device.platform, view.device.id
-                            ));
+                        ));
                         // Keep the action label as the exact device name for assistive technology.
                         response.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
                                 ui.is_enabled(),
+                                selected,
                                 &view.device.name,
                             )
                         });
+                        let accent = ui.visuals().hyperlink_color;
+                        if selected || response.hovered() {
+                            let fill = if selected {
+                                ui.visuals().selection.bg_fill.gamma_multiply(0.12)
+                            } else {
+                                ui.visuals().faint_bg_color
+                            };
+                            ui.painter().rect_filled(rect, 8., fill);
+                        }
+                        if response.has_focus() {
+                            ui.painter().rect_stroke(
+                                rect.shrink(1.),
+                                8.,
+                                egui::Stroke::new(1.5, accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let icon_center = rect.left_center() + egui::vec2(23., 0.);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_center_size(icon_center, egui::vec2(34., 34.)),
+                            7.,
+                            if selected { ui.visuals().window_fill } else { ui.visuals().faint_bg_color },
+                        );
                         icons::paint(
                             ui,
                             Icon::Monitor,
-                            response.rect.left_center() + egui::vec2(24., 0.),
-                            21.,
-                            ui.visuals().hyperlink_color,
+                            icon_center,
+                            18.,
+                            if selected { accent } else { ui.visuals().weak_text_color() },
                         );
                         let text_rect = egui::Rect::from_min_max(
-                            response.rect.min + egui::vec2(50., 8.),
-                            response.rect.max - egui::vec2(12., 8.),
+                            rect.min + egui::vec2(50., 5.),
+                            rect.max - egui::vec2(8., 5.),
                         );
                         let painter = ui.painter().with_clip_rect(text_rect);
                         painter.text(
                             text_rect.min + egui::vec2(0., 14.),
                             egui::Align2::LEFT_CENTER,
                             &view.device.name,
-                            egui::FontId::proportional(13.),
+                            theme::heading_font(13.),
                             ui.visuals().text_color(),
                         );
                         painter.text(
@@ -437,10 +461,7 @@ impl DesktopApp {
             });
         let spacious =
             ui.ctx().content_rect().width() >= 1000. && ui.ctx().content_rect().height() >= 700.;
-        egui::Frame::new()
-            .fill(ui.visuals().window_fill)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(13)
+        widgets::surface(ui)
             .inner_margin(if spacious { 26 } else { 14 })
             .show(ui, |ui| {
                 egui::Panel::bottom("remote-connection-actions")
@@ -455,7 +476,12 @@ impl DesktopApp {
                         let hint_width=(ui.available_width()-156.).max(0.);
                         widgets::fixed_region(ui,"remote-approval-footer",egui::vec2(hint_width,42.),|ui| {
                             if hint_width>130. {
-                                ui.add(egui::Label::new(self.t("本机批准后建立连接", "Connect after host approval")).truncate());
+                                let approval = if self.remote.trusted {
+                                    self.t("使用已有受信授权", "Use existing device trust")
+                                } else {
+                                    self.t("由对方批准本次请求", "The host approves this request")
+                                };
+                                ui.add(egui::Label::new(approval).truncate()).on_hover_text(approval);
                                 ui.add(egui::Label::new(egui::RichText::new(self.t("实际路径在会话建立后显示", "The actual route appears after connection")).small().color(ui.visuals().weak_text_color())).truncate());
                             }
                         });
@@ -490,7 +516,8 @@ impl DesktopApp {
                     .show_inside(ui, |ui| {
                         ui.spacing_mut().item_spacing.y=3.;
                         ui.horizontal(|ui| {
-                        icons::badge(ui,Icon::Monitor,if ui.ctx().content_rect().height()<700. {38.} else if spacious {64.} else {52.});
+                        let header_icon = if self.remote.tab == RemoteTab::Files { Icon::Files } else { Icon::Monitor };
+                        icons::badge(ui, header_icon, if ui.ctx().content_rect().height()<700. {38.} else if spacious {52.} else {44.});
                         ui.vertical(|ui| {
                         ui.add(
                             egui::Label::new(
@@ -517,7 +544,8 @@ impl DesktopApp {
                         .on_hover_text(subtitle);
                         });
                         });
-                        let status = match session.map(|session| session.status) {
+                        let state = session.map(|session| session.status);
+                        let status = match state {
                             Some(NativeSessionStatus::Connected) => {
                                 match session.and_then(|session| session.path) {
                                     Some(1) => self.t("已连接 · 直连", "Connected · Direct"),
@@ -544,13 +572,34 @@ impl DesktopApp {
                             }
                             _ => self.t("等待选择设备", "Awaiting a device"),
                         };
-                        ui.add(egui::Label::new(egui::RichText::new(status).small()).truncate())
-                            .on_hover_text(status);
+                        let status_color = match state {
+                            Some(NativeSessionStatus::Connected) => theme::color(if self.dark {
+                                &self.tokens.state.success.dark
+                            } else {
+                                &self.tokens.state.success.light
+                            }),
+                            Some(NativeSessionStatus::Establishing | NativeSessionStatus::Stopping) => ui.visuals().warn_fg_color,
+                            Some(NativeSessionStatus::Failed) => ui.visuals().error_fg_color,
+                            _ => ui.visuals().weak_text_color(),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().interact_size.y = 16.;
+                            let (dot, _) = ui.allocate_exact_size(egui::vec2(7., 7.), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3., status_color);
+                            ui.add(egui::Label::new(egui::RichText::new(status).small()).truncate())
+                                .on_hover_text(status);
+                        });
                         if spacious {
                             ui.add_space(8.);
                             ui.horizontal(|ui| {
-                                for (index, zh, en) in [(0, "远程连接", "Connection"), (1, "设备信息", "Device details"), (2, "访问权限", "Access permissions")] {
-                                    if widgets::tab(ui, self.remote.inspector_tab == index, self.t(zh, en)).clicked() { self.remote.inspector_tab = index; }
+                                let tabs: &[(usize, &str, &str)] = if self.remote.tab == RemoteTab::Files {
+                                    &[(0, "文件访问", "File access"), (1, "设备信息", "Device details")]
+                                } else {
+                                    &[(0, "远程连接", "Connection"), (1, "设备信息", "Device details"), (2, "访问权限", "Access permissions")]
+                                };
+                                let current = if self.remote.inspector_tab < tabs.len() { self.remote.inspector_tab } else { 0 };
+                                for &(index, zh, en) in tabs {
+                                    if widgets::tab(ui, current == index, self.t(zh, en)).clicked() { self.remote.inspector_tab = index; }
                                 }
                             });
                         }
@@ -573,17 +622,27 @@ impl DesktopApp {
                             return;
                         }
                         if self.remote.tab == RemoteTab::Files {
-                            ui.strong(self.t("文件访问权限", "File access"));
+                            ui.strong(self.t("传输方向", "Transfer directions"));
                             let supported = selected.is_some_and(|host| host.device.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY));
                             ui.label(if !supported && selected.is_some() {
                                 self.t("请先升级主机以启用独立文件会话。", "Update this host to enable independent file sessions.")
                             } else {
                                 self.t("选择上传或下载，无需共享屏幕。", "Select upload or download access without sharing the screen.")
                             });
-                            let english = self.english;
+                            let download = self.t("下载文件", "Download files");
+                            let upload = self.t("上传文件", "Upload files");
+                            let to_local = self.t("从对方电脑接收", "Receive from this computer");
+                            let to_remote = self.t("发送到对方电脑", "Send to this computer");
                             ui.add_enabled_ui(supported, |ui| {
-                                ui.checkbox(&mut self.remote.file_directions[0], if english { "Download files" } else { "下载文件" });
-                                ui.checkbox(&mut self.remote.file_directions[1], if english { "Upload files" } else { "上传文件" });
+                                for (index, icon, label, detail) in [
+                                    (0, Icon::Files, download, to_local),
+                                    (1, Icon::Share, upload, to_remote),
+                                ] {
+                                    let requested = &mut self.remote.file_directions[index];
+                                    if widgets::capability_option(ui, icon, label, *requested, detail).clicked() {
+                                        *requested = !*requested;
+                                    }
+                                }
                             });
                         } else if spacious && self.remote.inspector_tab == 0 {
                             ui.small(self.t("可请求的会话权限", "Requested session permissions"));
@@ -754,15 +813,18 @@ impl DesktopApp {
                         (RemoteTab::Devices, "远程控制", "Remote control"),
                         (RemoteTab::Files, "文件传输", "File transfer"),
                     ] {
-                        if widgets::tab(ui, self.remote.tab == tab, self.t(zh, en)).clicked() {
+                        if widgets::tab(ui, self.remote.tab == tab, self.t(zh, en)).clicked()
+                            && self.remote.tab != tab
+                        {
                             self.remote.tab = tab;
+                            self.remote.inspector_tab = 0;
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(self.t("本机访问", "Host access")).clicked() {
+                        if widgets::tab(ui, self.remote.tab == RemoteTab::Host, self.t("本机访问", "Host access")).clicked() {
                             self.remote.tab = RemoteTab::Host;
                         }
-                        if ui.button(self.t("会话记录", "Sessions")).clicked() {
+                        if widgets::tab(ui, self.remote.tab == RemoteTab::Sessions, self.t("会话记录", "Sessions")).clicked() {
                             self.remote.tab = RemoteTab::Sessions;
                         }
 
@@ -1832,7 +1894,7 @@ impl DesktopApp {
                     }
                 }
                 if let Some(error) = configuration_error {
-                    ui.colored_label(egui::Color32::RED, error);
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
             });
 

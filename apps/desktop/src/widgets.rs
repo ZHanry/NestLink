@@ -61,7 +61,15 @@ pub fn nav_button(ui: &mut egui::Ui, icon: NavIcon, text: &str, selected: bool) 
         } else {
             visuals.weak_bg_fill
         };
-        ui.painter().rect_filled(rect, 9., fill);
+        ui.painter().rect_filled(rect, 8., fill);
+    }
+    if selected {
+        let marker = egui::Rect::from_center_size(
+            rect.left_center() + egui::vec2(2., 0.),
+            egui::vec2(3., 16.),
+        );
+        ui.painter()
+            .rect_filled(marker, 2., ui.visuals().selection.bg_fill);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -93,9 +101,9 @@ pub fn nav_button(ui: &mut egui::Ui, icon: NavIcon, text: &str, selected: bool) 
             egui::Align2::LEFT_CENTER,
             text,
             if selected {
-                crate::theme::heading_font(12.)
+                crate::theme::heading_font(13.)
             } else {
-                egui::FontId::proportional(12.)
+                egui::FontId::proportional(13.)
             },
             color,
         );
@@ -519,7 +527,7 @@ pub fn surface(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::new()
         .fill(ui.visuals().window_fill)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(13)
+        .corner_radius(ui.visuals().widgets.noninteractive.corner_radius)
         .inner_margin(20)
 }
 pub fn modal_frame(context: &egui::Context) -> egui::Frame {
@@ -600,12 +608,14 @@ pub fn capability_option(
     caption: &str,
 ) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), selected, label)
     });
-    let border = if response.has_focus() || selected {
+    let border = if response.has_focus() {
         egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
+    } else if selected {
+        egui::Stroke::new(1., ui.visuals().hyperlink_color.gamma_multiply(0.6))
     } else {
         ui.visuals().widgets.noninteractive.bg_stroke
     };
@@ -623,28 +633,35 @@ pub fn capability_option(
         icon,
         rect.left_center() + egui::vec2(20., 0.),
         16.,
-        ui.visuals().hyperlink_color,
+        if selected { ui.visuals().hyperlink_color } else { ui.visuals().weak_text_color() },
     );
-    let painter = ui.painter().with_clip_rect(rect.shrink(8.));
+    let text_rect = egui::Rect::from_min_max(
+        rect.min + egui::vec2(36., 3.),
+        rect.max - egui::vec2(26., 3.),
+    );
+    let painter = ui.painter().with_clip_rect(text_rect);
     painter.text(
-        rect.left_center() + egui::vec2(36., 0.),
+        text_rect.left_center() - egui::vec2(0., 8.),
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(12.),
+        crate::theme::heading_font(12.),
         ui.visuals().text_color(),
     );
-    if rect.width() > 235. {
-        painter.text(
-            rect.right_center() - egui::vec2(12., 0.),
-            egui::Align2::RIGHT_CENTER,
-            caption,
-            egui::FontId::proportional(10.),
-            if selected {
-                ui.visuals().hyperlink_color
-            } else {
-                ui.visuals().weak_text_color()
-            },
-        );
+    painter.text(
+        text_rect.left_center() + egui::vec2(0., 9.),
+        egui::Align2::LEFT_CENTER,
+        caption,
+        egui::FontId::proportional(11.),
+        ui.visuals().weak_text_color(),
+    );
+    let center = rect.right_center() - egui::vec2(14., 0.);
+    if selected {
+        ui.painter().circle_filled(center, 7., ui.visuals().selection.bg_fill);
+        let ink = egui::Stroke::new(1.4, ui.visuals().selection.stroke.color);
+        ui.painter().line_segment([center + egui::vec2(-3.5, 0.), center + egui::vec2(-1., 2.5)], ink);
+        ui.painter().line_segment([center + egui::vec2(-1., 2.5), center + egui::vec2(3.5, -2.5)], ink);
+    } else {
+        ui.painter().circle_stroke(center, 6.5, ui.visuals().widgets.inactive.bg_stroke);
     }
     response.on_hover_text(format!("{label} · {caption}"))
 }
@@ -697,7 +714,7 @@ pub fn theme_choice(
     ui.painter().rect_filled(
         egui::Rect::from_min_size(preview.min, egui::vec2(34., preview.height())),
         5.,
-        crate::theme::color(&palette.sidebar),
+        crate::theme::color(&palette.rail),
     );
     ui.painter().rect_filled(
         egui::Rect::from_min_size(preview.min + egui::vec2(45., 15.), egui::vec2(62., 44.)),
@@ -764,7 +781,8 @@ pub fn page_heading(ui: &mut egui::Ui, title: &str, description: &str) {
         ui.add_space(6.);
         return;
     }
-    ui.label(egui::RichText::new(title).font(crate::theme::heading_font(24.)));
+    let title_size = egui::TextStyle::Heading.resolve(ui.style()).size;
+    ui.label(egui::RichText::new(title).font(crate::theme::heading_font(title_size)));
     ui.label(
         egui::RichText::new(description)
             .size(12.)
@@ -859,19 +877,19 @@ pub fn tab(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
     } else {
         ui.visuals().weak_text_color()
     };
-    let response = ui.add(
-        egui::Button::new(egui::RichText::new(text).color(color))
-            .frame(false)
-            .min_size(egui::vec2(90., 34.)),
-    );
+    let label = if selected {
+        egui::RichText::new(text).font(crate::theme::heading_font(13.))
+    } else {
+        egui::RichText::new(text)
+    };
+    let button = egui::Button::new(label.color(color))
+        .selected(selected)
+        .min_size(egui::vec2(76., 34.));
     if selected {
-        ui.painter().hline(
-            response.rect.x_range(),
-            response.rect.bottom(),
-            egui::Stroke::new(2., ui.visuals().selection.bg_fill),
-        );
+        ui.add(button.fill(ui.visuals().selection.bg_fill.gamma_multiply(0.12)))
+    } else {
+        ui.add(button.frame(false))
     }
-    response
 }
 
 /// A measured value from a live snapshot, with a separate descriptive label.
