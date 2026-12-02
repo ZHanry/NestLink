@@ -156,6 +156,14 @@ async function workspaces(page, args, report) {
     }
     if (viewport.width === 390) {
       await page.waitForFunction(() => document.activeElement?.id === 'selected-device-title', { timeout: 3000 });
+      check(await page.$eval('#selected-device-title', title =>
+        title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1),
+      'The selected test device name must be readable in full on a phone');
+      check(await page.$$eval('.session-mode button span', labels => labels.length === 2 && labels.every(label => {
+        const text = document.createRange();
+        text.selectNodeContents(label);
+        return text.getClientRects().length === 1;
+      })), 'Both session type labels must fit on one line at 390px');
       const selectedRow = await page.$eval('.device-record[aria-pressed="true"]', element => element.id);
       await page.screenshot({ path: picturePath(args, 'workspace-phone'), fullPage: false });
       await namedClick(page, '.back-to-devices', ['返回设备', 'Back to devices']);

@@ -239,13 +239,17 @@
 .file-session-stage { position: absolute; inset: 0; overflow: auto; padding: 18px 20px; background: var(--canvas); }
 .file-session-stage .remote-data-panel { max-width: 880px; margin: 0 auto; padding-inline: clamp(14px, 3vw, 26px); border: 1px solid var(--divider); border-radius: var(--radius-panel); }
 @media (max-width: 680px) {
+  .session-mode { margin-bottom: 10px; }
+  .session-mode button { gap: 5px; min-height: 36px; padding-inline: 8px; white-space: nowrap; }
+  .desktop-detail-body > .connection-note { margin: 0 0 10px; }
+  .desktop-detail-body .access-hint { margin: 2px 0 4px; }
+  .desktop-detail-body legend.access-group-title { margin-top: 0; }
+  .desktop-detail-body .connection-facts { margin-top: 12px; }
   .access-fields { gap: 3px 6px; }
   .access-fields .access-choice { grid-column: 1 / -1; }
   .file-session-stage { padding: 10px 14px; }
 }
 @media (max-width: 420px) {
-  .session-mode { display: flex; }
-  .session-mode button { flex: 1; }
   .access-fields { grid-template-columns: minmax(0, 1fr); }
   .request-summary { font-size: var(--text-small); }
 }

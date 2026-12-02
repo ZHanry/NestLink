@@ -3,8 +3,14 @@
 function check(value, message) { if (!value) throw new Error('Console UI: ' + message); }
 const palette = require('../../config/ui-tokens.json');
 const devices = '[data-section="devices"]';
+const entryAction = {
+  connect: '.entry-panel[aria-labelledby="trust-title"] button.primary',
+  signin: '.entry-panel[aria-labelledby="signin-title"] button.primary',
+};
 async function entry(page, args, report, phase) {
   const facts = report.console_ui ??= { passed: false, entry_phases: [] };
+  // Browser identity restoration may still be running after networkidle0.
+  await page.waitForSelector(entryAction[phase], { visible: true, timeout: 12000 });
   check(await page.$('.workspace') === null && await page.$('.setup-guide') === null,
     'Authentication must not render authenticated diagnostics or workspace');
   check(!/配置向导与运行状态|Setup and current status/.test(await page.$eval('body', element => element.innerText)),
@@ -70,7 +76,7 @@ async function sessions(page, sibling, args, report) {
       && new URL(response.url()).pathname === '/api/v3/auth/me' && response.status() === 401);
     await sibling.locator('.refresh-button').click();
     await denied;
-    await sibling.waitForSelector('.entry-panel button.primary', { visible: true });
+    await sibling.waitForSelector(entryAction.signin, { visible: true });
     check(await sibling.$('.workspace') === null, 'Revoked browser must lose authenticated controls');
     facts.revoked_browser_requires_signin = true;
     await page.bringToFront();
