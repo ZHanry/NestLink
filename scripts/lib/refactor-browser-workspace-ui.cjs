@@ -199,8 +199,26 @@ async function workspaces(page, args, report) {
     if (viewport.width === 390) {
       await phoneNavigation(page, args, viewport);
       facts.screenshots.push('workspace-phone-menu');
+      const host = await page.$eval('.desktop-directory button.record', row => ({
+        id: row.querySelector('.directory-device-id code').textContent,
+        title: row.querySelector('strong').textContent,
+      }));
+      check(host.id.trim().length > 0, 'The directory must expose the enrolled device ID');
+      const search = page.locator('#device-search').setTimeout(3000);
+      await search.fill(host.id + '-missing');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.device-open button').disabled
+        && document.querySelector('.desktop-directory .empty-state')
+        && document.querySelector('.desktop-detail').hidden && !document.querySelector('#remote-session'));
+      await search.fill(host.id);
+      await page.waitForFunction(() => !document.querySelector('.device-open button').disabled);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(title => document.activeElement?.id === 'selected-device-title'
+        && document.activeElement.textContent === title && !document.querySelector('#remote-session'), {}, host.title);
+      facts.known_device_id_opened_access_review = true;
+    } else {
+      await page.locator('.desktop-directory button.record').setTimeout(5000).click();
     }
-    await page.locator('.desktop-directory button.record').setTimeout(5000).click();
     await page.waitForFunction(() => document.querySelector('.desktop-workspace')?.classList.contains('has-selection'), { timeout: 5000 });
     await afterPaint(page);
     const desktop = await geometry(page, { connect: '.desktop-detail-actions > button.primary' });
@@ -353,6 +371,17 @@ async function activeLayouts(page, args, report) {
     assertStable(baseline, restored, Object.keys(SESSION));
     facts.active_layouts.push({ viewport, baseline, drawer, options, restored });
     if (viewport.width === 390) {
+      const live = await page.evaluate(() => {
+        const video = document.querySelector('#remote-view-video');
+        const stage = document.querySelector('.remote-stage').getBoundingClientRect();
+        const toolbar = document.querySelector('.remote-toolbar').getBoundingClientRect();
+        return { video_width: video.videoWidth, playing: video.currentTime > 0 && video.readyState >= 2,
+          progress_visible: document.querySelector('.remote-progress-slot').getClientRects().length > 0,
+          gap: stage.top - toolbar.bottom };
+      });
+      check(live.video_width > 0 && live.playing && !live.progress_visible && Math.abs(live.gap) <= 1,
+        'The phone must give the completed connection strip to the playing video');
+      facts.phone_live_canvas = live;
       const clippedLabels = await page.evaluate(() =>
         [...document.querySelectorAll('.remote-actions button, .remote-progress li')]
           .filter(element => element.getClientRects().length &&
@@ -383,6 +412,15 @@ async function close(page, report) {
   assertVisibleGeometry(frame, Object.keys(SESSION), ['stop', 'close', 'request']);
   assertStable(state.get(page).steadyFrame, frame, Object.keys(SESSION));
   check(frame.items.stop.disabled && !frame.items.request.disabled, 'Close is checked after real session cleanup');
+  await page.setViewport(VIEWPORTS.find(viewport => viewport.width === 390));
+  await afterPaint(page);
+  check(await page.evaluate(() => {
+    const message = document.querySelector('.remote-error') || document.querySelector('.remote-progress-slot');
+    return !document.querySelector('.remote-video.visible') && message.getBoundingClientRect().height > 0
+      && getComputedStyle(message).visibility === 'visible';
+  }), 'The phone must restore readable connection feedback once the live picture ends');
+  await page.setViewport(VIEWPORTS[0]);
+  await afterPaint(page);
   await namedClick(page, SESSION.close, ['关闭', 'Close']);
   await page.waitForFunction(() => !document.querySelector('#remote-session'), { timeout: 5000 });
   const clicks = await page.evaluate(() => window.__nestlinkWorkspaceUi.clicks);

@@ -1685,6 +1685,17 @@ fn bounded_remote_workspace_keeps_connection_action_visible_after_section_change
         let view_only = workspace.bounds("仅查看");
         assert_eq!(audio.len(), 1);
         assert_eq!(view_only.len(), 1);
+        if size.x >= 1000. {
+            assert!(
+                baseline[0].bottom() < view_only[0].top(),
+                "wide layout must keep the primary action beside the device heading"
+            );
+        } else {
+            assert!(
+                baseline[0].top() > audio[0].bottom(),
+                "compact layout must keep the primary action below the scrolling options"
+            );
+        }
         assert!(
             viewport.contains_rect(audio[0]),
             "audio option outside the minimum workspace"
@@ -1726,6 +1737,32 @@ fn bounded_remote_workspace_keeps_connection_action_visible_after_section_change
             );
         }
     }
+}
+
+#[test]
+fn directory_find_shortcut_filters_devices_and_clear_restores_the_list() {
+    let size = egui::vec2(760., 560.);
+    let mut workspace = Workspace::new(enrolled_snapshot());
+    for _ in 0..5 {
+        workspace.frame(size, Vec::new());
+    }
+    workspace.frame(
+        size,
+        vec![egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        }],
+    );
+    workspace.frame(size, vec![egui::Event::Text("unknown-device".into())]);
+    workspace.frame(size, Vec::new());
+    assert!(workspace.bounds("Test computer 2").is_empty());
+    assert_eq!(workspace.label_bounds("没有匹配的设备").len(), 1);
+    workspace.click(size, "清除搜索");
+    workspace.frame(size, Vec::new());
+    assert_eq!(workspace.bounds("Test computer 2").len(), 1);
 }
 
 #[test]
@@ -2241,7 +2278,7 @@ fn selecting_devices_and_refreshing_long_names_keep_the_entry_visible_and_fixed(
                 .app
                 .remote
                 .entry_clip
-                .expect("actual connection footer clip")
+                .expect("actual connection action clip")
                 .intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, size))
                 .contains_rect(baseline[0]),
             "desktop entry is clipped at {size:?}: {baseline:?}"

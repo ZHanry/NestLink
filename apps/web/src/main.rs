@@ -1517,9 +1517,9 @@ fn WorkspaceIcon(kind: Section) -> impl IntoView {
     view! { <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=path /></svg> }
 }
 
-// A narrow layout replaces the directory with its detail pane. Move focus
-// only when the previous pane is hidden, leaving desktop list navigation intact.
-fn focus_device_pane(previous: &'static str, destination: String) {
+// A keyboard submission explicitly opens its result. Pointer selection only
+// transfers focus when the responsive layout hides the previous pane.
+fn focus_device_pane(previous: Option<&'static str>, destination: String) {
     #[cfg(target_arch = "wasm32")]
     spawn_local(async move {
         use wasm_bindgen::JsCast;
@@ -1527,9 +1527,12 @@ fn focus_device_pane(previous: &'static str, destination: String) {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
             return;
         };
-        if document
-            .get_element_by_id(previous)
-            .is_some_and(|pane| pane.get_bounding_client_rect().width() == 0.0)
+        let move_focus = previous.is_none_or(|id| {
+            document
+                .get_element_by_id(id)
+                .is_some_and(|pane| pane.get_bounding_client_rect().width() == 0.0)
+        });
+        if move_focus
             && let Some(target) = document
                 .get_element_by_id(&destination)
                 .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
@@ -1558,23 +1561,52 @@ fn DesktopWorkspace(
                 .collect::<Vec<_>>()
         })
     });
+    let search_target = Memo::new(move |_| {
+        let value = query.get();
+        let term = value.trim();
+        if term.is_empty() {
+            return None;
+        }
+        hosts.with(|matches| match matches.as_slice() {
+            [host] => Some(host.clone()),
+            several => several.iter().find(|host| host.id == term).cloned(),
+        })
+    });
+    let open_device = move |row: &Record, previous| {
+        if selected.with_untracked(|chosen| chosen.as_ref() != Some(row)) {
+            selected.set(Some(row.clone()));
+        }
+        focus_device_pane(previous, "selected-device-title".into());
+    };
     view! {
         <div class="desktop-workspace" class:has-selection=move || selected.with(Option::is_some)>
             <section class="desktop-directory" id="device-directory" aria-label=move || t("可连接设备", "Remote devices")>
                 <header class="directory-head">
                     <h2>{move || t("我的设备", "My devices")}</h2>
                     <span class="directory-count" aria-live="polite">{move || hosts.with(Vec::len)}<span class="visually-hidden">{move || t(" 台设备", " devices")}</span></span>
-                    <label class="device-search" for="device-search">
-                        <svg class="device-search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6.5" /><path d="m15 15 5 5" /></svg>
-                        <span class="visually-hidden">{move || t("搜索设备名或 ID", "Search device name or ID")}</span><input id="device-search" type="search" placeholder=move || t("搜索设备名或 ID", "Search device name or ID") autocomplete="off" prop:value=move || query.get() on:input=move |event| {
-                            let value = event_target_value(&event);
-                            let search = value.trim().to_lowercase();
-                            if selected.with_untracked(|record| record.as_ref().is_some_and(|row| !row.matches_device_query(&search))) {
-                                selected.set(None);
-                            }
-                            query.set(value);
-                        } />
-                    </label>
+                    <form class="device-open" role="search" aria-label=move || t("查找设备", "Find a device") on:submit=move |event: leptos::ev::SubmitEvent| {
+                        event.prevent_default();
+                        if let Some(host) = search_target.get_untracked() {
+                            open_device(&host, None);
+                        }
+                    }>
+                        <label class="device-search" for="device-search">
+                            <svg class="device-search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6.5" /><path d="m15 15 5 5" /></svg>
+                            <span class="visually-hidden">{move || t("搜索设备名或 ID", "Search device name or ID")}</span>
+                            <input id="device-search" type="search" attr:enterkeyhint="go" placeholder=move || t("输入设备 ID 或名称", "Enter a device ID or name") autocomplete="off" prop:value=move || query.get() on:input=move |event| {
+                                let value = event_target_value(&event);
+                                let search = value.trim().to_lowercase();
+                                if selected.with_untracked(|record| record.as_ref().is_some_and(|row| !row.matches_device_query(&search))) {
+                                    selected.set(None);
+                                }
+                                query.set(value);
+                            } />
+                        </label>
+                        <button class="secondary" type="submit" title=move || t("打开设备", "Open device") disabled=move || search_target.with(Option::is_none)>
+                            <span>{move || t("打开设备", "Open device")}</span>
+                            <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15m-6-6 6 6-6 6" /></svg>
+                        </button>
+                    </form>
                 </header>
                 <div class="device-records records" aria-busy=move || busy.get().to_string()>
                     <Show when=move || hosts.with(Vec::is_empty)>
@@ -1589,12 +1621,9 @@ fn DesktopWorkspace(
                         let status = item.status.clone();
                         view! {
                             <button id=format!("host-row-{}", item.key) class=move || if selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == active_key)) { "record device-record selected" } else { "record device-record" } type="button" aria-controls="device-detail" aria-pressed=move || selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == pressed_key)).to_string() on:click=move |_| {
-                                if selected.with_untracked(|chosen| chosen.as_ref() != Some(&row)) {
-                                    selected.set(Some(row.clone()));
-                                }
-                                focus_device_pane("device-directory", "selected-device-title".into());
+                                open_device(&row, Some("device-directory"));
                             }>
-                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=item.title.clone()>{item.title.clone()}</strong><small>{move || status.current()}</small></span>
+                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=item.title.clone()>{item.title.clone()}</strong><span class="directory-device-id"><span>"ID"</span><code title=item.id.clone()>{item.id.clone()}</code></span><small>{move || status.current()}</small></span>
                                 <svg class="device-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg>
                             </button>
                         }
@@ -1631,7 +1660,7 @@ fn DesktopWorkspace(
                         <header class="desktop-detail-head">
                             <button class="text-button back-to-devices" type="button" on:click=move |_| {
                                 selected.set(None);
-                                focus_device_pane("device-detail", row_id.clone());
+                                focus_device_pane(Some("device-detail"), row_id.clone());
                             } title=move || t("返回设备", "Back to devices")>
                                 <svg class="workspace-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m13 5-7 7 7 7M6 12h14" /></svg>
                                 <span class="visually-hidden">{move || t("返回设备", "Back to devices")}</span>

@@ -246,10 +246,37 @@ impl DesktopApp {
                         } else {
                             "名称或设备 ID"
                         })
-                        .margin(egui::vec2(8., 7.))
+                        .margin(egui::Margin {
+                            left: 30,
+                            right: 8,
+                            top: 7,
+                            bottom: 7,
+                        })
                         .char_limit(128),
                 )
-                .labelled_by(heading.id);
+                .labelled_by(heading.id)
+                .on_hover_text(self.t("搜索设备 (Ctrl+F)", "Find a computer (Ctrl+F)"));
+            icons::paint(
+                ui,
+                Icon::Search,
+                search.rect.left_center() + egui::vec2(15., 0.),
+                16.,
+                ui.visuals().weak_text_color(),
+            );
+            if !clear && !search.has_focus() && search.rect.width() >= 230. {
+                ui.painter().text(
+                    search.rect.right_center() - egui::vec2(10., 0.),
+                    egui::Align2::RIGHT_CENTER,
+                    "Ctrl+F",
+                    egui::FontId::proportional(11.),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            if ui.ctx().memory(|memory| memory.top_modal_layer().is_none())
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F))
+            {
+                search.request_focus();
+            }
             if clear
                 && icons::tool_button(ui, Icon::Close, self.t("清除搜索", "Clear search")).clicked()
             {
@@ -495,56 +522,40 @@ impl DesktopApp {
             });
         let spacious =
             ui.ctx().content_rect().width() >= 1000. && ui.ctx().content_rect().height() >= 700.;
+        let approval = if self.remote.trusted {
+            self.t("使用已有受信授权", "Use existing device trust")
+        } else {
+            self.t("由对方批准本次请求", "Host approval required")
+        };
         egui::Frame::new()
             .inner_margin(if spacious { 26 } else { 14 })
             .show(ui, |ui| {
-                egui::Panel::bottom("remote-connection-actions")
-                    .exact_size(56.)
-                    .resizable(false)
-                    .show_separator_line(true)
-                    .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin {
-                        top: 7, ..egui::Margin::ZERO
-                    }))
-                    .show_inside(ui, |ui| {
-                        #[cfg(test)]
-                        { self.remote.entry_clip = Some(ui.clip_rect()); }
-                        ui.horizontal(|ui| {
-                        let hint_width=(ui.available_width()-156.).max(0.);
-                        widgets::fixed_region(ui,"remote-approval-footer",egui::vec2(hint_width,42.),|ui| {
-                            if hint_width>130. {
-                                let approval = if self.remote.trusted {
-                                    self.t("使用已有受信授权", "Use existing device trust")
-                                } else {
-                                    self.t("由对方批准本次请求", "The host approves this request")
-                                };
-                                ui.add(egui::Label::new(approval).truncate()).on_hover_text(approval);
-                            }
+                if !spacious {
+                    egui::Panel::bottom("remote-connection-actions")
+                        .exact_size(56.)
+                        .resizable(false)
+                        .show_separator_line(true)
+                        .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin {
+                            top: 7, ..egui::Margin::ZERO
+                        }))
+                        .show_inside(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let hint_width = (ui.available_width() - 156.).max(0.);
+                                widgets::fixed_region(ui, "remote-approval-footer", egui::vec2(hint_width, 42.), |ui| {
+                                    if hint_width > 130. && target.is_none() {
+                                        ui.add(egui::Label::new(approval).truncate()).on_hover_text(approval);
+                                    }
+                                });
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(140., 42.),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| self.remote_connection_action(ui, snapshot, target.as_ref(), ready),
+                                );
+                            });
                         });
-                        ui.allocate_ui_with_layout(egui::vec2(140.,42.),egui::Layout::top_down(egui::Align::Min),|ui| {
-                        if let Some(target) = target {
-                            if widgets::primary_button(
-                                ui,
-                                self.t("显示远控窗口", "Show remote window"),
-                                self.remote_window_cleanup.is_none(),
-                            )
-                            .clicked()
-                            {
-                                self.open_remote_viewport(snapshot, target);
-                            }
-                        } else if widgets::primary_button(
-                            ui,
-                            if self.remote.tab == RemoteTab::Files { self.t("请求文件传输", "Request files") } else { self.t("发起连接", "Request connection") },
-                            ready,
-                        )
-                        .clicked()
-                        {
-                            self.connect_remote_device(snapshot);
-                        }
-                        });
-                        });
-                    });
+                }
                 egui::Panel::top("remote-device-heading")
-                    .exact_size(if spacious { 142. } else { 55. })
+                    .exact_size(if spacious { 118. } else { 55. })
                     .resizable(false)
                     .show_separator_line(false)
                     .frame(egui::Frame::new())
@@ -588,38 +599,34 @@ impl DesktopApp {
                             _ => ui.visuals().weak_text_color(),
                         };
                         ui.spacing_mut().item_spacing.y = 3.;
-                        ui.horizontal(|ui| {
+                        ui.horizontal_top(|ui| {
                             let header_icon = if self.remote.tab == RemoteTab::Files { Icon::Files } else { Icon::Monitor };
                             icons::badge(ui, header_icon, if spacious { 52. } else { 38. });
-                            ui.vertical(|ui| {
+                            let action_width = if spacious { 152. } else { 0. };
+                            let gap = if spacious { ui.spacing().item_spacing.x } else { 0. };
+                            let width = (ui.available_width() - action_width - gap).max(0.);
+                            widgets::fixed_region(ui, "selected-device-name", egui::vec2(width, if spacious { 62. } else { 40. }), |ui| {
                                 ui.spacing_mut().interact_size.y = 16.;
                                 let name = selected.map(|view| view.device.name.as_str())
                                     .unwrap_or(self.t("选择一台电脑", "Select a computer"));
                                 ui.add(egui::Label::new(egui::RichText::new(name).font(theme::heading_font(20.))).truncate())
                                     .on_hover_text(name);
-                                let platform = selected.map(|view| view.device.platform.as_str())
-                                    .unwrap_or(self.t("从左侧设备列表选择", "Choose from the list"));
-                                let detail = if spacious {
-                                    platform.to_owned()
-                                } else if selected.is_some() {
-                                    format!("{platform} · {status}")
-                                } else {
-                                    status.to_owned()
-                                };
+                                let detail = selected.map_or_else(|| status.to_owned(), |view|
+                                    format!("{} · {status}", view.device.platform));
                                 ui.add(egui::Label::new(egui::RichText::new(&detail).small()
-                                    .color(if spacious { ui.visuals().weak_text_color() } else { status_color })).truncate())
+                                    .color(status_color)).truncate())
                                     .on_hover_text(detail);
                             });
+                            if spacious {
+                                widgets::fixed_region(ui, "selected-device-action", egui::vec2(action_width, 62.), |ui| {
+                                    self.remote_connection_action(ui, snapshot, target.as_ref(), ready);
+                                    if target.is_none() {
+                                        ui.add(egui::Label::new(egui::RichText::new(approval).small().weak()).truncate()).on_hover_text(approval);
+                                    }
+                                });
+                            }
                         });
                         if spacious {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().interact_size.y = 16.;
-                                let (dot, _) = ui.allocate_exact_size(egui::vec2(7., 7.), egui::Sense::hover());
-                                ui.painter().circle_filled(dot.center(), 3., status_color);
-                                ui.add(egui::Label::new(egui::RichText::new(status).small()).truncate())
-                                    .on_hover_text(status);
-                            });
-                            ui.add_space(8.);
                             ui.horizontal(|ui| {
                                 let tabs: &[(usize, &str, &str)] = if self.remote.tab == RemoteTab::Files {
                                     &[(0, "文件访问", "File access"), (1, "设备信息", "Device details")]
@@ -643,6 +650,9 @@ impl DesktopApp {
                         egui::scroll_area::ScrollBarVisibility::AlwaysVisible
                     })
                     .show(ui, |ui| {
+                        if !spacious {
+                            ui.spacing_mut().item_spacing.y = 4.;
+                        }
                         if spacious && self.remote.inspector_tab == 1 {
                             if let Some(view) = selected {
                                 ui.strong(self.t("设备信息", "Device details"));
@@ -715,18 +725,25 @@ impl DesktopApp {
                                 "系统声音"
                             },
                         );
-                        ui.separator();
-                        ui.vertical(|ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.strong(self.t("文件与剪贴板", "Files and clipboard"));
-                                ui.columns(2, |columns| {
-                                    for (column, indices) in [(0, [3, 4]), (1, [5, 6])] {
-                                        for index in indices {
-                                            columns[column].checkbox(&mut self.remote.permissions[index], widgets::permissions(&[(index + 1) as i32], self.english));
-                                        }
+                        let label = self.t("文件与剪贴板", "Files and clipboard");
+                        let count = self.remote.permissions[3..].iter().filter(|permission| **permission).count();
+                        let directions = |ui: &mut egui::Ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.columns(2, |columns| {
+                                for (column, indices) in [(0, [3, 4]), (1, [5, 6])] {
+                                    for index in indices {
+                                        columns[column].checkbox(&mut self.remote.permissions[index], widgets::permissions(&[(index + 1) as i32], self.english));
                                     }
-                                });
+                                }
                             });
+                        };
+                        if spacious {
+                            ui.strong(label);
+                            ui.vertical(directions);
+                        } else {
+                            let summary = if count == 0 { label.to_owned() } else { format!("{label} ({count})") };
+                            egui::CollapsingHeader::new(summary).id_salt("compact-transfer-permissions").show(ui, directions);
+                        }
                         }
                         egui::CollapsingHeader::new(self.t("连接选项", "Connection options")).show(
                             ui,
@@ -792,6 +809,35 @@ impl DesktopApp {
                         }
                     });
             });
+    }
+
+    fn remote_connection_action(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &Snapshot,
+        target: Option<&crate::RemoteViewportTarget>,
+        ready: bool,
+    ) {
+        #[cfg(test)]
+        {
+            self.remote.entry_clip = Some(ui.clip_rect());
+        }
+        if let Some(target) = target {
+            let available = self.remote_window_cleanup.is_none();
+            let label = self.t("显示远控窗口", "Show remote window");
+            if widgets::primary_button(ui, label, available).clicked() {
+                self.open_remote_viewport(snapshot, target.clone());
+            }
+        } else {
+            let label = if self.remote.tab == RemoteTab::Files {
+                self.t("请求文件传输", "Request files")
+            } else {
+                self.t("发起连接", "Request connection")
+            };
+            if widgets::primary_button(ui, label, ready).clicked() {
+                self.connect_remote_device(snapshot);
+            }
+        }
     }
 
     pub(crate) fn reconcile_remote_password_context(&mut self, snapshot: &Snapshot) {

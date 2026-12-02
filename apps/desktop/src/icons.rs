@@ -9,6 +9,7 @@ pub enum Icon {
     Account,
     Settings,
     Refresh,
+    Search,
     Audio,
     Files,
     Clipboard,
@@ -105,6 +106,10 @@ pub fn paint(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32)
         )
     };
     match icon {
+        Icon::Search => {
+            ui.painter().circle_stroke(p(10., 10.), 6.5 * scale, stroke);
+            line((15., 15.), (21., 21.));
+        }
         Icon::Monitor | Icon::Devices => {
             rect((3., 3.), (21., 16.), 2.);
             line((12., 16.), (12., 21.));

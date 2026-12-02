@@ -370,6 +370,8 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .service-editor-body, .dialog-head, .dialog-actions { padding-inline: 20px; }
   .form-columns { grid-template-columns: minmax(0, 1fr); }
   .remote-session { --session-toolbar: 100px; --session-progress: 40px; width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+  .remote-session:has(.remote-video.visible):not(:has(.remote-error)) { --session-progress: 0px; }
+  .remote-session:has(.remote-video.visible):not(:has(.remote-error)) .remote-progress-slot { display: none; }
   .remote-toolbar { grid-template-columns: minmax(0, 1fr); grid-template-rows: 40px auto; align-content: center; gap: 6px; padding: 6px 12px; }
   .remote-heading h2 { font-size: 15px; }
   .remote-heading p { max-height: 1.35em; }
