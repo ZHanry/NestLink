@@ -1028,7 +1028,7 @@ pub fn RemotePanel(
                             if !active.get() { t("会话未连接", "Session disconnected") }
                             else if display_switching.get() { t("正在切换显示器", "Switching displays") }
                             else { match phase.get() {
-                                0 => t("等待主机授权", "Waiting for host approval"),
+                                0 => t("正在请求访问", "Requesting access"),
                                 1 => t("正在准备远程屏幕", "Preparing the remote screen"),
                                 2 => t("正在连接远程屏幕", "Connecting to the remote screen"),
                                 _ => t("等待画面", "Waiting for video"),
@@ -1175,10 +1175,20 @@ async fn run_session(
     if access_method == AccessMethod::Password {
         authorize_password(&run, &identity, &view, ui).await?;
     }
-    ui.status(t(
-        "等待被控设备批准本次访问权限…",
-        "Waiting for the remote device to approve this request…",
-    ));
+    ui.status(match access_method {
+        AccessMethod::LocalApproval => t(
+            "等待被控设备批准本次访问权限…",
+            "Waiting for the remote device to approve this request…",
+        ),
+        AccessMethod::TrustedDevice => t(
+            "正在核验受信设备授权…",
+            "Checking trusted-device approval…",
+        ),
+        AccessMethod::Password => t(
+            "正在核验本次密码授权…",
+            "Checking password approval for this request…",
+        ),
+    });
     let approval_deadline = performance_ms()? + 60_000.0;
     loop {
         run.check()?;

@@ -130,15 +130,15 @@ async function install(page, ready, args) {
 async function request(page, ready, args) {
   if (!owned(ready, args)) return;
   const labels = [
-    [2, ['键盘和鼠标', 'Request keyboard and mouse control']],
-    [3, ['文件下载', 'Request file downloads']],
-    [4, ['文件上传', 'Request file uploads']],
+    [2, ['键盘和鼠标控制', 'Keyboard and mouse control']],
+    [3, ['文件下载', 'File downloads']],
+    [4, ['文件上传', 'File uploads']],
   ];
   for (const [index, acceptedLabels] of labels) {
     const selector = `.desktop-detail .access-fields label:nth-of-type(${index}) input`;
     check(await page.$eval(selector, input => !input.checked && !input.disabled), 'Permission must start unselected');
     const text = await page.$eval(selector, input => input.parentElement.textContent);
-    check(acceptedLabels.some(label => text.includes(label)), 'Permission selector changed');
+    check(acceptedLabels.includes(text.trim()), 'Permission selector changed');
     await page.locator(selector).click();
     check(await page.$eval(selector, input => input.checked), 'Permission UI did not accept the explicit request');
   }

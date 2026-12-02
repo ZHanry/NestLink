@@ -115,6 +115,55 @@ async function installObservation(page) {
   });
 }
 
+async function workspacePreview(page, args, phone) {
+  await namedClick(page, '.language-selector button[lang="zh-CN"]', ['简体中文']);
+  try {
+    await page.waitForFunction(() => document.querySelector('.desktop-detail-actions > button.primary')?.textContent.trim() === '请求连接');
+    await page.screenshot({ path: picturePath(args, phone ? 'workspace-phone' : 'workspace'), fullPage: false });
+    if (!phone && args.engine === 'chrome') {
+      try {
+        await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
+        await afterPaint(page);
+        check(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches), 'Dark workspace theme did not activate');
+        await page.screenshot({ path: picturePath(args, 'workspace-dark'), fullPage: false });
+      } finally {
+        await page.emulateMediaFeatures([]);
+      }
+    }
+  } finally {
+    await namedClick(page, '.language-selector button[lang="en"]', ['English']);
+  }
+}
+
+async function phoneNavigation(page, args, viewport) {
+  const toggle = '.mobile-nav-toggle';
+  await namedClick(page, '.language-selector button[lang="zh-CN"]', ['简体中文']);
+  try {
+    await namedClick(page, toggle, ['全部页面']);
+    const audit = '#workspace-navigation [data-section="audit"]';
+    await page.waitForSelector(audit, { visible: true });
+    check(await page.evaluate(() => document.querySelector('.content').inert && document.querySelector('.app-topbar').inert),
+      'Controls behind the open mobile navigation must be inert');
+    await page.screenshot({ path: picturePath(args, 'workspace-phone-menu'), fullPage: false });
+    await page.focus('.sidebar-foot button:last-child');
+    await page.keyboard.press('Tab');
+    check(await page.evaluate(() => !document.activeElement?.closest('[inert]')), 'Tab entered the covered workspace');
+    await page.focus(audit);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.activeElement?.matches('.mobile-nav-toggle[aria-expanded="false"]'));
+
+    await namedClick(page, toggle, ['全部页面']);
+    await page.setViewport({ width: 900, height: 800 });
+    await page.waitForFunction(() => document.querySelector('.mobile-nav-toggle')?.clientWidth === 0
+      && !document.querySelector('.sidebar').classList.contains('nav-open')
+      && !document.querySelector('#workspace-main').inert && document.activeElement?.id === 'workspace-main');
+    await page.setViewport(viewport);
+    await page.waitForSelector('.mobile-nav-toggle[aria-expanded="false"]', { visible: true });
+  } finally {
+    await namedClick(page, '.language-selector button[lang="en"]', ['English']);
+  }
+}
+
 async function workspaces(page, args, report) {
   check(!state.has(page), 'The workspace check cannot run twice');
   state.set(page, {});
@@ -134,6 +183,23 @@ async function workspaces(page, args, report) {
     check(await page.$eval('.sidebar nav button:nth-of-type(1)', button => button.getAttribute('aria-current')) === 'page',
       'Remote desktop must be the active workspace');
     await page.waitForSelector('.desktop-directory button.record', { visible: true, timeout: 5000 });
+    check(await page.$eval('.desktop-workspace', workspace => {
+      const detail = workspace.querySelector('.desktop-detail');
+      const directory = workspace.querySelector('.desktop-directory');
+      return detail.hidden && detail.getClientRects().length === 0
+        && directory.getBoundingClientRect().width >= workspace.clientWidth - 2;
+    }), 'The initial directory must use the available workspace width');
+    if (viewport.width === 1440) {
+      await namedClick(page, '.language-selector button[lang="zh-CN"]', ['简体中文']);
+      await page.waitForFunction(() => document.querySelector('.directory-head h2')?.textContent === '我的设备');
+      await page.screenshot({ path: picturePath(args, 'workspace-directory'), fullPage: false });
+      facts.screenshots.push('workspace-directory');
+      await namedClick(page, '.language-selector button[lang="en"]', ['English']);
+    }
+    if (viewport.width === 390) {
+      await phoneNavigation(page, args, viewport);
+      facts.screenshots.push('workspace-phone-menu');
+    }
     await page.locator('.desktop-directory button.record').setTimeout(5000).click();
     await page.waitForFunction(() => document.querySelector('.desktop-workspace')?.classList.contains('has-selection'), { timeout: 5000 });
     await afterPaint(page);
@@ -141,18 +207,8 @@ async function workspaces(page, args, report) {
     assertVisibleGeometry(desktop, ['connect']);
     check(!desktop.items.connect.disabled, 'The owned host must have an available connection action');
     if (viewport.width === 1440) {
-      await page.screenshot({ path: picturePath(args, 'workspace'), fullPage: false });
+      await workspacePreview(page, args, false);
       facts.screenshots.push('workspace');
-      if (args.engine === 'chrome') {
-        try {
-          await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
-          await afterPaint(page);
-          check(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches), 'Dark workspace theme did not activate');
-          await page.screenshot({ path: picturePath(args, 'workspace-dark'), fullPage: false });
-        } finally {
-          await page.emulateMediaFeatures([]);
-        }
-      }
     }
     if (viewport.width === 390) {
       await page.waitForFunction(() => document.activeElement?.id === 'selected-device-title', { timeout: 3000 });
@@ -165,17 +221,23 @@ async function workspaces(page, args, report) {
         return text.getClientRects().length === 1;
       })), 'Both session type labels must fit on one line at 390px');
       const selectedRow = await page.$eval('.device-record[aria-pressed="true"]', element => element.id);
-      await page.screenshot({ path: picturePath(args, 'workspace-phone'), fullPage: false });
+      await workspacePreview(page, args, true);
+      facts.screenshots.push('workspace-phone');
       await namedClick(page, '.back-to-devices', ['返回设备', 'Back to devices']);
       await page.waitForSelector('.desktop-directory button.record', { visible: true, timeout: 5000 });
       await page.waitForFunction(id => document.activeElement?.id === id, { timeout: 3000 }, selectedRow);
       check(await page.$eval('.desktop-detail', element => getComputedStyle(element).display) === 'none',
         'Narrow back navigation must return to the device directory');
+      await namedClick(page, '.mobile-nav-toggle', ['全部页面', 'All pages']);
     }
     await namedClick(page, '.sidebar nav button:nth-of-type(2)', ['内网穿透', 'Tunnels']);
     await page.waitForFunction(() => document.querySelector('.sidebar nav button:nth-of-type(2)')?.getAttribute('aria-current') === 'page' &&
       document.querySelector('.tunnel-records')?.getAttribute('aria-busy') === 'false' &&
       document.querySelector('.tunnel-records .empty-state, .tunnel-record'), { timeout: 5000 });
+    if (viewport.width === 390) {
+      await page.waitForFunction(() => document.querySelector('.mobile-nav-toggle')?.getAttribute('aria-expanded') === 'false'
+        && !document.querySelector('#workspace-main').inert && document.activeElement?.id === 'workspace-main');
+    }
     const tunnels = await geometry(page, { create: '.tunnel-heading > button.primary' });
     assertVisibleGeometry(tunnels, ['create']);
     await namedClick(page, '.tunnel-heading > button.primary', ['新建服务', 'New service']);

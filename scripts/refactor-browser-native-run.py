@@ -46,6 +46,7 @@ PNG_RECEIPTS = (
     "browser-report-video.png", "browser-report-failure.png",
     "browser-report-workspace.png", "browser-report-tunnel-editor.png", "browser-report-remote-narrow.png",
     "browser-report-workspace-dark.png", "browser-report-workspace-phone.png",
+    "browser-report-workspace-directory.png", "browser-report-workspace-phone-menu.png",
 )
 NEGOTIATION_EVENTS = frozenset((
     "ice_remote_response_unmatched", "ice_remote_packet_unmatched", "dtls_flight",
@@ -338,7 +339,10 @@ def validate_workspace_ui(ui):
             and all(isinstance(event, dict) and event.get("trusted") is True for event in clicks)
             and UI_REQUIRED_CLICKS <= {event.get("selector") for event in clicks}, "trusted-action-coverage")
     require(ui.get("close_clicked_after_cleanup") is True, "close-after-cleanup")
-    require(ui.get("screenshots") == ["workspace", "tunnel-editor", "remote-narrow"], "screenshots")
+    require(ui.get("screenshots") == [
+        "workspace-directory", "workspace", "tunnel-editor", "workspace-phone-menu",
+        "workspace-phone", "remote-narrow",
+    ], "screenshots")
     return failures
 
 

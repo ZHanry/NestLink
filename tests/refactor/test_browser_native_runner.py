@@ -29,7 +29,9 @@ def completed_workspace_ui():
               "reopened_frame": geometry(RUNNER.UI_VIEWPORTS[0], session)},
           "request_hid_options_without_moving_actions": True,
           "trusted_clicks": [{"selector": selector, "trusted": True} for selector in RUNNER.UI_REQUIRED_CLICKS],
-          "close_clicked_after_cleanup": True, "screenshots": ["workspace", "tunnel-editor", "remote-narrow"]}
+          "close_clicked_after_cleanup": True, "screenshots": [
+              "workspace-directory", "workspace", "tunnel-editor", "workspace-phone-menu",
+              "workspace-phone", "remote-narrow"]}
     for viewport in RUNNER.UI_VIEWPORTS:
         ui["navigation"].append({"viewport": viewport, "desktop": geometry(viewport, ("connect",)),
             "tunnels": geometry(viewport, ("create",)), "editor": geometry(viewport, ("save", "close")),
@@ -428,7 +430,8 @@ class NativeRunnerTests(unittest.TestCase):
             output.mkdir()
             allowed = {"browser-report-workspace.png", "browser-report-tunnel-editor.png",
                        "browser-report-remote-narrow.png", "browser-report-workspace-dark.png",
-                       "browser-report-workspace-phone.png"}
+                       "browser-report-workspace-phone.png", "browser-report-workspace-directory.png",
+                       "browser-report-workspace-phone-menu.png"}
             for name in allowed | {"browser-report-unreviewed.png"}:
                 (private / "probe" / name).write_bytes(b"\x89PNG\r\n\x1a\nowned fixture")
             RUNNER.publish_receipts(private, output, [])

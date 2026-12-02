@@ -685,9 +685,9 @@ impl DesktopApp {
                             ui.label(egui::RichText::new(self.t("会话权限", "Session access")).font(theme::heading_font(17.)));
                             ui.columns(2, |columns| {
                                 if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, !self.remote.permissions[1], if self.english { "Host approval" } else { "首次批准" }).clicked() { self.remote.permissions[1] = false; }
-                                if widgets::capability_option(&mut columns[1], Icon::Devices, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions[1], if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.permissions[1] = !self.remote.permissions[1]; }
+                                if widgets::capability_option(&mut columns[1], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions[1], if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.permissions[1] = !self.remote.permissions[1]; }
                                 if widgets::capability_option(&mut columns[0], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions[2], if self.remote.permissions[2] { if self.english { "Requested" } else { "本次申请" } } else if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.permissions[2] = !self.remote.permissions[2]; }
-                                if widgets::capability_option(&mut columns[1], Icon::Audit, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6], if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.inspector_tab = 2; }
+                                if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6], if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.inspector_tab = 2; }
                             });
                             ui.add_space(10.);
                             ui.small(self.t("文件与剪贴板的传输方向可在「访问权限」中选择。", "Choose file and clipboard transfer directions under Access permissions."));

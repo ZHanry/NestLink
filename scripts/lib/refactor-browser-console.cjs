@@ -22,7 +22,16 @@ async function entry(page, args, report, phase) {
   });
   check(action.count === 1 && action.visible, 'Entry primary action must be unique and visible');
   facts.entry_phases.push(phase);
-  if (phase === 'signin') await page.screenshot({ path: args.report.replace(/\.json$/, '-signin.png'), fullPage: false });
+  if (phase === 'signin') {
+    const previousLanguage = await page.$eval('.language-selector [aria-pressed="true"]', button => button.lang);
+    await page.locator('.language-selector button[lang="zh-CN"]').click();
+    try {
+      await page.waitForFunction(() => document.querySelector('#signin-title')?.textContent === '账号登录');
+      await page.screenshot({ path: args.report.replace(/\.json$/, '-signin.png'), fullPage: false });
+    } finally {
+      if (previousLanguage !== 'zh-CN') await page.locator('.language-selector button[lang="' + previousLanguage + '"]').click();
+    }
+  }
   facts.entry_is_focused = facts.entry_phases.includes('connect') && facts.entry_phases.includes('signin');
 }
 async function openDevices(page) {
@@ -104,7 +113,7 @@ async function pages(page, args, report) {
       sidebar_width: document.querySelector('.sidebar').getBoundingClientRect().width,
       dark: matchMedia('(prefers-color-scheme: dark)').matches,
       sidebar_color: getComputedStyle(document.querySelector('.sidebar')).backgroundColor }));
-    check(!layout.horizontal_overflow && layout.headings === 1 && layout.sidebar_width === 214,
+    check(!layout.horizontal_overflow && layout.headings === 1 && layout.sidebar_width === palette.layout.sidebar_width,
       'Approved page frame is missing or overflows: ' + name);
     const sidebar = palette[layout.dark ? 'dark' : 'light'].rail;
     const rgb = sidebar.slice(1).match(/../g).map(value => parseInt(value, 16));
