@@ -11,6 +11,7 @@ CONFIG = Path("config/ui-tokens.json")
 CSS = Path("apps/web/static/nestlink-tokens.css")
 HEX = re.compile(r"#[0-9A-Fa-f]{6}\Z")
 CSS_FONT_FAMILY = re.compile(r"[A-Za-z0-9 ,.\"'_-]{1,160}\Z")
+RAIL_COLORS = ("rail", "rail-text", "rail-muted", "rail-selected", "rail-hover", "rail-focus")
 
 
 def unique_object(pairs):
@@ -50,6 +51,8 @@ def read_tokens(path):
         palette = object_value(tokens.get(mode), mode)
         for key in ("primary", "primary_text", "canvas", "sidebar", "surface", "text", "muted", "border", "danger"):
             color_value(palette.get(key), f"{mode}.{key}")
+        for key in RAIL_COLORS:
+            color_value(palette.get(key.replace("-", "_")), f"{mode}.{key}")
     state = object_value(tokens.get("state"), "state")
     for key in ("primary_action_text", "focus", "warning", "success", "danger_action", "danger_action_text", "danger_soft"):
         pair = object_value(state.get(key), f"state.{key}")
@@ -80,6 +83,8 @@ def read_tokens(path):
 
 
 def css_value(tokens, mode, key):
+    if key in RAIL_COLORS:
+        return tokens[mode][key.replace("-", "_")]
     if key == "plum":
         return tokens[mode]["primary"]
     if key == "plum-ink":
@@ -137,7 +142,7 @@ def css_value(tokens, mode, key):
 CSS_COLORS = (
     "plum", "plum-ink", "lavender", "canvas", "paper", "ink", "subtle", "line", "danger-text",
     "primary-action-text", "focus", "warning", "success", "danger-action-bg", "danger-action-text",
-    "media-canvas", "media-foreground",
+    "media-canvas", "media-foreground", *RAIL_COLORS,
 )
 CSS_SIZES = (
     "text-body", "text-small", "text-title", "text-section", "control-height", "row-height",

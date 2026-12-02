@@ -2,32 +2,44 @@
   "schema_version": 1,
   "product": "NestLink",
   "light": {
-    "primary": "#7850B2",
-    "primary_text": "#7043AA",
-    "canvas": "#F4F5F8",
-    "sidebar": "#ECEEF4",
+    "primary": "#7045AA",
+    "primary_text": "#64399B",
+    "canvas": "#F7F6F8",
+    "sidebar": "#F0EDF3",
     "surface": "#FFFFFF",
-    "text": "#252837",
-    "muted": "#565E70",
-    "border": "#C9CED9",
-    "danger": "#A53649"
+    "text": "#292530",
+    "muted": "#615B6C",
+    "border": "#DAD6DF",
+    "danger": "#A13448",
+    "rail": "#262333",
+    "rail_text": "#F8F6FC",
+    "rail_muted": "#C5BFD1",
+    "rail_selected": "#493D62",
+    "rail_hover": "#363043",
+    "rail_focus": "#D7BCFF"
   },
   "dark": {
-    "primary": "#AC86DB",
-    "primary_text": "#C3A2ED",
-    "canvas": "#171B24",
-    "sidebar": "#1D222E",
-    "surface": "#242A36",
-    "text": "#F0F2F7",
-    "muted": "#B8C0D0",
-    "border": "#454F62",
-    "danger": "#EF98AB"
+    "primary": "#C2A2EC",
+    "primary_text": "#D2B6F6",
+    "canvas": "#1C1921",
+    "sidebar": "#302B36",
+    "surface": "#25212B",
+    "text": "#F5F1F7",
+    "muted": "#C2B9CB",
+    "border": "#49424F",
+    "danger": "#F2A3B1",
+    "rail": "#17151E",
+    "rail_text": "#F8F6FC",
+    "rail_muted": "#C0B8CC",
+    "rail_selected": "#40364F",
+    "rail_hover": "#2C2636",
+    "rail_focus": "#D7BCFF"
   },
   "type": {
-    "body": 13,
+    "body": 14,
     "small": 12,
-    "title": 24,
-    "section": 16,
+    "title": 28,
+    "section": 18,
     "family": "OS UI font with a system-installed Chinese fallback; no unreviewed fonts bundled",
     "css_family": "\"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft YaHei UI\", system-ui, sans-serif",
     "css_code_family": "ui-monospace, \"Cascadia Code\", Consolas, monospace"
@@ -41,7 +53,7 @@
     "sidebar_width_compact": 76,
     "content_padding": 32,
     "row_height": 64,
-    "control_height": 34
+    "control_height": 36
   },
   "spacing": {
     "egui_item_horizontal": 10,
@@ -52,8 +64,8 @@
     "web_mobile_padding": 16
   },
   "shape": {
-    "control": 6,
-    "panel": 9,
+    "control": 8,
+    "panel": 12,
     "window": 12,
     "sheet": 10
   },
@@ -63,15 +75,15 @@
       "dark": "#231833"
     },
     "focus": {
-      "light": "#7850B2",
-      "dark": "#C3A2ED"
+      "light": "#7045AA",
+      "dark": "#D2B6F6"
     },
     "warning": {
-      "light": "#A27321",
+      "light": "#895711",
       "dark": "#DFBC77"
     },
     "success": {
-      "light": "#278361",
+      "light": "#206D55",
       "dark": "#82C6A7"
     },
     "danger_soft": {

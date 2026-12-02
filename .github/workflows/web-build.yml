@@ -112,7 +112,8 @@ jobs:
           python3 -B scripts/refactor-candidate-source-readback.py --phase release-web-checkout
       - name: Check generated cross-platform UI tokens
         run: |
-          python3 scripts/refactor-ui-tokens.py --check
+          python3 scripts/refactor-ui-tokens.py
+          git diff --exit-code -- apps/web/static/nestlink-tokens.css
           python3 -m unittest discover -s tests/refactor -p "test_ui_tokens.py"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
