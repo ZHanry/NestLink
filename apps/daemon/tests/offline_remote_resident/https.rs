@@ -18,20 +18,20 @@ use std::{
 // This is an external fixture preparation failure, before any SDK login or
 // product assertion. Keep it distinct from registration, TLS and SDK failures.
 #[derive(Debug)]
-struct DnsReadinessTimeout {
+struct EdgeReadinessTimeout {
     windows: usize,
     observation: String,
 }
-impl std::fmt::Display for DnsReadinessTimeout {
+impl std::fmt::Display for EdgeReadinessTimeout {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "temporary public-PKI HTTPS fixture DNS was not ready: {}",
+            "temporary HTTPS fixture had no reachable public edge: {}",
             self.observation
         )
     }
 }
-impl std::error::Error for DnsReadinessTimeout {}
+impl std::error::Error for EdgeReadinessTimeout {}
 
 #[derive(Debug)]
 struct RegistrationRateLimited;
@@ -58,7 +58,7 @@ fn cooldown(attempt: usize) -> Duration {
 
 const MAX_ATTEMPTS: usize = 3;
 
-fn dns_windows(attempt: usize) -> usize {
+fn readiness_windows(attempt: usize) -> usize {
     (MAX_ATTEMPTS + 1 - attempt).min(2)
 }
 
@@ -87,8 +87,8 @@ where
         let (category, windows) = if error.is::<RegistrationRateLimited>() {
             *next_start = Some(tokio::time::Instant::now() + cooldown(attempt));
             ("registration_http_429", 1)
-        } else if let Some(dns) = error.downcast_ref::<DnsReadinessTimeout>() {
-            ("system_dns_before_product_setup", dns.windows)
+        } else if let Some(edge) = error.downcast_ref::<EdgeReadinessTimeout>() {
+            ("public_edge_before_product_setup", edge.windows)
         } else {
             return result;
         };
@@ -110,6 +110,25 @@ fn log_tail(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(16_384).read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+async fn first_reachable_address(addresses: &[SocketAddr]) -> io::Result<SocketAddr> {
+    let mut connections = tokio::task::JoinSet::new();
+    for &address in addresses {
+        connections.spawn(async move {
+            tokio::net::TcpStream::connect(address)
+                .await
+                .map(|_| address)
+        });
+    }
+    let mut last_error = io::Error::new(io::ErrorKind::AddrNotAvailable, "no addresses");
+    while let Some(result) = connections.join_next().await {
+        match result? {
+            Ok(address) => return Ok(address),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
 }
 
 // Keep a bounded copy in the original harness stderr before TempDir cleanup.
@@ -384,25 +403,25 @@ async fn start_once(
             return Err(error);
         }
     };
-    diagnostic.stage = "system_dns";
+    diagnostic.stage = "public_edge_reachability";
     diagnostic.origin = Some(origin.clone());
-    // Tunnel registration precedes public DNS publication. Wait on the real
-    // system resolver before the normal SDK's public-PKI health/proof checks;
-    // this disposable fixture has no alternate address or trust bypass.
+    // An AAAA record can arrive before an A record on a runner without IPv6
+    // egress. Require one reachable edge on port 443, in either family. The
+    // SDK then connects by the original hostname and verifies TLS and proof.
     let hostname = origin
         .strip_prefix("https://")
         .ok_or_else(|| io::Error::other("temporary HTTPS origin is not HTTPS"))?;
     // A freshly registered name may still be propagating when the first minute
     // expires. Keep its actual connection alive for a second available window,
     // without spending another registration or extending the total DNS budget.
-    let windows = dns_windows(attempt);
+    let windows = readiness_windows(attempt);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60 * windows as u64);
     let mut lookups = 0_u32;
     let mut last = None;
     loop {
         if child.try_wait()?.is_some() {
             return Err(io::Error::other(
-                "temporary HTTPS fixture tool stopped before public DNS readiness",
+                "temporary HTTPS fixture tool stopped before public edge readiness",
             )
             .into());
         }
@@ -410,7 +429,7 @@ async fn start_once(
             child.kill().await.map_err(|error| {
                 io::Error::other(format!("unready HTTPS fixture cleanup failed: {error}"))
             })?;
-            return Err(DnsReadinessTimeout {
+            return Err(EdgeReadinessTimeout {
                 windows,
                 observation: format!(
                     "queries={lookups} windows={windows} last_completed={}",
@@ -422,18 +441,25 @@ async fn start_once(
         lookups += 1;
         match tokio::time::timeout_at(deadline, tokio::net::lookup_host((hostname, 443))).await {
             Ok(Ok(addresses)) => {
-                let (mut ipv4, mut ipv6) = (false, false);
-                for address in addresses {
-                    ipv4 |= address.is_ipv4();
-                    ipv6 |= address.is_ipv6();
+                let addresses: Vec<_> = addresses.collect();
+                let ipv4 = addresses.iter().any(SocketAddr::is_ipv4);
+                let ipv6 = addresses.iter().any(SocketAddr::is_ipv6);
+                let connect_until =
+                    deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
+                let probe = first_reachable_address(&addresses);
+                match tokio::time::timeout_at(connect_until, probe).await {
+                    Ok(Ok(address)) => {
+                        let family = if address.is_ipv4() { "ipv4" } else { "ipv6" };
+                        setup_diagnostic(format_args!(
+                            "original_https_fixture_resolved queries={lookups} ipv4={ipv4} ipv6={ipv6} connected={family}"
+                        ));
+                        break;
+                    }
+                    Ok(Err(error)) => {
+                        last = Some(format!("ipv4={ipv4} ipv6={ipv6} tcp={:?}", error.kind()));
+                    }
+                    Err(_) => last = Some(format!("ipv4={ipv4} ipv6={ipv6} tcp=timeout")),
                 }
-                if ipv4 || ipv6 {
-                    setup_diagnostic(format_args!(
-                        "original_https_fixture_resolved queries={lookups} ipv4={ipv4} ipv6={ipv6}"
-                    ));
-                    break;
-                }
-                last = Some("no addresses".to_owned());
             }
             Ok(Err(error)) => {
                 last = Some(format!(
@@ -508,8 +534,8 @@ mod tests {
         let result = prepare_with_retry(&mut None, |attempt| {
             attempts.push(attempt);
             std::future::ready(Err::<(), _>(
-                DnsReadinessTimeout {
-                    windows: dns_windows(attempt),
+                EdgeReadinessTimeout {
+                    windows: readiness_windows(attempt),
                     observation: "not ready".into(),
                 }
                 .into(),
@@ -518,22 +544,40 @@ mod tests {
         .await;
         assert_eq!(attempts, [1, 3]);
         let Err(error) = result else {
-            return Err(io::Error::other("unready DNS preparation returned success").into());
+            return Err(io::Error::other("unready edge preparation returned success").into());
         };
-        assert!(error.is::<DnsReadinessTimeout>());
+        assert!(error.is::<EdgeReadinessTimeout>());
         Ok(())
     }
 
     #[tokio::test(start_paused = true)]
     async fn dns_preparation_returns_only_the_ready_origin() -> Result {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        use tokio::net::{TcpListener, TcpSocket};
+
+        let reserved = TcpSocket::new_v6()?;
+        reserved.bind((Ipv6Addr::LOCALHOST, 0).into())?;
+        let refused = reserved.local_addr()?;
+        assert!(first_reachable_address(&[refused]).await.is_err());
+
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let v4_address = v4.local_addr()?;
+        assert_eq!(
+            first_reachable_address(&[refused, v4_address]).await?,
+            v4_address
+        );
+        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await?;
+        let v6_address = v6.local_addr()?;
+        assert_eq!(first_reachable_address(&[v6_address]).await?, v6_address);
+
         let mut attempts = Vec::new();
         let result = prepare_with_retry(&mut None, |attempt| {
             attempts.push(attempt);
             std::future::ready(if attempt == 3 {
                 Ok("prepared origin")
             } else {
-                Err(DnsReadinessTimeout {
-                    windows: dns_windows(attempt),
+                Err(EdgeReadinessTimeout {
+                    windows: readiness_windows(attempt),
                     observation: "not ready".into(),
                 }
                 .into())
@@ -577,15 +621,15 @@ mod tests {
             std::future::ready::<Result<()>>(if attempt == 1 {
                 Err(RegistrationRateLimited.into())
             } else {
-                Err(DnsReadinessTimeout {
-                    windows: dns_windows(attempt),
+                Err(EdgeReadinessTimeout {
+                    windows: readiness_windows(attempt),
                     observation: "not ready".into(),
                 }
                 .into())
             })
         })
         .await;
-        assert!(result.is_err_and(|e| e.is::<DnsReadinessTimeout>()));
+        assert!(result.is_err_and(|e| e.is::<EdgeReadinessTimeout>()));
         assert_eq!(mixed, [1, 2]);
         Ok(())
     }
