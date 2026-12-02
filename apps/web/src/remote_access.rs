@@ -65,7 +65,9 @@ fn AccessIcon(kind: Permission) -> impl IntoView {
         Permission::FileRead => "M3 15v5h18v-5 M12 3v10 M8 9l4 4 4-4",
         Permission::FileWrite => "M3 15v5h18v-5 M12 13V3 M8 7l4-4 4 4",
         Permission::ClipboardRead => "M9 4H5v17h14V4h-4 M9 2h6v5H9z M8 12h8 M8 16h5",
-        Permission::ClipboardWrite => "M9 4H5v17h14V4h-4 M9 2h6v5H9z M9 17l2.5-.5L16 12l-2-2-4.5 4.5z",
+        Permission::ClipboardWrite => {
+            "M9 4H5v17h14V4h-4 M9 2h6v5H9z M9 17l2.5-.5L16 12l-2-2-4.5 4.5z"
+        }
         _ => return ().into_any(),
     };
     view! {
