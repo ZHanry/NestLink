@@ -1593,7 +1593,7 @@ fn DesktopWorkspace(
                         <label class="device-search" for="device-search">
                             <svg class="device-search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6.5" /><path d="m15 15 5 5" /></svg>
                             <span class="visually-hidden">{move || t("搜索设备名或 ID", "Search device name or ID")}</span>
-                            <input id="device-search" type="search" attr:enterkeyhint="go" placeholder=move || t("输入设备 ID 或名称", "Enter a device ID or name") autocomplete="off" prop:value=move || query.get() on:input=move |event| {
+                            <input id="device-search" type="search" enterkeyhint="go" placeholder=move || t("输入设备 ID 或名称", "Enter a device ID or name") autocomplete="off" prop:value=move || query.get() on:input=move |event| {
                                 let value = event_target_value(&event);
                                 let search = value.trim().to_lowercase();
                                 if selected.with_untracked(|record| record.as_ref().is_some_and(|row| !row.matches_device_query(&search))) {
