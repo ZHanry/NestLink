@@ -1470,11 +1470,12 @@ fn focus_device_pane(previous: &'static str, destination: String) {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
             return;
         };
-        if document.get_element_by_id(previous).is_some_and(|pane| {
-            pane.get_bounding_client_rect().width() == 0.0
-        }) && let Some(target) = document
-            .get_element_by_id(&destination)
-            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+        if document
+            .get_element_by_id(previous)
+            .is_some_and(|pane| pane.get_bounding_client_rect().width() == 0.0)
+            && let Some(target) = document
+                .get_element_by_id(&destination)
+                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
         {
             let _ = target.focus();
         }

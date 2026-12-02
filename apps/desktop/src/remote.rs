@@ -218,23 +218,25 @@ impl DesktopApp {
         local_id: Option<&str>,
     ) {
         let heading = ui.label(
-            egui::RichText::new(self.t("设备目录", "Your computers")).font(theme::heading_font(16.)),
+            egui::RichText::new(self.t("设备目录", "Your computers"))
+                .font(theme::heading_font(16.)),
         );
         ui.horizontal(|ui| {
             let clear = !self.remote.search.is_empty();
             let width = ui.available_width() - if clear { 44. } else { 0. };
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.remote.search)
-                    .desired_width(width.max(60.))
-                    .hint_text(if self.english {
-                        "Name or device ID"
-                    } else {
-                        "名称或设备 ID"
-                    })
-                    .margin(egui::vec2(8., 7.))
-                    .char_limit(128),
-            )
-            .labelled_by(heading.id);
+            let search = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.remote.search)
+                        .desired_width(width.max(60.))
+                        .hint_text(if self.english {
+                            "Name or device ID"
+                        } else {
+                            "名称或设备 ID"
+                        })
+                        .margin(egui::vec2(8., 7.))
+                        .char_limit(128),
+                )
+                .labelled_by(heading.id);
             if clear
                 && icons::tool_button(ui, Icon::Close, self.t("清除搜索", "Clear search")).clicked()
             {
@@ -325,8 +327,8 @@ impl DesktopApp {
                             egui::Sense::click(),
                         );
                         let response = response.on_hover_text(format!(
-                                "{}\n{}\n{}",
-                                view.device.name, view.device.platform, view.device.id
+                            "{}\n{}\n{}",
+                            view.device.name, view.device.platform, view.device.id
                         ));
                         // Keep the action label as the exact device name for assistive technology.
                         response.widget_info(|| {
@@ -358,14 +360,22 @@ impl DesktopApp {
                         ui.painter().rect_filled(
                             egui::Rect::from_center_size(icon_center, egui::vec2(34., 34.)),
                             7.,
-                            if selected { ui.visuals().window_fill } else { ui.visuals().faint_bg_color },
+                            if selected {
+                                ui.visuals().window_fill
+                            } else {
+                                ui.visuals().faint_bg_color
+                            },
                         );
                         icons::paint(
                             ui,
                             Icon::Monitor,
                             icon_center,
                             18.,
-                            if selected { accent } else { ui.visuals().weak_text_color() },
+                            if selected {
+                                accent
+                            } else {
+                                ui.visuals().weak_text_color()
+                            },
                         );
                         let text_rect = egui::Rect::from_min_max(
                             rect.min + egui::vec2(50., 5.),
@@ -821,10 +831,22 @@ impl DesktopApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::tab(ui, self.remote.tab == RemoteTab::Host, self.t("本机访问", "Host access")).clicked() {
+                        if widgets::tab(
+                            ui,
+                            self.remote.tab == RemoteTab::Host,
+                            self.t("本机访问", "Host access"),
+                        )
+                        .clicked()
+                        {
                             self.remote.tab = RemoteTab::Host;
                         }
-                        if widgets::tab(ui, self.remote.tab == RemoteTab::Sessions, self.t("会话记录", "Sessions")).clicked() {
+                        if widgets::tab(
+                            ui,
+                            self.remote.tab == RemoteTab::Sessions,
+                            self.t("会话记录", "Sessions"),
+                        )
+                        .clicked()
+                        {
                             self.remote.tab = RemoteTab::Sessions;
                         }
 

@@ -318,11 +318,15 @@ impl FilePanel {
                     direction: FileDirection::Read,
                 });
             }
-            file_field(ui, text(
-                english,
-                "允许对方下载的本机目录",
-                "Local folder available for remote downloads",
-            ), &mut self.read_directory);
+            file_field(
+                ui,
+                text(
+                    english,
+                    "允许对方下载的本机目录",
+                    "Local folder available for remote downloads",
+                ),
+                &mut self.read_directory,
+            );
             self.select_button(
                 ui,
                 english,
@@ -330,11 +334,15 @@ impl FilePanel {
                 "选择共享目录",
                 "Choose shared folder",
             );
-            file_field(ui, text(
-                english,
-                "对方看到的目录名称",
-                "Folder label shown to the peer",
-            ), &mut self.read_label);
+            file_field(
+                ui,
+                text(
+                    english,
+                    "对方看到的目录名称",
+                    "Folder label shown to the peer",
+                ),
+                &mut self.read_label,
+            );
             ui.checkbox(
                 &mut self.disclose_directory,
                 text(
@@ -377,11 +385,15 @@ impl FilePanel {
                     direction: FileDirection::Write,
                 });
             }
-            file_field(ui, text(
-                english,
-                "接收上传的新目录（不能是已有目录）",
-                "New receiving folder (must not already exist)",
-            ), &mut self.write_directory);
+            file_field(
+                ui,
+                text(
+                    english,
+                    "接收上传的新目录（不能是已有目录）",
+                    "New receiving folder (must not already exist)",
+                ),
+                &mut self.write_directory,
+            );
             self.select_button(
                 ui,
                 english,
@@ -394,7 +406,11 @@ impl FilePanel {
                 "在选定位置创建一个新的接收目录。",
                 "Create a new receiving folder inside the selected location.",
             ));
-            file_field(ui, text(english, "接收目录名称", "Receiving folder label"), &mut self.write_label);
+            file_field(
+                ui,
+                text(english, "接收目录名称", "Receiving folder label"),
+                &mut self.write_label,
+            );
             if ui
                 .add_enabled(
                     !self.pending
@@ -572,12 +588,20 @@ impl FilePanel {
                         }
                     }
                 });
-            file_field(ui, text(
-                english,
-                "远端目录内的相对文件路径",
-                "Relative file path within the remote folder",
-            ), &mut self.relative_path);
-            file_field(ui, text(english, "本机新下载目录", "New local download folder"), &mut self.download_directory);
+            file_field(
+                ui,
+                text(
+                    english,
+                    "远端目录内的相对文件路径",
+                    "Relative file path within the remote folder",
+                ),
+                &mut self.relative_path,
+            );
+            file_field(
+                ui,
+                text(english, "本机新下载目录", "New local download folder"),
+                &mut self.download_directory,
+            );
             self.select_button(
                 ui,
                 english,
@@ -590,14 +614,23 @@ impl FilePanel {
                 "在选定位置创建一个新的下载目录。",
                 "Create a new download folder inside the selected location.",
             ));
-            file_field(ui, text(english, "保存文件名", "Save filename"), &mut self.download_name);
+            file_field(
+                ui,
+                text(english, "保存文件名", "Save filename"),
+                &mut self.download_name,
+            );
             let ready = !self.pending
                 && self.browse_id.is_none()
                 && self.selected_read.is_some()
                 && !self.relative_path.is_empty()
                 && !self.download_directory.is_empty()
                 && !self.download_name.is_empty();
-            if crate::widgets::primary_button(ui, text(english, "下载此文件", "Download file"), ready).clicked()
+            if crate::widgets::primary_button(
+                ui,
+                text(english, "下载此文件", "Download file"),
+                ready,
+            )
+            .clicked()
                 && let Some(root_id) = &self.selected_read
             {
                 *command = Some(NativeFileCommand::Download {
@@ -637,7 +670,11 @@ impl FilePanel {
                 &mut self.selected_write,
                 english,
             );
-            file_field(ui, text(english, "本机要上传的文件", "Local file to upload"), &mut self.upload_file);
+            file_field(
+                ui,
+                text(english, "本机要上传的文件", "Local file to upload"),
+                &mut self.upload_file,
+            );
             self.select_button(
                 ui,
                 english,
@@ -645,16 +682,21 @@ impl FilePanel {
                 "选择上传文件",
                 "Choose upload file",
             );
-            file_field(ui, text(
-                english,
-                "远端目录内的相对保存路径",
-                "Relative destination path within the remote folder",
-            ), &mut self.upload_path);
+            file_field(
+                ui,
+                text(
+                    english,
+                    "远端目录内的相对保存路径",
+                    "Relative destination path within the remote folder",
+                ),
+                &mut self.upload_path,
+            );
             let ready = !self.pending
                 && self.selected_write.is_some()
                 && !self.upload_file.is_empty()
                 && !self.upload_path.is_empty();
-            if crate::widgets::primary_button(ui, text(english, "上传此文件", "Upload file"), ready).clicked()
+            if crate::widgets::primary_button(ui, text(english, "上传此文件", "Upload file"), ready)
+                .clicked()
                 && let Some(root_id) = &self.selected_write
             {
                 *command = Some(NativeFileCommand::Upload {

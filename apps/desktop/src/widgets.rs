@@ -633,7 +633,11 @@ pub fn capability_option(
         icon,
         rect.left_center() + egui::vec2(20., 0.),
         16.,
-        if selected { ui.visuals().hyperlink_color } else { ui.visuals().weak_text_color() },
+        if selected {
+            ui.visuals().hyperlink_color
+        } else {
+            ui.visuals().weak_text_color()
+        },
     );
     let text_rect = egui::Rect::from_min_max(
         rect.min + egui::vec2(36., 3.),
@@ -656,12 +660,23 @@ pub fn capability_option(
     );
     let center = rect.right_center() - egui::vec2(14., 0.);
     if selected {
-        ui.painter().circle_filled(center, 7., ui.visuals().selection.bg_fill);
+        ui.painter()
+            .circle_filled(center, 7., ui.visuals().selection.bg_fill);
         let ink = egui::Stroke::new(1.4, ui.visuals().selection.stroke.color);
-        ui.painter().line_segment([center + egui::vec2(-3.5, 0.), center + egui::vec2(-1., 2.5)], ink);
-        ui.painter().line_segment([center + egui::vec2(-1., 2.5), center + egui::vec2(3.5, -2.5)], ink);
+        ui.painter().line_segment(
+            [center + egui::vec2(-3.5, 0.), center + egui::vec2(-1., 2.5)],
+            ink,
+        );
+        ui.painter().line_segment(
+            [
+                center + egui::vec2(-1., 2.5),
+                center + egui::vec2(3.5, -2.5),
+            ],
+            ink,
+        );
     } else {
-        ui.painter().circle_stroke(center, 6.5, ui.visuals().widgets.inactive.bg_stroke);
+        ui.painter()
+            .circle_stroke(center, 6.5, ui.visuals().widgets.inactive.bg_stroke);
     }
     response.on_hover_text(format!("{label} · {caption}"))
 }

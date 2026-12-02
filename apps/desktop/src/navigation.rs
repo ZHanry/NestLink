@@ -223,11 +223,8 @@ impl DesktopApp {
                                 );
                             }
                             let center = rect.left_center() + egui::vec2(26., 0.);
-                            ui.painter().circle_filled(
-                                center,
-                                16.,
-                                ui.visuals().window_fill,
-                            );
+                            ui.painter()
+                                .circle_filled(center, 16., ui.visuals().window_fill);
                             let initial: String =
                                 label.chars().take(2).flat_map(char::to_uppercase).collect();
                             ui.painter().text(

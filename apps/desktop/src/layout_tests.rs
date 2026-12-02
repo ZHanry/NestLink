@@ -536,7 +536,11 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
                 ));
                 assert!(workspace.app.bridge.layout_submission().is_none());
                 let disconnect = if english { "Disconnect" } else { "断开" };
-                let route = if english { "Connected · Direct" } else { "已连接 · 直连" };
+                let route = if english {
+                    "Connected · Direct"
+                } else {
+                    "已连接 · 直连"
+                };
                 assert_eq!(workspace.bounds(route).len(), 1);
                 let baseline = workspace.bounds(disconnect);
                 assert_eq!(baseline.len(), 1);

@@ -59,7 +59,15 @@ impl DesktopApp {
                         egui::vec2(identity_width, 42.),
                         |ui| {
                             ui.horizontal(|ui| {
-                                icons::badge(ui, if files_only { icons::Icon::Files } else { icons::Icon::Monitor }, 38.);
+                                icons::badge(
+                                    ui,
+                                    if files_only {
+                                        icons::Icon::Files
+                                    } else {
+                                        icons::Icon::Monitor
+                                    },
+                                    38.,
+                                );
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 3.;
                                     let name = request
@@ -88,13 +96,31 @@ impl DesktopApp {
                                         self.t("正在断开", "Disconnecting")
                                     } else {
                                         match session.map(|session| session.status) {
-                                            Some(NativeSessionStatus::Connected) => self.t("已连接", "Connected"),
-                                            Some(NativeSessionStatus::Establishing) if session.is_some_and(|session| session.is_recovering()) => self.t("正在恢复连接", "Recovering connection"),
-                                            Some(NativeSessionStatus::Establishing) => self.t("正在连接", "Connecting"),
-                                            Some(NativeSessionStatus::Stopping) => self.t("正在断开", "Disconnecting"),
-                                            Some(NativeSessionStatus::Stopped) => self.t("会话已结束", "Session ended"),
-                                            Some(NativeSessionStatus::Failed) => self.t("会话失败", "Session failed"),
-                                            None => self.t("等待会话状态", "Waiting for session state"),
+                                            Some(NativeSessionStatus::Connected) => {
+                                                self.t("已连接", "Connected")
+                                            }
+                                            Some(NativeSessionStatus::Establishing)
+                                                if session.is_some_and(|session| {
+                                                    session.is_recovering()
+                                                }) =>
+                                            {
+                                                self.t("正在恢复连接", "Recovering connection")
+                                            }
+                                            Some(NativeSessionStatus::Establishing) => {
+                                                self.t("正在连接", "Connecting")
+                                            }
+                                            Some(NativeSessionStatus::Stopping) => {
+                                                self.t("正在断开", "Disconnecting")
+                                            }
+                                            Some(NativeSessionStatus::Stopped) => {
+                                                self.t("会话已结束", "Session ended")
+                                            }
+                                            Some(NativeSessionStatus::Failed) => {
+                                                self.t("会话失败", "Session failed")
+                                            }
+                                            None => {
+                                                self.t("等待会话状态", "Waiting for session state")
+                                            }
                                         }
                                     };
                                     let route = match session.and_then(|session| session.path) {
@@ -104,8 +130,14 @@ impl DesktopApp {
                                     };
                                     let detail = format!("{status} · {route}");
                                     ui.add(
-                                        egui::Label::new(egui::RichText::new(&detail).small().color(ui.visuals().weak_text_color())).truncate()
-                                    ).on_hover_text(detail);
+                                        egui::Label::new(
+                                            egui::RichText::new(&detail)
+                                                .small()
+                                                .color(ui.visuals().weak_text_color()),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(detail);
                                 });
                             });
                         },
@@ -177,8 +209,11 @@ impl DesktopApp {
                                 if files_only {
                                     continue;
                                 }
-                                let selected = self.remote_tools_open && self.workspace.remote_session_tool == tool;
-                                if icons::selectable_tool_button(ui, icon, label, selected).clicked() {
+                                let selected = self.remote_tools_open
+                                    && self.workspace.remote_session_tool == tool;
+                                if icons::selectable_tool_button(ui, icon, label, selected)
+                                    .clicked()
+                                {
                                     self.release_native_control();
                                     self.remote_tools_open = !selected;
                                     self.workspace.remote_session_tool = tool;
@@ -228,9 +263,15 @@ impl DesktopApp {
                     .id_salt("remote-files-only")
                     .show(ui, |ui| {
                         ui.add_space(12.);
-                        if self.file_panel.session().is_none_or(|session| !session.read && !session.write) {
+                        if self
+                            .file_panel
+                            .session()
+                            .is_none_or(|session| !session.read && !session.write)
+                        {
                             ui.heading(self.t("文件传输", "File transfer"));
-                            ui.label(self.t("文件通道尚不可用。", "The file channel is unavailable."));
+                            ui.label(
+                                self.t("文件通道尚不可用。", "The file channel is unavailable."),
+                            );
                         }
                         self.session_files_panel(ui, snapshot);
                     });
