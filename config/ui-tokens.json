@@ -2,43 +2,43 @@
   "schema_version": 1,
   "product": "NestLink",
   "light": {
-    "primary": "#7045AA",
-    "primary_text": "#64399B",
-    "canvas": "#F7F6F8",
-    "sidebar": "#F0EDF3",
+    "primary": "#185CB7",
+    "primary_text": "#174E95",
+    "canvas": "#F5F7FA",
+    "sidebar": "#EDF2F8",
     "surface": "#FFFFFF",
-    "text": "#292530",
-    "muted": "#615B6C",
-    "border": "#DAD6DF",
-    "danger": "#A13448",
-    "rail": "#262333",
-    "rail_text": "#F8F6FC",
-    "rail_muted": "#C5BFD1",
-    "rail_selected": "#493D62",
-    "rail_hover": "#363043",
-    "rail_focus": "#D7BCFF"
+    "text": "#182334",
+    "muted": "#536378",
+    "border": "#D9E1EB",
+    "danger": "#AD3443",
+    "rail": "#EDF2F7",
+    "rail_text": "#1B2B42",
+    "rail_muted": "#506077",
+    "rail_selected": "#D8E6F8",
+    "rail_hover": "#E2E9F2",
+    "rail_focus": "#175BB0"
   },
   "dark": {
-    "primary": "#C2A2EC",
-    "primary_text": "#D2B6F6",
-    "canvas": "#1C1921",
-    "sidebar": "#302B36",
-    "surface": "#25212B",
-    "text": "#F5F1F7",
-    "muted": "#C2B9CB",
-    "border": "#49424F",
-    "danger": "#F2A3B1",
-    "rail": "#17151E",
-    "rail_text": "#F8F6FC",
-    "rail_muted": "#C0B8CC",
-    "rail_selected": "#40364F",
-    "rail_hover": "#2C2636",
-    "rail_focus": "#D7BCFF"
+    "primary": "#94BCFF",
+    "primary_text": "#A8CBFF",
+    "canvas": "#181E27",
+    "sidebar": "#2A3340",
+    "surface": "#212935",
+    "text": "#EDF2F8",
+    "muted": "#B0BDCD",
+    "border": "#3B4655",
+    "danger": "#FFA7B1",
+    "rail": "#121923",
+    "rail_text": "#F1F4FA",
+    "rail_muted": "#ACBBCF",
+    "rail_selected": "#273C59",
+    "rail_hover": "#202D3E",
+    "rail_focus": "#9CC3FF"
   },
   "type": {
     "body": 14,
     "small": 12,
-    "title": 28,
+    "title": 30,
     "section": 18,
     "family": "OS UI font with a system-installed Chinese fallback; no unreviewed fonts bundled",
     "css_family": "\"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft YaHei UI\", system-ui, sans-serif",
@@ -72,11 +72,11 @@
   "state": {
     "primary_action_text": {
       "light": "#FFFFFF",
-      "dark": "#231833"
+      "dark": "#102442"
     },
     "focus": {
-      "light": "#7045AA",
-      "dark": "#D2B6F6"
+      "light": "#175BB0",
+      "dark": "#9CC3FF"
     },
     "warning": {
       "light": "#895711",
