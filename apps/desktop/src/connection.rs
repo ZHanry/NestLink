@@ -12,18 +12,24 @@ fn entry_form(
 ) {
     let compact = ui.ctx().content_rect().height() < 700.;
     let padding: i8 = if compact { 18 } else { 32 };
-    let inset = if standalone { f32::from(padding) * 2. + 2. } else { 0. };
+    let inset = if standalone {
+        f32::from(padding) * 2. + 2.
+    } else {
+        0.
+    };
     let width = (ui.available_width() - inset).clamp(1., 408.);
     let form = |ui: &mut egui::Ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = if compact { 5. } else { 9. };
         ui.horizontal(|ui| {
             crate::icons::badge(ui, icon, if compact { 32. } else { 40. });
-            ui.label(RichText::new(title).font(crate::theme::heading_font(if compact {
-                23.
-            } else {
-                28.
-            })));
+            ui.label(
+                RichText::new(title).font(crate::theme::heading_font(if compact {
+                    23.
+                } else {
+                    28.
+                })),
+            );
         });
         ui.add_space(if compact { 2. } else { 8. });
         contents(ui);
@@ -57,17 +63,19 @@ impl DesktopApp {
             self.t("连接控制中心", "Connect to a control center"),
             |ui| {
                 let label = ui.label(self.t("服务器地址", "Server address"));
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.trust.origin)
-                        .hint_text("https://control.example.com")
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::vec2(12., 10.))
-                        .char_limit(512),
-                ).labelled_by(label.id);
+                let response = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.trust.origin)
+                            .hint_text("https://control.example.com")
+                            .desired_width(f32::INFINITY)
+                            .margin(egui::vec2(12., 10.))
+                            .char_limit(512),
+                    )
+                    .labelled_by(label.id);
                 let verifying = snapshot.authentication == Authentication::VerifyingServer;
                 let ready = self.connected && !self.trust.origin.trim().is_empty() && !verifying;
-                let enter = response.lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let enter =
+                    response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 let button = if verifying {
                     self.t("正在连接…", "Connecting…")
                 } else {
@@ -75,34 +83,58 @@ impl DesktopApp {
                 };
                 if widgets::primary_button(ui, button, ready).clicked() || (enter && ready) {
                     self.clear_private_view(ui.ctx());
-                    self.send(snapshot, Command::Connect {
-                        server: ApprovedServer::from_origin(
-                            self.trust.origin.trim().into(),
-                            self.trust.loopback,
-                        ),
-                    });
+                    self.send(
+                        snapshot,
+                        Command::Connect {
+                            server: ApprovedServer::from_origin(
+                                self.trust.origin.trim().into(),
+                                self.trust.loopback,
+                            ),
+                        },
+                    );
                     self.screen = Screen::Remote;
                 }
-                if let Some(error) = snapshot.server.as_ref().and_then(|server| server.error.as_ref()) {
-                    ui.colored_label(ui.visuals().error_fg_color, widgets::failure(error, self.english));
+                if let Some(error) = snapshot
+                    .server
+                    .as_ref()
+                    .and_then(|server| server.error.as_ref())
+                {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        widgets::failure(error, self.english),
+                    );
                 } else if verifying {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.small(self.t("正在验证服务器身份…", "Verifying the server identity…"));
                     });
                 } else {
-                    ui.small(self.t("登录前将验证服务器身份。", "The server identity is verified before sign-in."));
+                    ui.small(self.t(
+                        "登录前将验证服务器身份。",
+                        "The server identity is verified before sign-in.",
+                    ));
                 }
                 ui.separator();
-                egui::CollapsingHeader::new(self.t("本地开发设置", "Local development"))
-                    .show(ui, |ui| {
+                egui::CollapsingHeader::new(self.t("本地开发设置", "Local development")).show(
+                    ui,
+                    |ui| {
                         ui.checkbox(
                             &mut self.trust.loopback,
-                            if self.english { "Allow HTTP for a local loopback server" } else { "允许本机回环服务器使用 HTTP" },
+                            if self.english {
+                                "Allow HTTP for a local loopback server"
+                            } else {
+                                "允许本机回环服务器使用 HTTP"
+                            },
                         );
-                    });
-                if snapshot.server.as_ref().is_some_and(|server| server.verified_health.is_some())
-                    && ui.button(self.t("返回工作台", "Back to workspace")).clicked()
+                    },
+                );
+                if snapshot
+                    .server
+                    .as_ref()
+                    .is_some_and(|server| server.verified_health.is_some())
+                    && ui
+                        .button(self.t("返回工作台", "Back to workspace"))
+                        .clicked()
                 {
                     self.screen = Screen::Remote;
                 }
@@ -397,18 +429,23 @@ impl DesktopApp {
             crate::icons::Icon::Account,
             self.t("登录 NestLink", "Sign in to NestLink"),
             |ui| {
-                let change_server = ui.horizontal(|ui| {
-                    ui.spacing_mut().interact_size.y = 22.;
-                    ui.small(self.t("当前控制中心", "Current control center"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.link(self.t("连接其他服务器", "Connect to another server")).clicked()
-                    }).inner
-                }).inner;
+                let change_server = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().interact_size.y = 22.;
+                        ui.small(self.t("当前控制中心", "Current control center"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.link(self.t("连接其他服务器", "Connect to another server"))
+                                .clicked()
+                        })
+                        .inner
+                    })
+                    .inner;
                 if change_server {
                     self.credentials.clear();
                     self.screen = Screen::Server;
                     self.set_message(
-                        self.t("请输入新的服务器地址。", "Enter the new server address.").into(),
+                        self.t("请输入新的服务器地址。", "Enter the new server address.")
+                            .into(),
                         MessageTone::Neutral,
                     );
                     return;
@@ -418,7 +455,12 @@ impl DesktopApp {
                         .on_hover_text(&server.origin);
                 }
                 ui.separator();
-                widgets::field(ui, self.t("账号", "Account"), &mut self.credentials.username, 128);
+                widgets::field(
+                    ui,
+                    self.t("账号", "Account"),
+                    &mut self.credentials.username,
+                    128,
+                );
                 widgets::secret_field(
                     ui,
                     self.t("密码", "Password"),
@@ -448,8 +490,14 @@ impl DesktopApp {
                 };
                 if widgets::primary_button(ui, button, ready).clicked() || (enter && ready) {
                     let preference = self.directory.join("remember-login.json");
-                    let remember: &[u8] = if self.credentials.remember_login { b"true" } else { b"false" };
-                    if nestlink_platform_security::replace_private_metadata(&preference, remember).is_err() {
+                    let remember: &[u8] = if self.credentials.remember_login {
+                        b"true"
+                    } else {
+                        b"false"
+                    };
+                    if nestlink_platform_security::replace_private_metadata(&preference, remember)
+                        .is_err()
+                    {
                         self.set_message(
                             self.t("无法保存登录设置，请检查本机数据目录。", "Could not save the sign-in setting. Check the local data directory.").into(),
                             MessageTone::Danger,
@@ -471,9 +519,15 @@ impl DesktopApp {
                     });
                 }
                 if let Some(error) = &snapshot.authentication_error {
-                    egui::ScrollArea::vertical().id_salt("sign-in-error").max_height(56.).show(ui, |ui| {
-                        ui.colored_label(ui.visuals().error_fg_color, widgets::failure(error, self.english));
-                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("sign-in-error")
+                        .max_height(56.)
+                        .show(ui, |ui| {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                widgets::failure(error, self.english),
+                            );
+                        });
                 }
             },
         );

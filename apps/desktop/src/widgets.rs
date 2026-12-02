@@ -674,8 +674,12 @@ pub fn capability_option(
             ink,
         );
     } else {
-        ui.painter()
-            .rect_stroke(check, 4., egui::Stroke::new(1., ui.visuals().weak_text_color()), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            check,
+            4.,
+            egui::Stroke::new(1., ui.visuals().weak_text_color()),
+            egui::StrokeKind::Inside,
+        );
     }
     response.on_hover_text(format!("{label} · {caption}"))
 }
@@ -896,16 +900,19 @@ pub fn tab(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
     } else {
         egui::RichText::new(text)
     };
-    let response = ui.add(egui::Button::new(label.color(color))
-        .selected(selected)
-        .frame(false)
-        .min_size(egui::vec2(76., 34.)));
+    let response = ui.add(
+        egui::Button::new(label.color(color))
+            .selected(selected)
+            .frame(false)
+            .min_size(egui::vec2(76., 34.)),
+    );
     if selected {
         let indicator = egui::Rect::from_center_size(
             response.rect.center_bottom() - egui::vec2(0., 2.),
             egui::vec2(22., 3.),
         );
-        ui.painter().rect_filled(indicator, 2., ui.visuals().hyperlink_color);
+        ui.painter()
+            .rect_filled(indicator, 2., ui.visuals().hyperlink_color);
     }
     response
 }
