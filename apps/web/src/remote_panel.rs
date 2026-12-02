@@ -452,6 +452,13 @@ impl Drop for FullscreenObserver {
 }
 
 #[component]
+fn SessionGlyph(path: &'static str) -> impl IntoView {
+    view! {
+        <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=path /></svg>
+    }
+}
+
+#[component]
 pub fn RemotePanel(
     api: Api,
     target: RwSignal<Option<RemoteTarget>>,
@@ -954,12 +961,15 @@ pub fn RemotePanel(
                         <p role="status">{move || status.get()}</p>
                     </div>
                     <div class="remote-actions">
-                        <span class="retry-cleanup-slot"><Show when=move || pending_cleanup.get() != 0 && !active.get()><button class="secondary" type="button" title=move || t("重试清理", "Retry cleanup") on:click=retry_cleanup>{move || t("重试清理", "Retry cleanup")}</button></Show></span>
-                        <button class="secondary" type="button" title=move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") } on:click=toggle_fullscreen>{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</button>
-                        <button hidden=files_only node_ref=tools_toggle class="secondary" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)>{move || t("操作中心", "Control center")}</button>
-                        <button hidden=files_only class="secondary" type="button" title=move || t("播放画面与声音", "Play video and audio") on:click=play disabled=move || !active.get()>{move || t("播放画面与声音", "Play video and audio")}</button>
-                        <button class="danger" type="button" title=move || t("停止连接", "Stop connection") on:click=stop disabled=move || !active.get()>{move || t("停止连接", "Stop connection")}</button>
-                        <button class="secondary" type="button" title=move || t("关闭", "Close") on:click=close>{move || t("关闭", "Close")}</button>
+                        <span class="retry-cleanup-slot"><Show when=move || pending_cleanup.get() != 0 && !active.get()><button class="secondary session-tool" type="button" title=move || t("重试清理", "Retry cleanup") on:click=retry_cleanup><SessionGlyph path="M20 5v5h-5 M20 10a8 8 0 1 0 0 5" /><span class="visually-hidden">{move || t("重试清理", "Retry cleanup")}</span></button></Show></span>
+                        <button class="secondary session-tool" type="button" title=move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") } on:click=toggle_fullscreen>
+                            <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=move || if fullscreen.get() { "M3 9h6V3 M21 9h-6V3 M3 15h6v6 M21 15h-6v6" } else { "M9 3H3v6 M15 3h6v6 M3 15v6h6 M21 15v6h-6" } /></svg>
+                            <span class="visually-hidden">{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</span>
+                        </button>
+                        <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><SessionGlyph path="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M15 9v6 M10 15v6" /><span class="visually-hidden">{move || t("操作中心", "Control center")}</span></button>
+                        <button hidden=files_only class="secondary session-tool" type="button" title=move || t("播放画面与声音", "Play video and audio") on:click=play disabled=move || !active.get()><SessionGlyph path="M8 4l12 8-12 8z" /><span class="visually-hidden">{move || t("播放画面与声音", "Play video and audio")}</span></button>
+                        <button class="danger session-disconnect" type="button" title=move || t("停止连接", "Stop connection") on:click=stop disabled=move || !active.get()><SessionGlyph path="M7 7h10v10H7z" />{move || t("停止连接", "Stop connection")}</button>
+                        <button class="secondary session-tool" type="button" title=move || t("关闭", "Close") on:click=close><SessionGlyph path="M6 6l12 12 M18 6 6 18" /><span class="visually-hidden">{move || t("关闭", "Close")}</span></button>
                     </div>
                 </header>
                 <div class="remote-progress-slot">

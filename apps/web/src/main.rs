@@ -1160,7 +1160,6 @@ fn App() -> impl IntoView {
                 <EntryBrand />
                 <section class="entry-panel" aria-labelledby="trust-title">
                     <h1 id="trust-title">{move || t("连接服务器", "Connect to your server")}</h1>
-                    <p class="muted">{move || t("确认地址后，使用此服务器的账号登录。", "Confirm the address to sign in with an account on this server.")}</p>
                     <form on:submit=move |event| verify_server.run(event) class="form-stack">
                         <div class="entry-server"><span>{move || t("服务器地址", "Server address")}</span><code>{move || display_origin.get_value()}</code></div>
                         <button class="primary" type="submit" disabled=move || busy.get()>
@@ -1601,7 +1600,6 @@ fn DesktopWorkspace(
                         }
                     } />
                 </div>
-                <p class="directory-note">{move || t("发起请求时会核验主机是否在线。", "Availability is checked when you request a connection.")}</p>
             </section>
             <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")>
                 {move || if let Some(item) = selected.get() {
@@ -1647,7 +1645,7 @@ fn DesktopWorkspace(
                                 <button type="button" aria-pressed=move || (!files_only()).to_string() on:click=move |_| set_mode(false)><WorkspaceIcon kind=Section::Desktop /><span>{move || t("远程桌面", "Remote desktop")}</span></button>
                                 <button type="button" disabled=!file_session aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)><svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 6h7l2 2h9v11H3z" /></svg><span>{move || t("仅传文件", "Files only")}</span></button>
                             </div>
-                            <Show when=move || !file_session><p class="connection-note">{move || t("此主机暂不支持独立文件会话。", "This host does not offer file-only sessions.")}</p></Show>
+                            <Show when=move || !file_session><p class="connection-note">{move || t("此主机暂不支持仅传文件", "File-only sessions unavailable on this host")}</p></Show>
                             <AccessFields options disabled=Signal::derive(move || busy.get()) />
                             <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{item.id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd></dl></details>
                         </div>

@@ -518,9 +518,6 @@ impl DesktopApp {
                                     self.t("由对方批准本次请求", "The host approves this request")
                                 };
                                 ui.add(egui::Label::new(approval).truncate()).on_hover_text(approval);
-                                if spacious {
-                                    ui.add(egui::Label::new(egui::RichText::new(self.t("实际路径在会话建立后显示", "The actual route appears after connection")).small().color(ui.visuals().weak_text_color())).truncate());
-                                }
                             }
                         });
                         ui.allocate_ui_with_layout(egui::vec2(140.,42.),egui::Layout::top_down(egui::Align::Min),|ui| {
@@ -668,15 +665,13 @@ impl DesktopApp {
                             });
                             let download = self.t("下载文件", "Download files");
                             let upload = self.t("上传文件", "Upload files");
-                            let to_local = self.t("从对方电脑接收", "Receive from this computer");
-                            let to_remote = self.t("发送到对方电脑", "Send to this computer");
                             ui.add_enabled_ui(supported, |ui| {
-                                for (index, icon, label, detail) in [
-                                    (0, Icon::Files, download, to_local),
-                                    (1, Icon::Share, upload, to_remote),
+                                for (index, icon, label) in [
+                                    (0, Icon::Files, download),
+                                    (1, Icon::Share, upload),
                                 ] {
                                     let requested = &mut self.remote.file_directions[index];
-                                    if widgets::capability_option(ui, icon, label, *requested, detail).clicked() {
+                                    if widgets::capability_option(ui, icon, label, *requested).clicked() {
                                         *requested = !*requested;
                                     }
                                 }
@@ -684,13 +679,12 @@ impl DesktopApp {
                         } else if spacious && self.remote.inspector_tab == 0 {
                             ui.label(egui::RichText::new(self.t("会话权限", "Session access")).font(theme::heading_font(17.)));
                             ui.columns(2, |columns| {
-                                if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, !self.remote.permissions[1], if self.english { "Host approval" } else { "首次批准" }).clicked() { self.remote.permissions[1] = false; }
-                                if widgets::capability_option(&mut columns[1], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions[1], if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.permissions[1] = !self.remote.permissions[1]; }
-                                if widgets::capability_option(&mut columns[0], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions[2], if self.remote.permissions[2] { if self.english { "Requested" } else { "本次申请" } } else if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.permissions[2] = !self.remote.permissions[2]; }
-                                if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6], if self.english { "Separate approval" } else { "独立授权" }).clicked() { self.remote.inspector_tab = 2; }
+                                if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, !self.remote.permissions[1]).clicked() { self.remote.permissions[1] = false; }
+                                if widgets::capability_option(&mut columns[1], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions[1]).clicked() { self.remote.permissions[1] = !self.remote.permissions[1]; }
+                                if widgets::capability_option(&mut columns[0], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions[2]).clicked() { self.remote.permissions[2] = !self.remote.permissions[2]; }
+                                if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6]).clicked() { self.remote.inspector_tab = 2; }
                             });
-                            ui.add_space(10.);
-                            ui.small(self.t("文件与剪贴板的传输方向可在「访问权限」中选择。", "Choose file and clipboard transfer directions under Access permissions."));
+                            ui.add_space(6.);
                         } else {
                         ui.small(self.t("本次连接的权限", "Permissions for this connection"));
                         ui.horizontal(|ui| {

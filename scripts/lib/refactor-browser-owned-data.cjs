@@ -220,17 +220,15 @@ async function exercise(page, ready, args, report) {
   await waitRecords(args, values => values.some(item => item.kind === 'pointer' && item.button === 1 && item.down),
     'The trusted production video click did not reach the actual input recorder');
   await page.keyboard.press('a');
-  await page.keyboard.down('Shift');
+  await page.keyboard.down('b');
+  await waitRecords(args, values => values.some(item => item.kind === 'key' && item.code === 5 && item.down),
+    'The actual host did not hold B before video focus loss');
   await page.locator(text).click();
-  await waitRecords(args, values => values.some(item => item.kind === 'release' && item.button_type === 'key' && item.code === 225),
+  await page.waitForFunction(() => document.activeElement?.id === 'remote-input-text', { timeout: 5000 });
+  await waitRecords(args, values => values.some(item => item.kind === 'release' && item.button_type === 'key' && item.code === 5),
     'The actual host did not receive release-all after video focus loss');
-  await page.keyboard.up('Shift');
-  // Focus-loss and text-entry are separate genuine actions. Chromium extends
-  // an outer document selection on Shift-click from a captured video even in
-  // stock HTML; a normal click establishes the textarea insertion caret.
-  // Neither this action nor typing replaces the product's input listeners.
-  await page.locator(text).click();
-  data.text_entry_action = 'Trusted ordinary click after the completed Shift focus-loss action';
+  await page.keyboard.up('b');
+  data.text_entry_action = 'Trusted ordinary click that removed focus from the remote video';
   data.text_focus = await page.$eval(text, element => ({ active: document.activeElement === element,
     read_only: element.readOnly, disabled: element.disabled, tag: element.tagName, parent: element.parentElement.tagName,
     maximum_length: element.maxLength, minimum_length: element.minLength, selection_start: element.selectionStart,
@@ -446,7 +444,8 @@ async function filesOnly(page, ready, args, report) {
   const fields = '.desktop-detail .access-fields';
   check(await page.$eval(fields + ' label:nth-of-type(3) input', input => input.checked), 'File mode must offer read-only by default');
   await page.locator(fields + ' label:nth-of-type(4) input').click();
-  await page.select(fields + ' label:nth-of-type(7) select', 'direct_only');
+  await page.locator(fields + ' .access-settings > summary').click();
+  await page.select(fields + ' select[name="connection-route"]', 'direct_only');
   const native = path.dirname(path.resolve(args.ready));
   await page.locator('.desktop-detail-actions > button.primary').click();
   const pending = path.join(native, 'cancel-pending.json');

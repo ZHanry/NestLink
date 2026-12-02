@@ -605,10 +605,9 @@ pub fn capability_option(
     icon: NavIcon,
     label: &str,
     selected: bool,
-    caption: &str,
 ) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), selected, label)
     });
@@ -643,18 +642,11 @@ pub fn capability_option(
     );
     let painter = ui.painter().with_clip_rect(text_rect);
     painter.text(
-        text_rect.left_center() - egui::vec2(0., 8.),
+        text_rect.left_center(),
         egui::Align2::LEFT_CENTER,
         label,
         crate::theme::heading_font(14.),
         ui.visuals().text_color(),
-    );
-    painter.text(
-        text_rect.left_center() + egui::vec2(0., 9.),
-        egui::Align2::LEFT_CENTER,
-        caption,
-        egui::FontId::proportional(12.),
-        ui.visuals().weak_text_color(),
     );
     let center = rect.right_center() - egui::vec2(14., 0.);
     let check = egui::Rect::from_center_size(center, egui::vec2(15., 15.));
@@ -681,7 +673,7 @@ pub fn capability_option(
             egui::StrokeKind::Inside,
         );
     }
-    response.on_hover_text(format!("{label} · {caption}"))
+    response.on_hover_text(label)
 }
 pub fn theme_choice(
     ui: &mut egui::Ui,
