@@ -938,9 +938,8 @@ pub fn RemotePanel(
             Some(key)
         })
     });
-    let progress_phase = move || {
-        (active.get() || problem.with(|text| !text.is_empty())).then(|| phase.get())
-    };
+    let progress_phase =
+        move || (active.get() || problem.with(|text| !text.is_empty())).then(|| phase.get());
     view! {
         <Show when=move || target.get().is_some()>
             <dialog node_ref=remote_dialog id="remote-session" class="remote-session" aria-labelledby="remote-session-title" on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); reset(); target.set(None); }>
