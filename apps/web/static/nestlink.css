@@ -22,7 +22,7 @@ input, textarea, select { width: 100%; min-width: 0; min-height: var(--control-h
 input::placeholder, textarea::placeholder { color: var(--subtle); opacity: .92; }
 input:focus, textarea:focus, select:focus { border-color: var(--plum); }
 input[type="checkbox"] { flex: 0 0 auto; width: 17px; height: 17px; min-height: 0; accent-color: var(--plum); }
-.primary, .secondary, .danger { min-height: var(--control-height); padding: 9px 15px; border: 1px solid transparent; border-radius: var(--radius-control); font-size: 14px; font-weight: 550; line-height: 1.4; cursor: pointer; }
+.primary, .secondary, .danger { min-height: var(--control-height); padding: 9px 15px; border: 1px solid transparent; border-radius: var(--radius-control); font-size: 14px; font-weight: 500; line-height: 1.4; cursor: pointer; }
 .primary { color: var(--primary-action-text); background: var(--plum); box-shadow: var(--surface-shadow); }
 .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--plum) 84%, var(--ink)); }
 .secondary { color: var(--ink); background: var(--paper); border-color: var(--line); }

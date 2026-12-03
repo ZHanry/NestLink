@@ -47,6 +47,16 @@ jobs:
         run: cargo check --locked -p nestlink-desktop -p nestlink-server
       - name: Run native UI geometry, authorization and login regressions
         run: cargo test --locked -p nestlink-desktop --lib -p nestlink-storage --test control
+      - name: Verify the Linux launcher directs users to the Web client before creating state
+        shell: bash
+        run: |
+          cargo build --locked -p nestlink-desktop --bin nestlink-desktop
+          state="$RUNNER_TEMP/unused-desktop-state"
+          if target/debug/nestlink-desktop --state-dir "$state" 2>"$RUNNER_TEMP/desktop-entry.log"; then
+            exit 1
+          fi
+          grep -Fq 'The desktop client requires Windows.' "$RUNNER_TEMP/desktop-entry.log"
+          test ! -e "$state"
       - name: Retain synthetic native frames for visual review
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

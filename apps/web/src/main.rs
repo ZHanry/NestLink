@@ -1163,8 +1163,9 @@ fn App() -> impl IntoView {
                 <EntryBrand />
                 <section class="entry-panel" aria-labelledby="signin-title">
                     <h1 id="signin-title">{move || t("账号登录", "Sign in")}</h1>
-                    <div class="entry-server">
-                        <span>{move || t("当前服务器", "Current server")}</span><code>{move || display_origin.get_value()}</code>
+                    <div class="entry-server verified-origin">
+                        <WorkspaceIcon kind=Section::Nodes />
+                        <span class="visually-hidden">{move || t("当前服务器", "Current server")}</span><code>{move || display_origin.get_value()}</code>
                     </div>
                     <form on:submit=sign_in class="form-stack">
                         <div class="entry-field"><label for="username">{move || t("账号", "Account")}</label>

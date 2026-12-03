@@ -7,7 +7,7 @@ use std::{io, path::PathBuf};
 #[command(
     name = "nestlink-desktop",
     version,
-    about = "NestLink desktop workspace"
+    about = "NestLink for Windows"
 )]
 struct Args {
     /// Isolated NestLink v15 user state. Never reads legacy client settings.
@@ -42,6 +42,14 @@ fn default_state_directory() -> io::Result<PathBuf> {
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args = Args::parse();
+    #[cfg(not(windows))]
+    if !args.check_diagnostics {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Open your NestLink server in a web browser. The desktop client requires Windows.",
+        )
+        .into());
+    }
     let directory = match args.state_dir {
         Some(path) => path,
         None => default_state_directory()?,
