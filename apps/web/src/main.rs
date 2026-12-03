@@ -166,6 +166,15 @@ impl Record {
     }
 }
 
+// Keep the row's DOM identity across metadata updates while reading its
+// current position after filtering or reordering.
+fn listed_record(records: Memo<Vec<Record>>, index: ReadSignal<usize>, key: String) -> Memo<Option<Record>> {
+    Memo::new(move |_| {
+        let index = index.get();
+        records.with(|rows| rows.get(index).filter(|row| row.key == key).cloned())
+    })
+}
+
 #[derive(Clone, PartialEq)]
 struct PanelData {
     rows: Vec<Record>,
@@ -361,6 +370,7 @@ fn App() -> impl IntoView {
         }
     });
     let list_problem = RwSignal::new(String::new());
+    let list_loaded = RwSignal::new(false);
     let sync_pending = RwSignal::new(false);
     let load_revision = RwSignal::new(0_u64);
     let session_revision = RwSignal::new(0_u64);
@@ -369,6 +379,7 @@ fn App() -> impl IntoView {
     let clear_workspace = Callback::new(move |_: ()| {
         nav_open.set(false);
         remote_target.set(None);
+        list_loaded.set(false);
         list_problem.set(String::new());
         principal.set(None);
         record_query.set(String::new());
@@ -500,9 +511,18 @@ fn App() -> impl IntoView {
                 }
                 match result {
                     Ok((data, policy, audit)) => {
+                        let query = record_query.get_untracked().trim().to_lowercase();
+                        #[cfg(target_arch = "wasm32")]
+                        if current == Section::Desktop {
+                            selected.with_untracked(|row| {
+                                restore_removed_device_focus(&data.rows, &query, row.as_ref())
+                            });
+                        }
                         if let Some(previous) = selected.get_untracked() {
                             let latest = data.rows.iter().find(|row| {
-                                row.key == previous.key && (current != Section::Desktop || row.connectable)
+                                row.key == previous.key
+                                    && (current != Section::Desktop
+                                        || (row.connectable && row.matches_device_query(&query)))
                             });
                             if latest != Some(&previous) {
                                 selected.set(latest.cloned());
@@ -511,6 +531,7 @@ fn App() -> impl IntoView {
                         if rows.with_untracked(|old| *old != data.rows) {
                             rows.set(data.rows);
                         }
+                        list_loaded.set(true);
                         list_problem.set(String::new());
                         empty_text.set(data.empty);
                         audit_page.set(audit);
@@ -573,6 +594,7 @@ fn App() -> impl IntoView {
                 selected.set(None);
                 rows.set(Vec::new());
                 audit_page.set(None);
+                list_loaded.set(false);
                 list_problem.set(String::new());
                 error.set(String::new());
                 notice.set(String::new());
@@ -1227,7 +1249,7 @@ fn App() -> impl IntoView {
                                 <spaces_panel::SpacesPanel api session_revision auth_failure is_admin />
                             </Show>
                             <Show when=move || section.get() == Section::Desktop>
-                                <DesktopWorkspace rows selected busy remote_target />
+                                <DesktopWorkspace rows query=record_query selected busy list_loaded list_problem remote_target />
                             </Show>
                             <div hidden=move || section.get() != Section::Services>
                                 <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure error notice />
@@ -1298,19 +1320,19 @@ fn App() -> impl IntoView {
                                         } />
                                     </label>
                                     <div class="records" aria-live="polite">
-                                        <Show when=move || visible_records.with(Vec::is_empty)><p class="empty-state">{move || if rows.with(Vec::is_empty) { empty_text.get().current() } else { t("没有匹配的记录。", "No matching records.").to_owned() }}</p></Show>
-                                        <For each=move || visible_records.get() key=|item| item.clone() children=move |item| {
-                                            let row = item.clone();
-                                            let active_key = item.key.clone();
-                                            let pressed_key = item.key.clone();
-                                            let detail = item.detail.clone();
-                                            let status = item.status.clone();
+                                        <Show when=move || list_loaded.get() && list_problem.with(String::is_empty) && visible_records.with(Vec::is_empty)><p class="empty-state">{move || if rows.with(Vec::is_empty) { empty_text.get().current() } else { t("没有匹配的记录。", "No matching records.").to_owned() }}</p></Show>
+                                        <ForEnumerate each=move || visible_records.with(|rows| rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>()) key=Clone::clone children=move |index: ReadSignal<usize>, key: String| {
+                                            let record = listed_record(visible_records, index, key.clone());
+                                            let active = move || selected.with(|row| row.as_ref().is_some_and(|row| row.key == key));
                                             view! {
-                                                <button class=move || if selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == active_key)) { "record selected" } else { "record" }
-                                                    type="button" aria-pressed=move || selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == pressed_key)).to_string()
-                                                    on:click=move |_| { if !selected.with_untracked(|chosen| chosen.as_ref().is_some_and(|v| v.key == row.key)) { selected.set(Some(row.clone())); } }>
-                                                    <span class="record-main"><strong>{item.title}</strong><small>{move || detail.current()}</small></span>
-                                                    <span class="record-status">{move || status.current()}</span>
+                                                <button class="record" class:selected=active.clone() type="button" aria-pressed=move || active().to_string() on:click=move |_| {
+                                                    if let Some(row) = record.get_untracked()
+                                                        && !selected.with_untracked(|chosen| chosen.as_ref().is_some_and(|chosen| chosen.key == row.key)) {
+                                                        selected.set(Some(row));
+                                                    }
+                                                }>
+                                                    <span class="record-main"><strong>{move || record.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default())}</strong><small>{move || record.with(|row| row.as_ref().map(|row| row.detail.current()).unwrap_or_default())}</small></span>
+                                                    <span class="record-status">{move || record.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default())}</span>
                                                 </button>
                                             }
                                         } />
@@ -1470,6 +1492,41 @@ fn WorkspaceIcon(kind: Section) -> impl IntoView {
     view! { <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=path /></svg> }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn restore_removed_device_focus(rows: &[Record], query: &str, selected: Option<&Record>) {
+    use wasm_bindgen::JsCast;
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Some(active) = document.active_element() else {
+        return;
+    };
+    let id = if let Ok(Some(card)) = active.closest(".device-record") {
+        card.id().strip_prefix("host-row-").map(str::to_owned)
+    } else if active.closest("#device-detail").ok().flatten().is_some() {
+        selected.map(|row| row.id.clone())
+    } else {
+        None
+    };
+    if let Some(id) = id
+        && !rows.iter().any(|row| row.id == id && row.connectable && row.matches_device_query(query))
+    {
+        request_animation_frame(move || {
+            // Removing a focused card or hiding the permission pane normally
+            // leaves focus on body. Respect a user who has already moved on.
+            if document.active_element().is_some_and(|element| {
+                element.tag_name() == "BODY"
+                    || element.closest("#device-detail[hidden]").ok().flatten().is_some()
+            }) && let Some(input) = document
+                .get_element_by_id("device-search")
+                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = input.focus();
+            }
+        });
+    }
+}
+
 // A keyboard submission explicitly opens its result. Pointer selection only
 // transfers focus when the responsive layout hides the previous pane.
 fn focus_device_pane(previous: Option<&'static str>, destination: String) {
@@ -1500,11 +1557,13 @@ fn focus_device_pane(previous: Option<&'static str>, destination: String) {
 #[component]
 fn DesktopWorkspace(
     rows: RwSignal<Vec<Record>>,
+    query: RwSignal<String>,
     selected: RwSignal<Option<Record>>,
     busy: RwSignal<bool>,
+    list_loaded: RwSignal<bool>,
+    list_problem: RwSignal<String>,
     remote_target: RwSignal<Option<RemoteTarget>>,
 ) -> impl IntoView {
-    let query = RwSignal::new(String::new());
     let hosts = Memo::new(move |_| {
         let query = query.get().trim().to_lowercase();
         rows.with(|rows| {
@@ -1563,22 +1622,26 @@ fn DesktopWorkspace(
                         </button>
                     </form>
                 </header>
-                <div class="device-records records" aria-busy=move || busy.get().to_string()>
+                <div class="device-records records" aria-busy=move || busy.get().to_string() hidden=move || {
+                    hosts.with(Vec::is_empty) && !busy.get() && (!list_loaded.get() || !list_problem.with(String::is_empty))
+                }>
                     <Show when=move || hosts.with(Vec::is_empty)>
                         <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if busy.get() { t("正在读取设备", "Loading devices") } else if !query.get().is_empty() { t("没有匹配的设备", "No matching devices") } else { t("还没有被控主机", "No remote hosts yet") }}</h3>
-                            <Show when=move || !busy.get() && query.with(String::is_empty)><p>{move || t("在 Windows 客户端登记第一台设备。", "Enroll your first host in the Windows client.")}</p></Show>
+                            <Show when=move || list_loaded.get() && !busy.get() && list_problem.with(String::is_empty) && query.with(String::is_empty)><p>{move || t("在 Windows 客户端登记第一台设备。", "Enroll your first host in the Windows client.")}</p></Show>
                         </div>
                     </Show>
-                    <For each=move || hosts.get() key=|item| item.clone() children=move |item| {
-                        let row = item.clone();
-                        let active_key = item.key.clone();
-                        let pressed_key = item.key.clone();
-                        let status = item.status.clone();
+                    <ForEnumerate each=move || hosts.with(|hosts| hosts.iter().map(|row| row.key.clone()).collect::<Vec<_>>()) key=Clone::clone children=move |index: ReadSignal<usize>, id: String| {
+                        let host = listed_record(hosts, index, id.clone());
+                        let title = move || host.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default());
+                        let active_id = id.clone();
+                        let active = move || selected.with(|row| row.as_ref().is_some_and(|row| row.key == active_id));
                         view! {
-                            <button id=format!("host-row-{}", item.key) class=move || if selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == active_key)) { "record device-record selected" } else { "record device-record" } type="button" aria-controls="device-detail" aria-pressed=move || selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == pressed_key)).to_string() on:click=move |_| {
-                                open_device(&row, Some("device-directory"));
+                            <button id=format!("host-row-{id}") class="record device-record" class:selected=active.clone() type="button" aria-controls="device-detail" aria-pressed=move || active().to_string() on:click=move |_| {
+                                if let Some(row) = host.get_untracked() {
+                                    open_device(&row, Some("device-directory"));
+                                }
                             }>
-                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=item.title.clone()>{item.title.clone()}</strong><span class="directory-device-id"><span>"ID"</span><code title=item.id.clone()>{item.id.clone()}</code></span></span><small class="device-availability">{move || status.current()}</small>
+                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=title>{title}</strong><span class="directory-device-id"><span>"ID"</span><code title=id.clone()>{id}</code></span></span><small class="device-availability">{move || host.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default())}</small>
                                 <svg class="device-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg>
                             </button>
                         }
