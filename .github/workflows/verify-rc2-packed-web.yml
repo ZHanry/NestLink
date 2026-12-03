@@ -1,0 +1,77 @@
+name: Verify the retained RC2 preview server packages
+
+on:
+  push:
+    branches: [verify/rc2-packed-web]
+    paths: ['.github/workflows/verify-rc2-packed-web.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  packaged-web:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x64
+            deb_arch: amd64
+            artifact: '15713367644'
+            digest: e0d3f764396dfdeaa36e27a27f73c75d79d669001f55902f366a691ed4f1210f
+          - runner: ubuntu-24.04-arm
+            target: arm64
+            deb_arch: arm64
+            artifact: '15713101978'
+            digest: 5fa1d4c6839c4a410da4625dc25b60ad2c8188731f19cafa145c9fdfcbb4e209
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Start the retained DEB with the corrected deployment layout
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          PACKAGE_ARTIFACT: ${{ matrix.artifact }}
+          PACKAGE_DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          source_sha=a6e69f1fd99190cb0c6edd612e28ccc0c5015ba4
+          build_run=47090819940
+          work="$RUNNER_TEMP/retained-web-preview"
+          mkdir -p "$work/site" "$work/deliverable"
+          fetch() {
+            local id="$1" sha="$2" output="$3"
+            local endpoint="repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+            test "$(gh api "$endpoint" --jq .workflow_run.head_sha)" = "$source_sha"
+            test "$(gh api "$endpoint" --jq .workflow_run.id)" = "$build_run"
+            gh api "$endpoint/zip" > "$output"
+            printf '%s  %s\n' "$sha" "$output" | sha256sum --check
+          }
+          fetch "$PACKAGE_ARTIFACT" "$PACKAGE_DIGEST" "$work/native.zip"
+          fetch 15710418564 8c8c0fdb40811dd947c84a2383771c7d3a0ef9627ce4a0fce7fd2fbf9945ee21 "$work/web.zip"
+          deb="NestLink-candidate-linux-$TARGET-server.deb"
+          unzip -p "$work/native.zip" "files/$deb" > "$work/deliverable/$deb"
+          unzip -p "$work/web.zip" files/NestLink-candidate-web.tar.gz > "$work/web.tar.gz"
+          tar --extract --gzip --file "$work/web.tar.gz" --directory "$work/site"
+          test "$(dpkg-deb --field "$work/deliverable/$deb" Architecture)" = "$DEB_ARCH"
+          dpkg-deb --extract "$work/deliverable/$deb" "$work/package"
+          python3 -B scripts/acceptance/packaged-web.py --server "$work/package/opt/nestlink-rc/server/nestlink-server" \
+            --site "$work/site" --output "$work/deliverable/packaged-web.json"
+          (
+            cd "$work/deliverable"
+            sha256sum "$deb" > SHA256SUMS
+            printf '%s\n' "$source_sha" > source-revision.txt
+          )
+      - name: Retain the verified development preview
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: verified-preview-server-${{ matrix.target }}-a6e69f1f
+          path: ${{ runner.temp }}/retained-web-preview/deliverable
+          if-no-files-found: error
+          retention-days: 7
