@@ -204,7 +204,7 @@ fn management_route(
     };
     Ok(json!({"match":[{"host":[host]}],"terminal":true,"handle":[
         {"handler":"headers","response":{"set":{
-            "Strict-Transport-Security":["max-age=31536000"],"X-Content-Type-Options":["nosniff"],"Referrer-Policy":["no-referrer"],
+            "Strict-Transport-Security":["max-age=31536000"],"X-Content-Type-Options":["nosniff"],"Referrer-Policy":["same-origin"],
             "Content-Security-Policy":["default-src 'self'; connect-src 'self' wss:; img-src 'self' data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"]
         }}},
         content

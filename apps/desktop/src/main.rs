@@ -4,11 +4,7 @@ use nestlink_desktop::{DesktopApp, theme};
 use std::{io, path::PathBuf};
 
 #[derive(Parser)]
-#[command(
-    name = "nestlink-desktop",
-    version,
-    about = "NestLink for Windows"
-)]
+#[command(name = "nestlink-desktop", version, about = "NestLink for Windows")]
 struct Args {
     /// Isolated NestLink v15 user state. Never reads legacy client settings.
     #[arg(long)]

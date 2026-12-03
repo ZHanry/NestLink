@@ -138,6 +138,7 @@ async fn installed_web_and_api_share_one_origin_with_separate_routes() -> Result
                 .starts_with(mime)
         );
         if uri == "/" {
+            assert_eq!(response.headers()["referrer-policy"], "same-origin");
             assert!(
                 response.headers()["content-security-policy"]
                     .to_str()?
