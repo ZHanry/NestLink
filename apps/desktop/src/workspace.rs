@@ -75,6 +75,7 @@ impl DesktopApp {
     pub(crate) fn workspace_dialogs(&mut self, context: &egui::Context, snapshot: &Snapshot) {
         self.management_dialogs(context, snapshot);
         if snapshot.principal.is_some()
+            && context.memory(|memory| memory.top_modal_layer().is_none())
             && context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::K))
         {
             self.workspace.search_open = true;
@@ -94,16 +95,17 @@ impl DesktopApp {
                         egui::TextEdit::singleline(&mut self.workspace.search)
                             .desired_width(f32::INFINITY)
                             .hint_text(if self.english {
-                                "Device name or page"
+                                "Device name, 6-digit ID or page"
                             } else {
-                                "输入设备名称或功能名称…"
+                                "名称、六位编号或功能…"
                             })
                             .char_limit(128),
                     );
                     if search.gained_focus() || self.workspace.search.is_empty() {
                         search.request_focus();
                     }
-                    let query = self.workspace.search.to_lowercase();
+                    let query = self.workspace.search.trim().to_lowercase();
+                    let accept_number = search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.add_space(12.);
                     for (screen, zh, en) in [
                         (Screen::Remote, "远程桌面", "Remote desktop"),
@@ -121,13 +123,16 @@ impl DesktopApp {
                     }
                     if let Some(devices) = &snapshot.devices.data {
                         ui.separator();
+                        let local = snapshot.installation.as_ref().map(|local| local.device_id.as_str());
                         for device in devices
                             .iter()
-                            .filter(|d| !d.revoked && d.device.name.to_lowercase().contains(&query))
+                            .filter(|device| crate::remote::is_eligible_host(device, local) && crate::device_directory::matches(device, &query))
                             .take(8)
                         {
-                            if ui.selectable_label(false, &device.device.name).clicked() {
-                                self.remote.host_device_id = Some(device.device.id.clone());
+                            if ui.selectable_label(false, crate::device_directory::label(device)).clicked()
+                                || (accept_number && crate::device_directory::number(device) == Some(query.as_str()))
+                            {
+                                self.remote.pick_from_search(device);
                                 destination = Some(Screen::Remote);
                             }
                         }

@@ -354,7 +354,7 @@ mod password_only_migration {
         )?;
         store
             .connection
-            .execute("DROP TABLE management_login_metadata", [])?;
+            .execute_batch("DROP TABLE device_display_ids; DROP TABLE management_login_metadata;")?;
         store.connection.pragma_update(None, "user_version", 20)?;
         let Store { connection, .. } = store;
         let mut migrated = Store::initialize(connection, &deployment)?;

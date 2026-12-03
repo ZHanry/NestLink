@@ -10,7 +10,7 @@
 | Web | 当前稳定 Chrome / Edge / Firefox | 打开控制中心地址，即可管理设备、访问内网服务和发起远控 |
 | Web 服务端 | Ubuntu 24.04 x64 / ARM64 | 管理页面和控制 API 共用一个 HTTPS 地址，提供服务端 DEB 与 OCI 镜像 |
 
-当前开发版把 Web 页面打入服务端安装包。已发布的 RC2 需要配套的 Web 压缩包，由 Caddy 提供页面。[部署与升级](docs/refactor/SERVER.md)
+当前开发版的服务端安装包自带 Web 页面。Windows 和 Web 都可以用 **6 位数字设备 ID** 或名称搜索有权访问的设备。已发布的 RC2 需要配套的 Web 压缩包，由 Caddy 提供页面。[部署与升级](docs/refactor/SERVER.md)
 
 Windows 端登记本机、发布内网服务并提供远程桌面；Web 端用于管理设备、访问获准的服务和发起远控。Rust 共享核心负责设备身份、授权、会话、媒体、文件及通道。远控和内网穿透分别授权、启停，支持本机批准、受信设备和密码授权。
 

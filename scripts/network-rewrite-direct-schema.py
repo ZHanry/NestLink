@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute an unchanged pinned schema-50 Store against a schema-52 database with real direct lineage.
+"""Execute an unchanged pinned schema-50 Store against the current database with real direct lineage.
 
 Runs only in hosted network-upgrade Actions. Private database, identities and
 credentials never enter the artifact; command receipts and hashes do.
@@ -18,6 +18,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_SOURCE = "c5893625ebbe3b50406810bd7eb34c60cbbea849"
+FIXTURE_SCHEMA = 53
 ROLE = "network_paths::direct_recovery::schema_fixture_role"
 SPEC = importlib.util.spec_from_file_location("direct_schema_evidence", ROOT / "scripts/network-rewrite-ci.py")
 EVIDENCE = importlib.util.module_from_spec(SPEC)
@@ -72,7 +73,8 @@ def main():
     report = {"schema_version": 1, "passed": False, "failure": None,
               "build_provenance": identity, "source_before": before, "commands": commands,
               "old_source_revision": OLD_SOURCE, "old_store_source_modified": False,
-              "acceptance_claims": [], "limitations": ["Real schema-50 Store library and schema-52 direct lineage only; no installed upgrade or complete acceptance claim"]}
+              "fixture_schema": FIXTURE_SCHEMA,
+              "acceptance_claims": [], "limitations": ["Real schema-50 Store library and current direct lineage only; no installed upgrade or complete acceptance claim"]}
 
     def run(name, argv, cwd=ROOT, timeout=1200):
         entry = EVIDENCE.run_command(name, [str(arg) for arg in argv], cwd, args.output, commands, timeout)
@@ -97,7 +99,7 @@ def main():
             inspection_before = snapshot(fixture)
             require(not any((fixture / ("control.sqlite3" + suffix)).exists() for suffix in ("-wal", "-shm")), "current fixture did not checkpoint and close")
             with closing(sqlite3.connect("file:" + str(fixture / "control.sqlite3") + "?mode=ro&immutable=1", uri=True)) as database:
-                require(database.execute("PRAGMA user_version").fetchone()[0] == 52, "fixture is not actual schema 52")
+                require(database.execute("PRAGMA user_version").fetchone()[0] == FIXTURE_SCHEMA, f"fixture is not actual schema {FIXTURE_SCHEMA}")
                 require(database.execute("SELECT count(*) FROM network_direct_recovery_lineage").fetchone()[0] == 1, "real dual-signed child lineage missing")
             report["inspection_fixture_before"] = inspection_before
             report["inspection_fixture_after"] = snapshot(fixture)

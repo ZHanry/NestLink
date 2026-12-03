@@ -229,12 +229,17 @@ async function workspaces(page, args, report) {
         id: row.querySelector('.directory-device-id code').textContent,
         title: row.querySelector('strong').textContent,
       }));
-      check(host.id.trim().length > 0, 'The directory must expose the enrolled device ID');
+      check(/^[1-9]\d{5}$/.test(host.id), 'An enrolled host must have a six-digit device number');
       const search = page.locator('#device-search').setTimeout(3000);
       await search.fill(host.id + '-missing');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('.device-open button').disabled
         && document.querySelector('.desktop-directory .empty-state')
+        && document.querySelector('.desktop-detail').hidden && !document.querySelector('#remote-session'));
+      await search.fill(host.id.slice(0, 5));
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.device-open button').disabled
+        && document.querySelector('.desktop-directory button.record')
         && document.querySelector('.desktop-detail').hidden && !document.querySelector('#remote-session'));
       await search.fill(host.id);
       await page.waitForFunction(() => !document.querySelector('.device-open button').disabled);
@@ -276,12 +281,42 @@ async function workspaces(page, args, report) {
         options.every(label => label.querySelector('svg[aria-hidden="true"]') && label.textContent.trim()
           && label.scrollWidth <= label.clientWidth + 1)), 'Phone permission choices need a readable label and icon');
       const settings = '.desktop-detail .access-settings';
-      check(!await page.$eval(settings, details => details.open), 'Connection options must start collapsed');
-      await namedClick(page, settings + ' > summary', ['连接选项', 'Connection options']);
-      await page.waitForSelector(settings + ' select[name="connection-route"]', { visible: true });
+      const trigger = settings + ' > button';
+      const route = settings + ' select[name="connection-route"]';
+      const openOptions = () => namedClick(page, trigger, ['连接选项', 'Connection options']);
+      const returned = selector => page.waitForFunction(selector =>
+        !document.querySelector('dialog:modal') && document.activeElement?.matches(selector), { timeout: 3000 }, selector);
+      check(!await page.$(settings + ' dialog[open]'), 'Connection options must start closed');
+      await openOptions();
+      await page.waitForSelector(settings + ' dialog:modal', { visible: true });
       const expanded = await geometry(page, { connect: '.desktop-detail-actions > button.primary' });
       assertStable(desktop, expanded, ['connect']);
-      await page.locator(settings + ' > summary').click();
+      check(!expanded.items.connect.hit, 'The modal must block the underlying connection action');
+      const original = await page.$eval(route, select => select.value);
+      const alternate = original === 'direct_only' ? 'relay_only' : 'direct_only';
+      await page.select(route, alternate);
+      await page.keyboard.press('Escape');
+      await returned(trigger);
+      await openOptions();
+      check(await page.$eval(route, select => select.value) === original, 'Escape must discard changed connection options');
+      await page.select(route, alternate);
+      await namedClick(page, settings + ' dialog .primary', ['保存', 'Save']);
+      await returned(trigger);
+      await openOptions();
+      check(await page.$eval(route, select => select.value) === alternate, 'Saved connection options must persist');
+      await page.select(route, original);
+      await namedClick(page, settings + ' dialog .secondary', ['取消', 'Cancel']);
+      await returned(trigger);
+      check(await page.$eval(route, select => select.value) === alternate, 'Cancel must preserve the saved route');
+      const info = '.desktop-detail .connection-facts';
+      await namedClick(page, info + ' > button', ['设备信息', 'Device details']);
+      await page.waitForSelector(info + ' dialog:modal .number-copy', { visible: true });
+      check(await page.$eval(info + ' dialog code', el => el.textContent)
+        === await page.$eval('.device-record[aria-pressed="true"] .directory-device-id code', el => el.textContent),
+        'The device details and directory must agree on the same device number');
+      await page.locator(info + ' .dialog-close').click();
+      await returned(info + ' > button');
+      facts.device_dialogs_keep_layout_and_restore_focus = true;
       const selectedRow = await page.$eval('.device-record[aria-pressed="true"]', element => element.id);
       await workspacePreview(page, args, true);
       facts.screenshots.push('workspace-phone');

@@ -21,3 +21,13 @@ mod browser_sdp;
 #[cfg(target_arch = "wasm32")]
 mod browser_storage;
 pub mod i18n;
+
+/// The option value identifies the device for API calls; only the label is visible.
+pub fn device_option(view: nestlink_protocol::api::DeviceView) -> (String, String) {
+    let device = view.device;
+    let label = match view.display_id {
+        Some(number) => format!("{} · {number}", device.name),
+        None => device.name,
+    };
+    (device.id, label)
+}

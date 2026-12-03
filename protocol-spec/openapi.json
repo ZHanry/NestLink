@@ -589,6 +589,14 @@
           "device": {
             "$ref": "#/components/schemas/DeviceDescriptor"
           },
+          "display_id": {
+            "description": "Six-digit display number for a persistent device in this deployment.",
+            "pattern": "^[1-9][0-9]{5}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "revoked": {
             "type": "boolean"
           }

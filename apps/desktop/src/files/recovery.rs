@@ -184,6 +184,7 @@ impl RecoveryPanel {
         ui: &mut egui::Ui,
         english: bool,
         session: Option<&FileSession>,
+        snapshot: &nestlink_app_core::Snapshot,
     ) -> Option<DownloadRecoveryCommand> {
         self.reconcile_session(session);
         let mut command = None;
@@ -200,7 +201,7 @@ impl RecoveryPanel {
                 for task in &self.tasks {
                     ui.separator();
                     ui.label(format!("{} — {} / {} B", task.local_name, task.checkpoint_bytes, task.total_bytes));
-                    ui.small(format!("{} · {}", task.remote_path, task.host_device_id));
+                    ui.small(format!("{} · {}", task.remote_path, crate::device_directory::peer(snapshot, &task.host_device_id)));
                     ui.label(match task.phase.as_str() {
                         "waiting_for_approval" => text(english, "等待重新批准", "Waiting for new approval"),
                         "publication_needs_review" => text(english, "发布中断，需核对完整文件与清理", "Publication interrupted; reconcile the complete file and cleanup"),

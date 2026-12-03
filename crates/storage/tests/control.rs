@@ -16,6 +16,8 @@ const PASSWORD: &str = "integration-only-password";
 mod auditing;
 #[path = "control/browser_readiness.rs"]
 mod browser_readiness;
+#[path = "control/device_display_ids.rs"]
+mod device_display_ids;
 #[path = "control/login_sessions.rs"]
 mod login_sessions;
 #[path = "control/media_authority.rs"]
@@ -42,7 +44,9 @@ mod remote_password;
 mod trusted;
 
 fn fixture() -> Result<(Store, VaultKey, String, Principal, Principal)> {
-    let mut s = Store::in_memory(&random_id())?;
+    fixture_with_store(Store::in_memory(&random_id())?)
+}
+fn fixture_with_store(mut s: Store) -> Result<(Store, VaultKey, String, Principal, Principal)> {
     let vault = VaultKey::from_bytes([7; 32]);
     let dummy = hash_password("dummy-only-password")?;
     s.bootstrap_admin("Admin", PASSWORD)?;

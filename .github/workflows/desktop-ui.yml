@@ -1,9 +1,9 @@
 name: Windows desktop UI regression
 on:
   push:
-    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
+    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'protocol-spec/management.rs', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'crates/storage/migrations/053_device_display_ids.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
   pull_request:
-    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
+    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'protocol-spec/management.rs', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'crates/storage/migrations/053_device_display_ids.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
   workflow_dispatch:
 permissions:
   contents: read

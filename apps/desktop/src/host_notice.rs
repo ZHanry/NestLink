@@ -138,17 +138,8 @@ fn current_notice(snapshot: &Snapshot) -> Option<Notice> {
     let request = request(snapshot, &key.id).cloned();
     let peer = request
         .as_ref()
-        .and_then(|request| {
-            snapshot
-                .devices
-                .data
-                .as_deref()
-                .into_iter()
-                .flatten()
-                .find(|device| device.device.id == request.controller_device_id)
-                .map(|device| device.device.name.clone())
-                .or_else(|| Some(request.controller_device_id.chars().take(8).collect()))
-        })
+        .and_then(|request| crate::device_directory::lookup(snapshot, &request.controller_device_id))
+        .map(crate::device_directory::label)
         .unwrap_or_default();
     Some(Notice {
         key,
@@ -475,7 +466,7 @@ fn notice_ui(
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(if notice.peer.is_empty() {
-                                t("已授权的远端设备", "Authorized remote device")
+                                t("未知设备", "Unknown device")
                             } else {
                                 &notice.peer
                             })

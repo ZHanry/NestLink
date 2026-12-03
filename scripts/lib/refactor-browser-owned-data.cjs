@@ -447,8 +447,9 @@ async function filesOnly(page, ready, args, report) {
   const fields = '.desktop-detail .access-fields';
   check(await page.$eval(fields + ' label:nth-of-type(3) input', input => input.checked), 'File mode must offer read-only by default');
   await page.locator(fields + ' label:nth-of-type(4) input').click();
-  await page.locator(fields + ' .access-settings > summary').click();
+  await page.locator(fields + ' .access-settings > button').click();
   await page.select(fields + ' select[name="connection-route"]', 'direct_only');
+  await page.locator(fields + ' dialog:modal .primary').click();
   const native = path.dirname(path.resolve(args.ready));
   await page.locator('.desktop-detail-actions > button.primary').click();
   const pending = path.join(native, 'cancel-pending.json');

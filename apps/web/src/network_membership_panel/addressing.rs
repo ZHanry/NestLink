@@ -16,10 +16,19 @@ fn manager(directory: &SpaceAddressDirectory) -> bool {
     !directory.space.archived && matches!(directory.space.role, SpaceRole::Owner | SpaceRole::Admin)
 }
 
+fn device_label(labels: &[(String, String)], id: &str, fallback: String) -> String {
+    labels
+        .iter()
+        .find(|(device, _)| device == id)
+        .map(|(_, label)| label.clone())
+        .unwrap_or(fallback)
+}
+
 #[component]
 pub(super) fn SpaceAddressPanel(
     api: Api,
     space: RwSignal<String>,
+    device_labels: RwSignal<Vec<(String, String)>>,
     session_revision: RwSignal<u64>,
     auth_failure: Callback<SdkHandle>,
 ) -> impl IntoView {
@@ -267,7 +276,8 @@ pub(super) fn SpaceAddressPanel(
                     <th>{t("设备", "Device")}</th><th>{t("账户与身份代次", "Account and identity epochs")}</th><th>{t("名称", "Name")}</th><th>IPv4 / IPv6</th><th>{t("状态", "Status")}</th>
                 </tr></thead><tbody>{d.addresses.into_iter().map(|r| {
                     let id = r.installation_id.clone();
-                    view! { <tr><td><button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| choose.run(id.clone())>{r.installation_id}</button></td>
+                    let label = device_labels.with(|labels| device_label(labels, &id, r.name));
+                    view! { <tr><td><button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| choose.run(id.clone())>{label}</button></td>
                         <td>{r.account_id}<p class="muted">{format!("{} {} / {} {} / {} {}", t("账户代次", "Account epoch"), r.account_member_epoch, t("成员代次", "Membership epoch"), r.membership_epoch, t("地址代次", "Address epoch"), r.address_epoch)}</p></td>
                         <td>{r.fqdn}</td><td>{format!("{} / {}", r.ipv4, r.ipv6)}</td>
                         <td>{if r.revoked { t("已撤销", "Revoked") } else if r.active { t("目录有效", "Active record") } else { t("身份已失效", "Identity inactive") }}<p class="muted">{if r.reserved { t("指定地址保留", "Reserved addresses") } else { t("自动分配", "Automatically assigned") }}</p></td></tr> }
@@ -280,11 +290,11 @@ pub(super) fn SpaceAddressPanel(
                     {move || {
                         let id = selected.get();
                         (!id.is_empty() && !devices.get().iter().any(|d| d.active && d.installation_id == id)).then(|| view! {
-                            <option value=id.clone()>{format!("{} · {}", t("历史目录记录", "Historical directory record"), id)}</option>
+                            <option value=id>{t("历史目录记录", "Historical directory record")}</option>
                         })
                     }}
                     {move || devices.get().into_iter().filter(|d| d.active).map(|d| {
-                        let label = format!("{} · {} · {}", d.name, d.account_id, d.installation_id);
+                        let label = device_labels.with(|labels| device_label(labels, &d.installation_id, d.name));
                         view! { <option value=d.installation_id>{label}</option> }
                     }).collect_view()}
                 </select></label>

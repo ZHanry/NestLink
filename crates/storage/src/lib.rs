@@ -6,7 +6,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::{path::Path, time::Duration};
 
 pub const APPLICATION_ID: i32 = 1_313_622_833;
-pub const SCHEMA_VERSION: i32 = 52;
+pub const SCHEMA_VERSION: i32 = 53;
 const MIGRATION: &str = include_str!("../migrations/001_initial.sql");
 const CONTROL_MIGRATION: &str = include_str!("../migrations/002_control.sql");
 const SCOPES_MIGRATION: &str = include_str!("../migrations/003_policy_scopes.sql");
@@ -65,6 +65,8 @@ pub enum StorageError {
     Conflict,
     #[error("retry later")]
     RateLimited,
+    #[error("the deployment has no available six-digit device IDs")]
+    DeviceIdsExhausted,
     #[error("authentication operation failed")]
     Auth(#[from] nestlink_auth::AuthError),
     #[error("identity proof invalid")]
@@ -527,6 +529,12 @@ impl Store {
             transaction
                 .execute_batch(include_str!("../migrations/052_account_login_metadata.sql"))?;
             transaction.pragma_update(None, "user_version", 52)?;
+            transaction.commit()?;
+        }
+        if version < 53 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("../migrations/053_device_display_ids.sql"))?;
+            transaction.pragma_update(None, "user_version", 53)?;
             transaction.commit()?;
         }
         Ok(Self {

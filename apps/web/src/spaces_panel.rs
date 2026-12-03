@@ -331,7 +331,7 @@ pub(super) fn SpacesPanel(
                     .await?
                     .into_iter()
                     .filter(|device| !device.revoked)
-                    .map(|device| (device.device.id, device.device.name))
+                    .map(nestlink_web::device_option)
                     .collect::<Vec<_>>();
                 Ok((listing, selected, choices, issued, audit_rows))
             }

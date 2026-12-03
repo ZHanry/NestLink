@@ -4,6 +4,7 @@ mod browser_data;
 mod browser_displays;
 mod clipboard;
 mod connection;
+mod device_directory;
 mod files;
 #[cfg(windows)]
 mod gpu_diagnostics;

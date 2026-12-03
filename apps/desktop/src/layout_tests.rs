@@ -1458,10 +1458,11 @@ fn enrolled_snapshot() -> Snapshot {
     };
     snapshot.devices.data = Some(Arc::new(
         [
-            "00000000-0000-4000-8000-000000000001",
-            "00000000-0000-4000-8000-000000000002",
+            ("00000000-0000-4000-8000-000000000001", "250731"),
+            ("00000000-0000-4000-8000-000000000002", "613204"),
         ]
-        .map(|id| DeviceView {
+        .map(|(id, number)| DeviceView {
+            display_id: Some(number.into()),
             device: DeviceDescriptor {
                 id: id.into(),
                 name: format!("Test computer {}", &id[id.len() - 1..]),
@@ -1763,6 +1764,104 @@ fn directory_find_shortcut_filters_devices_and_clear_restores_the_list() {
     workspace.click(size, "清除搜索");
     workspace.frame(size, Vec::new());
     assert_eq!(workspace.bounds("Test computer 2").len(), 1);
+}
+
+#[test]
+fn public_device_number_copies_and_selects_the_enrolled_identity() {
+    use egui::accesskit::Role;
+
+    for size in [egui::vec2(760., 560.), egui::vec2(1440., 960.)] {
+        let mut workspace = Workspace::new(enrolled_snapshot());
+        workspace.app.bridge.layout_enable_commands();
+        for _ in 0..5 {
+            workspace.frame(size, vec![]);
+        }
+        assert_eq!(workspace.label_bounds("250731").len(), 1);
+        workspace.click(size, "复制编号");
+        let output = workspace.last_output.as_ref().expect("copy frame");
+        assert!(output.platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::CopyText(text) if text == "250731")
+        }));
+
+        workspace.frame(size, vec![egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        }]);
+        workspace.frame(size, vec![egui::Event::Text("613204".into())]);
+        workspace.frame(size, vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(
+            workspace.app.remote.host_device_id.as_deref(),
+            Some("00000000-0000-4000-8000-000000000002")
+        );
+        assert!(std::iter::from_fn(|| workspace.app.bridge.layout_submission())
+            .all(|(_, command)| !matches!(command, Command::Submit { action: Action::RequestRemote { .. } })));
+        let button = workspace.bounds_with_role("发起连接", Some(Role::Button));
+        workspace.click_bounds(size, "发起连接", button);
+        assert!(std::iter::from_fn(|| workspace.app.bridge.layout_submission()).any(|(_, command)| {
+            matches!(command, Command::Submit { action: Action::RequestRemote { host_device_id, .. } }
+                if host_device_id == "00000000-0000-4000-8000-000000000002")
+        }));
+    }
+
+    let size = egui::vec2(760., 560.);
+    let mut legacy = enrolled_snapshot();
+    let devices = Arc::get_mut(legacy.devices.data.as_mut().expect("directory")).expect("owned devices");
+    for device in devices.iter_mut() {
+        device.display_id = None;
+        assert!(!crate::device_directory::matches(device, &device.device.id));
+    }
+    let mut workspace = Workspace::new(legacy);
+    for _ in 0..4 {
+        workspace.frame(size, vec![]);
+    }
+    assert!(workspace.bounds("复制编号").is_empty());
+    assert_eq!(workspace.label_bounds("暂无编号").len(), 1);
+    assert_eq!(workspace.bounds_with_role("Test computer 2", Some(Role::Button)).len(), 1);
+}
+
+#[test]
+fn connection_options_apply_only_on_confirmation_at_both_window_sizes() {
+    for size in [egui::vec2(760., 560.), egui::vec2(1440., 960.)] {
+        let mut workspace = Workspace::new(enrolled_snapshot());
+        for _ in 0..5 {
+            workspace.frame(size, vec![]);
+        }
+        let initial = workspace.bounds("发起连接");
+        for (action, applied) in [("取消", false), ("关闭弹窗", false), ("应用", true)] {
+            workspace.click(size, "连接选项");
+            for _ in 0..3 {
+                workspace.frame(size, vec![]);
+            }
+            workspace.click(size, "使用已有受信授权");
+            assert!(!workspace.app.remote.trusted);
+            let bounds = workspace.bounds_with_role(action, Some(egui::accesskit::Role::Button));
+            assert!(bounds.iter().all(|rect| egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(*rect)));
+            workspace.click_bounds(size, action, bounds);
+            workspace.frame(size, vec![]);
+            assert_eq!(workspace.app.remote.trusted, applied);
+            assert_eq!(workspace.bounds("发起连接"), initial);
+            assert!(workspace.bounds("使用已有受信授权").is_empty());
+        }
+        if size.x < 1000. {
+            workspace.click(size, "文件与剪贴板");
+            for _ in 0..3 {
+                workspace.frame(size, vec![]);
+            }
+            workspace.click(size, "读取剪贴板");
+            workspace.click(size, "取消");
+            workspace.frame(size, vec![]);
+            assert!(!workspace.app.remote.permissions[5]);
+        }
+    }
 }
 
 #[test]

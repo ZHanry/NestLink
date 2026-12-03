@@ -304,13 +304,16 @@ async function main() {
   const idleRemote = () => waitFor(() => page.locator('#remote-session').getByRole('button', { name: 'Reconnect', exact: true }).isEnabled(), 'Remote cleanup did not finish');
   const selectAccessMethod = async method => {
     const session = page.locator('#remote-session');
+    let scope = page.locator('.desktop-detail');
     if (await session.isVisible()) {
       const permissions = session.locator('[aria-controls="remote-permissions"]');
       if (await permissions.getAttribute('aria-expanded') !== 'true') await permissions.click();
-      await session.getByLabel('Access method', { exact: false }).selectOption(method);
-    } else {
-      await page.locator('.desktop-detail').getByLabel('Access method', { exact: false }).selectOption(method);
+      scope = session.locator('#remote-permissions');
     }
+    await scope.getByRole('button', { name: 'Connection options', exact: true }).click();
+    const dialog = scope.locator('dialog:modal');
+    await dialog.getByLabel('Access method').selectOption(method);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   };
   await test('production-trust-and-sign-in', async () => {
     await page.goto(origin, { waitUntil: 'networkidle' });
@@ -361,12 +364,21 @@ async function main() {
     check(requests.length === 1 && requests[0].permissions.length === 1 && requests[0].permissions[0] === 1, 'Unexpected request permission scope');
     return requests[0].id;
   };
+  await test('cancel-password-dialog-revokes-pending-request', async () => {
+    const requestId = await requestPassword();
+    const submissions = count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/);
+    check(await page.locator('dialog:modal:has(> form.remote-password) #remote-access-password').isVisible(), 'Password entry must be a modal dialog');
+    await page.keyboard.press('Escape');
+    await idleRemote();
+    await remoteRevoked(requestId);
+    check(count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/) === submissions, 'Cancelling sent a password');
+  });
   await test('changed-password-offer-never-sends-credential', async () => {
     const requestId = await requestPassword();
     const submissions = count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/);
     passwordRevision = await configurePassword(passwordRevision);
     await page.locator('#remote-access-password').fill(remotePassword);
-    await button('Authorize this request only').click();
+    await button('Authorize this request').click();
     await idleRemote();
     check(count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/) === submissions, 'Stale offer submitted password');
     await remoteRevoked(requestId);
@@ -375,7 +387,7 @@ async function main() {
     const requestId = await requestPassword();
     const submissions = count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/);
     await page.locator('#remote-access-password').fill('intentionally-wrong-owned-password');
-    await button('Authorize this request only').click();
+    await button('Authorize this request').click();
     await idleRemote();
     check(count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/) === submissions + 1, 'Unexpected password replay count');
     check(latest('POST', /^\/api\/v3\/remote\/[^/]+\/password$/)?.status === 401, 'Wrong password was not denied');
@@ -387,7 +399,7 @@ async function main() {
     const drop = { method: 'POST', path: new RegExp('^/api/v3/remote/' + requestId + '/password$'), completed: false };
     dropResponse = drop;
     await page.locator('#remote-access-password').fill(remotePassword);
-    await button('Authorize this request only').click();
+    await button('Authorize this request').click();
     await waitFor(() => drop.completed, 'Committed upstream response was not dropped');
     await idleRemote();
     check(latest('POST', /^\/api\/v3\/remote\/[^/]+\/password$/)?.status === 200, 'Backend did not approve real password authorization');

@@ -168,11 +168,8 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .tunnel-actions button { min-height: 34px; padding: 6px 10px; font-size: var(--text-small); }
 .tunnel-actions .danger { color: var(--danger-text); background: transparent; border-color: var(--divider); }
 .tunnel-guide { grid-column: 1 / -1; min-width: 0; padding-top: 16px; border-top: 1px solid var(--divider); }
-.tunnel-guide summary { width: fit-content; font-weight: 600; cursor: pointer; }
-.tunnel-guide ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; padding-left: 18px; margin: 24px 0; }
-.tunnel-guide li { padding-left: 4px; color: var(--subtle); font-size: var(--text-small); }
-.tunnel-guide li strong { color: var(--ink); font-weight: 600; }
-.tunnel-guide li p { margin: 6px 0 0; }
+.tunnel-guide ol { display: grid; gap: 12px; padding-inline-start: 1.5em; margin: 20px 0; }
+.tunnel-guide li { padding-inline-start: 4px; }
 .tunnel-guide .muted { font-size: var(--text-small); }
 
 /* Reserved validation slot and independently scrolling editor. */
@@ -258,7 +255,6 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .remote-session:has(.remote-error) .remote-progress-slot { visibility: hidden; }
 .remote-error { height: 100%; margin: 0; padding: 5px 16px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; border-inline-start: 4px solid var(--danger-text); }
 .remote-error:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.remote-password { position: absolute; z-index: 5; inset: auto 20px 20px auto; width: min(480px, calc(100% - 40px)); max-height: calc(100% - 40px); overflow: auto; margin: 0; border-color: var(--line); }
 .remote-password p { margin: 0; font-size: var(--text-small); }
 .remote-operation-center { position: absolute; z-index: 4; inset: 0 0 0 auto; width: min(440px, 92%); overflow: auto; padding: 0 20px 20px; border-left: 1px solid var(--line); background: var(--paper); box-shadow: -5px 0 24px #15121e24; }
 .operation-center-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; height: 56px; background: var(--paper); border-bottom: 1px solid var(--divider); }
@@ -355,7 +351,6 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .desktop-detail-head h2 { font-size: 17px; }
   .desktop-detail-body { padding-block: 12px; }
   .desktop-detail-actions span { max-width: none; }
-  .tunnel-guide ol { grid-template-columns: 1fr; gap: 18px; }
   .tunnel-route { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-block: 18px; }
   .route-connector { display: none; }
   .tunnel-record { padding: 16px; }
@@ -389,7 +384,6 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .remote-wait h3 { font-size: 15px; }
   .remote-wait p { font-size: var(--text-small); }
   .remote-operation-center { padding-inline: 16px; }
-  .remote-password { inset: 10px; width: auto; max-height: calc(100% - 20px); padding: 16px; }
 }
 @media (max-width: 359px) {
   .remote-session:has(.retry-cleanup-slot button) { --session-toolbar: 142px; }

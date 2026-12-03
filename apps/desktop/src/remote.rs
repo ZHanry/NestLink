@@ -1,5 +1,5 @@
 use crate::{
-    DesktopApp,
+    DesktopApp, device_directory,
     icons::{self, Icon},
     theme, widgets,
 };
@@ -25,6 +25,24 @@ enum RemoteTab {
     Files,
 }
 
+enum RemoteEditor {
+    Connection {
+        trusted: bool,
+        path: String,
+        relay_node: String,
+    },
+    Transfer([bool; 4]),
+}
+
+struct HostPasswordDraft {
+    host_id: String,
+    password: Zeroizing<String>,
+    confirm: Zeroizing<String>,
+    permissions: [bool; 7],
+    paths: [bool; 2],
+    days: u8,
+}
+
 pub(crate) struct RemoteForm {
     tab: RemoteTab,
     pub selected: Option<String>,
@@ -34,17 +52,14 @@ pub(crate) struct RemoteForm {
     pub(super) next_directory_poll: Instant,
     search: String,
     inspector_tab: usize,
+    editor: Option<RemoteEditor>,
     pub(super) permissions: [bool; 7],
     file_directions: [bool; 2],
     pub(super) path: String,
     pub(super) relay_node: String,
     pub(super) trusted: bool,
     approval: Option<ApprovalDraft>,
-    host_password: Zeroizing<String>,
-    host_password_confirm: Zeroizing<String>,
-    host_password_permissions: [bool; 7],
-    host_password_paths: [bool; 2],
-    host_password_days: u8,
+    host_password_editor: Option<HostPasswordDraft>,
     one_time_password: Zeroizing<String>,
     one_time_password_context: Option<OneTimePasswordContext>,
     pub(super) browser_host_details: bool,
@@ -62,17 +77,14 @@ impl Default for RemoteForm {
             next_directory_poll: Instant::now() + DIRECTORY_POLL_INTERVAL,
             search: String::new(),
             inspector_tab: 0,
+            editor: None,
             permissions: [true, false, false, false, false, false, false],
             file_directions: [true, false],
             path: "direct_preferred".into(),
             relay_node: String::new(),
             trusted: false,
             approval: None,
-            host_password: Zeroizing::default(),
-            host_password_confirm: Zeroizing::default(),
-            host_password_permissions: [true, false, false, false, false, false, false],
-            host_password_paths: [true, true],
-            host_password_days: 1,
+            host_password_editor: None,
             one_time_password: Zeroizing::default(),
             one_time_password_context: None,
             browser_host_details: false,
@@ -82,6 +94,16 @@ impl Default for RemoteForm {
     }
 }
 impl RemoteForm {
+    fn edit_transfer(&mut self) {
+        self.editor = Some(RemoteEditor::Transfer(std::array::from_fn(|index| self.permissions[index + 3])));
+    }
+
+    pub(super) fn pick_from_search(&mut self, device: &DeviceView) {
+        self.tab = RemoteTab::Devices;
+        self.search.clear();
+        self.host_device_id = Some(device.device.id.clone());
+    }
+
     pub(super) fn request_permissions(&self, host: Option<&DeviceView>) -> Option<Vec<i32>> {
         if self.tab != RemoteTab::Files {
             return Some(selected(&self.permissions));
@@ -107,9 +129,7 @@ impl RemoteForm {
     }
 
     pub(super) fn relay_selection_valid(&self, relay_allowed: bool) -> bool {
-        self.relay_node_id()
-            .as_ref()
-            .is_none_or(|id| relay_allowed && nestlink_protocol::valid_id(id))
+        valid_relay_selection(&self.relay_node, relay_allowed)
     }
 
     fn reconcile_one_time_password_context(&mut self, snapshot: &Snapshot) {
@@ -245,6 +265,76 @@ impl DesktopApp {
                 );
             });
         });
+        self.remote_editor_dialog(ui.ctx());
+    }
+
+    fn remote_editor_dialog(&mut self, context: &egui::Context) {
+        let Some(mut editor) = self.remote.editor.take() else {
+            return;
+        };
+        let mut apply = false;
+        let response = egui::Modal::new(egui::Id::new("remote-options-editor"))
+            .frame(widgets::modal_frame(context))
+            .show(context, |ui| {
+                ui.set_width(420_f32.min(context.content_rect().width() - 72.));
+                let valid = match &mut editor {
+                    RemoteEditor::Connection { trusted, path, relay_node } => {
+                        widgets::modal_heading(ui, self.t("连接选项", "Connection options"), self.english);
+                        ui.checkbox(trusted, self.t("使用已有受信授权", "Use existing device trust"));
+                        ui.label(self.t("连接方式", "Connection route"));
+                        egui::ComboBox::from_id_salt("request-path")
+                            .width(ui.available_width())
+                            .selected_text(path_label(path, self.english))
+                            .show_ui(ui, |ui| {
+                                for route in ["direct_preferred", "direct_only", "relay_only"] {
+                                    ui.selectable_value(path, route.into(), path_label(route, self.english));
+                                }
+                            });
+                        let label = ui.label(self.t("中继节点（可选）", "Relay node (optional)"));
+                        ui.add(
+                            egui::TextEdit::singleline(relay_node)
+                                .desired_width(f32::INFINITY)
+                                .char_limit(36)
+                                .hint_text(self.t("自动选择", "Automatic")),
+                        )
+                        .labelled_by(label.id);
+                        let valid = valid_relay_selection(relay_node, path != "direct_only");
+                        if !valid {
+                            let message = if path == "direct_only" {
+                                self.t("仅直连时请清空中继节点。", "Clear the relay for a direct-only connection.")
+                            } else {
+                                self.t("请输入有效的节点 UUID。", "Enter a valid node UUID.")
+                            };
+                            ui.colored_label(ui.visuals().error_fg_color, message);
+                        }
+                        valid
+                    }
+                    RemoteEditor::Transfer(permissions) => {
+                        widgets::modal_heading(ui, self.t("文件与剪贴板", "Files and clipboard"), self.english);
+                        for (index, permission) in permissions.iter_mut().enumerate() {
+                            ui.checkbox(permission, widgets::permissions(&[(index + 4) as i32], self.english));
+                        }
+                        true
+                    }
+                };
+                let (cancel, confirm) = widgets::dialog_actions(ui, self.t("取消", "Cancel"), self.t("应用", "Apply"), valid);
+                if cancel {
+                    ui.close();
+                }
+                apply = confirm;
+            });
+        if apply {
+            match editor {
+                RemoteEditor::Connection { trusted, path, relay_node } => {
+                    self.remote.trusted = trusted;
+                    self.remote.path = path;
+                    self.remote.relay_node = relay_node.trim().to_owned();
+                }
+                RemoteEditor::Transfer(permissions) => self.remote.permissions[3..].copy_from_slice(&permissions),
+            }
+        } else if !response.should_close() {
+            self.remote.editor = Some(editor);
+        }
     }
 
     fn remote_device_list(
@@ -257,6 +347,7 @@ impl DesktopApp {
             egui::RichText::new(self.t("设备目录", "Your computers"))
                 .font(theme::heading_font(16.)),
         );
+        let mut accept_number = false;
         ui.horizontal(|ui| {
             let clear = !self.remote.search.is_empty();
             let width = ui.available_width() - if clear { 44. } else { 0. };
@@ -265,9 +356,9 @@ impl DesktopApp {
                     egui::TextEdit::singleline(&mut self.remote.search)
                         .desired_width(width.max(60.))
                         .hint_text(if self.english {
-                            "Name or device ID"
+                            "Name or 6-digit ID"
                         } else {
-                            "名称或设备 ID"
+                            "名称或六位编号"
                         })
                         .margin(egui::Margin {
                             left: 30,
@@ -279,6 +370,7 @@ impl DesktopApp {
                 )
                 .labelled_by(heading.id)
                 .on_hover_text(self.t("搜索设备 (Ctrl+F)", "Find a computer (Ctrl+F)"));
+            accept_number = search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             icons::paint(
                 ui,
                 Icon::Search,
@@ -316,12 +408,19 @@ impl DesktopApp {
             .into_iter()
             .flatten()
             .filter(|view| is_eligible_host(view, local_id))
-            .filter(|view| {
-                query.is_empty()
-                    || view.device.name.to_lowercase().contains(&query)
-                    || view.device.id.to_lowercase().contains(&query)
-            })
+            .filter(|view| device_directory::matches(view, &query))
             .collect();
+        if let Some(selected) = &self.remote.host_device_id
+            && !query.is_empty()
+            && !hosts.iter().any(|host| &host.device.id == selected)
+        {
+            self.remote.host_device_id = None;
+        }
+        if accept_number
+            && let Some(host) = hosts.iter().find(|host| device_directory::number(host) == Some(query.as_str()))
+        {
+            self.remote.host_device_id = Some(host.device.id.clone());
+        }
         if let Some(error) = &snapshot.devices.error {
             ui.colored_label(
                 ui.visuals().error_fg_color,
@@ -371,7 +470,7 @@ impl DesktopApp {
                         );
                         let response = response.on_hover_text(format!(
                             "{}\n{}\n{}",
-                            view.device.name, view.device.platform, view.device.id
+                            view.device.name, platform_name(&view.device.platform), device_directory::number(view).unwrap_or("—")
                         ));
                         // Keep the action label as the exact device name for assistive technology.
                         response.widget_info(|| {
@@ -435,7 +534,7 @@ impl DesktopApp {
                         painter.text(
                             text_rect.min + egui::vec2(0., 35.),
                             egui::Align2::LEFT_CENTER,
-                            platform_name(&view.device.platform),
+                            device_directory::number(view).unwrap_or_else(|| platform_name(&view.device.platform)),
                             egui::TextStyle::Small.resolve(ui.style()),
                             ui.visuals().weak_text_color(),
                         );
@@ -652,11 +751,7 @@ impl DesktopApp {
                 egui::ScrollArea::vertical()
                     .id_salt("remote-connection-options")
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(if spacious {
-                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
-                    } else {
-                        egui::scroll_area::ScrollBarVisibility::AlwaysVisible
-                    })
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
                         if !spacious {
                             ui.spacing_mut().item_spacing.y = 4.;
@@ -665,8 +760,8 @@ impl DesktopApp {
                         }
                         if spacious && self.remote.inspector_tab == 1 {
                             if let Some(view) = selected {
-                                ui.small(self.t("设备标识", "Device ID"));
-                                ui.monospace(&view.device.id);
+                                ui.small(self.t("设备编号", "Device ID"));
+                                ui.monospace(device_directory::number(view).unwrap_or("—"));
                                 ui.small(self.t("平台", "Platform"));
                                 ui.label(platform_name(&view.device.platform));
                             } else { ui.label(self.t("从左侧设备列表选择一台电脑。", "Choose a computer from the list.")); }
@@ -697,7 +792,7 @@ impl DesktopApp {
                                 if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, !self.remote.permissions[1]).clicked() { self.remote.permissions[1] = false; }
                                 if widgets::capability_option(&mut columns[1], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions[1]).clicked() { self.remote.permissions[1] = !self.remote.permissions[1]; }
                                 if widgets::capability_option(&mut columns[0], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions[2]).clicked() { self.remote.permissions[2] = !self.remote.permissions[2]; }
-                                if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6]).clicked() { self.remote.inspector_tab = 2; }
+                                if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6]).clicked() { self.remote.edit_transfer(); }
                             });
                             ui.add_space(6.);
                         } else {
@@ -732,73 +827,32 @@ impl DesktopApp {
                                 "系统声音"
                             },
                         );
-                        let label = self.t("文件与剪贴板", "Files and clipboard");
-                        let count = self.remote.permissions[3..].iter().filter(|permission| **permission).count();
-                        let directions = |ui: &mut egui::Ui| {
-                            ui.set_min_width(ui.available_width());
+                        if spacious {
+                            ui.strong(self.t("文件与剪贴板", "Files and clipboard"));
                             ui.columns(2, |columns| {
-                                for (column, indices) in [(0, [3, 4]), (1, [5, 6])] {
-                                    for index in indices {
-                                        columns[column].checkbox(&mut self.remote.permissions[index], widgets::permissions(&[(index + 1) as i32], self.english));
-                                    }
+                                for (index, value) in self.remote.permissions[3..].iter_mut().enumerate() {
+                                    columns[index / 2].checkbox(value, widgets::permissions(&[(index + 4) as i32], self.english));
                                 }
                             });
-                        };
-                        if spacious {
-                            ui.strong(label);
-                            ui.vertical(directions);
-                        } else {
-                            let summary = if count == 0 { label.to_owned() } else { format!("{label} ({count})") };
-                            egui::CollapsingHeader::new(summary).id_salt("compact-transfer-permissions").show(ui, directions);
                         }
                         }
-                        egui::CollapsingHeader::new(self.t("连接选项", "Connection options")).show(
-                            ui,
-                            |ui| {
-                                ui.checkbox(
-                                    &mut self.remote.trusted,
-                                    if self.english {
-                                        "Use existing device trust"
-                                    } else {
-                                        "使用已有受信授权"
-                                    },
-                                );
-                                if !self.remote.trusted {
-                                    ui.small(self.t(
-                                        "由被控电脑批准本次访问。",
-                                        "The host approves this request.",
-                                    ));
+                        ui.horizontal_wrapped(|ui| {
+                            if !spacious && self.remote.tab != RemoteTab::Files {
+                                let count = self.remote.permissions[3..].iter().filter(|enabled| **enabled).count();
+                                let label = self.t("文件与剪贴板", "Files and clipboard");
+                                let label = if count == 0 { label.to_owned() } else { format!("{label} ({count})") };
+                                if ui.button(label).clicked() {
+                                    self.remote.edit_transfer();
                                 }
-                                ui.label(self.t("连接方式", "Connection route"));
-                                egui::ComboBox::from_id_salt("request-path")
-                                    .width(ui.available_width())
-                                    .selected_text(path_label(&self.remote.path, self.english))
-                                    .show_ui(ui, |ui| {
-                                        for path in
-                                            ["direct_preferred", "direct_only", "relay_only"]
-                                        {
-                                            ui.selectable_value(
-                                                &mut self.remote.path,
-                                                path.into(),
-                                                path_label(path, self.english),
-                                            );
-                                        }
-                                    });
-                                ui.label(self.t("指定中继节点（可选）", "Selected relay node (optional)"));
-                                let relay_hint = self.t("留空自动选择；填写节点 UUID", "Blank selects automatically; enter a node UUID");
-                                ui.add(egui::TextEdit::singleline(&mut self.remote.relay_node).char_limit(36).hint_text(relay_hint));
-                                ui.small(self.t(
-                                    "指定节点只用于本次会话及其恢复。节点不可用或未获授权时连接失败；不会改用其他中继。允许直连时仍可直连。",
-                                    "The selected node applies to this session and its recovery. An unavailable or unauthorized node fails the connection; another relay is not substituted. Direct connections remain allowed when authorized.",
-                                ));
-                                if !self.remote.relay_selection_valid(self.remote.path != "direct_only") {
-                                    ui.colored_label(ui.visuals().error_fg_color, self.t(
-                                        "请输入规范的中继节点 UUID；仅直连不能指定中继。",
-                                        "Enter a canonical relay node UUID. Direct-only connections cannot select a relay.",
-                                    ));
-                                }
-                            },
-                        );
+                            }
+                            if ui.button(self.t("连接选项", "Connection options")).clicked() {
+                                self.remote.editor = Some(RemoteEditor::Connection {
+                                    trusted: self.remote.trusted,
+                                    path: self.remote.path.clone(),
+                                    relay_node: self.remote.relay_node.clone(),
+                                });
+                            }
+                        });
                         if let Some(session) = session.filter(|session| {
                             matches!(
                                 session.status,
@@ -929,7 +983,7 @@ impl DesktopApp {
 
                         let retry_visible = snapshot.devices.error.is_some()
                             || snapshot.requests.error.is_some()
-                            || matches!(self.remote.tab, RemoteTab::Sessions | RemoteTab::Host);
+                            || snapshot.selected_request.error.is_some();
                         let retry = retry_visible
                             && icons::tool_button(ui, Icon::Refresh, self.t("刷新", "Refresh"))
                                 .clicked();
@@ -1016,32 +1070,17 @@ impl DesktopApp {
                                         .truncate(),
                                     );
                                     ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(self.t(
-                                                    if local.is_some() {
-                                                        "已登记"
-                                                    } else {
-                                                        "尚未登记"
-                                                    },
-                                                    if local.is_some() {
-                                                        "Enrolled"
-                                                    } else {
-                                                        "Not enrolled"
-                                                    },
-                                                ))
-                                                .small()
-                                                .color(ui.visuals().weak_text_color()),
-                                            )
-                                            .truncate(),
-                                        );
-                                        if let Some(id) = local_id
-                                            && ui
-                                                .small_button(self.t("复制 ID", "Copy ID"))
-                                                .on_hover_text(id)
-                                                .clicked()
-                                        {
-                                            ui.ctx().copy_text(id.into());
+                                        if let Some(id) = local.and_then(device_directory::number) {
+                                            ui.monospace(id);
+                                            if icons::compact_tool_button(ui, Icon::Copy, self.t("复制编号", "Copy ID")).clicked() {
+                                                ui.ctx().copy_text(id.into());
+                                            }
+                                        } else {
+                                            ui.small(if local.is_some() {
+                                                self.t("暂无编号", "ID unavailable")
+                                            } else {
+                                                self.t("尚未登记", "Not enrolled")
+                                            });
                                         }
                                         if local.is_none()
                                             && snapshot.devices.loading.is_none()
@@ -1273,23 +1312,12 @@ impl DesktopApp {
                                             _ => self.t("访问已结束", "Access ended"),
                                         };
                                         ui.label(status);
-                                        let name = |id: &str| {
-                                            snapshot
-                                                .devices
-                                                .data
-                                                .as_deref()
-                                                .into_iter()
-                                                .flatten()
-                                                .find(|device| device.device.id == id)
-                                                .map(|device| device.device.name.clone())
-                                                .unwrap_or_else(|| id.to_owned())
-                                        };
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(format!(
                                                     "{} → {}",
-                                                    name(&request.controller_device_id),
-                                                    name(&request.host_device_id)
+                                                    device_directory::peer(snapshot, &request.controller_device_id),
+                                                    device_directory::peer(snapshot, &request.host_device_id)
                                                 ))
                                                 .strong(),
                                             )
@@ -1843,195 +1871,211 @@ impl DesktopApp {
                 .as_deref()
                 .filter(|entry| entry.host_device_id == id)
         });
+        let title = self.t("本机一次性密码", "Host one-time password");
+        if ui.add_enabled(enrolled_host, egui::Button::new(title)).clicked()
+            && let Some(id) = local_id
+        {
+            self.remote.host_password_editor = Some(HostPasswordDraft {
+                host_id: id.to_owned(),
+                password: Zeroizing::default(),
+                confirm: Zeroizing::default(),
+                permissions: [true, false, false, false, false, false, false],
+                paths: [true, true],
+                days: 1,
+            });
+            if snapshot.remote_password.loading.is_none() {
+                self.action(snapshot, Action::LoadRemotePassword { host_device_id: id.to_owned() });
+            }
+        }
+        if !enrolled_host {
+            self.remote.host_password_editor = None;
+            ui.small(self.t("先将本机登记为被控设备。", "Enroll this PC as a host first."));
+            return;
+        }
+        let Some(mut draft) = self.remote.host_password_editor.take() else {
+            return;
+        };
+        if Some(draft.host_id.as_str()) != local_id {
+            return;
+        }
         let mut action = None;
         let mut revoke_confirmation = false;
         let mut configuration_error = None;
         let english = self.english;
-
-        egui::CollapsingHeader::new(self.t("本机一次性密码授权", "One-time password access for this host"))
-            .show(ui, |ui| {
-                widgets::section(ui, &snapshot.remote_password, english);
-                ui.label(self.t(
-                    "此密码只用于批准单次访问，不会建立受信关系。设置的权限、路径和截止时间会限制每个请求。",
-                    "This password authorizes one access request and never creates device trust. Its permissions, paths and expiry limit each request.",
-                ));
-                if !enrolled_host {
-                    ui.label(self.t(
-                        "当前安装尚未登记为 host 设备。请先登记本机 host 能力，再配置一次性密码。",
-                        "This installation is not enrolled as a host device. Enroll its host capability before configuring a one-time password.",
-                    ));
-                    return;
-                }
-                let Some(local_id) = local_id else {
-                    return;
-                };
-                let loaded = current.is_some() && snapshot.remote_password.error.is_none();
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            snapshot.remote_password.loading.is_none(),
-                            egui::Button::new(if loaded {
-                                self.t("刷新配置", "Refresh configuration")
-                            } else {
-                                self.t("读取当前配置", "Load current configuration")
-                            }),
-                        )
-                        .clicked()
-                    {
-                        action = Some(Action::LoadRemotePassword {
-                            host_device_id: local_id.to_owned(),
+        let context = ui.ctx().clone();
+        let response = egui::Modal::new(egui::Id::new("host-password-editor"))
+            .frame(widgets::modal_frame(&context))
+            .show(&context, |ui| {
+                ui.set_width(490_f32.min(context.content_rect().width() - 72.));
+                widgets::modal_heading(ui, title, english);
+                egui::ScrollArea::vertical()
+                    .id_salt("host-password-settings")
+                    .max_height((context.content_rect().height() - 180.).max(120.))
+                    .show(ui, |ui| {
+                        widgets::section(ui, &snapshot.remote_password, english);
+                        let loaded = current.is_some() && snapshot.remote_password.error.is_none();
+                        if snapshot.remote_password.error.is_some()
+                            && snapshot.remote_password.loading.is_none()
+                            && ui.button(self.t("重试", "Retry")).clicked()
+                        {
+                            action = Some(Action::LoadRemotePassword { host_device_id: draft.host_id.clone() });
+                        }
+                        if let Some(current) = current {
+                            let settings = &current.settings;
+                            ui.label(format!(
+                                "{} {} · {} · {} UTC ms",
+                                self.t("版本", "Revision"),
+                                settings.revision,
+                                if settings.active {
+                                    self.t("已启用", "Active")
+                                } else {
+                                    self.t("未启用", "Inactive")
+                                },
+                                settings.expires_at_unix_ms
+                            ));
+                            if settings.active {
+                                ui.label(format!(
+                                    "{}: {} · {}",
+                                    self.t("有效范围", "Scope"),
+                                    widgets::permissions(&settings.permissions, english),
+                                    remote_paths(&settings.paths, english)
+                                ));
+                                if ui
+                                    .add_enabled(
+                                        snapshot.remote_password.loading.is_none(),
+                                        egui::Button::new(
+                                            egui::RichText::new(self.t(
+                                                "撤销密码并关闭其会话",
+                                                "Revoke password and close its sessions",
+                                            ))
+                                            .color(theme::color(if self.dark {
+                                                &self.tokens.state.danger_action_text.dark
+                                            } else {
+                                                &self.tokens.state.danger_action_text.light
+                                            })),
+                                        )
+                                        .fill(theme::color(if self.dark {
+                                            &self.tokens.state.danger_action.dark
+                                        } else {
+                                            &self.tokens.state.danger_action.light
+                                        })),
+                                    )
+                                    .clicked()
+                                {
+                                    revoke_confirmation = true;
+                                }
+                            }
+                        }
+                        let Some(current) = current else {
+                            return;
+                        };
+                        ui.separator();
+                        ui.label(self.t("允许的权限", "Allowed permissions"));
+                        ui.horizontal_wrapped(|ui| {
+                            for (index, value) in draft.permissions.iter_mut().enumerate() {
+                                ui.checkbox(value, widgets::permissions(&[(index + 1) as i32], english));
+                            }
                         });
-                    }
-                });
-                if let Some(current) = current {
-                    let settings = &current.settings;
-                    ui.label(format!(
-                        "{} {} · {} · {} UTC ms",
-                        self.t("版本", "Revision"),
-                        settings.revision,
-                        if settings.active {
-                            self.t("已启用", "Active")
-                        } else {
-                            self.t("未启用", "Inactive")
-                        },
-                        settings.expires_at_unix_ms
-                    ));
-                    if settings.active {
-                        ui.label(format!(
-                            "{}: {} · {}",
-                            self.t("有效范围", "Scope"),
-                            widgets::permissions(&settings.permissions, english),
-                            remote_paths(&settings.paths, english)
-                        ));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(
+                                &mut draft.paths[0],
+                                if english { "Direct" } else { "直连" },
+                            );
+                            ui.checkbox(
+                                &mut draft.paths[1],
+                                if english { "Relay" } else { "中继" },
+                            );
+                        });
+                        egui::ComboBox::from_id_salt("host-password-expiry")
+                            .selected_text(format!("{} {}", draft.days, self.t("天后到期", "day expiry")))
+                            .show_ui(ui, |ui| {
+                                for days in [1_u8, 7, 30] {
+                                    ui.selectable_value(
+                                        &mut draft.days,
+                                        days,
+                                        format!("{} {}", days, if english { "days" } else { "天" }),
+                                    );
+                                }
+                            });
+                        widgets::secret_field(
+                            ui,
+                            self.t("新密码（12–1024 字节）", "New password (12–1024 bytes)"),
+                            &mut draft.password,
+                            "remote-password-host",
+                            snapshot.generation,
+                            1024,
+                        );
+                        widgets::secret_field(
+                            ui,
+                            self.t("再次输入密码", "Confirm password"),
+                            &mut draft.confirm,
+                            "remote-password-host-confirm",
+                            snapshot.generation,
+                            1024,
+                        );
+                        let password_len = draft.password.len();
+                        let password_valid = (12..=1024).contains(&password_len)
+                            && draft.password.as_str()
+                                == draft.confirm.as_str();
+                        let paths = selected_paths(&draft.paths);
+                        if password_len > 0 && draft.password.as_str()
+                            != draft.confirm.as_str()
+                        {
+                            ui.small(self.t("两次输入不一致。", "The passwords do not match."));
+                        }
                         if ui
                             .add_enabled(
-                                snapshot.remote_password.loading.is_none(),
-                                egui::Button::new(
-                                    egui::RichText::new(self.t(
-                                        "撤销密码并关闭其会话",
-                                        "Revoke password and close its sessions",
-                                    ))
-                                    .color(theme::color(if self.dark {
-                                        &self.tokens.state.danger_action_text.dark
-                                    } else {
-                                        &self.tokens.state.danger_action_text.light
-                                    })),
-                                )
-                                .fill(theme::color(if self.dark {
-                                    &self.tokens.state.danger_action.dark
+                                snapshot.remote_password.loading.is_none()
+                                    && loaded
+                                    && (draft.permissions[0] || nestlink_protocol::files::file_session_permission(&selected(&draft.permissions)).is_some())
+                                    && !paths.is_empty()
+                                    && password_valid,
+                                egui::Button::new(if current.settings.active {
+                                    self.t("轮换并立即撤销旧授权", "Rotate and revoke old access now")
                                 } else {
-                                    &self.tokens.state.danger_action.light
-                                })),
+                                    self.t("启用一次性密码", "Enable one-time password")
+                                }),
                             )
                             .clicked()
                         {
-                            revoke_confirmation = true;
+                            let now_ms = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .ok()
+                                .and_then(|duration| u64::try_from(duration.as_millis()).ok());
+                            if let Some(expires_at_unix_ms) = now_ms.and_then(|now| {
+                                now.checked_add(u64::from(draft.days) * 86_400_000)
+                            }) {
+                                action = Some(Action::ConfigureRemotePassword {
+                                    settings: RemotePasswordSettings {
+                                        expected_revision: current.settings.revision,
+                                        permissions: selected(&draft.permissions),
+                                        paths,
+                                        expires_at_unix_ms,
+                                    },
+                                    password: widgets::take_secret(&mut draft.password),
+                                });
+                                draft.confirm = Zeroizing::default();
+                            } else {
+                                configuration_error = Some(self.t("系统时间不可用，未提交。", "System time is unavailable; nothing was submitted."));
+                            }
                         }
-                    }
-                } else if snapshot.remote_password.loading.is_none() {
-                    ui.small(self.t(
-                        "先读取当前配置，确认版本后再设置或轮换。",
-                        "Load the current revision before setting or rotating the password.",
-                    ));
-                }
-                let Some(current) = current else {
-                    return;
-                };
-                ui.separator();
-                ui.label(self.t("允许的权限", "Allowed permissions"));
-                ui.horizontal_wrapped(|ui| {
-                    for (index, value) in self.remote.host_password_permissions.iter_mut().enumerate() {
-                        ui.checkbox(value, widgets::permissions(&[(index + 1) as i32], english));
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(
-                        &mut self.remote.host_password_paths[0],
-                        if english { "Direct" } else { "直连" },
-                    );
-                    ui.checkbox(
-                        &mut self.remote.host_password_paths[1],
-                        if english { "Relay" } else { "中继" },
-                    );
-                });
-                egui::ComboBox::from_id_salt("host-password-expiry")
-                    .selected_text(format!("{} {}", self.remote.host_password_days, self.t("天后到期", "day expiry")))
-                    .show_ui(ui, |ui| {
-                        for days in [1_u8, 7, 30] {
-                            ui.selectable_value(
-                                &mut self.remote.host_password_days,
-                                days,
-                                format!("{} {}", days, if english { "days" } else { "天" }),
-                            );
+                        if let Some(error) = configuration_error {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
                         }
                     });
-                widgets::secret_field(
-                    ui,
-                    self.t("新密码（12–1024 字节）", "New password (12–1024 bytes)"),
-                    &mut self.remote.host_password,
-                    "remote-password-host",
-                    snapshot.generation,
-                    1024,
-                );
-                widgets::secret_field(
-                    ui,
-                    self.t("再次输入密码", "Confirm password"),
-                    &mut self.remote.host_password_confirm,
-                    "remote-password-host-confirm",
-                    snapshot.generation,
-                    1024,
-                );
-                let password_len = self.remote.host_password.len();
-                let password_valid = (12..=1024).contains(&password_len)
-                    && self.remote.host_password.as_str()
-                        == self.remote.host_password_confirm.as_str();
-                let paths = selected_paths(&self.remote.host_password_paths);
-                if password_len > 0 && self.remote.host_password.as_str()
-                    != self.remote.host_password_confirm.as_str()
-                {
-                    ui.small(self.t("两次输入不一致。", "The passwords do not match."));
-                }
-                if ui
-                    .add_enabled(
-                        snapshot.remote_password.loading.is_none()
-                            && loaded
-                            && (self.remote.host_password_permissions[0] || nestlink_protocol::files::file_session_permission(&selected(&self.remote.host_password_permissions)).is_some())
-                            && !paths.is_empty()
-                            && password_valid,
-                        egui::Button::new(if current.settings.active {
-                            self.t("轮换并立即撤销旧授权", "Rotate and revoke old access now")
-                        } else {
-                            self.t("启用一次性密码", "Enable one-time password")
-                        }),
-                    )
-                    .clicked()
-                {
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .ok()
-                        .and_then(|duration| u64::try_from(duration.as_millis()).ok());
-                    if let Some(expires_at_unix_ms) = now_ms.and_then(|now| {
-                        now.checked_add(u64::from(self.remote.host_password_days) * 86_400_000)
-                    }) {
-                        action = Some(Action::ConfigureRemotePassword {
-                            settings: RemotePasswordSettings {
-                                expected_revision: current.settings.revision,
-                                permissions: selected(&self.remote.host_password_permissions),
-                                paths,
-                                expires_at_unix_ms,
-                            },
-                            password: widgets::take_secret(&mut self.remote.host_password),
-                        });
-                        self.remote.host_password_confirm = Zeroizing::default();
-                    } else {
-                        configuration_error = Some(self.t("系统时间不可用，未提交。", "System time is unavailable; nothing was submitted."));
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(self.t("取消", "Cancel")).clicked() {
+                        ui.close();
                     }
-                }
-                if let Some(error) = configuration_error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
+                });
             });
-
+        if !response.should_close()
+            && !revoke_confirmation
+            && !matches!(&action, Some(Action::ConfigureRemotePassword { .. }))
+        {
+            self.remote.host_password_editor = Some(draft);
+        }
         if let Some(action) = action {
             self.action(snapshot, action);
         }
@@ -2180,7 +2224,8 @@ impl DesktopApp {
             ui.monospace(&request.id);
             ui.label(format!(
                 "{} → {}",
-                request.controller_device_id, request.host_device_id
+                device_directory::peer(snapshot, &request.controller_device_id),
+                device_directory::peer(snapshot, &request.host_device_id)
             ));
             ui.label(format!(
                 "{} · policy {} · connection {} · lease {}",
@@ -2499,7 +2544,7 @@ impl DesktopApp {
         if let Some(trusted) = &snapshot.trusted_devices.data {
             for entry in &trusted.devices {
                 ui.horizontal_wrapped(|ui| {
-                    ui.monospace(&entry.controller_device_id);
+                    ui.label(device_directory::peer(snapshot, &entry.controller_device_id));
                     ui.small(format!("revision {} · {}", entry.revision, entry.active));
                     if local == Some(trusted.host_device_id.as_str())
                         && entry.active
@@ -2575,6 +2620,11 @@ fn path_label(path: &str, english: bool) -> &str {
     }
 }
 
+fn valid_relay_selection(node: &str, relay_allowed: bool) -> bool {
+    let node = node.trim();
+    node.is_empty() || (relay_allowed && nestlink_protocol::valid_id(node))
+}
+
 fn platform_name(platform: &str) -> &str {
     if platform.eq_ignore_ascii_case("windows") {
         "Windows"
@@ -2583,7 +2633,7 @@ fn platform_name(platform: &str) -> &str {
     }
 }
 
-fn is_eligible_host(device: &DeviceView, local_device_id: Option<&str>) -> bool {
+pub(super) fn is_eligible_host(device: &DeviceView, local_device_id: Option<&str>) -> bool {
     !device.revoked
         && nestlink_protocol::valid_id(&device.device.id)
         && local_device_id != Some(device.device.id.as_str())
@@ -2719,8 +2769,8 @@ fn reconcile_host_id(
                 })
             })
         });
-    if !still_eligible {
-        form.host_device_id = None;
+    if !still_eligible && form.host_device_id.take().is_some() {
+        form.editor = None;
     }
 }
 
@@ -2798,6 +2848,7 @@ mod tests {
 
     fn device(id: &str, capabilities: &[&str], revoked: bool) -> DeviceView {
         DeviceView {
+            display_id: None,
             device: DeviceDescriptor {
                 id: id.into(),
                 name: format!("Device {id}"),
@@ -3151,6 +3202,7 @@ mod enrollment_tests {
         assert!(!local_enrollment_missing(&snapshot, None, "local"));
         assert!(local_enrollment_missing(&snapshot, Some(&[]), "local"));
         let mut local = DeviceView {
+            display_id: None,
             device: DeviceDescriptor {
                 id: "local".into(),
                 name: "This computer".into(),

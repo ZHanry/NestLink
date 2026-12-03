@@ -587,6 +587,10 @@ pub struct EnrollmentChallenge {
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct DeviceView {
     pub device: DeviceDescriptor,
+    /// Six-digit display number for a persistent device in this deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = "^[1-9][0-9]{5}$"))]
+    pub display_id: Option<String>,
     pub revoked: bool,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]

@@ -10,7 +10,7 @@
 | Web | Current stable Chrome / Edge / Firefox | Open the control center to manage devices, access private services and start remote sessions |
 | Web server | Ubuntu 24.04 x64 / ARM64 | One HTTPS origin serves the Web client and control API, available as server DEBs and OCI images |
 
-Current development builds bundle the Web site with the server. The published RC2 deployment uses its matching Web archive served by Caddy. [Deployment and upgrade](docs/refactor/SERVER.md)
+Current development builds bundle the Web client with the server. In Windows and Web, search for an authorized device by its **six-digit device ID** or name. The published RC2 deployment uses its matching Web archive served by Caddy. [Deployment and upgrade](docs/refactor/SERVER.md)
 
 Windows registers the local computer, publishes private services and hosts remote desktops. The Web client manages devices and connects to authorized services and desktops. A shared Rust core handles identity, authorization, sessions, media, files and channels. Tunnels and remote sessions have separate permissions and lifetimes; access supports local approval, trusted devices and passwords.
 

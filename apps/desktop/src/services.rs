@@ -746,8 +746,8 @@ impl ServicePanel {
                                             body.row(68., |mut row| {
                                                 row.col(|ui| { ui.vertical(|ui| {
                                                     ui.add(egui::Label::new(egui::RichText::new(&view.definition.name).strong()).truncate()).on_hover_text(&view.definition.name);
-                                                    let host = snapshot.devices.data.as_deref().into_iter().flatten().find(|device| device.device.id == view.definition.host_device_id).map(|device|device.device.name.as_str()).unwrap_or(&view.definition.host_device_id);
-                                                    ui.add(egui::Label::new(egui::RichText::new(host).small().color(ui.visuals().weak_text_color())).truncate()).on_hover_text(host);
+                                                    let host = crate::device_directory::peer(snapshot, &view.definition.host_device_id);
+                                                    ui.add(egui::Label::new(egui::RichText::new(&host).small().color(ui.visuals().weak_text_color())).truncate()).on_hover_text(host);
                                                 }); });
                                                 row.col(|ui| {
                                                     let protocol = match &view.definition.requested_ingress { ServiceIngress::Http {..} => "HTTP", ServiceIngress::Https {..} => "HTTPS", ServiceIngress::Tcp {..} => "TCP", ServiceIngress::Udp {..} => "UDP" };
@@ -792,18 +792,10 @@ impl ServicePanel {
                                         .truncate(),
                                     )
                                     .on_hover_text(&view.definition.name);
-                                    let host = snapshot
-                                        .devices
-                                        .data
-                                        .as_deref()
-                                        .into_iter()
-                                        .flatten()
-                                        .find(|d| d.device.id == view.definition.host_device_id)
-                                        .map(|d| d.device.name.as_str())
-                                        .unwrap_or(&view.definition.host_device_id);
+                                    let host = crate::device_directory::peer(snapshot, &view.definition.host_device_id);
                                     ui.add(
                                         egui::Label::new(
-                                            egui::RichText::new(host)
+                                            egui::RichText::new(&host)
                                                 .small()
                                                 .color(ui.visuals().weak_text_color()),
                                         )

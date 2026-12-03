@@ -469,7 +469,10 @@ impl SpacePanel {
                         egui::CollapsingHeader::new(t(english, "一次性邀请", "One-use invitations")).show(ui, |ui| {
                             ui.label(t(english, "邀请使用上面选择的角色；所有者不能通过邀请授予。", "Invitations use the role selected above; ownership cannot be granted by invitation."));
                             widgets::field(ui, t(english, "限定账号编号（可选）", "Restrict to account ID (optional)"), &mut self.invitation_target, 36);
-                            ui.add(egui::Slider::new(&mut self.invitation_minutes, 1..=1440).text(t(english, "有效分钟", "minutes")));
+                            ui.horizontal(|ui| {
+                                let label = ui.label(t(english, "有效时长（分钟）", "Expiry (minutes)"));
+                                ui.add(egui::DragValue::new(&mut self.invitation_minutes).range(1..=1440)).labelled_by(label.id);
+                            });
                             let valid_target = self.invitation_target.trim().is_empty() || nestlink_protocol::valid_id(self.invitation_target.trim());
                             if ui.add_enabled(valid_target && self.role != SpaceRole::Owner, egui::Button::new(t(english, "生成一次性邀请", "Create one-use invitation"))).clicked()
                                 && let Some(end) = space.observed_at_unix_ms.checked_add(u64::from(self.invitation_minutes) * 60_000) {

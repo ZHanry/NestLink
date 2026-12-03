@@ -1056,7 +1056,7 @@ impl super::DesktopApp {
         }
         if let Some(command) = self
             .recovery_panel
-            .show(ui, self.english, self.file_panel.session())
+            .show(ui, self.english, self.file_panel.session(), snapshot)
         {
             self.send_recovery_command(snapshot.generation, command);
         }

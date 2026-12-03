@@ -76,7 +76,10 @@ impl ServiceDraft {
                 }
                 if manager && !binding.revoked {
                     ui.checkbox(&mut self.by_device, t(english, "仅授权该服务的精确宿主设备（否则为服务所有者账号）", "Authorize this service's exact host device (otherwise its owner account)"));
-                    ui.add(egui::Slider::new(&mut self.minutes, 1..=10080).text(t(english, "发布授权分钟数", "publication minutes")));
+                    ui.horizontal(|ui| {
+                        let label = ui.label(t(english, "授权时长（分钟）", "Grant duration (minutes)"));
+                        ui.add(egui::DragValue::new(&mut self.minutes).range(1..=10080)).labelled_by(label.id);
+                    });
                     if ui.button(t(english, "明确授权此协议与端口发布", "Allow publication on this protocol and port")).clicked()
                         && let Some(end) = policy.space.observed_at_unix_ms.checked_add(u64::from(self.minutes) * 60_000) {
                         let subject = if self.by_device { SpaceServiceSubject::Device { installation_id: binding.host_device_id.clone() } } else { SpaceServiceSubject::Account { account_id: binding.account_id.clone() } };

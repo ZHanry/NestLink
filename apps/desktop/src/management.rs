@@ -132,8 +132,11 @@ impl DesktopApp {
         ui.label(self.t("设备身份与能力由控制中心返回。登记状态不代表当前在线。", "Device identities and capabilities come from the control center. Enrollment does not indicate online status."));
         ui.add_space(18.);
         if let Some(installation) = &snapshot.installation {
-            ui.label(self.t("本机安装身份", "Local installation identity"));
-            ui.monospace(&installation.device_id);
+            ui.label(self.t("本机编号", "This PC’s ID"));
+            let number = crate::device_directory::lookup(snapshot, &installation.device_id)
+                .filter(|device| !device.revoked)
+                .and_then(crate::device_directory::number);
+            ui.monospace(number.unwrap_or("—"));
             ui.small(format!(
                 "SHA-256 {}",
                 installation

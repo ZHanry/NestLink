@@ -135,6 +135,16 @@ impl Store {
                 submission.device.path_mode
             ],
         )?;
+        // SQLite serializes writers; failed or repeated registrations roll back
+        // the number with the challenge, descriptor and audit record.
+        let allocated = tx.execute(
+            "INSERT INTO device_display_ids(device_id) SELECT ?1
+             WHERE (SELECT seq FROM sqlite_sequence WHERE name='device_display_ids') < 999999",
+            [&submission.device.id],
+        )?;
+        if allocated != 1 {
+            return Err(StorageError::DeviceIdsExhausted);
+        }
         audit(
             &tx,
             "device_registered",
@@ -345,7 +355,13 @@ impl Store {
         )
     }
     pub fn devices_at(&self, actor: &Principal, now: u64) -> Result<Vec<DeviceView>, StorageError> {
-        let mut statement = self.connection.prepare("SELECT d.id,x.name,x.platform,x.public_key,x.capabilities_json,x.path_mode,d.revoked FROM devices d JOIN device_details x ON x.device_id=d.id WHERE d.account_id=?1 AND (d.expires_at IS NULL OR d.expires_at>?2) ORDER BY x.name LIMIT 1000")?;
+        let mut statement = self.connection.prepare(
+            "SELECT d.id,x.name,x.platform,x.public_key,x.capabilities_json,x.path_mode,d.revoked,n.display_id
+             FROM devices d JOIN device_details x ON x.device_id=d.id
+             LEFT JOIN device_display_ids n ON n.device_id=d.id
+             WHERE d.account_id=?1 AND (d.expires_at IS NULL OR d.expires_at>?2)
+             ORDER BY x.name LIMIT 1000",
+        )?;
         let rows = statement.query_map(params![actor.account_id, now], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -355,12 +371,14 @@ impl Store {
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, bool>(6)?,
+                r.get::<_, Option<u32>>(7)?,
             ))
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let (id, name, platform, public_key, capabilities, path_mode, revoked) = row?;
+            let (id, name, platform, public_key, capabilities, path_mode, revoked, display_id) = row?;
             result.push(DeviceView {
+                display_id: display_id.map(|number| number.to_string()),
                 device: DeviceDescriptor {
                     id,
                     name,

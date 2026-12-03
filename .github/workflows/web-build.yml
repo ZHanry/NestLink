@@ -5,6 +5,7 @@ on:
     paths:
       - "apps/web/**"
       - "apps/server/**"
+      - "protocol-spec/management.rs"
       - "config/ui-tokens.json"
       - "scripts/refactor-ui-tokens.py"
       - "scripts/refactor-candidate-source-readback.py"
@@ -33,6 +34,7 @@ on:
     paths:
       - "apps/web/**"
       - "apps/server/**"
+      - "protocol-spec/management.rs"
       - "config/ui-tokens.json"
       - "scripts/refactor-ui-tokens.py"
       - "scripts/refactor-candidate-source-readback.py"

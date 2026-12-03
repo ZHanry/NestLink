@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 #[cfg(target_arch = "wasm32")]
 use leptos::mount::mount_to_body;
@@ -133,6 +133,7 @@ impl Section {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Record {
     id: String,
+    display_id: Option<String>,
     key: String,
     title: String,
     detail: UiCopy,
@@ -148,14 +149,25 @@ impl Record {
     fn matches_device_query(&self, query: &str) -> bool {
         query.is_empty()
             || self.title.to_lowercase().contains(query)
-            || self.id.to_lowercase().contains(query)
+            || self
+                .display_id
+                .as_deref()
+                .is_some_and(|number| number.starts_with(query))
+    }
+
+    fn visible_id(&self) -> &str {
+        if self.kind == "device" {
+            self.display_id.as_deref().unwrap_or("—")
+        } else {
+            self.display_id.as_deref().unwrap_or(&self.id)
+        }
     }
 
     fn matches_filter(&self, query: &str) -> bool {
         query.is_empty()
             || [
-                &self.title,
-                &self.id,
+                self.title.as_str(),
+                self.visible_id(),
                 &self.detail.chinese,
                 &self.detail.english,
                 &self.status.chinese,
@@ -1372,6 +1384,8 @@ fn App() -> impl IntoView {
                                 </section>
                                 <aside hidden=move || section.get() == Section::Network class="detail-pane" aria-label=move || t("所选项目详情", "Selected item details") aria-live="polite" aria-atomic="true">
                                     {move || if let Some(item) = selected.get().filter(|record| record.matches_filter(&record_query.get().trim().to_lowercase())) {
+                                        let device_resource = item.kind == "device";
+                                        let resource_label = item.visible_id().to_owned();
                                         let revocable = matches!(item.kind, "device" | "node" | "account");
                                         let detail = item.detail.clone();
                                         let status = item.status.clone();
@@ -1380,7 +1394,7 @@ fn App() -> impl IntoView {
                                             <p class="record-status detail-status">{move || status.current()}</p>
                                             <dl>
                                                 <dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd>
-                                                <dt>{move || t("资源 ID", "Resource ID")}</dt><dd><code>{item.id.clone()}</code></dd>
+                                                <dt>{move || if device_resource { t("设备编号", "Device number") } else { t("资源 ID", "Resource ID") }}</dt><dd><code>{resource_label}</code></dd>
                                             </dl>
                                             {(is_admin && item.is_edge_node).then(|| view! { <edge_namespace_panel::EdgeNamespacePanel api node_id=item.id.clone() session_revision auth_failure /> })}
                                             {(is_admin && item.is_relay_node).then(|| view! {
@@ -1391,8 +1405,25 @@ fn App() -> impl IntoView {
                                                 let id = item.id.clone();
                                                 let name = item.title.clone();
                                                 let options = RwSignal::new(SessionOptions::default());
+                                                let draft = RwSignal::new(SessionOptions::default());
+                                                let editing = RwSignal::new(false);
+                                                let close = Callback::new(move |()| editing.set(false));
                                                 view! {
-                                                    <details class="connection-facts"><summary>{move || t("访问权限与连接方式", "Session access and route")}</summary><AccessFields options disabled=Signal::derive(move || busy.get()) /></details>
+                                                    <button class="text-button options-trigger" type="button" aria-haspopup="dialog" on:click=move |_| {
+                                                        draft.set(options.get_untracked());
+                                                        editing.set(true);
+                                                    }>{move || t("访问权限与连接方式", "Session access and route")}</button>
+                                                    <TaskDialog open=Signal::derive(move || editing.get()) label=Signal::derive(move || t("访问权限与连接方式", "Session access and route").to_owned()) on_close=close>
+                                                        <h2>{move || t("访问权限与连接方式", "Session access and route")}</h2>
+                                                        <AccessFields options=draft disabled=Signal::derive(move || busy.get()) inline_route=true />
+                                                        <div class="confirmation-actions">
+                                                            <button class="secondary" type="button" on:click=move |_| close.run(())>{move || t("取消", "Cancel")}</button>
+                                                            <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| {
+                                                                options.set(draft.get_untracked());
+                                                                close.run(());
+                                                            }>{move || t("保存", "Save")}</button>
+                                                        </div>
+                                                    </TaskDialog>
                                                     <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| remote_target.set(Some(RemoteTarget {id: id.clone(), name: name.clone(), options: options.get_untracked()}))>{move || t("请求连接", "Request connection")}</button>
                                                 }
                                             })}
@@ -1575,6 +1606,40 @@ fn focus_device_pane(previous: Option<&'static str>, destination: String) {
 }
 
 #[component]
+fn DeviceNumber(number: Signal<Option<String>>) -> impl IntoView {
+    let copied = RwSignal::new(None::<bool>);
+    let copy = move |_| {
+        #[cfg(target_arch = "wasm32")]
+        if let (Some(number), Some(window)) = (number.get_untracked(), web_sys::window()) {
+            let clipboard = window.navigator().clipboard();
+            if clipboard.is_undefined() || clipboard.is_null() {
+                copied.set(Some(false));
+                return;
+            }
+            let write = clipboard.write_text(&number);
+            spawn_local(async move {
+                let result = wasm_bindgen_futures::JsFuture::from(write).await.is_ok();
+                let _ = copied.try_set(Some(result));
+            });
+        }
+    };
+    view! {
+        <span class="device-number">
+            <code>{move || number.get().unwrap_or_else(|| "—".into())}</code>
+            <button class="number-copy" type="button" hidden=move || number.with(Option::is_none) on:click=copy
+                title=move || t("复制设备编号", "Copy device number") aria-label=move || t("复制设备编号", "Copy device number")>
+                <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3" /></svg>
+            </button>
+            <small role="status">{move || match copied.get() {
+                Some(true) => t("已复制", "Copied"),
+                Some(false) => t("请选中编号复制", "Select the number to copy"),
+                None => "",
+            }}</small>
+        </span>
+    }
+}
+
+#[component]
 fn DesktopWorkspace(
     rows: RwSignal<Vec<Record>>,
     query: RwSignal<String>,
@@ -1599,9 +1664,17 @@ fn DesktopWorkspace(
         if term.is_empty() {
             return None;
         }
-        hosts.with(|matches| match matches.as_slice() {
-            [host] => Some(host.clone()),
-            several => several.iter().find(|host| host.id == term).cloned(),
+        hosts.with(|matches| {
+            if term.bytes().all(|byte| byte.is_ascii_digit()) {
+                return matches
+                    .iter()
+                    .find(|host| host.display_id.as_deref() == Some(term))
+                    .cloned();
+            }
+            match matches.as_slice() {
+                [host] => Some(host.clone()),
+                _ => None,
+            }
         })
     });
     // Keep the mounted permission draft and keyboard focus on a host rename.
@@ -1627,8 +1700,8 @@ fn DesktopWorkspace(
                     }>
                         <label class="device-search" for="device-search">
                             <svg class="device-search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6.5" /><path d="m15 15 5 5" /></svg>
-                            <span class="visually-hidden">{move || t("搜索设备名或 ID", "Search device name or ID")}</span>
-                            <input id="device-search" type="search" enterkeyhint="go" placeholder=move || t("输入设备 ID 或名称", "Enter a device ID or name") autocomplete="off" prop:value=move || query.get() on:input=move |event| {
+                            <span class="visually-hidden">{move || t("搜索设备名或六位编号", "Search device name or six-digit number")}</span>
+                            <input id="device-search" type="search" enterkeyhint="go" placeholder=move || t("六位设备编号或名称", "Device number or name") autocomplete="off" prop:value=move || query.get() on:input=move |event| {
                                 let value = event_target_value(&event);
                                 let search = value.trim().to_lowercase();
                                 if selected.with_untracked(|record| record.as_ref().is_some_and(|row| !row.matches_device_query(&search))) {
@@ -1656,7 +1729,7 @@ fn DesktopWorkspace(
                         let title = move || host.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default());
                         let active_id = id.clone();
                         let device_row_id = format!("host-row-{id}");
-                        let id_tooltip = id.clone();
+                        let number = move || host.with(|row| row.as_ref().and_then(|row| row.display_id.clone()).unwrap_or_else(|| "—".into()));
                         let active = Memo::new(move |_| selected.with(|row| row.as_ref().is_some_and(|row| row.key == active_id)));
                         view! {
                             <button id=device_row_id class="record device-record" class:selected=move || active.get() type="button" aria-controls="device-detail" aria-pressed=move || active.get().to_string() on:click=move |_| {
@@ -1664,7 +1737,7 @@ fn DesktopWorkspace(
                                     open_device(&row, Some("device-directory"));
                                 }
                             }>
-                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=title>{title}</strong><span class="directory-device-id"><span>"ID"</span><code title=id_tooltip>{id}</code></span></span><small class="device-availability">{move || host.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default())}</small>
+                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=title>{title}</strong><span class="directory-device-id"><span>{move || t("编号", "No.")}</span><code>{number}</code></span></span><small class="device-availability">{move || host.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default())}</small>
                                 <svg class="device-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg>
                             </button>
                         }
@@ -1703,6 +1776,9 @@ fn DesktopWorkspace(
                     let status = move || selected.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default());
                     let detail = move || selected.with(|row| row.as_ref().map(|row| row.detail.current()).unwrap_or_default());
                     let row_id = format!("host-row-{id}");
+                    let info = RwSignal::new(false);
+                    let close_info = Callback::new(move |()| info.set(false));
+                    let number = Signal::derive(move || selected.with(|row| row.as_ref().and_then(|row| row.display_id.clone())));
                     view! {
                         <header class="desktop-detail-head">
                             <button class="text-button back-to-devices" type="button" on:click=move |_| {
@@ -1722,7 +1798,16 @@ fn DesktopWorkspace(
                                 <button type="button" disabled=move || !file_session() aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)><svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 6h7l2 2h9v11H3z" /></svg><span>{move || t("仅传文件", "Files only")}</span></button>
                             </div>
                             <AccessFields options disabled=Signal::derive(move || busy.get()) />
-                            <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{detail}</dd></dl></details>
+                            <div class="connection-facts">
+                                <button class="text-button options-trigger" type="button" aria-haspopup="dialog" on:click=move |_| info.set(true)>
+                                    <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v6 M12 7v1"/></svg>
+                                    {move || t("设备信息", "Device details")}
+                                </button>
+                                <TaskDialog open=Signal::derive(move || info.get()) label=Signal::derive(move || t("设备信息", "Device details").to_owned()) on_close=close_info>
+                                    <h2>{move || t("设备信息", "Device details")}</h2>
+                                    <dl class="device-facts"><dt>{move || t("设备编号", "Device number")}</dt><dd><DeviceNumber number /></dd><dt>{move || t("说明", "Description")}</dt><dd>{detail}</dd></dl>
+                                </TaskDialog>
+                            </div>
                         </div>
                         <footer class="desktop-detail-actions"><span class="request-summary" aria-live="polite">{move || options.with(|draft| {
                             if draft.permissions.valid() {
@@ -1824,6 +1909,7 @@ async fn load_records(
                                 .capabilities
                                 .iter()
                                 .any(|capability| capability == "host"),
+                        display_id: view.display_id,
                         id: view.device.id.clone(),
                         key: view.device.id.clone(),
                         title: view.device.name,
@@ -1864,16 +1950,22 @@ async fn load_records(
                 .pending_remote()
                 .await
                 .map_err(UiError::from)?;
+            let numbers = if result.is_empty() {
+                HashMap::new()
+            } else {
+                device_numbers(&sdk).await?
+            };
             PanelData {
                 rows: result
                     .into_iter()
                     .map(|request| Record {
+                        display_id: None,
                         id: request.id.clone(),
                         key: request.id.clone(),
                         title: format!(
                             "{} → {}",
-                            short_id(&request.controller_device_id),
-                            short_id(&request.host_device_id)
+                            numbers.get(&request.controller_device_id).map(String::as_str).unwrap_or("—"),
+                            numbers.get(&request.host_device_id).map(String::as_str).unwrap_or("—")
                         ),
                         detail: UiCopy::new(
                             format!(
@@ -1917,6 +2009,7 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|view| Record {
+                        display_id: None,
                         id: view.node.id.clone(),
                         key: view.node.id.clone(),
                         title: view.node.name,
@@ -1964,6 +2057,7 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|account| Record {
+                        display_id: None,
                         id: account.id.clone(),
                         key: account.id.clone(),
                         title: account.name,
@@ -1994,6 +2088,11 @@ async fn load_records(
                 .audit_page(audit_after_sequence, 50)
                 .await
                 .map_err(UiError::from)?;
+            let numbers = if result.entries.is_empty() {
+                HashMap::new()
+            } else {
+                device_numbers(&sdk).await?
+            };
             audit_page = Some(AuditPageInfo {
                 next_sequence: result.next_sequence,
                 high_watermark: result.high_watermark,
@@ -2006,19 +2105,22 @@ async fn load_records(
                     .entries
                     .into_iter()
                     .map(|entry| Record {
+                        display_id: numbers.get(&entry.resource_id).cloned().or_else(|| {
+                            entry.event.starts_with("device_").then(|| "—".to_owned())
+                        }),
                         id: entry.resource_id,
                         key: entry.sequence.to_string(),
                         title: entry.event,
                         detail: UiCopy::new(
                             format!(
                                 "{} / 安全代次 {} / 序号 {}",
-                                actor_summary(&entry.actor, false),
+                                actor_summary(&entry.actor, false, &numbers),
                                 entry.security_epoch,
                                 entry.sequence
                             ),
                             format!(
                                 "{} / security epoch {} / sequence {}",
-                                actor_summary(&entry.actor, true),
+                                actor_summary(&entry.actor, true, &numbers),
                                 entry.security_epoch,
                                 entry.sequence
                             ),
@@ -2059,6 +2161,23 @@ fn list_heading(section: Section) -> &'static str {
     }
 }
 
+async fn device_numbers(sdk: &SdkHandle) -> Result<HashMap<String, String>, UiError> {
+    match sdk.lock().await.devices().await {
+        Ok(devices) => Ok(devices
+            .into_iter()
+            .filter_map(|view| view.display_id.map(|number| (view.device.id, number)))
+            .collect()),
+        Err(error) => {
+            let error = UiError::from(error);
+            if error.requires_sign_in {
+                Err(error)
+            } else {
+                Ok(HashMap::new())
+            }
+        }
+    }
+}
+
 fn short_id(value: &str) -> String {
     value.get(..8).unwrap_or(value).to_owned()
 }
@@ -2084,7 +2203,11 @@ fn permission_summary(values: &[i32], english: bool) -> String {
         .join(if english { ", " } else { "、" })
 }
 
-fn actor_summary(actor: &nestlink_protocol::api::AuditActor, english: bool) -> String {
+fn actor_summary(
+    actor: &nestlink_protocol::api::AuditActor,
+    english: bool,
+    numbers: &HashMap<String, String>,
+) -> String {
     match actor {
         nestlink_protocol::api::AuditActor::Legacy => {
             copy_language(english, "历史记录", "Historical record").into()
@@ -2106,14 +2229,14 @@ fn actor_summary(actor: &nestlink_protocol::api::AuditActor, english: bool) -> S
             format!(
                 "{} {}",
                 copy_language(english, "设备", "Device"),
-                short_id(device_id)
+                numbers.get(device_id).map(String::as_str).unwrap_or("—")
             )
         }
         nestlink_protocol::api::AuditActor::DeviceCredential { device_id, .. } => {
             format!(
                 "{} {}",
                 copy_language(english, "设备凭据", "Device credential"),
-                short_id(device_id)
+                numbers.get(device_id).map(String::as_str).unwrap_or("—")
             )
         }
         nestlink_protocol::api::AuditActor::Node { node_id, .. } => {
@@ -2214,7 +2337,7 @@ fn TaskDialog(
     });
     view! {
         <dialog class="task-dialog" node_ref=dialog aria-label=move || label.get()
-            on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); on_close.run(()); }>
+            on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); event.stop_propagation(); on_close.run(()); }>
             <button type="button" class="dialog-close" aria-label=move || t("关闭对话框", "Close dialog") on:click=move |_| on_close.run(())>"×"</button>
             {children()}
         </dialog>

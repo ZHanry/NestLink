@@ -114,7 +114,7 @@ pub(super) fn PrivateWebPanel(
                             .await?
                             .into_iter()
                             .filter(|device| !device.revoked)
-                            .map(|device| (device.device.id, device.device.name))
+                            .map(nestlink_web::device_option)
                             .collect();
                         Ok((Some(devices), None, client.management_origin().to_owned()))
                     }

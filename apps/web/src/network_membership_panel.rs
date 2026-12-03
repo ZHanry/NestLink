@@ -157,7 +157,7 @@ pub(super) fn NetworkMembershipPanel(
                         .await?
                         .into_iter()
                         .filter(|d| !d.revoked)
-                        .map(|d| (d.device.id, d.device.name))
+                        .map(nestlink_web::device_option)
                         .collect();
                     return Ok(Reply::Policy(view, choices));
                 }
@@ -335,7 +335,7 @@ pub(super) fn NetworkMembershipPanel(
             policy.set(None); member.set(None); devices.set(Vec::new()); message.set(String::new());
         }) />
         <topology::NetworkTopologyPanel api space session_revision auth_failure />
-        <addressing::SpaceAddressPanel api space session_revision auth_failure />
+        <addressing::SpaceAddressPanel api space device_labels=devices session_revision auth_failure />
         <subnet::SubnetMappingPanel api space session_revision auth_failure />
         <wireguard::WireGuardClientPanel api space session_revision auth_failure />
     }

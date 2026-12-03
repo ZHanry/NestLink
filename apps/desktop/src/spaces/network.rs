@@ -50,7 +50,7 @@ impl NetworkDraft {
                     remote.controller_device_id == local.device_id || remote.host_device_id == local.device_id));
             if let Some(remote) = remote {
                 ui.label(format!("{}: {} · generation {}", t(english, "已批准请求", "Approved request"), remote.id, remote.connection_generation));
-                ui.small(format!("{} → {}", remote.controller_device_id, remote.host_device_id));
+                ui.small(format!("{} → {}", crate::device_directory::peer(snapshot, &remote.controller_device_id), crate::device_directory::peer(snapshot, &remote.host_device_id)));
             } else { ui.label(t(english, "请先选择当前设备参与的已批准远控请求。", "First select an approved remote request involving this device.")); }
             if ui.add_enabled(self.verified_key && key_matches && remote.is_some() && runtime.is_some(),
                 egui::Button::new(t(english, "读取一次性路径预览", "Read one-use path preview"))).clicked()
@@ -75,7 +75,7 @@ impl NetworkDraft {
                 .and_then(|value| u64::try_from(value.as_millis()).ok()).unwrap_or(u64::MAX);
             let current = now < preview.expires_at_unix_ms && preview.expected_network_revision == snapshot.native_network_revision;
             ui.label(format!("{}: {} · generation {}", t(english, "请求", "Request"), preview.request_id, preview.connection_generation));
-            for index in 0..2 { ui.small(format!("{} · {} · epoch {}", preview.installation_ids[index], role_name(preview.roles[index], english), preview.membership_epochs[index])); }
+            for index in 0..2 { ui.small(format!("{} · {} · epoch {}", crate::device_directory::peer(snapshot, &preview.installation_ids[index]), role_name(preview.roles[index], english), preview.membership_epochs[index])); }
             ui.small(format!("permit {}", URL_SAFE_NO_PAD.encode(preview.permit_sha256)));
             ui.small(format!("{}: {}", t(english, "剩余秒数", "Seconds remaining"), preview.expires_at_unix_ms.saturating_sub(now) / 1000));
             if preview.mode == NativeSpaceMode::Relays {

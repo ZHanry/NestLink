@@ -231,7 +231,7 @@ async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
                 .await?
                 .into_iter()
                 .filter(|v| !v.revoked && v.device.capabilities.iter().any(|c| c == "host"))
-                .map(|v| (v.device.id, v.device.name))
+                .map(nestlink_web::device_option)
                 .collect();
             let nodes = sdk
                 .nodes()
@@ -297,6 +297,7 @@ pub(super) fn ServicesPanel(
     let edges = RwSignal::new(Vec::<(String, String)>::new());
     let editor = RwSignal::new(None::<Editor>);
     let confirmation = RwSignal::new(None::<ServiceView>);
+    let guide_open = RwSignal::new(false);
     let discard = RwSignal::new(false);
     let baseline = RwSignal::new(String::new());
     let editor_close = Callback::new(move |()| {
@@ -463,7 +464,6 @@ pub(super) fn ServicesPanel(
                                 let host = &service.definition.host_device_id;
                                 service.definition.name.to_lowercase().contains(&query)
                                     || service.id.to_lowercase().contains(&query)
-                                    || host.to_lowercase().contains(&query)
                                     || ingress_label(&service.definition.requested_ingress).to_lowercase().contains(&query)
                                     || hosts.iter().any(|(id, name)| id == host && name.to_lowercase().contains(&query))
                             }));
@@ -479,12 +479,12 @@ pub(super) fn ServicesPanel(
                             let status = approval_label(service.approval);
                             let publication_status = publication_label(service.publication);
                             let ingress = ingress_label(&service.definition.requested_ingress);
-                            let host_name = hosts.with(|hosts| hosts.iter().find(|(id, _)| id == &service.definition.host_device_id).map(|(_, name)| name.clone())).unwrap_or_else(|| service.definition.host_device_id.clone());
+                            let host_name = hosts.with(|hosts| hosts.iter().find(|(id, _)| id == &service.definition.host_device_id).map(|(_, name)| name.clone())).unwrap_or_else(|| t("主机不可用", "Host unavailable").to_owned());
                             let revoked = service.approval == ServiceApprovalState::Revoked;
                             let stop_publication = StoredValue::new((service.id.clone(), service.revision));
                             view! { <article class="tunnel-record">
                                 <header class="tunnel-record-head"><super::WorkspaceIcon kind=super::Section::Services /><h3 title=service.definition.name.clone()>{service.definition.name.clone()}</h3><span class="status-label">{publication_status}</span></header>
-                                <div class="tunnel-route"><div><span>{move || t("配置入口", "Configured ingress")}</span><code>{ingress}</code></div><span class="route-connector" aria-hidden="true"></span><div><span>{move || t("目标主机", "Target host")}</span><code title=service.definition.host_device_id.clone()>{host_name}</code></div></div>
+                                <div class="tunnel-route"><div><span>{move || t("配置入口", "Configured ingress")}</span><code>{ingress}</code></div><span class="route-connector" aria-hidden="true"></span><div><span>{move || t("目标主机", "Target host")}</span><code>{host_name}</code></div></div>
                                 <footer class="tunnel-record-foot"><p>{status} <small>{move || t("配置版本 ", "Configuration revision ")}{service.revision}</small></p><div class="tunnel-actions">
                                 <Show when=move || service.publication != ServicePublicationStatus::NotPublished>
                                     <button class="danger" type="button" disabled=move || busy.get() on:click=move |_| { let (id, revision) = stop_publication.get_value(); submit.run(Command::StopPublication { id, revision }); }>{move || t("停止发布", "Stop publication")}</button>
@@ -522,9 +522,19 @@ pub(super) fn ServicesPanel(
             <exposure::ServiceExposurePanel api page session_revision auth_failure />
             <private_web::PrivateWebPanel api session_revision auth_failure active />
             <aside class="tunnel-guide" aria-label=move || t("发布流程", "Publishing steps")>
-                <details><summary>{move || t("如何发布服务", "How to publish a service")}</summary>
-                <ol><li><strong>{move || t("配置入口", "Configure ingress")}</strong><p>{move || t("选择已登记的主机、边缘节点和协议。", "Choose a registered host, edge node, and protocol.")}</p></li><li><strong>{move || t("主机确认目标", "Approve the target")}</strong><p>{move || t("在 Windows 客户端选择内网地址并批准。", "Choose and approve the internal address in the Windows client.")}</p></li><li><strong>{move || t("核对发布状态", "Check publication")}</strong><p>{move || t("以服务返回的发布状态为准；保存配置不等于已发布。", "Use the service's reported publication status. Saving a configuration does not publish it.")}</p></li></ol>
-                <p class="muted">{move || t("修改配置后，原目标批准会失效。", "Changing a configuration invalidates its previous target approval.")}</p></details>
+                <button class="secondary" type="button" aria-haspopup="dialog" on:click=move |_| guide_open.set(true)>{move || t("发布指南", "Publishing guide")}</button>
+                <super::TaskDialog open=Signal::derive(move || guide_open.get())
+                    label=Signal::derive(move || t("发布指南", "Publishing guide").to_owned())
+                    on_close=Callback::new(move |()| guide_open.set(false))>
+                    <h2>{move || t("发布指南", "Publishing guide")}</h2>
+                    <ol>
+                        <li>{move || t("选择主机、边缘节点和协议。", "Select a host, edge node, and protocol.")}</li>
+                        <li>{move || t("在 Windows 主机上批准内网目标。", "Approve the internal target on the Windows host.")}</li>
+                        <li>{move || t("回到服务目录查看发布状态。", "Check publication status in the service catalog.")}</li>
+                    </ol>
+                    <p class="muted">{move || t("更改配置需要主机重新批准。", "Changes require renewed approval on the host.")}</p>
+                    <button class="secondary" type="button" on:click=move |_| guide_open.set(false)>{move || t("关闭", "Close")}</button>
+                </super::TaskDialog>
                 <Show when=move || editor.with(Option::is_some)>
                     <super::TaskDialog open=Signal::derive(move || editor.with(Option::is_some))
                         label=Signal::derive(move || t("入口配置", "Ingress configuration").to_owned()) on_close=editor_close>
@@ -534,10 +544,15 @@ pub(super) fn ServicesPanel(
                         <fieldset class="service-fields" disabled=move || busy.get()>
                             <section class="form-section"><h3>{move || t("服务与主机", "Service and host")}</h3>
                             {field(editor, Field::Name, "服务名称", "Service name", 128)}
-                            <label>{move || t("主机设备（输入名称搜索）", "Host device (search by name)")}
-                                <input list="service-host-options" required=true prop:value=move || editor.with(|v| v.as_ref().map(|v| v.host.clone()).unwrap_or_default()) on:input=move |event| editor.update(|v| if let Some(v) = v { v.host = event_target_value(&event); }) />
+                            <label>{move || t("主机设备", "Host device")}
+                                <select required=true on:change=move |event| editor.update(|v| if let Some(v) = v { v.host = event_target_value(&event); })>
+                                    <option value="">{move || t("选择主机", "Choose a host")}</option>
+                                    <For each=move || hosts.get() key=|option| option.0.clone() children=move |(id, name)| {
+                                        let key = id.clone();
+                                        view! { <option value=id prop:selected=move || editor.with(|v| v.as_ref().is_some_and(|v| v.host == key))>{name}</option> }
+                                    } />
+                                </select>
                             </label>
-                            <datalist id="service-host-options"><For each=move || hosts.get() key=|v| v.0.clone() children=move |(id,name)| view! { <option value=id>{name}</option> } /></datalist>
                             <label>{move || t("公网边缘节点（私有服务可留空）", "Public edge node (leave empty for private services)")}
                                 <input list="service-edge-options" prop:value=move || editor.with(|v| v.as_ref().map(|v| v.edge.clone()).unwrap_or_default()) on:input=move |event| editor.update(|v| if let Some(v) = v { v.edge = event_target_value(&event); }) />
                             </label>

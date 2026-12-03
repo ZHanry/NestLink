@@ -747,7 +747,7 @@ pub fn RemotePanel(
         });
     };
 
-    let stop = move |_| {
+    let stop_run = move || {
         reconnect_generation.set(None);
         if let Some(run) = owner.get_value() {
             run.reconnect_after_cleanup.set(false);
@@ -968,7 +968,7 @@ pub fn RemotePanel(
                         </button>
                         <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><SessionGlyph path="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M15 9v6 M10 15v6" /><span class="visually-hidden">{move || t("操作中心", "Control center")}</span></button>
                         <button hidden=files_only class="secondary session-tool" type="button" title=move || t("播放画面与声音", "Play video and audio") on:click=play disabled=move || !active.get()><SessionGlyph path="M8 4l12 8-12 8z" /><span class="visually-hidden">{move || t("播放画面与声音", "Play video and audio")}</span></button>
-                        <button class="danger session-disconnect" type="button" title=move || t("停止连接", "Stop connection") on:click=stop disabled=move || !active.get()><SessionGlyph path="M7 7h10v10H7z" />{move || t("停止连接", "Stop connection")}</button>
+                        <button class="danger session-disconnect" type="button" title=move || t("停止连接", "Stop connection") on:click=move |_| stop_run() disabled=move || !active.get()><SessionGlyph path="M7 7h10v10H7z" />{move || t("停止连接", "Stop connection")}</button>
                         <button class="secondary session-tool" type="button" title=move || t("关闭", "Close") on:click=close><SessionGlyph path="M6 6l12 12 M18 6 6 18" /><span class="visually-hidden">{move || t("关闭", "Close")}</span></button>
                     </div>
                 </header>
@@ -1046,9 +1046,11 @@ pub fn RemotePanel(
                         }}</h3></div>
                     </Show>
                 </div>
-                <Show when=move || password_offer.get().is_some() && active.get()>
+                <super::TaskDialog open=Signal::derive(move || password_offer.with(Option::is_some) && active.get())
+                    label=Signal::derive(move || t("本次访问密码", "Password for this request").to_owned())
+                    on_close=Callback::new(move |()| stop_run())>
+                    <h2>{move || t("本次访问密码", "Password for this request")}</h2>
                     <form class="policy-form remote-password" on:submit=submit_password>
-                        <h3>{move || t("用密码授权本次访问", "Authorize this request with a password")}</h3>
                         {move || password_offer.get().map(|offer| view! {
                             <p>{localized_format!("主机密码配置版本 {}", "Host password revision {}", offer.password_revision)}</p>
                             <p>{localized_format!("允许权限：{}", "Allowed permissions: {}", super::permission_summary(&offer.permissions, i18n::english()))}</p>
@@ -1056,13 +1058,16 @@ pub fn RemotePanel(
                             <p class="muted">{localized_format!("本次请求：{}", "This request: {}", offer.request_id)}</p>
                         })}
                         <label for="remote-access-password">{move || t("远控密码", "Remote access password")}</label>
-                        <input id="remote-access-password" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="1024" prop:value=move || remote_password.with(|value| value.to_string()) on:input=move |event| {
+                        <input id="remote-access-password" type="password" autofocus autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="1024" prop:value=move || remote_password.with(|value| value.to_string()) on:input=move |event| {
                             let value = Zeroizing::new(event_target_value(&event));
                             if value.len() <= 1024 { remote_password.set(value); }
                         } />
-                        <button class="primary" type="submit" disabled=move || remote_password.with(|value| value.is_empty())>{move || t("仅授权本次请求", "Authorize this request only")}</button>
+                        <div class="confirmation-actions">
+                            <button class="secondary" type="button" on:click=move |_| stop_run()>{move || t("取消请求", "Cancel request")}</button>
+                            <button class="primary" type="submit" disabled=move || remote_password.with(|value| value.is_empty())>{move || t("授权本次访问", "Authorize this request")}</button>
+                        </div>
                     </form>
-                </Show>
+                </super::TaskDialog>
                 </div>
                 <footer class="remote-footer">
                     <div class="remote-permission-controls"><button class="secondary" type="button" aria-controls="remote-permissions" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限与连接方式", "Access and connection")}</button><span>{move || approved_paths.with(|paths| if paths.is_empty() {

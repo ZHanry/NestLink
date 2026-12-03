@@ -13,6 +13,7 @@ pub enum Icon {
     Audio,
     Files,
     Clipboard,
+    Copy,
     Keyboard,
     Close,
     Spaces,
@@ -37,12 +38,21 @@ pub fn selectable_tool_button(
     label: &str,
     selected: bool,
 ) -> egui::Response {
-    let response = ui.add(
-        egui::Button::new("")
-            .frame(selected)
-            .selected(selected)
-            .min_size(egui::vec2(34., 32.)),
-    );
+    sized_tool_button(ui, icon, label, selected, egui::vec2(34., 32.))
+}
+
+pub fn compact_tool_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
+    sized_tool_button(ui, icon, label, false, egui::vec2(26., 22.))
+}
+
+fn sized_tool_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    size: egui::Vec2,
+) -> egui::Response {
+    let response = ui.add(egui::Button::new("").frame(selected).selected(selected).min_size(size));
     if !selected && response.hovered() {
         ui.painter()
             .rect_filled(response.rect, 7., ui.visuals().widgets.hovered.weak_bg_fill);
@@ -118,6 +128,13 @@ pub fn paint(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32)
         )
     };
     match icon {
+        Icon::Copy => {
+            rect((8., 8.), (20., 20.), 2.);
+            line((5., 16.), (4., 16.));
+            line((4., 16.), (4., 4.));
+            line((4., 4.), (16., 4.));
+            line((16., 4.), (16., 5.));
+        }
         Icon::Search => {
             ui.painter().circle_stroke(p(10., 10.), 6.5 * scale, stroke);
             line((15., 15.), (21., 21.));

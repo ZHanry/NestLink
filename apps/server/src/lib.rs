@@ -107,6 +107,9 @@ impl From<StorageError> for ApiError {
             StorageError::Unauthorized => Self(StatusCode::UNAUTHORIZED, ErrorCode::AuthRequired),
             StorageError::Forbidden => Self(StatusCode::FORBIDDEN, ErrorCode::PermissionRequired),
             StorageError::Conflict => Self(StatusCode::CONFLICT, ErrorCode::ReplayRejected),
+            StorageError::DeviceIdsExhausted => {
+                Self(StatusCode::CONFLICT, ErrorCode::CapacityExceeded)
+            }
             StorageError::RateLimited => {
                 Self(StatusCode::TOO_MANY_REQUESTS, ErrorCode::CapacityExceeded)
             }
