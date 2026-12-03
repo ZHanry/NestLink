@@ -2231,7 +2231,12 @@ impl DesktopApp {
                     "请刷新请求以查看视频格式。"
                 });
             }
-            if self.remote.approval.as_ref().is_none_or(|draft| !same_pending_request(&draft.request, request)) {
+            if self
+                .remote
+                .approval
+                .as_ref()
+                .is_none_or(|draft| !same_pending_request(&draft.request, request))
+            {
                 let mut permissions = [false; 7];
                 permissions[0] = request.permissions.contains(&1);
                 self.remote.approval = Some(ApprovalDraft {
@@ -2618,7 +2623,10 @@ fn selected_pending_matches(
     selected_id: Option<&str>,
     request: &RemoteView,
 ) -> bool {
-    let local = snapshot.installation.as_ref().map(|view| view.device_id.as_str());
+    let local = snapshot
+        .installation
+        .as_ref()
+        .map(|view| view.device_id.as_str());
     let inbox_matches = snapshot.requests.data.as_deref().is_none_or(|inbox| {
         match inbox.iter().find(|item| item.id == request.id) {
             Some(item) => same_pending_request(item, request),
@@ -2634,9 +2642,11 @@ fn selected_pending_matches(
         && snapshot.requests.error.is_none()
         && snapshot.selected_request.error.is_none()
         && inbox_matches
-        && snapshot.selected_request.data.as_deref().is_some_and(|current| {
-            same_pending_request(current, request)
-        })
+        && snapshot
+            .selected_request
+            .data
+            .as_deref()
+            .is_some_and(|current| same_pending_request(current, request))
 }
 
 fn one_time_password_context(
@@ -2657,7 +2667,10 @@ fn one_time_password_context(
         return None;
     }
     let offer = snapshot.remote_password_offer.data.as_deref()?;
-    if offer.request_id != request.id || !offer.settings.active || offer.settings.expires_at_unix_ms <= unix_millis() {
+    if offer.request_id != request.id
+        || !offer.settings.active
+        || offer.settings.expires_at_unix_ms <= unix_millis()
+    {
         return None;
     }
     Some(OneTimePasswordContext {
@@ -3056,15 +3069,21 @@ mod tests {
             match change {
                 0 => changed.generation += 1,
                 1 => changed.principal.as_mut().expect("principal").session_id = "new".into(),
-                2 => Arc::make_mut(changed.selected_request.data.as_mut().expect("request"))
-                    .host_device_id = "another-host".into(),
-                3 => changed.requests.error = Some(Failure {
-                    kind: FailureKind::Timeout,
-                    status: None,
-                    code: None,
-                }),
-                _ => Arc::make_mut(changed.selected_request.data.as_mut().expect("request"))
-                    .expires_at_unix_ms = 0,
+                2 => {
+                    Arc::make_mut(changed.selected_request.data.as_mut().expect("request"))
+                        .host_device_id = "another-host".into()
+                }
+                3 => {
+                    changed.requests.error = Some(Failure {
+                        kind: FailureKind::Timeout,
+                        status: None,
+                        code: None,
+                    })
+                }
+                _ => {
+                    Arc::make_mut(changed.selected_request.data.as_mut().expect("request"))
+                        .expires_at_unix_ms = 0
+                }
             }
             form.one_time_password_context = one_time_password_context(&snapshot, Some(REQUEST_ID));
             form.one_time_password = Zeroizing::new("user-typed-secret".into());
