@@ -105,7 +105,8 @@ impl DesktopApp {
                         search.request_focus();
                     }
                     let query = self.workspace.search.trim().to_lowercase();
-                    let accept_number = search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let accept_number = search.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.add_space(12.);
                     for (screen, zh, en) in [
                         (Screen::Remote, "远程桌面", "Remote desktop"),
@@ -123,14 +124,24 @@ impl DesktopApp {
                     }
                     if let Some(devices) = &snapshot.devices.data {
                         ui.separator();
-                        let local = snapshot.installation.as_ref().map(|local| local.device_id.as_str());
+                        let local = snapshot
+                            .installation
+                            .as_ref()
+                            .map(|local| local.device_id.as_str());
                         for device in devices
                             .iter()
-                            .filter(|device| crate::remote::is_eligible_host(device, local) && crate::device_directory::matches(device, &query))
+                            .filter(|device| {
+                                crate::remote::is_eligible_host(device, local)
+                                    && crate::device_directory::matches(device, &query)
+                            })
                             .take(8)
                         {
-                            if ui.selectable_label(false, crate::device_directory::label(device)).clicked()
-                                || (accept_number && crate::device_directory::number(device) == Some(query.as_str()))
+                            if ui
+                                .selectable_label(false, crate::device_directory::label(device))
+                                .clicked()
+                                || (accept_number
+                                    && crate::device_directory::number(device)
+                                        == Some(query.as_str()))
                             {
                                 self.remote.pick_from_search(device);
                                 destination = Some(Screen::Remote);

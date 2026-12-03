@@ -792,7 +792,10 @@ impl ServicePanel {
                                         .truncate(),
                                     )
                                     .on_hover_text(&view.definition.name);
-                                    let host = crate::device_directory::peer(snapshot, &view.definition.host_device_id);
+                                    let host = crate::device_directory::peer(
+                                        snapshot,
+                                        &view.definition.host_device_id,
+                                    );
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(&host)

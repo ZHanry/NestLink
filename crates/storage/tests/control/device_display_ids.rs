@@ -11,14 +11,20 @@ fn directory(store: &Store, actor: &Principal) -> Result<BTreeMap<String, Option
 }
 
 #[test]
-fn legacy_devices_receive_stable_account_scoped_numbers_and_temporary_endpoints_use_none() -> Result {
+fn legacy_devices_receive_stable_account_scoped_numbers_and_temporary_endpoints_use_none() -> Result
+{
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("control.sqlite3");
     let deployment = random_id();
     let (mut store, _, _, admin, member) = fixture_with_store(Store::open(&path, &deployment)?)?;
     let key = InstallationIdentity::generate();
     let first = enroll(&mut store, &admin, &key, "workstation")?;
-    let second = enroll(&mut store, &member, &InstallationIdentity::generate(), "laptop")?;
+    let second = enroll(
+        &mut store,
+        &member,
+        &InstallationIdentity::generate(),
+        "laptop",
+    )?;
     let browser = enroll_browser(&mut store, &admin, &InstallationIdentity::generate(), 1000)?;
     store.revoke_device_as(&member, &random_id(), &second, 1001)?;
     drop(store);
@@ -65,11 +71,31 @@ fn final_number_is_six_digits_and_exhaustion_rolls_back_registration() -> Result
     let deployment = random_id();
     let (mut store, _, _, actor, _) = fixture_with_store(Store::open(&path, &deployment)?)?;
     let sql = Connection::open(&path)?;
-    sql.execute("UPDATE sqlite_sequence SET seq=999998 WHERE name='device_display_ids'", [])?;
-    let end = enroll(&mut store, &actor, &InstallationIdentity::generate(), "last")?;
-    let error = enroll(&mut store, &actor, &InstallationIdentity::generate(), "full").unwrap_err();
-    assert!(matches!(error.downcast_ref::<StorageError>(), Some(StorageError::DeviceIdsExhausted)));
-    assert_eq!(sql.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get::<_, u32>(0))?, 1);
+    sql.execute(
+        "UPDATE sqlite_sequence SET seq=999998 WHERE name='device_display_ids'",
+        [],
+    )?;
+    let end = enroll(
+        &mut store,
+        &actor,
+        &InstallationIdentity::generate(),
+        "last",
+    )?;
+    let error = enroll(
+        &mut store,
+        &actor,
+        &InstallationIdentity::generate(),
+        "full",
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<StorageError>(),
+        Some(StorageError::DeviceIdsExhausted)
+    ));
+    assert_eq!(
+        sql.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get::<_, u32>(0))?,
+        1
+    );
     assert_eq!(directory(&store, &actor)?[&end].as_deref(), Some("999999"));
     let browser = enroll_browser(&mut store, &actor, &InstallationIdentity::generate(), 1000)?;
     assert_eq!(directory(&store, &actor)?[&browser.device_id], None);

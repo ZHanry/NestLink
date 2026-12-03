@@ -98,9 +98,9 @@ mod tests {
         let dummy = nestlink_auth::hash_password(CREDENTIAL)?;
         store.bootstrap_admin("migration-user", CREDENTIAL)?;
         let login = store.login("migration-user", CREDENTIAL, None, 1000, &vault, &dummy)?;
-        store
-            .connection
-            .execute_batch("DROP TABLE device_display_ids; DROP TABLE management_login_metadata;")?;
+        store.connection.execute_batch(
+            "DROP TABLE device_display_ids; DROP TABLE management_login_metadata;",
+        )?;
         store.connection.pragma_update(None, "user_version", 51)?;
         let Store { connection, .. } = store;
         let migrated = Store::initialize(connection, &deployment)?;

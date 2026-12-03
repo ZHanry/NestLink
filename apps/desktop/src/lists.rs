@@ -53,9 +53,12 @@ impl DesktopApp {
                                         ui.label(RichText::new(&view.device.name).strong());
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(crate::device_directory::number(view).unwrap_or("—"))
-                                                    .small()
-                                                    .color(ui.visuals().weak_text_color()),
+                                                RichText::new(
+                                                    crate::device_directory::number(view)
+                                                        .unwrap_or("—"),
+                                                )
+                                                .small()
+                                                .color(ui.visuals().weak_text_color()),
                                             )
                                             .truncate(),
                                         );

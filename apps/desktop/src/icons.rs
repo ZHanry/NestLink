@@ -52,7 +52,12 @@ fn sized_tool_button(
     selected: bool,
     size: egui::Vec2,
 ) -> egui::Response {
-    let response = ui.add(egui::Button::new("").frame(selected).selected(selected).min_size(size));
+    let response = ui.add(
+        egui::Button::new("")
+            .frame(selected)
+            .selected(selected)
+            .min_size(size),
+    );
     if !selected && response.hovered() {
         ui.painter()
             .rect_filled(response.rect, 7., ui.visuals().widgets.hovered.weak_bg_fill);

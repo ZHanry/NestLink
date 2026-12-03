@@ -1783,27 +1783,41 @@ fn public_device_number_copies_and_selects_the_enrolled_identity() {
             matches!(command, egui::OutputCommand::CopyText(text) if text == "250731")
         }));
 
-        workspace.frame(size, vec![egui::Event::Key {
-            key: egui::Key::F,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::CTRL,
-        }]);
+        workspace.frame(
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+        );
         workspace.frame(size, vec![egui::Event::Text("613204".into())]);
-        workspace.frame(size, vec![egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+        workspace.frame(
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
         assert_eq!(
             workspace.app.remote.host_device_id.as_deref(),
             Some("00000000-0000-4000-8000-000000000002")
         );
-        assert!(std::iter::from_fn(|| workspace.app.bridge.layout_submission())
-            .all(|(_, command)| !matches!(command, Command::Submit { action: Action::RequestRemote { .. } })));
+        assert!(
+            std::iter::from_fn(|| workspace.app.bridge.layout_submission()).all(
+                |(_, command)| !matches!(
+                    command,
+                    Command::Submit {
+                        action: Action::RequestRemote { .. }
+                    }
+                )
+            )
+        );
         let button = workspace.bounds_with_role("发起连接", Some(Role::Button));
         workspace.click_bounds(size, "发起连接", button);
         assert!(std::iter::from_fn(|| workspace.app.bridge.layout_submission()).any(|(_, command)| {
@@ -1814,7 +1828,8 @@ fn public_device_number_copies_and_selects_the_enrolled_identity() {
 
     let size = egui::vec2(760., 560.);
     let mut legacy = enrolled_snapshot();
-    let devices = Arc::get_mut(legacy.devices.data.as_mut().expect("directory")).expect("owned devices");
+    let devices =
+        Arc::get_mut(legacy.devices.data.as_mut().expect("directory")).expect("owned devices");
     for device in devices.iter_mut() {
         device.display_id = None;
         assert!(!crate::device_directory::matches(device, &device.device.id));
@@ -1825,7 +1840,12 @@ fn public_device_number_copies_and_selects_the_enrolled_identity() {
     }
     assert!(workspace.bounds("复制编号").is_empty());
     assert_eq!(workspace.label_bounds("暂无编号").len(), 1);
-    assert_eq!(workspace.bounds_with_role("Test computer 2", Some(Role::Button)).len(), 1);
+    assert_eq!(
+        workspace
+            .bounds_with_role("Test computer 2", Some(Role::Button))
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -1844,7 +1864,9 @@ fn connection_options_apply_only_on_confirmation_at_both_window_sizes() {
             workspace.click(size, "使用已有受信授权");
             assert!(!workspace.app.remote.trusted);
             let bounds = workspace.bounds_with_role(action, Some(egui::accesskit::Role::Button));
-            assert!(bounds.iter().all(|rect| egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(*rect)));
+            assert!(bounds.iter().all(|rect| {
+                egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(*rect)
+            }));
             workspace.click_bounds(size, action, bounds);
             workspace.frame(size, vec![]);
             assert_eq!(workspace.app.remote.trusted, applied);

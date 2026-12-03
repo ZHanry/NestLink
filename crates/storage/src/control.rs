@@ -376,7 +376,8 @@ impl Store {
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let (id, name, platform, public_key, capabilities, path_mode, revoked, display_id) = row?;
+            let (id, name, platform, public_key, capabilities, path_mode, revoked, display_id) =
+                row?;
             result.push(DeviceView {
                 display_id: display_id.map(|number| number.to_string()),
                 device: DeviceDescriptor {

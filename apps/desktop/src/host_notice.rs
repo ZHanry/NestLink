@@ -138,7 +138,9 @@ fn current_notice(snapshot: &Snapshot) -> Option<Notice> {
     let request = request(snapshot, &key.id).cloned();
     let peer = request
         .as_ref()
-        .and_then(|request| crate::device_directory::lookup(snapshot, &request.controller_device_id))
+        .and_then(|request| {
+            crate::device_directory::lookup(snapshot, &request.controller_device_id)
+        })
         .map(crate::device_directory::label)
         .unwrap_or_default();
     Some(Notice {

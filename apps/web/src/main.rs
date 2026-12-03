@@ -1964,8 +1964,14 @@ async fn load_records(
                         key: request.id.clone(),
                         title: format!(
                             "{} → {}",
-                            numbers.get(&request.controller_device_id).map(String::as_str).unwrap_or("—"),
-                            numbers.get(&request.host_device_id).map(String::as_str).unwrap_or("—")
+                            numbers
+                                .get(&request.controller_device_id)
+                                .map(String::as_str)
+                                .unwrap_or("—"),
+                            numbers
+                                .get(&request.host_device_id)
+                                .map(String::as_str)
+                                .unwrap_or("—")
                         ),
                         detail: UiCopy::new(
                             format!(
@@ -2105,9 +2111,10 @@ async fn load_records(
                     .entries
                     .into_iter()
                     .map(|entry| Record {
-                        display_id: numbers.get(&entry.resource_id).cloned().or_else(|| {
-                            entry.event.starts_with("device_").then(|| "—".to_owned())
-                        }),
+                        display_id: numbers
+                            .get(&entry.resource_id)
+                            .cloned()
+                            .or_else(|| entry.event.starts_with("device_").then(|| "—".to_owned())),
                         id: entry.resource_id,
                         key: entry.sequence.to_string(),
                         title: entry.event,
