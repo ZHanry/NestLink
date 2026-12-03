@@ -87,7 +87,8 @@ fn final_number_is_six_digits_and_exhaustion_rolls_back_registration() -> Result
         &InstallationIdentity::generate(),
         "full",
     )
-    .unwrap_err();
+    .err()
+    .ok_or("registration succeeded after all six-digit device IDs were allocated")?;
     assert!(matches!(
         error.downcast_ref::<StorageError>(),
         Some(StorageError::DeviceIdsExhausted)
