@@ -575,7 +575,7 @@ def inspect_oci(path, architecture, cohort, expected_files=None):
         require(config.get("config", {}).get("User") == "65532:65532", "OCI runtime must use the non-root product user")
         require(0 < len(manifest.get("layers", [])) <= 64, "OCI layer budget exceeded")
         require(config.get("config", {}).get("Entrypoint") == ["/usr/local/bin/nestlink-server"], "OCI entry point differs from the fixed product")
-        require(config["config"].get("Cmd") == ["control", "--config", "/data/server.toml", "--web-root", "/usr/share/nestlink/web"],
+        require(config["config"].get("Cmd") == ["control", "--config", "/data/deployment/server.toml", "--web-root", "/usr/share/nestlink/web"],
                 "OCI default command must serve its packaged Web client and control API")
         actual_files, rootfs_entries, system_files, system_links = {}, 0, {}, {}
         for layer in manifest["layers"]:

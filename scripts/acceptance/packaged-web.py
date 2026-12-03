@@ -19,9 +19,10 @@ def run(*command):
 
 @contextlib.contextmanager
 def local_server(binary, init):
-    with tempfile.TemporaryDirectory(prefix="nestlink-web-service-") as directory:
+    with tempfile.TemporaryDirectory(prefix="nestlink-web-service-") as parent:
+        directory = Path(parent) / "deployment"
         run(binary, "init", "--directory", directory, *init)
-        process = subprocess.Popen([binary, "control", "--config", Path(directory) / "server.toml"])
+        process = subprocess.Popen([binary, "control", "--config", directory / "server.toml"])
         try:
             yield
         finally:
@@ -43,7 +44,7 @@ def image_server(image, init):
     try:
         run(*docker, "run", "--rm", *mount, "--user", "0", "--entrypoint", "/bin/sh",
             image, "-ec", "chown 65532:65532 /data && chmod 0700 /data")
-        run(*docker, "run", "--rm", *mount, image, "init", "--directory", "/data", *init)
+        run(*docker, "run", "--rm", *mount, image, "init", "--directory", "/data/deployment", *init)
         run(*docker, "run", "--detach", "--name", name, "--network", "host", *mount, image)
         try:
             yield

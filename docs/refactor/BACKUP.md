@@ -3,9 +3,9 @@
 `nestlink-server backup` 通过 SQLite 在线 backup API 取得一致性快照，不直接复制仍在写入的数据库文件。每次最多复制 64 页，快照最多 64 MiB，总预算 10 秒；持续写入导致反复重启或超过预算时失败。配置、部署 ID、vault 密钥、许可签发种子与数据库一起加密。数据库和密钥的明文临时副本只保存在进程内存中；第一方秘密缓冲区退出时清零，Argon2 启用 zeroize。
 
 ```text
-nestlink-server backup --config /var/lib/nestlink-v15/server.toml --output /private-backups/deployment.nlbackup --password-file /private-backups/backup-password
-nestlink-server restore --input /private-backups/deployment.nlbackup --directory /var/lib/nestlink-v15-restored --expected-deployment <部署 UUID> --password-file /private-backups/backup-password
-nestlink-server check --config /var/lib/nestlink-v15-restored/server.toml
+nestlink-server backup --config /var/lib/nestlink-v15/deployment/server.toml --output /private-backups/deployment.nlbackup --password-file /private-backups/backup-password
+nestlink-server restore --input /private-backups/deployment.nlbackup --directory /var/lib/nestlink-v15/deployment-restored --expected-deployment <部署 UUID> --password-file /private-backups/backup-password
+nestlink-server check --config /var/lib/nestlink-v15/deployment-restored/server.toml
 ```
 
 密码通过私密文件读取，长度为 12–1024 字节，忽略末尾 CR/LF；不会写入命令行或日志。归档文件拒绝覆盖。Linux 文件需属当前运行用户、权限 0600；Windows 安装密钥经当前用户 DPAPI 解密后放入加密归档，恢复时由目标机器当前用户重新进行 DPAPI 保护。因此归档可跨机器恢复，无需复制 Windows 原 DPAPI 密文。

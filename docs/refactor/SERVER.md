@@ -2,9 +2,9 @@
 
 用户可以安装 Windows 桌面端，或直接在浏览器打开控制中心。Web 服务端运行在 Ubuntu 24.04 x64 或 ARM64，管理页面和 API 共用一个 HTTPS 地址。浏览器负责显示和操作，账号、授权和设备状态由服务端保存。
 
-当前源码生成的候选服务端 DEB 自带 Web 界面，运行 `/opt/nestlink-rc/server/nestlink-server control --config <部署目录>/server.toml` 即可提供页面。OCI 镜像的默认启动命令提供相同入口。生产部署用 Caddy 将管理域名整站转发到控制服务，浏览器打开 `https://<管理域名>/`，Windows 客户端也填写这个地址。
+当前源码生成的候选服务端 DEB 自带 Web 界面，运行 `/opt/nestlink-rc/server/nestlink-server control --config <部署目录>/server.toml` 即可提供页面。部署目录和它的父目录须由服务账号持有且权限为 `0700`。OCI 镜像的默认启动命令提供相同入口。生产部署用 Caddy 将管理域名整站转发到控制服务，浏览器打开 `https://<管理域名>/`，Windows 客户端也填写这个地址。
 
-OCI 将持久化部署目录挂载到 `/data`，目录归 UID/GID `65532:65532` 所有、权限为 `0700`。控制服务监听回环地址。Linux 主机上的 Caddy 配合 `--network host` 启动服务容器；使用容器内的 Caddy 时，让它与控制服务共用网络命名空间。
+OCI 将持久卷挂载到 `/data`，由 UID/GID `65532:65532` 持有，权限为 `0700`。首次启动前用同一镜像执行 `init --directory /data/deployment --management-origin https://<管理域名>`。默认启动读取 `/data/deployment/server.toml`，部署锁保存在父目录 `/data`。从旧镜像升级时，先停服务并备份，再将旧部署目录放在持久卷的 `deployment` 子目录中完成迁移。控制服务监听回环地址。Linux 主机上的 Caddy 配合 `--network host` 启动服务容器；使用容器内的 Caddy 时，让它与控制服务共用网络命名空间。
 
 单独部署 CI 生成的 Web 压缩包时，把它解压到只含公开站点文件的目录，用 `control --config <配置> --web-root <站点目录>` 启动。配置、数据库和密钥应保存在私密部署目录。
 
@@ -44,7 +44,7 @@ nestlink-server stun --listen 0.0.0.0:28744
 
 密码长度为 12–1024 字节，文件支持末尾换行。密码不放在命令行参数、日志或配置中。Linux 的目录和秘密文件必须属于服务用户，目录 0700、秘密文件 0600；Windows 密钥由当前运行用户的 DPAPI 保护，启动账户必须与初始化账户相同。不要用另一账号重新生成旧部署的密钥。
 
-控制中心只绑定 loopback，默认 `127.0.0.1:28740`。生产入口使用 [Caddy 模板](../../packaging/caddy/Caddyfile)，设置 `NESTLINK_MANAGEMENT_HOST` 为与配置相同的管理主机。服务账号使用 [systemd 模板](../../packaging/systemd/nestlink-control.service)。Caddy admin 的 Unix socket 需要由安装步骤建立合适的用户组和目录权限；当前模板尚未通过完整安装验收。
+控制中心只绑定 loopback，默认 `127.0.0.1:28740`。生产入口使用 [Caddy 模板](../../packaging/caddy/Caddyfile)，设置 `NESTLINK_MANAGEMENT_HOST` 为与配置相同的管理主机。使用 [systemd 模板](../../packaging/systemd/nestlink-control.service) 时，用服务账号在 `/var/lib/nestlink-v15/deployment` 初始化，父目录也须由服务账号持有且权限为 `0700`。Caddy admin 的 Unix socket 需要由安装步骤建立合适的用户组和目录权限；当前模板尚未通过完整安装验收。
 
 默认策略为 `deny/direct_only/disabled`，不转发远控或公开服务。全局策略与账号、设备、资源、会话、双方本地限制求交。管理员更新全局或范围策略会撤销现有许可，端点必须重新获得授权。
 
