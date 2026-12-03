@@ -1,0 +1,86 @@
+name: Verify the private Web server container volume
+
+on:
+  push:
+    branches: [verify/rc2-oci-web]
+    paths: ['.github/workflows/verify-rc2-oci-web.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  packaged-web:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x64
+            deb_arch: amd64
+            artifact: '15739395881'
+            digest: 5409b5314a05982bcb5cdf5ef85c375130c647916163778530645ce274886dae
+          - runner: ubuntu-24.04-arm
+            target: arm64
+            deb_arch: arm64
+            artifact: '15739311173'
+            digest: d21f1289bc1325d58cea926b3ec37b2babd3afc0a6eaa4db833bc7a62da7b2eb
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and start the corrected image with the verified server and Web client
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          PACKAGE_ARTIFACT: ${{ matrix.artifact }}
+          PACKAGE_DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          source_sha=bdb0e02c00b5ba51008d9a0227d3288945222f05
+          build_run=47126778672
+          work="$RUNNER_TEMP/retained-web-preview"
+          mkdir -p "$work/site" "$work/deliverable"
+          fetch() {
+            local id="$1" sha="$2" output="$3"
+            local endpoint="repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+            test "$(gh api "$endpoint" --jq .workflow_run.head_sha)" = "$source_sha"
+            test "$(gh api "$endpoint" --jq .workflow_run.id)" = "$build_run"
+            for attempt in 1 2 3; do
+              if gh api "$endpoint/zip" > "$output"; then break; fi
+              sleep "$attempt"
+            done
+            printf '%s  %s\n' "$sha" "$output" | sha256sum --check
+          }
+          fetch "$PACKAGE_ARTIFACT" "$PACKAGE_DIGEST" "$work/native.zip"
+          fetch 15733618227 db8b7594a8b3656b983c6c809acaf32af1bb80249513c563dcde200fd9c41f83 "$work/web.zip"
+          deb="NestLink-candidate-linux-$TARGET-server.deb"
+          unzip -p "$work/native.zip" "files/$deb" > "$work/deliverable/$deb"
+          unzip -p "$work/web.zip" files/NestLink-candidate-web.tar.gz > "$work/web.tar.gz"
+          tar --extract --gzip --file "$work/web.tar.gz" --directory "$work/site"
+          test "$(dpkg-deb --field "$work/deliverable/$deb" Architecture)" = "$DEB_ARCH"
+          dpkg-deb --extract "$work/deliverable/$deb" "$work/package"
+          mkdir -p "$work/image/notices" "$work/validated"
+          cp -r "$work/site" "$work/image/web"
+          cp LICENSE "$work/image/notices/"
+          install -m 0755 "$work/package/opt/nestlink-rc/server/nestlink-server" "$work/image/nestlink-server"
+          cp packaging/candidate/Dockerfile "$work/image/Dockerfile"
+          ref="nestlink-oci-volume-validation:$DEB_ARCH"
+          docker build --tag "$ref" --build-arg NESTLINK_BASE=docker.io/library/ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
+            --build-arg NESTLINK_VERSION=1.0.0-rc.2 --build-arg "NESTLINK_SOURCE=$source_sha" "$work/image"
+          test "$(docker image inspect "$ref" --format '{{.Architecture}}')" = "$DEB_ARCH"
+          test "$(docker run --rm --entrypoint stat "$ref" -c %u:%g:%a /data)" = "65532:65532:700"
+          python3 -B scripts/acceptance/packaged-web.py --image "$ref" \
+            --site "$work/site" --output "$work/validated/packaged-web.json"
+          printf '%s\n' "$source_sha" > "$work/validated/server-source-revision.txt"
+      - name: Retain the image startup and Web byte check
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: verified-web-container-${{ matrix.target }}
+          path: ${{ runner.temp }}/retained-web-preview/validated
+          if-no-files-found: error
+          retention-days: 7
