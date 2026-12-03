@@ -137,6 +137,11 @@ jobs:
         with:
           name: nestlink-minirtc-windows-x64
           path: ${{ runner.temp }}/candidate-minirtc
+      - name: Download the matching Web client for the server packages and Windows checks
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: rc-development-part-web-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-web
       - name: Keep product and codec outputs outside source
         shell: python
         run: |
@@ -200,12 +205,9 @@ jobs:
           if os.name == "nt":
               compiler = next(pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe" for key in ("ProgramFiles(x86)", "ProgramFiles") if (pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe").is_file())
               collect += ["--iscc", str(compiler), "--minirtc", str(scratch / "candidate-minirtc")]
+          else:
+              collect += ["--web-part", str(scratch / "candidate-web")]
           subprocess.run(collect, check=True, timeout=900)
-      - if: runner.os == 'Windows'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          name: rc-development-part-web-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/candidate-web
       - name: Exercise the packaged SDK peers and the production Web client
         if: runner.os == 'Windows'
         shell: pwsh
@@ -381,6 +383,8 @@ jobs:
           subprocess.run(["sudo", "buildah", "bud", "--isolation", "chroot", "--format", "oci", "--platform", "linux/" + policy["architecture"], "--timestamp", str(cohort["source_epoch"]), "--build-arg", "NESTLINK_BASE=" + pull_reference, "--build-arg", "NESTLINK_VERSION=" + policy["version"], "--build-arg", "NESTLINK_SOURCE=" + policy["source_revision"], "--tag", tag, str(scratch / "oci-context")], check=True, timeout=1200)
           archive = scratch / "image.tar"
           subprocess.run(["sudo", "buildah", "push", "--compression-format", "gzip", tag, "oci-archive:" + str(archive) + ":nestlink-rc-development"], check=True, timeout=600)
+          subprocess.run(["sudo", "buildah", "push", tag, "docker-daemon:" + tag], check=True, timeout=300)
+          subprocess.run(["python3", "-B", "scripts/acceptance/packaged-web.py", "--image", tag, "--site", str(scratch / "oci-context/web")], check=True, timeout=180)
           subprocess.run(["sudo", "chown", str(os.getuid()) + ":" + str(os.getgid()), str(archive)], check=True, timeout=60)
           subprocess.run(["python3", "-B", "scripts/refactor-candidate-producer.py", "collect-oci", "--cohort", str(scratch / "candidate-cohort/candidate-cohort.json"), "--bundle", str(scratch / "bundle"), "--input", str(archive), "--target", os.environ["CANDIDATE_PART"], "--output", str(scratch / "part")], check=True, timeout=300)
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

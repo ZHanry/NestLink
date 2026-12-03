@@ -21,6 +21,7 @@ nestlink-turn-service.workspace = true
 nestlink-transport-quic.workspace = true
 quinn.workspace = true
 axum.workspace = true
+tower-http = { version = "0.6.11", features = ["fs"] }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

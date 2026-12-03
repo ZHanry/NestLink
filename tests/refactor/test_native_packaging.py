@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,6 +19,26 @@ import release_verify as verify
 
 
 class FreezeSourceTests(unittest.TestCase):
+    def test_server_site_is_bound_to_the_architecture_independent_signed_web_archive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            site = directory / "web"
+            site.mkdir()
+            index = site / "index.html"
+            index.write_text("web", encoding="utf-8")
+            archive = directory / verify.WEB_PAYLOAD["path"]
+            with tarfile.open(archive, "w:gz") as files:
+                files.add(index, arcname="index.html")
+            item = dict(verify.WEB_PAYLOAD, bytes=archive.stat().st_size, sha256=verify.sha256(archive),
+                        state_compatibility="v15-control-schema1")
+            verify.validate_manifest(dict(statement(), artifacts=[item]))
+            verify.installed_web(directory, item)
+            index.write_text("bad", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "installed Web file"):
+                verify.installed_web(directory, item)
+            with self.assertRaises(ValueError):
+                verify.validate_manifest(dict(statement(), artifacts=[dict(item, format="executable")]))
+
     def test_freeze_requires_exact_clean_commit_including_untracked_source(self):
         git = shutil.which("git")
         if git is None:

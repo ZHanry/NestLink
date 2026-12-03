@@ -137,13 +137,20 @@ impl CaddyServiceConfig {
         management: SocketAddr,
         web_root: &Path,
     ) -> io::Result<Value> {
+        self.bootstrap_management(namespace, management, Some(web_root))
+    }
+    pub fn bootstrap_management(
+        &self,
+        namespace: &ServiceEdgeNamespaceView,
+        management: SocketAddr,
+        web_root: Option<&Path>,
+    ) -> io::Result<Value> {
         self.validate()?;
         namespace.config.validate().map_err(fault)?;
         if !valid_id(&namespace.node_id)
             || !management.ip().is_loopback()
             || management.port() == 0
-            || !web_root.is_absolute()
-            || web_root.to_str().is_none()
+            || web_root.is_some_and(|path| !path.is_absolute() || path.to_str().is_none())
         {
             return Err(denied());
         }
@@ -180,18 +187,23 @@ impl CaddyServiceConfig {
         Ok(bootstrap)
     }
 }
-fn management_route(host: &str, upstream: SocketAddr, web_root: &Path) -> io::Result<Value> {
+fn management_route(host: &str, upstream: SocketAddr, web_root: Option<&Path>) -> io::Result<Value> {
+    let proxy = json!({"handler":"reverse_proxy","upstreams":[{"dial":upstream.to_string()}]});
+    let content = match web_root {
+        None => proxy,
+        Some(root) => json!({"handler":"subroute","routes":[
+            {"match":[{"path":["/api", "/api/*"]}],"handle":[proxy],"terminal":true},
+            {"handle":[{"handler":"vars","root":root.to_str().ok_or_else(denied)?}]},
+            {"match":[{"file":{"try_files":["{http.request.uri.path}","/index.html"]}}],"handle":[{"handler":"rewrite","uri":"{http.matchers.file.relative}"}]},
+            {"handle":[{"handler":"file_server"}],"terminal":true}
+        ]}),
+    };
     Ok(json!({"match":[{"host":[host]}],"terminal":true,"handle":[
         {"handler":"headers","response":{"set":{
             "Strict-Transport-Security":["max-age=31536000"],"X-Content-Type-Options":["nosniff"],"Referrer-Policy":["no-referrer"],
             "Content-Security-Policy":["default-src 'self'; connect-src 'self' wss:; img-src 'self' data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"]
         }}},
-        {"handler":"subroute","routes":[
-            {"match":[{"path":["/api/v3/*"]}],"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":upstream.to_string()}]}],"terminal":true},
-            {"handle":[{"handler":"vars","root":web_root.to_str().ok_or_else(denied)?}]},
-            {"match":[{"file":{"try_files":["{http.request.uri.path}","/index.html"]}}],"handle":[{"handler":"rewrite","uri":"{http.matchers.file.relative}"}]},
-            {"handle":[{"handler":"file_server"}],"terminal":true}
-        ]}
+        content
     ]}))
 }
 fn root(node: &str, scheme: &str) -> Value {

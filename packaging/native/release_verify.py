@@ -14,11 +14,14 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
+import tarfile
 
 MAX_MANIFEST = 256 * 1024
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 VERSION = re.compile(r"15\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 FORMATS = {"executable", "asset", "deb", "inno"}
+WEB_PAYLOAD = {"id": "linux-server-web", "platform": "linux", "architecture": "all",
+               "role": "server", "format": "asset", "path": "NestLink-web-static.tar.gz"}
 
 
 def exact_keys(value, required, optional=()):
@@ -48,6 +51,27 @@ def regular(path: Path):
     if not stat.S_ISREG(value.st_mode) or getattr(value, "st_file_attributes", 0) & 0x400:
         raise ValueError("artifact must be a regular file, without a link/reparse point")
     return value
+
+
+def installed_web(directory, item):
+    archive = artifact_path(directory, WEB_PAYLOAD["path"])
+    if regular(archive).st_size != item["bytes"] or sha256(archive) != item["sha256"]:
+        raise ValueError("installed Web archive differs from signed payload")
+    site = directory / "web"
+    if not stat.S_ISDIR(site.lstat().st_mode):
+        raise ValueError("installed Web root is not a directory")
+    expected = set()
+    with tarfile.open(archive, "r:gz") as files:
+        for member in files:
+            if not member.isfile():
+                raise ValueError("unexpected member in signed Web distribution")
+            path = artifact_path(site, member.name)
+            if regular(path).st_size != member.size or sha256(path) != hashlib.file_digest(files.extractfile(member), "sha256").hexdigest():
+                raise ValueError("installed Web file differs from signed distribution")
+            expected.add(member.name)
+    actual = {p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_symlink() or not p.is_dir()}
+    if "index.html" not in expected or actual != expected:
+        raise ValueError("installed Web inventory differs from signed distribution")
 
 
 def artifact_path(root: Path, value):
@@ -120,7 +144,8 @@ def validate_manifest(data):
         if folded in seen:
             raise ValueError("duplicate/case-colliding artifact path")
         seen.add(folded)
-        if item["platform"] not in ("windows", "linux") or item["architecture"] not in ("x86_64", "aarch64") or item["role"] not in ("desktop", "daemon", "server", "privileged") or item["format"] not in FORMATS:
+        shared_web = all(item.get(key) == value for key, value in WEB_PAYLOAD.items())
+        if item["platform"] not in ("windows", "linux") or (item["architecture"] not in ("x86_64", "aarch64") and not shared_web) or item["role"] not in ("desktop", "daemon", "server", "privileged") or item["format"] not in FORMATS:
             raise ValueError("unsupported native artifact target")
         if item["platform"] == "windows" and item["architecture"] != "x86_64":
             raise ValueError("Windows release supports x64 only")

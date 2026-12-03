@@ -24,6 +24,8 @@ mod services;
 mod spaces;
 mod trusted;
 mod turn;
+mod web;
+pub use web::router_with_web;
 use axum::{
     Json, Router,
     body::Body,
@@ -809,10 +811,15 @@ pub fn router(state: AppState) -> Router {
             get(signals).post(submit_signal),
         )
         .route("/api/v3/events", get(events))
-        .fallback(|| async { ApiError(StatusCode::NOT_FOUND, ErrorCode::ProtocolMismatch) })
+        .route("/api", axum::routing::any(unknown_api))
+        .route("/api/{*unmatched}", axum::routing::any(unknown_api))
+        .fallback(unknown_api)
         .layer(DefaultBodyLimit::max(CONTROL_BYTES as usize))
         .layer(middleware::from_fn_with_state(state.clone(), security))
         .with_state(state)
+}
+async fn unknown_api() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, ErrorCode::ProtocolMismatch)
 }
 async fn security(State(state): State<AppState>, request: Request<Body>, next: Next) -> Response {
     let started = Instant::now();

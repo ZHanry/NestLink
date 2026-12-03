@@ -24,6 +24,7 @@ class ProductScopeTests(unittest.TestCase):
         self.assertEqual(scope["product"], "NestLink")
         self.assertEqual(scope["positioning"], ["内网穿透", "远程桌面"])
         self.assertEqual(set(scope["clients"]), {"windows", "web"})
+        self.assertEqual(scope["clients"]["web"]["served_by"], "control-server")
         self.assertEqual(scope["backend"]["linux"]["architectures"], ["x86_64", "aarch64"])
         self.assertEqual(scope["distribution_builds"], "github-actions")
         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]

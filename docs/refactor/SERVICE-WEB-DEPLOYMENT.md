@@ -31,13 +31,12 @@ nestlink-server caddy-bootstrap \
   --caddy-config /etc/nestlink/edge/caddy-services.toml \
   --namespace /etc/nestlink/edge/service-namespace.json \
   --management-upstream 127.0.0.1:28740 \
-  --web-root /usr/share/nestlink/web \
   --output /etc/nestlink/edge/Caddy.services.json
 caddy validate --config /etc/nestlink/edge/Caddy.services.json
 caddy run --config /etc/nestlink/edge/Caddy.services.json
 ```
 
-Windows 下使用相同参数名，将目录换为实际安装包内的绝对路径，并通过受管服务启动 Caddy。`--management-upstream` 只接受数值回环地址，`--web-root` 必须是实际存在的绝对 Web 静态资源目录。原有 `packaging/caddy/Caddyfile` 仍适用于单独管理入口；启用此动态入口时，由生成的专用 JSON 统一持有 80/443，避免重复绑定端口。
+管理域名的页面和 API 默认转发到 `--management-upstream` 指定的回环地址。沿用旧版 API 服务时，可以额外指定 `--web-root /usr/share/nestlink/web`，由 Caddy 提供同版 Web 包中的静态文件。独立管理入口可使用 `packaging/caddy/Caddyfile`。启用动态入口时，由生成的专用 JSON 统一监听 80/443。
 
 生成的 JSON 将管理站点、管理 API 和两个服务子树分开。HTTPS 严格核对 Host/SNI；HTTP 服务显式使用明文 80 端口，不被自动重定向成 HTTPS。服务子树之外的未知域名返回 404。
 

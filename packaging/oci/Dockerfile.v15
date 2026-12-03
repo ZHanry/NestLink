@@ -14,4 +14,4 @@ USER 65532:65532
 WORKDIR /data
 VOLUME ["/data"]
 ENTRYPOINT ["/usr/local/bin/nestlink-server"]
-CMD ["control", "--config", "/data/server.toml"]
+CMD ["control", "--config", "/data/server.toml", "--web-root", "/usr/share/nestlink/web"]

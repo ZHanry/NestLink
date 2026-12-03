@@ -650,6 +650,10 @@ def verify_https(private, tls, site, process):
             response = connection.getresponse()
             if response.status != 200 or sha256(response.read()) != sha256((site / "index.html").read_bytes()):
                 raise RuntimeError("HTTPS did not serve the same-run production index")
+            scripts = next((directive.split()[1:] for directive in response.getheader(
+                "Content-Security-Policy", "").split(";") if directive.strip().startswith("script-src ")), [])
+            if set(scripts) != {"'self'", "'wasm-unsafe-eval'"} or response.getheader("X-Content-Type-Options") != "nosniff":
+                raise RuntimeError("The public entry did not retain its script policy and MIME protection")
             return
         except (ConnectionRefusedError, TimeoutError):
             time.sleep(0.1)

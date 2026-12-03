@@ -2,6 +2,7 @@
 target = "index.html"
 dist = "dist"
 public_url = "/"
+pattern_script = '<script id="nestlink-bootstrap" type="module" src="{base}bootstrap.js" data-js="{base}{js}" data-wasm="{base}{wasm}"></script>'
 
 [watch]
 watch = ["src", "static"]

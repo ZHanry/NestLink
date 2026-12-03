@@ -213,48 +213,37 @@ async function main() {
   report.tls = { leaf_spki_sha256_base64: crypto.createHash('sha256').update(spki).digest('base64'), exception_scope: 'Owned leaf SPKI in isolated Chromium profile; no trust-store changes or global HTTPS bypass' };
   proxy = https.createServer({ cert: certificate, key: fs.readFileSync(keyPath) }, (request, response) => {
     const endpoint = new URL(request.url, origin || 'https://127.0.0.1').pathname;
-    if (endpoint === '/api/v3' || endpoint.startsWith('/api/v3/')) {
-      const upstream = http.request({ host: '127.0.0.1', port: backendPort, method: request.method, path: request.url, headers: request.headers, agent: false }, upstreamResponse => {
-        const item = { method: request.method, path: endpoint, status: upstreamResponse.statusCode };
-        report.api_requests.push(item);
-        if (dropResponse && dropResponse.method === request.method && dropResponse.path.test(endpoint)) {
-          const chosen = dropResponse;
-          dropResponse = null;
-          // Send the real backend headers and one real body byte. Losing an
-          // entire response before its headers can trigger Chromium's TCP
-          // retry behavior even for POST; this fault targets the UI's handling
-          // of an incomplete response body after the transaction committed.
-          response.writeHead(upstreamResponse.statusCode, upstreamResponse.headers);
-          response.flushHeaders();
-          let firstByteSent = false;
-          upstreamResponse.on('data', chunk => {
-            if (!firstByteSent && chunk.length) { firstByteSent = true; response.write(chunk.subarray(0, 1)); }
-          });
-          upstreamResponse.on('end', () => {
-            item.response_dropped_after_backend_completed = true;
-            item.real_response_headers_and_first_byte_sent = firstByteSent;
-            chosen.completed = true;
-            setTimeout(() => request.socket.destroy(), 50);
-          });
-          return;
-        }
+    const upstream = http.request({ host: '127.0.0.1', port: backendPort, method: request.method, path: request.url, headers: request.headers, agent: false }, upstreamResponse => {
+      const item = { method: request.method, path: endpoint, status: upstreamResponse.statusCode };
+      if (endpoint === '/api/v3' || endpoint.startsWith('/api/v3/')) report.api_requests.push(item);
+      if (dropResponse && dropResponse.method === request.method && dropResponse.path.test(endpoint)) {
+        const chosen = dropResponse;
+        dropResponse = null;
+        // Send the real backend headers and one real body byte. Losing an
+        // entire response before its headers can trigger Chromium's TCP
+        // retry behavior even for POST; this fault targets the UI's handling
+        // of an incomplete response body after the transaction committed.
         response.writeHead(upstreamResponse.statusCode, upstreamResponse.headers);
-        upstreamResponse.pipe(response);
-      });
-      upstream.setTimeout(15_000, () => upstream.destroy());
-      upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });
-      request.on('aborted', () => upstream.destroy());
-      request.pipe(upstream);
-      return;
-    }
-    let relative;
-    try { relative = decodeURIComponent(endpoint === '/' ? '/index.html' : endpoint); }
-    catch { response.writeHead(400).end(); return; }
-    const full = path.resolve(productionRoot, '.' + relative);
-    if (!full.startsWith(productionRoot + path.sep) || !fs.existsSync(full) || !fs.statSync(full).isFile() || fs.realpathSync(full) !== full) { response.writeHead(404).end(); return; }
-    const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' }[path.extname(full)] || 'application/octet-stream';
-    response.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' });
-    fs.createReadStream(full).pipe(response);
+        response.flushHeaders();
+        let firstByteSent = false;
+        upstreamResponse.on('data', chunk => {
+          if (!firstByteSent && chunk.length) { firstByteSent = true; response.write(chunk.subarray(0, 1)); }
+        });
+        upstreamResponse.on('end', () => {
+          item.response_dropped_after_backend_completed = true;
+          item.real_response_headers_and_first_byte_sent = firstByteSent;
+          chosen.completed = true;
+          setTimeout(() => request.socket.destroy(), 50);
+        });
+        return;
+      }
+      response.writeHead(upstreamResponse.statusCode, upstreamResponse.headers);
+      upstreamResponse.pipe(response);
+    });
+    upstream.setTimeout(15_000, () => upstream.destroy());
+    upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });
+    request.on('aborted', () => upstream.destroy());
+    request.pipe(upstream);
   });
   proxy.on('connection', socket => { proxySockets.add(socket); socket.on('close', () => proxySockets.delete(socket)); });
   await new Promise((resolve, reject) => { proxy.once('error', reject); proxy.listen(0, '127.0.0.1', resolve); });
@@ -282,7 +271,7 @@ async function main() {
   const config = fs.readFileSync(configPath, 'utf8');
   const deploymentId = /^deployment_id\s*=\s*"([^"]+)"/m.exec(config)?.[1];
   check(deploymentId, 'New deployment ID missing');
-  control = spawn(frozenServer, ['control', '--config', configPath], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  control = spawn(frozenServer, ['control', '--config', configPath, '--web-root', productionRoot], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   control.stdout.resume();
   control.stderr.resume();
   control.on('error', () => {});
@@ -327,7 +316,6 @@ async function main() {
     await page.goto(origin, { waitUntil: 'networkidle' });
     await button('English').click();
     check(await page.locator('#deployment, #issuer, #factor').count() === 0, 'Removed trust or factor fields remain');
-    await button('Connect and continue').click();
     await page.locator('#username').fill(username);
     await page.locator('#password').fill(initialPassword);
     await button('Sign in').click();

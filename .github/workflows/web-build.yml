@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "apps/web/**"
+      - "apps/server/**"
       - "config/ui-tokens.json"
       - "scripts/refactor-ui-tokens.py"
       - "scripts/refactor-candidate-source-readback.py"
@@ -31,6 +32,7 @@ on:
   pull_request:
     paths:
       - "apps/web/**"
+      - "apps/server/**"
       - "config/ui-tokens.json"
       - "scripts/refactor-ui-tokens.py"
       - "scripts/refactor-candidate-source-readback.py"
@@ -148,7 +150,7 @@ jobs:
           path: ${{ runner.temp }}/web-source-lock-evidence
           if-no-files-found: warn
           retention-days: 14
-      - name: Verify static output for Caddy
+      - name: Verify the Web assets for the control server
         shell: python
         run: |
           from pathlib import Path

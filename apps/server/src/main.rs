@@ -43,6 +43,9 @@ enum Command {
     InstalledControl {
         #[arg(long, default_value = "/var/lib/nestlink-v15")]
         state_root: PathBuf,
+        /// Public Web distribution directory, if installed separately.
+        #[arg(long)]
+        web_root: Option<PathBuf>,
         /// Private JSON policy; grants no authority outside its exact internal scope.
         #[arg(long)]
         internal_software_media_candidate: Option<PathBuf>,
@@ -102,8 +105,9 @@ enum Command {
         namespace: PathBuf,
         #[arg(long, default_value = "127.0.0.1:28740")]
         management_upstream: SocketAddr,
+        /// Serve a separately deployed static site in Caddy for an older API-only control.
         #[arg(long)]
-        web_root: PathBuf,
+        web_root: Option<PathBuf>,
         #[arg(long)]
         output: PathBuf,
     },
@@ -233,10 +237,13 @@ enum Command {
         )]
         rollback: bool,
     },
-    /// Run the control API behind the configured Caddy origin.
+    /// Serve the Web client and control API behind the configured HTTPS origin.
     Control {
         #[arg(long)]
         config: PathBuf,
+        /// Public Web distribution directory. Packaged server installations supply it.
+        #[arg(long)]
+        web_root: Option<PathBuf>,
         /// Private JSON policy; absent preserves default-closed signed media rollout.
         #[arg(long)]
         internal_software_media_candidate: Option<PathBuf>,
@@ -301,6 +308,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::InstalledControl {
             state_root,
+            web_root,
             internal_software_media_candidate,
         } => {
             let startup = nestlink_local_ipc::maintenance::InstallationStartup::acquire(
@@ -313,6 +321,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             installed_startup = Some(startup);
             Command::Control {
                 config,
+                web_root,
                 internal_software_media_candidate,
             }
         }
@@ -461,7 +470,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 nestlink_server::service_edge::caddy::CaddyServiceConfig::load(&caddy_config)?;
             let bytes = read_private(&namespace, 32 * 1024)?;
             let namespace = serde_json::from_slice(&bytes)?;
-            let json = config.bootstrap(&namespace, management_upstream, &web_root)?;
+            let json =
+                config.bootstrap_management(&namespace, management_upstream, web_root.as_deref())?;
             create_private(&output, &serde_json::to_vec_pretty(&json)?)?;
             println!(
                 "Dedicated Caddy configuration created; validate and load it before node-edge starts."
@@ -875,6 +885,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Control {
             config,
+            web_root,
             internal_software_media_candidate,
         } => {
             // Admission also covers explicitly configured installed controls.
@@ -904,7 +915,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .with_stun_servers(config.stun_servers)?
                 .with_pcp_mapping(config.allow_pcp_mapping);
             state.start_maintenance();
-            let app = router(state.clone());
+            let bundled_site = std::env::current_exe()?.with_file_name("web");
+            let app = match web_root {
+                Some(root) => nestlink_server::router_with_web(state.clone(), &root)?,
+                None if bundled_site.try_exists()? => {
+                    nestlink_server::router_with_web(state.clone(), &bundled_site)?
+                }
+                None => router(state.clone()),
+            };
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             println!("NestLink control listening on {}", listener.local_addr()?);
             let (maintenance_stop, stop) = tokio::sync::oneshot::channel::<()>();

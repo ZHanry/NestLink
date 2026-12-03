@@ -45,7 +45,9 @@ def tar_bytes(entries):
 
 def oci_image(path, cohort, architecture="arm64", payload=b"server", *, duplicate=False, bad_blob=False, later=None):
     labels = {"org.opencontainers.image.revision": cohort["source_revision"], "org.opencontainers.image.version": cohort["version"]}
-    config = json_bytes({"architecture": architecture, "os": "linux", "config": {"User": "65532:65532", "Entrypoint": ["/usr/local/bin/nestlink-server"], "Labels": labels}})
+    config = json_bytes({"architecture": architecture, "os": "linux", "config": {"User": "65532:65532",
+        "Entrypoint": ["/usr/local/bin/nestlink-server"],
+        "Cmd": ["control", "--config", "/data/server.toml", "--web-root", "/usr/share/nestlink/web"], "Labels": labels}})
     status = ("Package: libc6\nVersion: 2.39-fixture\nArchitecture: " + architecture + "\nStatus: install ok installed\n\n").encode()
     layers = [tar_bytes([("usr/local/bin/nestlink-server", payload, tarfile.REGTYPE), ("usr/share/nestlink/web/index.html", b"index", tarfile.REGTYPE),
                         ("var/lib/dpkg/status", status, tarfile.REGTYPE), ("usr/share/doc/libc6/copyright", b"fixture-copyright", tarfile.REGTYPE)])]

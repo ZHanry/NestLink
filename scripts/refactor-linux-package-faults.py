@@ -185,8 +185,15 @@ def port_conflict(args, producer, architecture, version, receipt, command):
         payload = private / "payload"; payload.mkdir()
         producer.copy_fixed(args.server, payload / "nestlink-server")
         package = args.output / ("NestLink-candidate-linux-" + architecture + "-server.deb")
+        # This fault case measures the server's bind failure; full Web bytes
+        # are exercised by the candidate server package's same-origin smoke.
+        site = private / "port-test-site"
+        site.mkdir()
+        (site / "index.html").write_text("Port conflict fixture", encoding="utf-8")
+        web = private / "port-test-web.tar.gz"
+        producer.TOOLS.pack_tree(site, web, 1)
         producer.deb_candidate(payload, package, "server", architecture,
-            {"source_revision": receipt["source_revision"], "version": version, "sequence": 1})
+            {"source_revision": receipt["source_revision"], "version": version, "sequence": 1}, web)
         try:
             command("install-current-server", ["sudo", "-n", "dpkg", "--install", package])
             if producer.digest(SERVER) != producer.digest(args.server):

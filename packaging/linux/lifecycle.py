@@ -445,6 +445,11 @@ def verify_installed_payload(root, data, item, pin, role):
         executable = directory / Path(value["path"]).name
         if value["state_compatibility"] != item["state_compatibility"] or verify.regular(executable).st_size != value["bytes"] or verify.sha256(executable) != value["sha256"]:
             raise ValueError("installed executable differs from its independently signed payload")
+    web = next((entry for entry in inner["artifacts"] if entry["id"] == verify.WEB_PAYLOAD["id"]), None)
+    if role == "server" and web is not None:
+        if any(web[key] != value for key, value in verify.WEB_PAYLOAD.items()) or web["state_compatibility"] != item["state_compatibility"]:
+            raise ValueError("signed Web distribution does not match the installed server")
+        verify.installed_web(directory, web)
 
 
 def package_metadata(package, data, item, role):

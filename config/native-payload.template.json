@@ -63,6 +63,17 @@
       "bytes": null,
       "sha256": null,
       "state_compatibility": null
+    },
+    {
+      "id": "linux-server-web",
+      "platform": "linux",
+      "architecture": "all",
+      "role": "server",
+      "format": "asset",
+      "path": "NestLink-web-static.tar.gz",
+      "bytes": null,
+      "sha256": null,
+      "state_compatibility": null
     }
   ]
 }

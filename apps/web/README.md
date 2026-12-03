@@ -1,6 +1,6 @@
 # NestLink Web
 
-The Leptos application builds to a static site served by the Caddy file server at `/usr/share/nestlink/web`.
+The Leptos client opens at the control center's HTTPS origin. The server hosts its public files at `/` and the control API at `/api/v3`. The server DEB includes the Web client beside the executable, and the OCI image supplies it at `/usr/share/nestlink/web`. Caddy terminates HTTPS for both.
 
 Production compilation and packaging run on GitHub Actions, using the pinned `wasm32-unknown-unknown` Rust target, Trunk 0.21.14, and `wasm-bindgen-cli` 0.2.129. Do not build release bundles on the operator's PC or deployment server. The output is `dist/`; the production build and artifact-structure check run in [web-build.yml](../../.github/workflows/web-build.yml). Deploy the generated files from one fixed CI run.
 

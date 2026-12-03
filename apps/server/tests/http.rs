@@ -97,15 +97,56 @@ async fn http_restore_requires_exact_origin_and_the_selected_httponly_slot() -> 
     Ok(())
 }
 fn app() -> Result<Router> {
+    Ok(router(state()?))
+}
+fn state() -> Result<AppState> {
     let mut store = Store::in_memory(&random_id())?;
     store.bootstrap_admin("admin", "http-only-test-password")?;
-    Ok(router(AppState::new(
+    Ok(AppState::new(
         store,
         VaultKey::from_bytes([4; 32]),
         PermitSigner::generate(),
         "https://console.example.test".into(),
         true,
-    )?))
+    )?)
+}
+
+#[tokio::test]
+async fn installed_web_and_api_share_one_origin_with_separate_routes() -> Result {
+    let web = tempfile::tempdir()?;
+    let state = state()?;
+    assert!(nestlink_server::router_with_web(state.clone(), web.path()).is_err());
+    std::fs::write(web.path().join("index.html"), b"public page")?;
+    std::fs::write(web.path().join("app.wasm"), b"\0asm")?;
+    std::fs::create_dir(web.path().join("api"))?;
+    std::fs::write(web.path().join("api/unknown"), b"not an API")?;
+    let app = nestlink_server::router_with_web(state, web.path())?;
+    for (uri, status, mime) in [
+        ("/", StatusCode::OK, "text/html"),
+        ("/app.wasm", StatusCode::OK, "application/wasm"),
+        ("/api/v3/health", StatusCode::OK, "application/json"),
+        ("/api/unknown", StatusCode::NOT_FOUND, "application/json"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), status, "{uri}");
+        assert!(
+            response.headers()["content-type"]
+                .to_str()?
+                .starts_with(mime)
+        );
+        if uri == "/" {
+            assert!(
+                response.headers()["content-security-policy"]
+                    .to_str()?
+                    .contains("frame-ancestors 'none'")
+            );
+            assert_eq!(to_bytes(response.into_body(), 32).await?, "public page");
+        }
+    }
+    Ok(())
 }
 async fn call(
     app: &Router,

@@ -357,7 +357,12 @@ class CandidateTests(unittest.TestCase):
         inputs = self.root / "linux-input"
         self.write(inputs / "nestlink-server", b"server fixture bytes")
         output = self.root / "candidate.deb"
-        P.deb_candidate(inputs, output, "server", "arm64", self.value)
+        site = self.root / "web-input"
+        self.write(site / "index.html", b"same-origin Web entry")
+        self.write(site / "app.wasm", b"same-source wasm")
+        archive = self.root / "web.tar.gz"
+        P.TOOLS.pack_tree(site, archive, self.value["source_epoch"])
+        P.deb_candidate(inputs, output, "server", "arm64", self.value, archive)
         fields = P.TOOLS.run(["dpkg-deb", "--field", output, "Version", "Architecture", "Package"]).decode()
         self.assertIn("Version: 1.0.0~rc.2", fields)
         self.assertIn("Architecture: arm64", fields)
@@ -365,6 +370,9 @@ class CandidateTests(unittest.TestCase):
         extracted = self.root / "installed"
         P.TOOLS.run(["dpkg-deb", "--extract", output, extracted])
         self.assertEqual((extracted / "opt/nestlink-rc/server/nestlink-server").read_bytes(), b"server fixture bytes")
+        for name in ("index.html", "app.wasm"):
+            self.assertEqual((extracted / "opt/nestlink-rc/server/web" / name).read_bytes(),
+                             (site / name).read_bytes())
         self.assertTrue((extracted / "opt/nestlink-rc/server/nestlink-server").stat().st_mode & 0o111)
         self.assertFalse((extracted / "etc/systemd").exists())
 

@@ -301,7 +301,7 @@ def setup_candidate(input_directory, output, role, version, iscc):
     inno6_bootstrap_x86(output)
 
 
-def deb_candidate(input_directory, output, role, architecture, value):
+def deb_candidate(input_directory, output, role, architecture, value, web_archive=None):
     require(architecture in ("amd64", "arm64") and role in ("server", "network"), "Unknown candidate DEB")
     with tempfile.TemporaryDirectory(prefix="candidate-deb-") as scratch:
         staging = Path(scratch)
@@ -311,6 +311,10 @@ def deb_candidate(input_directory, output, role, architecture, value):
         for name in names:
             copy_fixed(input_directory / ("nestlink-" + name), prefix / ("nestlink-" + name))
             (prefix / ("nestlink-" + name)).chmod(0o755)
+        if role == "server":
+            require(web_archive is not None, "Server DEB requires its matching public Web client")
+            TOOLS.unpack_web(web_archive, prefix / "web")
+            require((prefix / "web/index.html").is_file(), "Server DEB is missing the Web entry page")
         control = staging / "DEBIAN"
         control.mkdir()
         depends = "libc6 (>= 2.39), libgcc-s1, libstdc++6"
@@ -347,7 +351,7 @@ def candidate_readme(value):
             "The optional Windows broker bytes are included; signed privileged activation remains pending.\n"
             "Formal installer lifecycle, signed upgrade/rollback, devices and cross-network acceptance remain pending.\n"
             "These packages must not be promoted into the production update channel.\n"
-            "Linux server binary: /opt/nestlink-rc/server/nestlink-server --help\n"
+            "Web and API: /opt/nestlink-rc/server/nestlink-server control --config <server.toml>\n"
             "Linux headless network binary: /opt/nestlink-rc/network/nestlink-daemon --help\n"
             "Network commands require explicit plans and ordinary-user runtime ownership; root applies only reviewed OS plans.\n"
             "Server deployment initialization is an explicit operator action.\n")
@@ -465,6 +469,11 @@ def collect_native(args):
     (destination / "README.candidate.txt").write_text(candidate_readme(value), encoding="utf-8")
     artifacts = []
     installers = {}
+    web_archive = None
+    if args.target != "windows-x64":
+        require(args.web_part is not None, "Linux server package needs the matching Web build part")
+        _, web_parts = read_parts(args.cohort, args.web_part, {"web"})
+        web_archive = verify_record(args.web_part, web_parts["web"]["artifacts"][0], value["source_revision"])
     for role in ("desktop", "privileged") if args.target == "windows-x64" else ("server", "network"):
         suffix = "windows-x64" + ("-privileged" if role == "privileged" else "") if args.target == "windows-x64" else args.target + "-" + role
         path = files / ("NestLink-candidate-" + suffix + (".exe" if args.target == "windows-x64" else ".deb"))
@@ -473,7 +482,8 @@ def collect_native(args):
             installers[role] = path
             artifact_role = "windows-x64-privileged-setup" if role == "privileged" else "windows-x64-setup"
         else:
-            deb_candidate(destination, path, role, "arm64" if args.target == "linux-arm64" else "amd64", value)
+            deb_candidate(destination, path, role, "arm64" if args.target == "linux-arm64" else "amd64",
+                          value, web_archive)
             artifact_role = args.target + "-" + role
         artifacts.append(record(args.output, path, artifact_role, value["source_revision"]))
     copy_fixed(args.codec_prefix / supplier.RECEIPT, evidence / (args.target + "-codecs.json"))
@@ -482,6 +492,16 @@ def collect_native(args):
     if args.target == "windows-x64":
         installation = module("candidate_windows_installation", "scripts/refactor-windows-candidate-install.py")
         installation.qualify(value, args.output, destination, installers, TOOLS, execute)
+    else:
+        with tempfile.TemporaryDirectory(prefix="nestlink-web-deb-") as temporary:
+            scratch = Path(temporary)
+            server_deb = files / ("NestLink-candidate-" + args.target + "-server.deb")
+            execute(["dpkg-deb", "--extract", server_deb, scratch / "package"])
+            TOOLS.unpack_web(web_archive, scratch / "expected")
+            execute([sys.executable, "-B", ROOT / "scripts/acceptance/packaged-web.py",
+                     "--server", scratch / "package/opt/nestlink-rc/server/nestlink-server",
+                     "--site", scratch / "expected", "--output", evidence / (args.target + "-web-service.json")],
+                    timeout=120)
     # The explanatory file is part of the material inventory, not an executable.
     payload.append(record(args.output, destination / "README.candidate.txt", "native-" + args.target + "-readme", value["source_revision"]))
     part_receipt(args, args.target, artifacts, payload)
@@ -789,6 +809,7 @@ def parser():
             command.add_argument("--target", choices=NATIVE, required=True)
             command.add_argument("--codec-prefix", type=Path, required=True)
             command.add_argument("--minirtc", type=Path)
+            command.add_argument("--web-part", type=Path)
             command.add_argument("--iscc", default="ISCC.exe")
         if name in ("oci-context", "collect-oci"):
             command.add_argument("--target", choices=("linux-x64", "linux-arm64"), required=True)

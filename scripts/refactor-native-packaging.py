@@ -8,6 +8,7 @@ and installation acceptance of those exact final bytes before publication.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,9 @@ def build_deb(args):
         raise ValueError("supply the actual Debian maintainer Name <email>")
     data = payload(args)
     chosen = executable_items(data, "linux", args.architecture, args.role)
+    site = next((item for item in data["artifacts"] if item["id"] == verify.WEB_PAYLOAD["id"]), None)
+    if site is None or any(site[key] != value for key, value in verify.WEB_PAYLOAD.items()):
+        raise ValueError("server DEB requires the signed Web distribution from this release")
     package = "nestlink-v15-" + args.role
     deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}[args.architecture]
     version = data["version"] + "-" + str(data["release_sequence"])
@@ -114,6 +118,15 @@ def build_deb(args):
     with tempfile.TemporaryDirectory(prefix="nestlink-v15-deb-", dir=args.output.parent) as scratch:
         stage = Path(scratch) / "root"
         directory = stage / "usr/lib/nestlink-v15" / args.role / "versions" / (data["version"] + "-r" + str(data["release_sequence"]))
+        archive = directory / site["path"]
+        copy_file(verify.artifact_path(args.bundle, site["path"]), archive)
+        if verify.sha256(archive) != site["sha256"]:
+            raise ValueError("Web archive changed while copying to the packaging owner")
+        spec = importlib.util.spec_from_file_location("release_producer", ROOT / "scripts/refactor-release-producer.py")
+        producer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(producer)
+        producer.unpack_web(archive, directory / "web")
+        verify.installed_web(directory, site)
         for item in chosen:
             source = verify.artifact_path(args.bundle, item["path"])
             elf_architecture(source, args.architecture)

@@ -4,9 +4,7 @@ mod multidisplay;
 mod owned_cleanup;
 mod owned_data;
 use axum::{
-    body::Body,
     extract::{Request, State},
-    http::{Response, StatusCode, Uri},
     middleware::{self, Next},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -38,11 +36,10 @@ use nestlink_sdk::{
         WebRtcHostError,
     },
 };
-use nestlink_server::{AppState, router};
+use nestlink_server::{AppState, router, router_with_web};
 use nestlink_storage::Store;
 use serde_json::json;
 use std::{
-    collections::HashMap,
     error::Error,
     future::Future,
     io,
@@ -59,7 +56,6 @@ use tokio::sync::{oneshot, watch};
 use tower::ServiceExt;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
-type Assets = HashMap<String, (String, Vec<u8>)>;
 
 struct NegotiationLog(AtomicUsize);
 static NEGOTIATION_LOG: NegotiationLog = NegotiationLog(AtomicUsize::new(0));
@@ -543,55 +539,6 @@ async fn record_management(
     response
 }
 
-fn load_assets(root: &std::path::Path) -> Result<Assets> {
-    let mut assets = HashMap::new();
-    let mut pending = vec![root.to_owned()];
-    let mut total = 0u64;
-    while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let metadata = entry.file_type()?;
-            if metadata.is_symlink() {
-                return Err(io::Error::other("static asset symlink rejected").into());
-            }
-            if metadata.is_dir() {
-                pending.push(entry.path());
-                continue;
-            }
-            if !metadata.is_file() {
-                return Err(io::Error::other("special static asset rejected").into());
-            }
-            let bytes = std::fs::read(entry.path())?;
-            total += bytes.len() as u64;
-            if total > 64 * 1024 * 1024 {
-                return Err(io::Error::other("static site exceeds fixture budget").into());
-            }
-            let key = format!(
-                "/{}",
-                entry
-                    .path()
-                    .strip_prefix(root)?
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            );
-            let mime = match entry.path().extension().and_then(|value| value.to_str()) {
-                Some("html") => "text/html; charset=utf-8",
-                Some("js") => "text/javascript; charset=utf-8",
-                Some("wasm") => "application/wasm",
-                Some("css") => "text/css; charset=utf-8",
-                Some("svg") => "image/svg+xml",
-                Some("woff2") => "font/woff2",
-                _ => "application/octet-stream",
-            };
-            assets.insert(key, (mime.into(), bytes));
-        }
-    }
-    if !assets.contains_key("/index.html") {
-        return Err(io::Error::other("production index is absent").into());
-    }
-    Ok(assets)
-}
-
 async fn run() -> Result {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if !(3..=8).contains(&arguments.len()) {
@@ -685,7 +632,6 @@ async fn run() -> Result {
     if tls_port == 0 {
         return Err("fixture requires a nonzero TLS port".into());
     }
-    let assets = Arc::new(load_assets(&site)?);
     let management_log = Arc::new(Mutex::new(
         std::fs::OpenOptions::new()
             .create_new(true)
@@ -730,27 +676,10 @@ async fn run() -> Result {
     // entry sharing the real Store; production DNS/origin validation stays intact.
     let namespace_entry =
         router(control_state.for_management_entry("https://manage.example.test".into(), true));
-    let app = router(control_state.for_management_entry(browser_origin.to_owned(), true))
-        .fallback(move |uri: Uri| {
-            let assets = assets.clone();
-            async move {
-                let key = if uri.path() == "/" {
-                    "/index.html"
-                } else {
-                    uri.path()
-                };
-                match assets.get(key) {
-                    Some((mime, bytes)) => Response::builder()
-                        .header("Content-Type", mime)
-                        .header("Cache-Control", "no-store")
-                        .body(Body::from(bytes.clone())),
-                    None => Response::builder()
-                        .status(StatusCode::NOT_FOUND)
-                        .body(Body::empty()),
-                }
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-            }
-        })
+    let app = router_with_web(
+        control_state.for_management_entry(browser_origin.to_owned(), true),
+        &site,
+    )?
         .layer(middleware::from_fn_with_state(
             ManagementProbe {
                 side: "browser",

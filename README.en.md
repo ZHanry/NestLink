@@ -7,8 +7,10 @@
 | Component | Targets | Deliverables |
 | --- | --- | --- |
 | Windows desktop | Windows 10/11 x64 | Desktop installer and optional privilege broker package |
-| Web | Current stable Chrome / Edge / Firefox | Device management, private services and browser remote desktop |
-| Linux backend | Ubuntu 24.04 x64 / ARM64 | Server DEBs and OCI image archives |
+| Web | Current stable Chrome / Edge / Firefox | Open the control center to manage devices, access private services and start remote sessions |
+| Web server | Ubuntu 24.04 x64 / ARM64 | One HTTPS origin serves the Web client and control API, available as server DEBs and OCI images |
+
+Current development builds bundle the Web site with the server. The published RC2 deployment uses its matching Web archive served by Caddy. [Deployment and upgrade](docs/refactor/SERVER.md)
 
 Windows registers the local computer, publishes private services and hosts remote desktops. The Web client manages devices and connects to authorized services and desktops. A shared Rust core handles identity, authorization, sessions, media, files and channels. Tunnels and remote sessions have separate permissions and lifetimes; access supports local approval, trusted devices and passwords.
 

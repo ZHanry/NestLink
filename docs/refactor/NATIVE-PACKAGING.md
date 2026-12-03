@@ -29,10 +29,10 @@ Sign the exact `payload.json` as detached binary CMS DER using the separately co
 Build each Linux architecture/role from that one signed payload statement:
 
 ```text
-python scripts/refactor-native-packaging.py build-deb --bundle artifacts/native-payloads --manifest artifacts/native-payloads/payload.json --signature artifacts/native-payloads/payload.p7s --certificate <public-update.crt> --certificate-sha256 <independently-enrolled-DER-SHA256> --architecture x86_64 --role desktop --maintainer "<actual-name> <actual-email>" --output artifacts/native-packages/NestLink-linux-x64.deb
+python scripts/refactor-native-packaging.py build-deb --bundle artifacts/native-payloads --manifest artifacts/native-payloads/payload.json --signature artifacts/native-payloads/payload.p7s --certificate <public-update.crt> --certificate-sha256 <independently-enrolled-DER-SHA256> --architecture x86_64 --role server --maintainer "<actual-name> <actual-email>" --output artifacts/native-packages/NestLink-server-linux-x64.deb
 ```
 
-Repeat with `aarch64`, and with `--role server`. The package architecture is checked from the ELF header, not inferred from its filename. First create the approved output directory; the builder cleans only its own temporary staging directory. The Linux desktop and server tools have separate paths, so both DEBs can coexist.
+Repeat for `aarch64`. Both server packages include the same signed `NestLink-web-static.tar.gz` payload and its public files. The packager checks the ELF architecture, and installation verifies each Web file against the signed archive before activating its version.
 
 On Windows, use `build-windows` with the same signed payload options, `--iscc <Inno-6-compiler>` and `--inno-sign-command <your-configured-timestamped-Authenticode-command>`. Inno must sign setup and uninstaller. The configured command is build configuration; it is never read from a downloaded manifest, printed, synthesized with a development certificate or checked into source with a secret.
 
@@ -53,14 +53,14 @@ Uninstall enters the same native maintenance owner and removes only Inno's regis
 Install only through the verified owner (the selected package may be cached independently of other platforms' files):
 
 ```text
-sudo python3 packaging/linux/lifecycle.py install --role desktop --bundle <final-package-directory> --manifest <signed-native-packages.json> --signature <signed-native-packages.p7s> --certificate <public-update.crt> --certificate-sha256 <independently-enrolled-DER-SHA256> --artifact-id linux-x86_64-desktop
-sudo python3 /usr/lib/nestlink-v15-tools/desktop/lifecycle.py rollback --role desktop
-sudo python3 /usr/lib/nestlink-v15-tools/desktop/lifecycle.py uninstall --role desktop
+sudo python3 packaging/linux/lifecycle.py install --role server --bundle <final-package-directory> --manifest <signed-native-packages.json> --signature <signed-native-packages.p7s> --certificate <public-update.crt> --certificate-sha256 <independently-enrolled-DER-SHA256> --artifact-id linux-x86_64-server
+sudo python3 /usr/lib/nestlink-v15-tools/server/lifecycle.py rollback --role server
+sudo python3 /usr/lib/nestlink-v15-tools/server/lifecycle.py uninstall --role server
 ```
 
 The root owner takes global admission before discovery, copies the selected package plus statements/certificate to a private root cache, reverifies those copies and executes **only the cached package**. A mutable user's download path is never passed to apt/dpkg. It checks DEB name/version/host architecture, the installed independently signed inner payload statement, same source/sequence and exact installed executable hashes before activation. Maintainer hooks require the matching root transaction ID, so direct `dpkg -i/-r` does not silently bypass lifecycle coordination. Distribution dependencies still use Ubuntu's normal signed apt repositories.
 
-The user daemon unit is disabled by default and uses `Restart=no`, `KillSignal=SIGINT`, and no forced SIGKILL. Enable it only as an explicit login-autostart choice; opening the desktop otherwise starts its sibling normally. The server uses the dedicated unprivileged `nestlink-v15` account and `nestlink-v15-control.service`, preserves its private state parent, and does not initialize an account/deployment or open a firewall automatically. After installation, explicitly initialize a NEW `/var/lib/nestlink-v15/control` with the intended management origin, bootstrap using the existing private password-file command, then enable the service. The existing Caddy, web-assets, node/TURN and firewall deployment templates need their own deployment acceptance; this package does not adopt an existing Caddy service or edit its configuration.
+The server runs as the unprivileged `nestlink-v15` account. Initialize the installation with `installed-init --management-origin <https-origin>`, bootstrap the administrator using the private password file, then enable `nestlink-v15-control.service`. Its `installed-control` command resolves the active generation and serves the Web site packaged beside that generation's executable. Point the management HTTPS origin at the loopback control listener.
 
 Successful upgrades keep the exact previous package in the root-private rollback cache and preserve the maximum accepted sequence. Explicit rollback can use only that previous accepted cache entry with matching state compatibility. A failed upgrade attempts to reinstall and reverify the old exact package, while retaining an incomplete-installation journal until explicit `--recover-incomplete` repair finishes. It never silently copies an old database over new authorization state. `remove`/`purge` hooks keep user state, update trust, receipts, backups and rollback cache; no legacy package or global apt dependency cleanup is invoked.
 
