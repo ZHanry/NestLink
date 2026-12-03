@@ -195,10 +195,7 @@ pub fn apply(context: &egui::Context, tokens: &Tokens, dark: bool) {
             tokens.spacing.egui_button_vertical,
         );
         style.text_styles = BTreeMap::from([
-            (
-                TextStyle::Heading,
-                FontId::new(tokens.typography.title, FontFamily::Proportional),
-            ),
+            (TextStyle::Heading, heading_font(tokens.typography.title)),
             (
                 TextStyle::Body,
                 FontId::new(tokens.typography.body, FontFamily::Proportional),
@@ -223,49 +220,59 @@ pub fn apply(context: &egui::Context, tokens: &Tokens, dark: bool) {
 pub fn fonts(context: &egui::Context) -> io::Result<bool> {
     let mut definition = FontDefinitions::default();
     #[cfg(windows)]
-    let paths = {
-        let windows = PathBuf::from(
+    let (regular, headings) = {
+        let fonts = PathBuf::from(
             std::env::var_os("WINDIR")
                 .ok_or_else(|| io::Error::other("Windows font location unavailable"))?,
         )
         .join("Fonts");
-        vec![
-            (windows.join("segoeuivf.ttf"), false),
-            (windows.join("segoeui.ttf"), false),
-            (windows.join("msyh.ttc"), true),
-        ]
+        // Both YaHei collections put the UI face at index 1.
+        (
+            vec![
+                (fonts.join("segoeui.ttf"), 0, false),
+                (fonts.join("msyh.ttc"), 1, true),
+                (fonts.join("Deng.ttf"), 0, true),
+            ],
+            vec![(fonts.join("seguisb.ttf"), 0), (fonts.join("msyhbd.ttc"), 1)],
+        )
     };
     #[cfg(not(windows))]
-    let paths = vec![
-        (
-            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-            false,
-        ),
-        (
-            PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-            true,
-        ),
-        (
-            PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"),
-            true,
-        ),
-    ];
+    let (regular, headings) = (
+        vec![
+            (
+                PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+                0,
+                false,
+            ),
+            (
+                PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+                2,
+                true,
+            ),
+            (
+                PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"),
+                0,
+                true,
+            ),
+        ],
+        vec![
+            (
+                PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+                0,
+            ),
+            (
+                PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+                2,
+            ),
+        ],
+    );
     let mut cjk = false;
     let mut names = Vec::new();
-    for (index, (path, chinese)) in paths.into_iter().enumerate() {
-        if std::fs::metadata(&path).map_or(true, |metadata| {
-            !metadata.is_file() || metadata.len() > 64 * 1024 * 1024
-        }) {
+    for (path, face, chinese) in regular {
+        if chinese && cjk {
             continue;
         }
-        if let Ok(data) = std::fs::read(path) {
-            if data.len() > 64 * 1024 * 1024 {
-                continue;
-            }
-            let name = format!("system-{index}");
-            definition
-                .font_data
-                .insert(name.clone(), Arc::new(FontData::from_owned(data)));
+        if let Some(name) = add_system_face(&mut definition, path, face) {
             names.push(name);
             cjk |= chinese;
         }
@@ -276,30 +283,10 @@ pub fn fonts(context: &egui::Context) -> io::Result<bool> {
     definition
         .families
         .insert(FontFamily::Proportional, names.clone());
-    #[cfg(windows)]
-    let bold_paths = {
-        let windows = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default()).join("Fonts");
-        vec![windows.join("segoeuib.ttf"), windows.join("msyhbd.ttc")]
-    };
-    #[cfg(not(windows))]
-    let bold_paths = vec![
-        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-        PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
-    ];
-    let mut heading_names = Vec::new();
-    for (index, path) in bold_paths.into_iter().enumerate() {
-        if std::fs::metadata(&path)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 64 * 1024 * 1024)
-            && let Ok(data) = std::fs::read(path)
-            && data.len() <= 64 * 1024 * 1024
-        {
-            let name = format!("system-bold-{index}");
-            definition
-                .font_data
-                .insert(name.clone(), Arc::new(FontData::from_owned(data)));
-            heading_names.push(name);
-        }
-    }
+    let mut heading_names: Vec<_> = headings
+        .into_iter()
+        .filter_map(|(path, face)| add_system_face(&mut definition, path, face))
+        .collect();
     heading_names.extend(names.clone());
     definition
         .families
@@ -312,6 +299,24 @@ pub fn fonts(context: &egui::Context) -> io::Result<bool> {
     context.set_fonts(definition);
     Ok(cjk)
 }
+
+fn add_system_face(definition: &mut FontDefinitions, path: PathBuf, index: u32) -> Option<String> {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?.to_owned();
+    let mut face = FontData::from_owned(bytes);
+    face.index = index;
+    definition.font_data.insert(name.clone(), Arc::new(face));
+    Some(name)
+}
+
 /// Decode the original product asset. Theme changes never recolor the logo.
 pub fn icon(size: u32) -> io::Result<egui::IconData> {
     let source = eframe::icon_data::from_png_bytes(include_bytes!("../../../brand/nestlink.png"))

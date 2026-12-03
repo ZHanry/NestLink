@@ -146,24 +146,17 @@ impl DesktopApp {
                                                 "Control center disconnected"
                                             },
                                         );
+                                        let origin = snapshot
+                                            .server
+                                            .as_ref()
+                                            .map(|server| server.origin.as_str())
+                                            .unwrap_or("—");
                                         ui.add(
                                             egui::Label::new(RichText::new(status).small())
                                                 .truncate(),
                                         )
-                                        .on_hover_text(status);
+                                        .on_hover_text(format!("{status}\n{origin}"));
                                     });
-                                    let origin = snapshot
-                                        .server
-                                        .as_ref()
-                                        .map(|server| server.origin.as_str())
-                                        .unwrap_or("—");
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(origin).size(10.).color(muted),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(origin);
                                 });
                             ui.add_space(6.);
                         }
@@ -291,13 +284,6 @@ impl DesktopApp {
                     .id_salt("sidebar-navigation")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if !compact {
-                            ui.label(
-                                RichText::new(self.t("工作区", "Workspace"))
-                                    .small()
-                                    .color(muted),
-                            );
-                        }
                         let signed_in = snapshot.principal.is_some();
                         ui.add_enabled_ui(signed_in && self.connected && !self.exiting, |ui| {
                             for (screen, icon, zh, en) in [

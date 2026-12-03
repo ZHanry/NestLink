@@ -448,7 +448,7 @@ pub(super) fn ServicesPanel(
     view! {
         <div class="tunnel-workspace">
             <section class="tunnel-directory" aria-label=move || t("服务目录", "Service catalog")>
-                <div class="section-heading tunnel-heading"><div><h2>{move || t("我的穿透服务", "My tunnels")}</h2><p>{move || t("查看入口、主机授权和发布状态。", "Review ingress, host approval, and publication status.")}</p></div>
+                <div class="section-heading tunnel-heading"><div><h2>{move || t("我的穿透服务", "My tunnels")}</h2></div>
                     <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| { baseline.set(Editor::new().fingerprint()); editor.set(Some(Editor::new())); confirmation.set(None); }>{move || t("新建服务", "New service")}</button>
                 </div>
                 <label class="directory-filter" for="tunnel-filter">{move || t("筛选当前页", "Filter this page")}

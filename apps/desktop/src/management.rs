@@ -123,7 +123,7 @@ impl DesktopApp {
     pub(crate) fn registered_devices_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         ui.horizontal(|ui| {
             ui.heading(self.t("设备", "Devices"));
-            if crate::icons::button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
+            if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
                 .clicked()
             {
                 self.load(snapshot, Page::Devices);
@@ -164,7 +164,7 @@ impl DesktopApp {
             ),
             90.,
             |ui| {
-                if crate::icons::button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
+                if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
                     .clicked()
                 {
                     self.load(snapshot, Page::AccountSecurity);
@@ -356,7 +356,7 @@ impl DesktopApp {
                 {
                     self.workspace.account_create_open = true;
                 }
-                if crate::icons::button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
+                if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
                     .clicked()
                 {
                     self.load(snapshot, Page::Accounts);
@@ -442,7 +442,7 @@ impl DesktopApp {
                 {
                     self.workspace.quota_draft = snapshot.relay_quota.data.as_ref().map(|q| **q);
                 }
-                if crate::icons::button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
+                if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
                     .clicked()
                 {
                     for page in [
@@ -677,7 +677,7 @@ impl DesktopApp {
             ),
             90.,
             |ui| {
-                if crate::icons::button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
+                if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
                     .clicked()
                 {
                     self.load(snapshot, Page::Nodes);
@@ -1106,9 +1106,12 @@ impl DesktopApp {
                     self.workspace.retention_draft =
                         Some((retention.revision, retention.retention_seconds));
                 }
-                if ui
-                    .button(self.t("刷新首批", "Refresh first page"))
-                    .clicked()
+                if crate::icons::tool_button(
+                    ui,
+                    crate::icons::Icon::Refresh,
+                    self.t("刷新首批", "Refresh first page"),
+                )
+                .clicked()
                 {
                     self.action(
                         snapshot,

@@ -135,6 +135,32 @@ async function workspacePreview(page, args, phone) {
   }
 }
 
+async function verifyLiveDirectory(page) {
+  const choice = '.desktop-detail .access-option input';
+  check(await page.$eval('.refresh-button', button => button.hidden), 'A healthy device directory should update without a refresh control');
+  const permission = await page.$(choice);
+  check(permission && !await permission.evaluate(input => input.checked), 'The permission fixture must start unselected');
+  await permission.click();
+  const away = await page.browserContext().newPage();
+  try {
+    await away.bringToFront();
+    const [response] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'GET' &&
+        new URL(response.url()).pathname === '/api/v3/devices', { timeout: 5000 }),
+      page.bringToFront(),
+    ]);
+    check(response.status() === 200, 'Returning to the workspace must fetch the real device list');
+    await afterPaint(page);
+    check(await permission.evaluate(input => input.isConnected && input.checked && !input.disabled),
+      'A directory read must preserve the mounted permission choice');
+    check(!await page.$('#remote-session'), 'Updating devices cannot initiate a session');
+  } finally {
+    await away.close();
+  }
+  await permission.click();
+  await permission.dispose();
+}
+
 async function phoneNavigation(page, args, viewport) {
   const toggle = '.mobile-nav-toggle';
   await namedClick(page, '.language-selector button[lang="zh-CN"]', ['简体中文']);
@@ -225,6 +251,8 @@ async function workspaces(page, args, report) {
     assertVisibleGeometry(desktop, ['connect']);
     check(!desktop.items.connect.disabled, 'The owned host must have an available connection action');
     if (viewport.width === 1440) {
+      await verifyLiveDirectory(page);
+      facts.automatic_directory_read_preserves_permissions = true;
       await workspacePreview(page, args, false);
       facts.screenshots.push('workspace');
     }
@@ -233,11 +261,17 @@ async function workspaces(page, args, report) {
       check(await page.$eval('#selected-device-title', title =>
         title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1),
       'The selected test device name must be readable in full on a phone');
-      check(await page.$$eval('.session-mode button span', labels => labels.length === 2 && labels.every(label => {
-        const text = document.createRange();
-        text.selectNodeContents(label);
-        return text.getClientRects().length === 1;
-      })), 'Both session type labels must fit on one line at 390px');
+      check(await page.$eval('.session-mode', modes => {
+        const labels = modes.querySelectorAll('button span');
+        if (labels.length !== 2) return false;
+        const filesUnavailable = modes.querySelectorAll('button')[1].disabled;
+        if (filesUnavailable) return modes.hidden && modes.getClientRects().length === 0;
+        return !modes.hidden && [...labels].every(label => {
+          const text = document.createRange();
+          text.selectNodeContents(label);
+          return text.getClientRects().length === 1;
+        });
+      }), 'The phone must expose only available session choices, with readable labels');
       check(await page.$$eval('.desktop-detail .access-option', options => options.length === 6 &&
         options.every(label => label.querySelector('svg[aria-hidden="true"]') && label.textContent.trim()
           && label.scrollWidth <= label.clientWidth + 1)), 'Phone permission choices need a readable label and icon');

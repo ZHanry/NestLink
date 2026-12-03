@@ -532,7 +532,10 @@ impl ServicePanel {
             270.,
             |ui| {
                 if ui
-                    .add_enabled(!busy, egui::Button::new(t("刷新", "Refresh")))
+                    .add_enabled_ui(!busy, |ui| {
+                        crate::icons::tool_button(ui, crate::icons::Icon::Refresh, t("刷新", "Refresh"))
+                    })
+                    .inner
                     .clicked()
                 {
                     command = Some(Command::Submit {

@@ -101,9 +101,9 @@ pub fn nav_button(ui: &mut egui::Ui, icon: NavIcon, text: &str, selected: bool) 
             egui::Align2::LEFT_CENTER,
             text,
             if selected {
-                crate::theme::heading_font(13.)
+                crate::theme::heading_font(14.)
             } else {
-                egui::FontId::proportional(13.)
+                egui::FontId::proportional(14.)
             },
             color,
         );
@@ -380,31 +380,20 @@ pub fn operation_message(result: &OperationResult, english: bool) -> String {
     message
 }
 pub fn section<T>(ui: &mut egui::Ui, section: &Section<T>, english: bool) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 28.),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            // allocate_ui's requested size is a budget, not a reserved minimum.
-            // Keep refresh polling from inserting/removing an entire control row.
-            ui.set_min_height(28.);
-            if section.loading.is_some() {
-                ui.add(egui::Spinner::new().size(18.));
-                ui.label(if english {
-                    "Loading…"
-                } else {
-                    "正在加载…"
-                });
-            }
-        },
-    );
+    if section.loading.is_some() && section.data.is_none() {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(16.));
+            ui.small(if english { "Loading…" } else { "正在加载…" });
+        });
+    }
     if let Some(error) = &section.error {
         ui.colored_label(ui.visuals().error_fg_color, failure(error, english));
     }
     if section.data.is_none() && section.loading.is_none() && section.error.is_none() {
         ui.label(if english {
-            "Load this page to see actual records."
+            "No records loaded"
         } else {
-            "请加载页面以查看实际记录。"
+            "暂无记录"
         });
     }
 }
@@ -645,7 +634,7 @@ pub fn capability_option(
         text_rect.left_center(),
         egui::Align2::LEFT_CENTER,
         label,
-        crate::theme::heading_font(14.),
+        egui::TextStyle::Body.resolve(ui.style()),
         ui.visuals().text_color(),
     );
     let center = rect.right_center() - egui::vec2(14., 0.);
@@ -786,19 +775,15 @@ pub fn toggle(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Respons
     response.on_hover_text(label)
 }
 pub fn page_heading(ui: &mut egui::Ui, title: &str, description: &str) {
-    if ui.ctx().content_rect().height() < 700. {
-        ui.label(egui::RichText::new(title).font(crate::theme::heading_font(22.)));
-        ui.add_space(6.);
-        return;
-    }
-    let title_size = egui::TextStyle::Heading.resolve(ui.style()).size;
-    ui.label(egui::RichText::new(title).font(crate::theme::heading_font(title_size)));
-    ui.label(
-        egui::RichText::new(description)
-            .size(12.)
-            .color(ui.visuals().weak_text_color()),
-    );
-    ui.add_space(18.);
+    let short = ui.ctx().content_rect().height() < 700.;
+    let size = if short {
+        22.
+    } else {
+        egui::TextStyle::Heading.resolve(ui.style()).size
+    };
+    ui.label(egui::RichText::new(title).font(crate::theme::heading_font(size)))
+        .on_hover_text(description);
+    ui.add_space(if short { 6. } else { 12. });
 }
 pub fn page_header<R>(
     ui: &mut egui::Ui,
@@ -888,23 +873,27 @@ pub fn tab(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
         ui.visuals().weak_text_color()
     };
     let label = if selected {
-        egui::RichText::new(text).font(crate::theme::heading_font(13.))
+        egui::RichText::new(text).font(crate::theme::heading_font(14.))
     } else {
-        egui::RichText::new(text)
+        egui::RichText::new(text).size(14.)
     };
-    let response = ui.add(
-        egui::Button::new(label.color(color))
-            .selected(selected)
-            .frame(false)
-            .min_size(egui::vec2(76., 34.)),
-    );
+    let mut button = egui::Button::new(label.color(color))
+        .selected(selected)
+        .frame(selected)
+        .min_size(egui::vec2(76., 34.));
     if selected {
-        let indicator = egui::Rect::from_center_size(
-            response.rect.center_bottom() - egui::vec2(0., 2.),
-            egui::vec2(22., 3.),
+        button = button
+            .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.12))
+            .stroke(egui::Stroke::NONE);
+    }
+    let response = ui.add(button);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.shrink(1.),
+            7.,
+            egui::Stroke::new(1.5, ui.visuals().hyperlink_color),
+            egui::StrokeKind::Inside,
         );
-        ui.painter()
-            .rect_filled(indicator, 2., ui.visuals().hyperlink_color);
     }
     response
 }

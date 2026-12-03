@@ -541,11 +541,18 @@ async function productionSmoke(browser, productionUrl) {
     const page = await context.newPage();
     const response = await page.goto(productionUrl.href, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     check(response && response.ok(), 'Production URL did not return a successful response');
-    await page.waitForSelector('#trust-title', { state: 'visible', timeout: timeoutMs });
-    check((await page.locator('#deployment').count()) === 1, 'Production trust form is missing deployment input');
-    check((await page.locator('#issuer').count()) === 1, 'Production trust form is missing issuer input');
+    await page.waitForSelector('#trust-title, #signin-title', { state: 'visible', timeout: timeoutMs });
+    const signedInEntry = await page.locator('#signin-title').isVisible();
+    if (signedInEntry) {
+      check(await page.locator('#username').isVisible() && await page.locator('#password').isVisible(),
+        'Verified server must offer sign-in');
+    } else {
+      check(await page.locator('[aria-labelledby="trust-title"] button[type="submit"]').isVisible()
+        && await page.locator('#password').count() === 0, 'Unavailable server must offer a retry before credentials');
+    }
+    check(await page.locator('#deployment, #issuer').count() === 0, 'Deployment and issuer are discovered from the current origin');
     check(await page.evaluate(() => window.nestlinkBrowserVerification === undefined), 'Production page exposed the test-only API');
-    return { status: 'passed', title: await page.title(), trust_screen: true, verification_api_absent: true };
+    return { status: 'passed', title: await page.title(), entry: signedInEntry ? 'signin' : 'retry', verification_api_absent: true };
   } finally {
     await context.close();
   }

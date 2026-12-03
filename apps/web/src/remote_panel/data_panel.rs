@@ -401,13 +401,6 @@ pub(super) fn RemoteDataPanel(
         });
     };
 
-    let refresh_artifacts = move |_| {
-        if let Some(run) = owner.get_value()
-            && let Some(files) = run.files.borrow().as_ref()
-        {
-            artifacts.set(files.artifacts());
-        }
-    };
     let file_read_approval_tasks = tasks.clone();
     let file_write_approval_tasks = tasks.clone();
     let clipboard_read_approval_tasks = tasks.clone();
@@ -420,7 +413,13 @@ pub(super) fn RemoteDataPanel(
             let open = event.target().and_then(|target|
                 js_sys::Reflect::get(target.as_ref(), &"open".into()).ok())
                 .and_then(|value| value.as_bool());
-            if open == Some(false) {
+            if open == Some(true) {
+                if let Some(run) = owner.get_value()
+                    && let Some(files) = run.files.borrow().as_ref()
+                {
+                    artifacts.set(files.artifacts());
+                }
+            } else if open == Some(false) {
                 collapse_tasks.cancel_all();
                 approved.set([false; 4]);
                 pending_clipboard.set(false);
@@ -525,7 +524,7 @@ pub(super) fn RemoteDataPanel(
                 </section>
 
                 <section class="remote-data-section" aria-labelledby="remote-artifacts-title">
-                    <div class="remote-data-heading"><h3 id="remote-artifacts-title">{move || t("本机暂存文件", "Temporary local files")}</h3><button class="secondary" type="button" on:click=refresh_artifacts>{move || t("刷新", "Refresh")}</button></div>
+                    <h3 id="remote-artifacts-title">{move || t("本机暂存文件", "Temporary local files")}</h3>
                     <p class="remote-data-note">{move || t("接收的文件先保存在浏览器私有暂存区。保存会打开浏览器下载；删除会清理暂存副本。连接停止后也可以重试删除。", "Received files are held in private browser storage. Save starts a browser download; Delete removes the temporary copy. You can retry deletion after disconnecting.")}</p>
                     <Show when=move || artifacts.get().is_empty()>
                         <p class="remote-data-empty">{move || t("没有待处理的暂存文件。", "No temporary files to manage.")}</p>

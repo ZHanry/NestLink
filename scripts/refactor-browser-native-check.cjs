@@ -393,14 +393,15 @@ async function main() {
       };
     }, profile);
     await page.setViewport({ width: 1440, height: 1000 });
-    await page.goto(ready.origin, { waitUntil: 'networkidle0' });
+    const [identityProof] = await Promise.all([
+      page.waitForResponse(response => response.url() === ready.origin + '/api/v3/health/proof'
+        && response.request().method() === 'POST', { timeout: 12000 }),
+      page.goto(ready.origin, { waitUntil: 'networkidle0' }),
+    ]);
+    check(identityProof.status() === 200, 'The page must verify its own server before sign-in');
     check(await page.evaluate(() => isSecureContext && location.protocol === 'https:'), 'Production page must run in an HTTPS secure context');
-    await consoleUi.entry(page, args, report, 'connect');
-    // The production entry screen discovers its deployment over this HTTPS
-    // origin; it no longer exposes manual issuer/deployment input fields.
-    await page.locator('.entry-panel button.primary').click();
     await page.waitForSelector('#username', { visible: true });
-    await consoleUi.entry(page, args, report, 'signin');
+    await consoleUi.entry(page, args, report);
     await page.locator('#username').fill(ready.username);
     await page.locator('#password').fill(ready.password);
     await page.locator('.entry-panel button.primary').click();
@@ -422,7 +423,6 @@ async function main() {
         check(sibling.browserContext() === page.browserContext(),
           'Concurrent sign-in must use the actual controller browser context');
         await sibling.goto(ready.origin, { waitUntil: 'networkidle0' });
-        await sibling.locator('.entry-panel button.primary').click();
         await sibling.waitForSelector('#username', { visible: true });
         await sibling.locator('#username').fill(ready.username);
         await sibling.locator('#password').fill(ready.password);

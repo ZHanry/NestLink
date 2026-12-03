@@ -241,9 +241,9 @@ fn entry_screens_do_not_render_setup_or_authenticated_settings() {
                     for (label, is_label) in [
                         (
                             if english {
-                                "Connect to another server"
+                                "Change server"
                             } else {
-                                "连接其他服务器"
+                                "更换服务器"
                             },
                             false,
                         ),
@@ -1766,6 +1766,48 @@ fn directory_find_shortcut_filters_devices_and_clear_restores_the_list() {
 }
 
 #[test]
+fn directory_refresh_is_silent_coalesced_and_recoverable() {
+    use nestlink_app_core::{Failure, FailureKind};
+    let size = egui::vec2(1200., 800.);
+    let mut workspace = Workspace::new(enrolled_snapshot());
+    workspace.app.bridge.layout_enable_commands();
+    for _ in 0..4 {
+        workspace.frame(size, vec![]);
+    }
+    workspace.click(size, "Test computer 2");
+    workspace.app.remote.next_directory_poll = std::time::Instant::now();
+    workspace.frame(size, vec![]);
+    assert!(matches!(
+        workspace.app.bridge.layout_submission(),
+        Some((_, Command::Submit { action: Action::Load { page: Page::Devices } }))
+    ));
+    workspace.frame(size, vec![]);
+    assert!(workspace.app.bridge.layout_submission().is_none());
+    assert!(workspace.bounds("刷新").is_empty());
+    assert!(workspace.bounds("查看并批准").is_empty());
+
+    let mut snapshot = enrolled_snapshot();
+    snapshot.devices.loading = Some(serde_json::from_str("1").expect("operation ID"));
+    workspace.app.bridge.layout_snapshot(snapshot);
+    workspace.app.remote.next_directory_poll = std::time::Instant::now();
+    workspace.frame(size, vec![]);
+    assert!(workspace.app.bridge.layout_submission().is_none());
+    assert_eq!(workspace.bounds("Test computer 2").len(), 1);
+    assert!(workspace.label_bounds("正在刷新设备").is_empty());
+
+    let mut failed = enrolled_snapshot();
+    failed.devices.error = Some(Failure {
+        kind: FailureKind::Transport,
+        status: Some(503),
+        code: None,
+    });
+    workspace.app.bridge.layout_snapshot(failed);
+    workspace.frame(size, vec![]);
+    assert_eq!(workspace.bounds("刷新").len(), 1);
+    assert!(workspace.app.remote.host_device_id.is_none());
+}
+
+#[test]
 fn remote_workspace_controls_stay_still_between_frames() {
     for size in [
         egui::vec2(1200., 800.),
@@ -1777,7 +1819,7 @@ fn remote_workspace_controls_stay_still_between_frames() {
         for _ in 0..5 {
             workspace.frame(size, Vec::new());
         }
-        let labels = ["发起连接", "刷新"];
+        let labels = ["发起连接", "会话记录"];
         let baseline: Vec<_> = labels.iter().map(|label| workspace.bounds(label)).collect();
         assert!(
             baseline.iter().all(|rects| !rects.is_empty()),
@@ -1919,7 +1961,7 @@ fn incoming_requests_and_browser_host_lifecycle_do_not_push_device_controls() {
     for _ in 0..5 {
         workspace.frame(size, Vec::new());
     }
-    let labels = ["发起连接", "系统声音", "刷新"];
+    let labels = ["发起连接", "系统声音", "本机被控"];
     let baseline: Vec<_> = labels.iter().map(|label| workspace.bounds(label)).collect();
     for phase in 0..12 {
         let mut snapshot = enrolled_snapshot();
@@ -2314,9 +2356,9 @@ fn selecting_devices_and_refreshing_long_names_keep_the_entry_visible_and_fixed(
         );
         workspace.frame(size, vec![]);
         let status = if size.y < 700. {
-            "windows · 连接后确认可用状态"
+            "Windows · 状态待确认"
         } else {
-            "连接后确认可用状态"
+            "状态待确认"
         };
         let output = workspace.last_output.as_ref().expect("device output");
         let mut status_painted = false;

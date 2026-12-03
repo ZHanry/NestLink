@@ -34,7 +34,7 @@ impl DesktopApp {
             ),
         );
         ui.horizontal(|ui| {
-            if icons::button(ui, Icon::Refresh, self.t("刷新登录设备", "Refresh logins")).clicked()
+            if icons::tool_button(ui, Icon::Refresh, self.t("刷新登录设备", "Refresh logins")).clicked()
             {
                 self.load(snapshot, Page::AccountSecurity);
             }
@@ -58,7 +58,7 @@ impl DesktopApp {
             return;
         };
         if !security.session_management_available {
-            widgets::notice(ui,self.t("当前控制中心尚不支持登录设备管理。请将服务器升级到 0.8.1 RC 后刷新。", "This control center does not support login-device management yet. Upgrade the server to 0.8.1 RC and refresh."));
+            widgets::notice(ui,self.t("请升级服务器以管理登录设备。", "Update the server to manage signed-in devices."));
             return;
         }
         widgets::surface(ui).show(ui, |ui| {

@@ -125,58 +125,8 @@ impl Section {
         }
     }
 
-    fn description(self) -> &'static str {
-        match self {
-            Self::Desktop => t(
-                "选择设备，在浏览器中打开远程桌面。",
-                "Choose a device and open its desktop in your browser.",
-            ),
-            Self::Services => t(
-                "将内网服务发布到指定入口，管理访问来源与运行状态。",
-                "Publish an internal service through an assigned ingress and manage its access.",
-            ),
-            Self::Devices => t(
-                "管理当前账号登录的设备和浏览器会话。",
-                "Manage devices and browsers signed in to this account.",
-            ),
-            Self::Hosts => t(
-                "管理已登记主机的身份与授权。",
-                "Manage registered host identities and access.",
-            ),
-            Self::Spaces => t(
-                "管理私有组网中的设备、成员、受管网络和服务授权。",
-                "Manage devices, members, managed networks and service access in your private spaces.",
-            ),
-            Self::Diagnostics => t(
-                "按需检查当前连接配置和服务器返回的状态。",
-                "Read connection configuration and server state when you need to troubleshoot.",
-            ),
-            Self::Nodes => t(
-                "管理转发节点、入口配置与节点授权。",
-                "Manage relay nodes, ingress configuration and node access.",
-            ),
-            Self::Requests => t(
-                "查看远程访问请求及其授权状态。",
-                "Review remote access requests and their authorization.",
-            ),
-            Self::Quotas => t(
-                "按账号、设备、节点和服务查看用量并设置限制。",
-                "Review and limit usage by account, device, node, or service.",
-            ),
-            Self::Network => t(
-                "设置连接路径、转发规则与服务用量限制。",
-                "Configure connection paths, forwarding rules and service limits.",
-            ),
-            Self::Security => t(
-                "管理当前账号的密码和登录期限。",
-                "Manage your password and sign-in expiry.",
-            ),
-            Self::Accounts => t("管理账号及其访问权限。", "Manage accounts and access."),
-            Self::Audit => t(
-                "查看服务器保留的操作记录。",
-                "Review operations retained by the server.",
-            ),
-        }
+    fn live_list(self) -> bool {
+        matches!(self, Self::Desktop | Self::Hosts | Self::Requests)
     }
 }
 
@@ -410,6 +360,8 @@ fn App() -> impl IntoView {
             account_create_error.set(String::new());
         }
     });
+    let list_problem = RwSignal::new(String::new());
+    let sync_pending = RwSignal::new(false);
     let load_revision = RwSignal::new(0_u64);
     let session_revision = RwSignal::new(0_u64);
     let remote_target = RwSignal::new(None::<RemoteTarget>);
@@ -417,6 +369,7 @@ fn App() -> impl IntoView {
     let clear_workspace = Callback::new(move |_: ()| {
         nav_open.set(false);
         remote_target.set(None);
+        list_problem.set(String::new());
         principal.set(None);
         record_query.set(String::new());
         rows.set(Vec::new());
@@ -529,6 +482,63 @@ fn App() -> impl IntoView {
         });
     });
 
+    let fetch_rows = Callback::new(
+        move |(sdk, current, quiet): (SdkHandle, Section, bool)| {
+            let revision = load_revision.get_untracked();
+            let session = session_revision.get_untracked();
+            let auth_sdk = sdk.clone();
+            spawn_local(async move {
+                let result = load_records(sdk, current, 0).await;
+                if quiet {
+                    let _ = sync_pending.try_set(false);
+                }
+                if load_revision.try_get_untracked() != Some(revision)
+                    || session_revision.get_untracked() != session
+                    || screen.get_untracked() != Screen::Workspace
+                {
+                    return;
+                }
+                match result {
+                    Ok((data, policy, audit)) => {
+                        if let Some(previous) = selected.get_untracked() {
+                            let latest = data.rows.iter().find(|row| {
+                                row.key == previous.key && (current != Section::Desktop || row.connectable)
+                            });
+                            if latest != Some(&previous) {
+                                selected.set(latest.cloned());
+                            }
+                        }
+                        if rows.with_untracked(|old| *old != data.rows) {
+                            rows.set(data.rows);
+                        }
+                        list_problem.set(String::new());
+                        empty_text.set(data.empty);
+                        audit_page.set(audit);
+                        if let Some((revision, value)) = policy {
+                            policy_revision.set(revision);
+                            forwarding.set(value.server_forwarding);
+                            peer_path.set(value.peer_path_mode);
+                            ingress.set(value.public_ingress);
+                        }
+                    }
+                    Err(problem) if problem.requires_sign_in => {
+                        auth_failure.run(auth_sdk);
+                        return;
+                    }
+                    Err(problem) if current.live_list() => {
+                        if list_problem.get_untracked() != problem.message {
+                            list_problem.set(problem.message);
+                        }
+                    }
+                    Err(problem) => error.set(problem.message),
+                }
+                if !quiet {
+                    busy.set(false);
+                }
+            });
+        },
+    );
+
     let load = Callback::new({
         move |key: String| {
             if nav_open.get_untracked() {
@@ -563,12 +573,12 @@ fn App() -> impl IntoView {
                 selected.set(None);
                 rows.set(Vec::new());
                 audit_page.set(None);
+                list_problem.set(String::new());
                 error.set(String::new());
                 notice.set(String::new());
             }
             let revision = load_revision.get_untracked().saturating_add(1);
             load_revision.set(revision);
-            let session = session_revision.get_untracked();
             if matches!(
                 current,
                 Section::Services
@@ -583,46 +593,48 @@ fn App() -> impl IntoView {
                 return;
             }
             busy.set(true);
-            let auth_sdk = sdk.clone();
-            spawn_local(async move {
-                let result = load_records(sdk, current, 0).await;
-                if load_revision.get_untracked() != revision
-                    || session_revision.get_untracked() != session
-                    || screen.get_untracked() != Screen::Workspace
-                {
-                    return;
-                }
-                match result {
-                    Ok((data, policy, audit)) => {
-                        if let Some(previous) = selected.get_untracked() {
-                            let latest = data.rows.iter().find(|row| row.key == previous.key);
-                            if latest != Some(&previous) {
-                                selected.set(latest.cloned());
-                            }
-                        }
-                        rows.set(data.rows);
-                        empty_text.set(data.empty);
-                        audit_page.set(audit);
-                        if let Some((revision, value)) = policy {
-                            policy_revision.set(revision);
-                            forwarding.set(value.server_forwarding);
-                            peer_path.set(value.peer_path_mode);
-                            ingress.set(value.public_ingress);
-                        }
-                        if rows.with(Vec::is_empty) {
-                            selected.set(None);
-                        }
-                    }
-                    Err(problem) if problem.requires_sign_in => {
-                        auth_failure.run(auth_sdk);
-                        return;
-                    }
-                    Err(problem) => error.set(problem.message),
-                }
-                busy.set(false);
-            });
+            fetch_rows.run((sdk, current, false));
         }
     });
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        // Directory reads never acquire the foreground busy flag or reset forms.
+        // Navigation and sign-out retire in-flight responses via their revisions.
+        let sync_visible = move || {
+            let current = section.get_untracked();
+            if screen.get_untracked() != Screen::Workspace
+                || !current.live_list()
+                || busy.get_untracked()
+                || sync_pending.get_untracked()
+                || remote_target.with_untracked(Option::is_some)
+                || pending_revoke.with_untracked(Option::is_some)
+                || (current == Section::Hosts && selected.with_untracked(Option::is_some))
+                || web_sys::window().and_then(|window| window.document()).is_none_or(|doc| doc.hidden())
+            {
+                return;
+            }
+            if let Some(sdk) = api.get_value() {
+                sync_pending.set(true);
+                fetch_rows.run((sdk, current, true));
+            }
+        };
+        let focus = window_event_listener(leptos::ev::focus, move |_| sync_visible());
+        let visible = window_event_listener(
+            leptos::ev::Custom::<web_sys::Event>::new("visibilitychange"),
+            move |_| sync_visible(),
+        );
+        let online = window_event_listener(leptos::ev::online, move |_| sync_visible());
+        let timer = set_interval_with_handle(sync_visible, std::time::Duration::from_secs(20)).ok();
+        on_cleanup(move || {
+            focus.remove();
+            visible.remove();
+            online.remove();
+            if let Some(timer) = timer {
+                timer.clear();
+            }
+        });
+    }
 
     let load_more_auth_failure = auth_failure;
     let load_more_clear_workspace = clear_workspace;
@@ -695,50 +707,8 @@ fn App() -> impl IntoView {
         });
     });
 
-    #[cfg(target_arch = "wasm32")]
-    {
-        let restore_origin = origin.clone();
-        spawn_local(async move {
-            let saved = browser_session_selector(None);
-            if let Some(saved) = saved {
-                match Sdk::connect_origin(&restore_origin, false).await {
-                    Ok(mut sdk) => match sdk.restore_browser_session(saved).await {
-                        Ok(()) => {
-                            principal.set(sdk.principal().cloned());
-                            api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
-                            screen.set(Screen::Workspace);
-                            let page = web_sys::window()
-                                .and_then(|window| window.session_storage().ok().flatten())
-                                .and_then(|storage| {
-                                    storage
-                                        .get_item("nestlink.management-section")
-                                        .ok()
-                                        .flatten()
-                                })
-                                .map(|key| Section::from_key(&key))
-                                .unwrap_or(Section::Desktop);
-                            let page = if spaces_panel::invitation_pending() {
-                                Section::Spaces
-                            } else {
-                                page
-                            };
-                            load.run(page.key().to_owned());
-                            return;
-                        }
-                        Err(problem) => error.set(i18n::sdk_error(&problem).into()),
-                    },
-                    Err(problem) => error.set(i18n::sdk_error(&problem).into()),
-                }
-            }
-            screen.set(Screen::Trust);
-        });
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    screen.set(Screen::Trust);
-    let verify_origin = origin.clone();
     let display_origin = StoredValue::new_local(origin);
-    let verify_server = UnsyncCallback::new(move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let verify_server = UnsyncCallback::new(move |()| {
         if busy.get_untracked() {
             return;
         }
@@ -748,27 +718,34 @@ fn App() -> impl IntoView {
         session_revision.set(session);
         load_revision.set(load_revision.get_untracked().saturating_add(1));
         api.set_value(None);
+        screen.set(Screen::Restoring);
         busy.set(true);
-        let server_origin = verify_origin.clone();
+        let server_origin = display_origin.get_value();
         spawn_local(async move {
-            match Sdk::connect_origin(&server_origin, false).await {
+            let result = Sdk::connect_origin(&server_origin, false).await;
+            if session_revision.try_get_untracked() != Some(session) {
+                return;
+            }
+            match result {
                 Ok(mut sdk) => {
                     #[cfg(target_arch = "wasm32")]
                     if let Some(saved) = browser_session_selector(None) {
-                        match sdk.restore_browser_session(saved).await {
+                        let restored = sdk.restore_browser_session(saved).await;
+                        if session_revision.try_get_untracked() != Some(session) {
+                            return;
+                        }
+                        match restored {
                             Ok(()) => {
-                                if session_revision.get_untracked() != session {
-                                    return;
-                                }
                                 principal.set(sdk.principal().cloned());
                                 api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
                                 screen.set(Screen::Workspace);
                                 busy.set(false);
-                                let page = if spaces_panel::invitation_pending() {
-                                    Section::Spaces
-                                } else {
-                                    Section::Desktop
-                                };
+                                let page = web_sys::window()
+                                    .and_then(|window| window.session_storage().ok().flatten())
+                                    .and_then(|storage| storage.get_item("nestlink.management-section").ok().flatten())
+                                    .map(|key| Section::from_key(&key))
+                                    .unwrap_or(Section::Desktop);
+                                let page = if spaces_panel::invitation_pending() { Section::Spaces } else { page };
                                 load.run(page.key().to_owned());
                                 return;
                             }
@@ -780,6 +757,7 @@ fn App() -> impl IntoView {
                             }
                             Err(problem) => {
                                 error.set(i18n::sdk_error(&problem).into());
+                                screen.set(Screen::Trust);
                                 busy.set(false);
                                 return;
                             }
@@ -787,18 +765,21 @@ fn App() -> impl IntoView {
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     let _ = &mut sdk;
-                    if session_revision.get_untracked() != session {
-                        return;
-                    }
                     api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
                     screen.set(Screen::SignIn);
-                    notice.set(t("服务器已连接。", "Connected to server.").into());
                 }
-                Err(problem) => error.set(i18n::sdk_error(&problem).to_string()),
+                Err(problem) => {
+                    error.set(i18n::sdk_error(&problem).into());
+                    screen.set(Screen::Trust);
+                }
             }
             busy.set(false);
         });
     });
+    #[cfg(target_arch = "wasm32")]
+    verify_server.run(());
+    #[cfg(not(target_arch = "wasm32"))]
+    screen.set(Screen::Trust);
 
     let sign_in = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -896,16 +877,17 @@ fn App() -> impl IntoView {
     };
 
     let sign_out = Callback::new(move |(): ()| {
-        #[cfg(target_arch = "wasm32")]
-        browser_session_selector(Some(None));
         if busy.get_untracked() {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        browser_session_selector(Some(None));
         clear_workspace.run(());
-        screen.set(Screen::Trust);
-        busy.set(true);
         error.set(String::new());
+        notice.set(String::new());
         if let Some(sdk) = api.get_value() {
+            busy.set(true);
+            screen.set(Screen::SignIn);
             spawn_local(async move {
                 if let Err(problem) = sdk.lock().await.logout().await {
                     let problem = i18n::sdk_error(&problem);
@@ -915,46 +897,12 @@ fn App() -> impl IntoView {
                         problem
                     ));
                 }
-                api.set_value(None);
                 busy.set(false);
             });
         } else {
-            busy.set(false);
+            screen.set(Screen::Trust);
         }
     });
-
-    let change_server = {
-        move |_| {
-            if busy.get_untracked() {
-                return;
-            }
-            busy.set(true);
-            error.set(String::new());
-            notice.set(String::new());
-            let finish = move |logout_problem: Option<String>| {
-                api.set_value(None);
-                clear_workspace.run(());
-
-                screen.set(Screen::Trust);
-                if let Some(problem) = logout_problem {
-                    error.set(nestlink_web::localized_detail!("切换服务器前未能确认旧会话已撤销：{}", "Could not confirm revocation of the old session before changing servers: {}", problem));
-                }
-                busy.set(false);
-            };
-            if let Some(sdk) = api.get_value() {
-                spawn_local(async move {
-                    let result = sdk.lock().await.logout().await;
-                    finish(
-                        result
-                            .err()
-                            .map(|problem| i18n::sdk_error(&problem).to_owned()),
-                    );
-                });
-            } else {
-                finish(None);
-            }
-        }
-    };
 
     let revoke_auth_failure = auth_failure;
     let revoke_clear_workspace = clear_workspace;
@@ -1144,26 +1092,30 @@ fn App() -> impl IntoView {
     view! {
         <header class="app-topbar" inert=move || nav_open.get() class:entry-topbar=move || screen.get() != Screen::Workspace>
             <Show when=move || screen.get() == Screen::Workspace>
-                <span class="topbar-context">
-                    <WorkspaceIcon kind=Section::Nodes />
-                    <span>{move || t("当前服务器", "Current server")}</span>
-                    <code title=move || display_origin.get_value()>{move || display_origin.get_value()}</code>
-                </span>
+                <div class="topbar-context">
+                    <button class="server-origin" type="button" popovertarget="current-server" aria-label=move || t("当前服务器", "Current server") title=move || display_origin.get_value()>
+                        <WorkspaceIcon kind=Section::Nodes />
+                        <span>{move || display_origin.with_value(|origin| origin.strip_prefix("https://").unwrap_or(origin).to_owned())}</span>
+                    </button>
+                    <div class="server-popover" id="current-server" popover="auto">
+                        <strong>{move || t("当前服务器", "Current server")}</strong><code>{move || display_origin.get_value()}</code>
+                    </div>
+                </div>
             </Show>
             <LanguageSelector />
         </header>
         <Show when=move || screen.get() == Screen::Restoring>
-            <main class="entry-shell"><EntryBrand /><section class="entry-panel" role="status"><h1>{move || t("正在恢复登录…", "Restoring your session…")}</h1></section></main>
+            <main class="entry-shell"><EntryBrand /><section class="entry-panel" role="status"><h1>{move || t("正在连接…", "Connecting…")}</h1></section></main>
         </Show>
         <Show when=move || screen.get() == Screen::Trust>
             <main class="entry-shell">
                 <EntryBrand />
                 <section class="entry-panel" aria-labelledby="trust-title">
-                    <h1 id="trust-title">{move || t("连接服务器", "Connect to your server")}</h1>
-                    <form on:submit=move |event| verify_server.run(event) class="form-stack">
+                    <h1 id="trust-title">{move || t("连接未完成", "Connection incomplete")}</h1>
+                    <form on:submit=move |event: leptos::ev::SubmitEvent| { event.prevent_default(); verify_server.run(()); } class="form-stack">
                         <div class="entry-server"><span>{move || t("服务器地址", "Server address")}</span><code>{move || display_origin.get_value()}</code></div>
                         <button class="primary" type="submit" disabled=move || busy.get()>
-                            {move || if busy.get() { t("正在验证…", "Verifying…") } else { t("连接并继续", "Connect and continue") }}
+                            {move || if busy.get() { t("正在验证…", "Verifying…") } else { t("重试连接", "Retry connection") }}
                         </button>
                     </form>
                 </section>
@@ -1178,7 +1130,6 @@ fn App() -> impl IntoView {
                     <h1 id="signin-title">{move || t("账号登录", "Sign in")}</h1>
                     <div class="entry-server">
                         <span>{move || t("当前服务器", "Current server")}</span><code>{move || display_origin.get_value()}</code>
-                        <button class="text-button" type="button" disabled=move || busy.get() on:click=change_server>{move || t("更换服务器", "Change server")}</button>
                     </div>
                     <form on:submit=sign_in class="form-stack">
                         <div class="entry-field"><label for="username">{move || t("账号", "Account")}</label>
@@ -1201,7 +1152,7 @@ fn App() -> impl IntoView {
                 let user = workspace_user.get();
                 let is_admin = user.as_ref().is_some_and(|value| value.2);
                 let group = move || section.get().navigation_group();
-                let refresh_label = move || if busy.get() { t("正在更新…", "Updating…") } else { t("刷新", "Refresh") };
+                let refresh_label = move || if list_problem.with(|message| !message.is_empty()) { t("重试", "Retry") } else { t("刷新", "Refresh") };
                 view! {
                     <div class="workspace" class:device-selected=move || section.get() == Section::Desktop && selected.with(Option::is_some)
                         on:keydown=move |event: leptos::ev::KeyboardEvent| {
@@ -1220,7 +1171,6 @@ fn App() -> impl IntoView {
                                 <span>{move || t("全部页面", "All pages")}</span>
                             </button>
                             <nav id="workspace-navigation" aria-label=move || t("主导航", "Main navigation")>
-                                <p class="nav-label">{move || t("主要功能", "Workspace")}</p>
                                 <NavButton section current=Section::Desktop load busy />
                                 <NavButton section current=Section::Services load busy />
                                 <NavButton section current=Section::Spaces load busy />
@@ -1247,7 +1197,6 @@ fn App() -> impl IntoView {
                             <header class="page-head" class:has-tabs=move || group().is_some()>
                                 <div class="page-heading">
                                     <h1>{move || group().unwrap_or_else(|| section.get()).title()}</h1>
-                                    <Show when=move || group().is_none()><p>{move || section.get().description()}</p></Show>
                                 </div>
                                 <Show when=move || group() == Some(Section::Desktop)>
                                     <nav class="workspace-tabs" aria-label=move || t("远程桌面页面", "Remote desktop pages")>
@@ -1259,11 +1208,16 @@ fn App() -> impl IntoView {
                                 <Show when=move || group() == Some(Section::Network)>
                                     <nav class="workspace-tabs" aria-label=move || t("策略与配额页面", "Policy and quota pages")><NavButton section current=Section::Network load busy workspace_tab=true /><NavButton section current=Section::Quotas load busy workspace_tab=true /></nav>
                                 </Show>
-                                <button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || busy.get()>
+                                <button class="refresh-button" type="button" hidden=move || {
+                                    let current = section.get();
+                                    matches!(current, Section::Spaces | Section::Diagnostics) || (current.live_list() && list_problem.with(String::is_empty))
+                                } title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || busy.get()>
                                     <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 4v5h-5 M20 9a8 8 0 1 0 .4 5" /></svg>
-                                    <span>{refresh_label}</span>
                                 </button>
                             </header>
+                            <Show when=move || list_problem.with(|message| !message.is_empty())>
+                                <p class="list-sync-error" role="status">{move || nestlink_web::localized_detail!("列表更新失败：{}", "Could not update the list: {}", i18n::feedback_text(&list_problem.get()))}</p>
+                            </Show>
                             <Feedback error notice />
                             <div hidden=move || section.get() != Section::Diagnostics><setup_panel::SetupPanel api session_revision auth_failure load is_admin /></div>
                             <Show when=move || section.get() == Section::Devices>
@@ -1345,7 +1299,7 @@ fn App() -> impl IntoView {
                                     </label>
                                     <div class="records" aria-live="polite">
                                         <Show when=move || visible_records.with(Vec::is_empty)><p class="empty-state">{move || if rows.with(Vec::is_empty) { empty_text.get().current() } else { t("没有匹配的记录。", "No matching records.").to_owned() }}</p></Show>
-                                        <For each=move || visible_records.get() key=|item| item.key.clone() children=move |item| {
+                                        <For each=move || visible_records.get() key=|item| item.clone() children=move |item| {
                                             let row = item.clone();
                                             let active_key = item.key.clone();
                                             let pressed_key = item.key.clone();
@@ -1386,7 +1340,6 @@ fn App() -> impl IntoView {
                                         let detail = item.detail.clone();
                                         let status = item.status.clone();
                                         view! {
-                                            <p class="entry-kicker">{move || t("详情", "Details")}</p>
                                             <h2>{item.title.clone()}</h2>
                                             <p class="record-status detail-status">{move || status.current()}</p>
                                             <dl>
@@ -1412,7 +1365,7 @@ fn App() -> impl IntoView {
                                             })}
                                         }.into_any()
                                     } else {
-                                        view! { <div class="detail-empty"><BrandMark small=true /><h2>{move || t("选择一项查看详情", "Select an item for details")}</h2><p>{move || t("这里显示服务器返回的当前状态。", "Current state returned by the server appears here.")}</p></div> }.into_any()
+                                        view! { <div class="detail-empty"><BrandMark small=true /><h2>{move || t("选择一项查看详情", "Select an item for details")}</h2></div> }.into_any()
                                     }}
                                 </aside>
                             </div>
@@ -1572,6 +1525,8 @@ fn DesktopWorkspace(
             several => several.iter().find(|host| host.id == term).cloned(),
         })
     });
+    // Keep the mounted permission draft and keyboard focus on a host rename.
+    let selected_id = Memo::new(move |_| selected.with(|row| row.as_ref().map(|row| row.id.clone())));
     let open_device = move |row: &Record, previous| {
         if selected.with_untracked(|chosen| chosen.as_ref() != Some(row)) {
             selected.set(Some(row.clone()));
@@ -1603,7 +1558,7 @@ fn DesktopWorkspace(
                             } />
                         </label>
                         <button class="secondary" type="submit" title=move || t("打开设备", "Open device") disabled=move || search_target.with(Option::is_none)>
-                            <span>{move || t("打开设备", "Open device")}</span>
+                            <span class="visually-hidden">{move || t("打开设备", "Open device")}</span>
                             <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15m-6-6 6 6-6 6" /></svg>
                         </button>
                     </form>
@@ -1611,7 +1566,7 @@ fn DesktopWorkspace(
                 <div class="device-records records" aria-busy=move || busy.get().to_string()>
                     <Show when=move || hosts.with(Vec::is_empty)>
                         <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if busy.get() { t("正在读取设备", "Loading devices") } else if !query.get().is_empty() { t("没有匹配的设备", "No matching devices") } else { t("还没有被控主机", "No remote hosts yet") }}</h3>
-                            <Show when=move || !busy.get()><p>{move || if !query.get().is_empty() { t("试试其他名称或设备 ID。", "Try another name or device ID.") } else { t("在 Windows 客户端登录并登记主机后，设备会显示在这里。", "Sign in and enroll the host in the Windows client to see it here.") }}</p></Show>
+                            <Show when=move || !busy.get() && query.with(String::is_empty)><p>{move || t("在 Windows 客户端登记第一台设备。", "Enroll your first host in the Windows client.")}</p></Show>
                         </div>
                     </Show>
                     <For each=move || hosts.get() key=|item| item.clone() children=move |item| {
@@ -1623,7 +1578,7 @@ fn DesktopWorkspace(
                             <button id=format!("host-row-{}", item.key) class=move || if selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == active_key)) { "record device-record selected" } else { "record device-record" } type="button" aria-controls="device-detail" aria-pressed=move || selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == pressed_key)).to_string() on:click=move |_| {
                                 open_device(&row, Some("device-directory"));
                             }>
-                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=item.title.clone()>{item.title.clone()}</strong><span class="directory-device-id"><span>"ID"</span><code title=item.id.clone()>{item.id.clone()}</code></span><small>{move || status.current()}</small></span>
+                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=item.title.clone()>{item.title.clone()}</strong><span class="directory-device-id"><span>"ID"</span><code title=item.id.clone()>{item.id.clone()}</code></span></span><small class="device-availability">{move || status.current()}</small>
                                 <svg class="device-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg>
                             </button>
                         }
@@ -1631,11 +1586,15 @@ fn DesktopWorkspace(
                 </div>
             </section>
             <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")>
-                {move || if let Some(item) = selected.get() {
-                    let id = item.id.clone();
-                    let name = item.title.clone();
+                {move || if let Some(id) = selected_id.get() {
+                    let name = move || selected.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default());
                     let options = RwSignal::new(SessionOptions::default());
-                    let file_session = item.file_session;
+                    let file_session = move || selected.with(|row| row.as_ref().is_some_and(|row| row.file_session));
+                    Effect::new(move |_| {
+                        if !file_session() && options.with_untracked(|draft| draft.permissions.files_only) {
+                            options.set(SessionOptions::default());
+                        }
+                    });
                     let files_only = move || options.with(|v| v.permissions.files_only);
                     let set_mode = move |files_only| {
                         options.update(|draft| {
@@ -1648,14 +1607,16 @@ fn DesktopWorkspace(
                             }
                         });
                     };
-                    let launch = move |_| remote_target.set(Some(RemoteTarget {
-                        id: id.clone(),
-                        name: name.clone(),
-                        options: options.get_untracked(),
-                    }));
-                    let status = item.status.clone();
-                    let detail = item.detail.clone();
-                    let row_id = format!("host-row-{}", item.key);
+                    let launch = move |_| {
+                        let draft = options.get_untracked();
+                        if let Some(host) = selected.get_untracked().filter(|host| host.connectable
+                            && (!draft.permissions.files_only || host.file_session) && draft.permissions.valid()) {
+                            remote_target.set(Some(RemoteTarget { id: host.id, name: host.title, options: draft }));
+                        }
+                    };
+                    let status = move || selected.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default());
+                    let detail = move || selected.with(|row| row.as_ref().map(|row| row.detail.current()).unwrap_or_default());
+                    let row_id = format!("host-row-{id}");
                     view! {
                         <header class="desktop-detail-head">
                             <button class="text-button back-to-devices" type="button" on:click=move |_| {
@@ -1666,17 +1627,16 @@ fn DesktopWorkspace(
                                 <span class="visually-hidden">{move || t("返回设备", "Back to devices")}</span>
                             </button>
                             <div class="device-identity"><span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><div>
-                                <h2 id="selected-device-title" tabindex="-1" title=item.title.clone()>{item.title.clone()}</h2><p>{move || status.current()}</p>
+                                <h2 id="selected-device-title" tabindex="-1" title=name>{name}</h2><p class="device-availability">{status}</p>
                             </div></div>
                         </header>
                         <div class="desktop-detail-body">
-                            <div class="session-mode" role="group" aria-label=move || t("会话类型", "Session type")>
+                            <div class="session-mode" hidden=move || !file_session() role="group" aria-label=move || t("会话类型", "Session type")>
                                 <button type="button" aria-pressed=move || (!files_only()).to_string() on:click=move |_| set_mode(false)><WorkspaceIcon kind=Section::Desktop /><span>{move || t("远程桌面", "Remote desktop")}</span></button>
-                                <button type="button" disabled=!file_session aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)><svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 6h7l2 2h9v11H3z" /></svg><span>{move || t("仅传文件", "Files only")}</span></button>
+                                <button type="button" disabled=move || !file_session() aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)><svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 6h7l2 2h9v11H3z" /></svg><span>{move || t("仅传文件", "Files only")}</span></button>
                             </div>
-                            <Show when=move || !file_session><p class="connection-note">{move || t("此主机暂不支持仅传文件", "File-only sessions unavailable on this host")}</p></Show>
                             <AccessFields options disabled=Signal::derive(move || busy.get()) />
-                            <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{item.id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd></dl></details>
+                            <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{detail}</dd></dl></details>
                         </div>
                         <footer class="desktop-detail-actions"><span class="request-summary" aria-live="polite">{move || options.with(|draft| {
                             if draft.permissions.valid() {
@@ -1798,7 +1758,7 @@ async fn load_records(
                         status: if view.revoked {
                             UiCopy::new("已撤销", "Revoked")
                         } else {
-                            UiCopy::new("已登记，在线状态未知", "Registered; availability unknown")
+                            UiCopy::new("在线状态未知", "Availability unknown")
                         },
                         kind: "device",
                         is_relay_node: false,

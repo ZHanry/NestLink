@@ -11,8 +11,10 @@ use nestlink_protocol::Permission;
 use nestlink_protocol::api::{
     ApprovalChoice, CandidateKind, DeviceView, RemoteView, Transport, TrustChoice,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
+
+const DIRECTORY_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum RemoteTab {
@@ -28,7 +30,8 @@ pub(crate) struct RemoteForm {
     pub selected: Option<String>,
     pub(super) host_device_id: Option<String>,
     pub(super) flow: Option<crate::remote_flow::ConnectionFlow>,
-    pub(super) next_inbox_poll: std::time::Instant,
+    pub(super) next_inbox_poll: Instant,
+    pub(super) next_directory_poll: Instant,
     search: String,
     inspector_tab: usize,
     pub(super) permissions: [bool; 7],
@@ -55,7 +58,8 @@ impl Default for RemoteForm {
             selected: None,
             host_device_id: None,
             flow: None,
-            next_inbox_poll: std::time::Instant::now(),
+            next_inbox_poll: Instant::now(),
+            next_directory_poll: Instant::now() + DIRECTORY_POLL_INTERVAL,
             search: String::new(),
             inspector_tab: 0,
             permissions: [true, false, false, false, false, false, false],
@@ -197,6 +201,15 @@ impl DesktopApp {
                     egui::vec2(directory_width, height),
                     |ui| {
                         let bounds = ui.max_rect();
+                        ui.painter().rect_filled(
+                            bounds.shrink(1.),
+                            egui::CornerRadius {
+                                nw: 10,
+                                sw: 10,
+                                ..egui::CornerRadius::ZERO
+                            },
+                            ui.visuals().faint_bg_color.gamma_multiply(0.4),
+                        );
                         ui.painter().vline(
                             bounds.right(),
                             bounds.y_range(),
@@ -217,7 +230,7 @@ impl DesktopApp {
                     egui::vec2(detail_width, height),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = self.tokens.spacing.egui_item_horizontal;
-                        self.remote_connection_options(ui, snapshot, enrolled);
+                        self.remote_connection_options(ui, snapshot, local_id, enrolled);
                     },
                 );
             });
@@ -299,54 +312,23 @@ impl DesktopApp {
                     || view.device.id.to_lowercase().contains(&query)
             })
             .collect();
-        let state_width = ui.available_width();
-        widgets::fixed_region(
-            ui,
-            "device-directory-state",
-            egui::vec2(state_width, 28.),
-            |ui| {
-                let (text, error) = if let Some(error) = &snapshot.devices.error {
-                    (widgets::failure(error, self.english), true)
-                } else if snapshot.devices.loading.is_some() {
-                    (self.t("正在刷新设备", "Refreshing devices").into(), false)
-                } else {
-                    (
-                        if self.english {
-                            format!(
-                                "{} {}",
-                                hosts.len(),
-                                if hosts.len() == 1 {
-                                    "computer"
-                                } else {
-                                    "computers"
-                                }
-                            )
-                        } else {
-                            format!("{} 台设备", hosts.len())
-                        },
-                        false,
-                    )
-                };
-                let color = if error {
-                    ui.visuals().error_fg_color
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&text).small().color(color)).truncate(),
-                )
-                .on_hover_text(text);
-            },
-        );
-        ui.separator();
+        if let Some(error) = &snapshot.devices.error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                widgets::failure(error, self.english),
+            );
+        } else if snapshot.devices.data.is_none() && snapshot.devices.loading.is_some() {
+            ui.add(egui::Spinner::new().size(16.));
+        }
+        ui.add_space(2.);
         egui::ScrollArea::vertical()
             .id_salt("remote-device-picker")
             .max_height(ui.available_height())
             .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 if hosts.is_empty()
-                    && snapshot.devices.loading.is_none()
+                    && (snapshot.devices.loading.is_none() || snapshot.devices.data.is_some())
                     && snapshot.devices.error.is_none()
                 {
                     ui.add_space(12.);
@@ -364,8 +346,8 @@ impl DesktopApp {
                     ));
                     if query.is_empty() {
                         ui.label(self.t(
-                            "在另一台 Windows 电脑登录同一服务器，然后刷新。",
-                            "Sign in to the same server on another Windows computer, then refresh.",
+                            "在另一台 Windows 电脑上登录同一服务器。",
+                            "Sign in to the same server on another Windows computer.",
                         ));
                     }
                 }
@@ -437,14 +419,14 @@ impl DesktopApp {
                             text_rect.min + egui::vec2(0., 14.),
                             egui::Align2::LEFT_CENTER,
                             &view.device.name,
-                            theme::heading_font(13.),
+                            theme::heading_font(15.),
                             ui.visuals().text_color(),
                         );
                         painter.text(
                             text_rect.min + egui::vec2(0., 35.),
                             egui::Align2::LEFT_CENTER,
-                            &view.device.platform,
-                            egui::FontId::proportional(11.),
+                            platform_name(&view.device.platform),
+                            egui::TextStyle::Small.resolve(ui.style()),
                             ui.visuals().weak_text_color(),
                         );
                         if response.clicked() {
@@ -459,6 +441,7 @@ impl DesktopApp {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Snapshot,
+        local_id: Option<&str>,
         enrolled: bool,
     ) {
         let selected = snapshot
@@ -468,7 +451,10 @@ impl DesktopApp {
             .filter(|_| snapshot.devices.error.is_none())
             .into_iter()
             .flatten()
-            .find(|view| self.remote.host_device_id.as_deref() == Some(view.device.id.as_str()));
+            .find(|view| {
+                self.remote.host_device_id.as_deref() == Some(view.device.id.as_str())
+                    && is_eligible_host(view, local_id)
+            });
         let session = snapshot.native_session.data.as_deref().filter(|session| {
             snapshot
                 .requests
@@ -505,9 +491,7 @@ impl DesktopApp {
             && selected.is_some()
             && self.remote.request_permissions(selected).is_some()
             && !live
-            && !self.remote.flow.as_ref().is_some_and(|flow| flow.is_busy())
-            && snapshot.devices.loading.is_none()
-            && snapshot.devices.error.is_none();
+            && !self.remote.flow.as_ref().is_some_and(|flow| flow.is_busy());
         let target = session
             .filter(|session| {
                 !session.host_view_authorized
@@ -523,9 +507,9 @@ impl DesktopApp {
         let spacious =
             ui.ctx().content_rect().width() >= 1000. && ui.ctx().content_rect().height() >= 700.;
         let approval = if self.remote.trusted {
-            self.t("使用已有受信授权", "Use existing device trust")
+            self.t("受信设备授权", "Trusted device access")
         } else {
-            self.t("由对方批准本次请求", "Host approval required")
+            self.t("需对方批准", "Host approval required")
         };
         egui::Frame::new()
             .inner_margin(if spacious { 26 } else { 14 })
@@ -584,9 +568,9 @@ impl DesktopApp {
                                 "Connection failed; see session details",
                             ),
                             _ if selected.is_some() => {
-                                self.t("连接后确认可用状态", "Availability checked on connection")
+                                self.t("状态待确认", "Status unknown")
                             }
-                            _ => self.t("等待选择设备", "Awaiting a device"),
+                            _ => "",
                         };
                         let status_color = match state {
                             Some(NativeSessionStatus::Connected) => theme::color(if self.dark {
@@ -615,13 +599,13 @@ impl DesktopApp {
                                             .on_hover_text(status);
                                         if let Some(view) = selected && ui.available_width() > 45. {
                                             ui.small("·");
-                                            ui.add(egui::Label::new(egui::RichText::new(&view.device.platform).small().weak()).truncate())
+                                            ui.add(egui::Label::new(egui::RichText::new(platform_name(&view.device.platform)).small().weak()).truncate())
                                                 .on_hover_text(&view.device.platform);
                                         }
                                     });
                                 } else {
                                     let detail = selected.map_or_else(|| status.to_owned(), |view|
-                                        format!("{} · {status}", view.device.platform));
+                                        format!("{} · {status}", platform_name(&view.device.platform)));
                                     ui.add(egui::Label::new(egui::RichText::new(&detail).small().color(status_color)).truncate())
                                         .on_hover_text(detail);
                                 }
@@ -669,24 +653,19 @@ impl DesktopApp {
                         }
                         if spacious && self.remote.inspector_tab == 1 {
                             if let Some(view) = selected {
-                                ui.strong(self.t("设备信息", "Device details"));
-                                ui.label(&view.device.name);
                                 ui.small(self.t("设备标识", "Device ID"));
                                 ui.monospace(&view.device.id);
                                 ui.small(self.t("平台", "Platform"));
-                                ui.label(&view.device.platform);
-                                ui.small(self.t("登记信息不代表当前在线，连接后确认实际可用状态。", "Enrollment does not imply online. Availability is checked during connection."));
+                                ui.label(platform_name(&view.device.platform));
                             } else { ui.label(self.t("从左侧设备列表选择一台电脑。", "Choose a computer from the list.")); }
                             return;
                         }
                         if self.remote.tab == RemoteTab::Files {
                             ui.strong(self.t("传输方向", "Transfer directions"));
                             let supported = selected.is_some_and(|host| host.device.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY));
-                            ui.label(if !supported && selected.is_some() {
-                                self.t("请先升级主机以启用独立文件会话。", "Update this host to enable independent file sessions.")
-                            } else {
-                                self.t("选择上传或下载，无需共享屏幕。", "Select upload or download access without sharing the screen.")
-                            });
+                            if !supported && selected.is_some() {
+                                ui.label(self.t("请升级主机以传输文件。", "Update this host to transfer files."));
+                            }
                             let download = self.t("下载文件", "Download files");
                             let upload = self.t("上传文件", "Upload files");
                             ui.add_enabled_ui(supported, |ui| {
@@ -896,6 +875,7 @@ impl DesktopApp {
             .flatten()
             .find(|view| Some(view.device.id.as_str()) == local_id && !view.revoked);
         let workspace_width = ui.available_width();
+        let mut manual_refresh = false;
         widgets::fixed_region(
             ui,
             "remote-workspace-tabs",
@@ -933,29 +913,51 @@ impl DesktopApp {
                             self.remote.tab = RemoteTab::Sessions;
                         }
 
-                        if ui
-                            .add_enabled(
-                                snapshot.devices.loading.is_none()
-                                    && snapshot.requests.loading.is_none(),
-                                egui::Button::new(self.t("刷新", "Refresh")),
-                            )
-                            .clicked()
-                        {
-                            self.load(snapshot, Page::Devices);
-                            self.load(snapshot, Page::Requests);
-                            if let Some(id) = &self.remote.selected {
-                                self.action(
-                                    snapshot,
-                                    Action::InspectRemote {
-                                        request_id: id.clone(),
-                                    },
-                                );
-                            }
-                        }
+                        let retry_visible = snapshot.devices.error.is_some()
+                            || snapshot.requests.error.is_some()
+                            || matches!(self.remote.tab, RemoteTab::Sessions | RemoteTab::Host);
+                        let retry = retry_visible
+                            && icons::tool_button(ui, Icon::Refresh, self.t("刷新", "Refresh"))
+                                .clicked();
+                        let shortcut = ui.ctx().memory(|memory| memory.top_modal_layer().is_none())
+                            && ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, egui::Key::F5)
+                            });
+                        manual_refresh = retry || shortcut;
                     });
                 });
             },
         );
+        let now = Instant::now();
+        let directory_visible = matches!(self.remote.tab, RemoteTab::Devices | RemoteTab::Files);
+        if self.connected
+            && !self.exiting
+            && !self.hidden
+            && snapshot.authentication == nestlink_app_core::Authentication::SignedIn
+            && snapshot.native_offline.is_none()
+        {
+            if snapshot.devices.loading.is_none()
+                && (manual_refresh || (directory_visible && now >= self.remote.next_directory_poll))
+            {
+                self.remote.next_directory_poll = now + DIRECTORY_POLL_INTERVAL;
+                self.load(snapshot, Page::Devices);
+            }
+            if manual_refresh {
+                if snapshot.requests.loading.is_none() {
+                    self.load(snapshot, Page::Requests);
+                }
+                if let Some(id) = &self.remote.selected
+                    && snapshot.selected_request.loading.is_none()
+                {
+                    self.action(
+                        snapshot,
+                        Action::InspectRemote {
+                            request_id: id.clone(),
+                        },
+                    );
+                }
+            }
+        }
         widgets::fixed_region(
             ui,
             "local-identity-and-inbox",
@@ -966,7 +968,13 @@ impl DesktopApp {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal_top(|ui| {
-                            let actions = if self.english { 268. } else { 228. };
+                            let actions = if waiting > 0 {
+                                if self.english { 268. } else { 228. }
+                            } else if self.english {
+                                136.
+                            } else {
+                                114.
+                            };
                             let has_badge = ui.ctx().content_rect().width() >= 1000.;
                             if has_badge {
                                 icons::badge(ui, Icon::Monitor, 42.);
@@ -989,8 +997,7 @@ impl DesktopApp {
                                                     .map(|view| view.device.name.clone())
                                                     .unwrap_or_else(local_computer_name)
                                             ))
-                                            .size(16.)
-                                            .strong(),
+                                            .font(theme::heading_font(16.)),
                                         )
                                         .truncate(),
                                     );
@@ -1047,15 +1054,15 @@ impl DesktopApp {
                                 if ui
                                     .add_sized(
                                         egui::vec2(if self.english { 126. } else { 104. }, 40.),
-                                        egui::Button::new(self.t("本机被控", "Local sessions")),
+                                        egui::Button::new(self.t("本机被控", "Local sessions")).frame(false),
                                     )
                                     .clicked()
                                 {
                                     self.remote.browser_host_details = true;
                                 }
-                                if ui
-                                    .add_enabled(
-                                        waiting > 0,
+                                if waiting > 0
+                                    && ui
+                                    .add(
                                         egui::Button::new(self.t("查看并批准", "Review request"))
                                             .min_size(egui::vec2(
                                                 if self.english { 126. } else { 114. },
@@ -1185,7 +1192,6 @@ impl DesktopApp {
             RemoteTab::Host => {
                 egui::ScrollArea::vertical().id_salt("remote-host-access").auto_shrink([false, false]).show(ui, |ui| {
                     ui.heading(self.t("访问这台电脑", "Access this computer"));
-                    ui.label(self.t("远控请求由你首次批准。已授予的画面权限直接用于本次会话。", "Approve the initial remote request. The granted screen permission applies to that session."));
                     self.remote_password_host_panel(ui, snapshot);
                     if let Some(command) = self.privileged_panel.show(ui, snapshot, self.english, self.connected) {
                         let submission = self.bridge.submit_tracked(snapshot.generation, command);
@@ -2544,6 +2550,14 @@ fn path_label(path: &str, english: bool) -> &str {
         ("direct_preferred", true) => "Automatic (direct and relay)",
         ("relay_only", true) => "Relay only",
         _ => "Direct only",
+    }
+}
+
+fn platform_name(platform: &str) -> &str {
+    if platform.eq_ignore_ascii_case("windows") {
+        "Windows"
+    } else {
+        platform
     }
 }
 

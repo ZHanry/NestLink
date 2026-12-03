@@ -43,6 +43,18 @@ pub fn selectable_tool_button(
             .selected(selected)
             .min_size(egui::vec2(34., 32.)),
     );
+    if !selected && response.hovered() {
+        ui.painter()
+            .rect_filled(response.rect, 7., ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.shrink(1.),
+            7.,
+            Stroke::new(1.5, ui.visuals().hyperlink_color),
+            egui::StrokeKind::Inside,
+        );
+    }
     paint(
         ui,
         icon,

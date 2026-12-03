@@ -3,14 +3,11 @@
 function check(value, message) { if (!value) throw new Error('Console UI: ' + message); }
 const palette = require('../../config/ui-tokens.json');
 const devices = '[data-section="devices"]';
-const entryAction = {
-  connect: '.entry-panel[aria-labelledby="trust-title"] button.primary',
-  signin: '.entry-panel[aria-labelledby="signin-title"] button.primary',
-};
-async function entry(page, args, report, phase) {
-  const facts = report.console_ui ??= { passed: false, entry_phases: [] };
+const signinAction = '.entry-panel[aria-labelledby="signin-title"] button.primary';
+async function entry(page, args, report) {
+  const facts = report.console_ui ??= { passed: false };
   // Browser identity restoration may still be running after networkidle0.
-  await page.waitForSelector(entryAction[phase], { visible: true, timeout: 12000 });
+  await page.waitForSelector(signinAction, { visible: true, timeout: 12000 });
   check(await page.$('.workspace') === null && await page.$('.setup-guide') === null,
     'Authentication must not render authenticated diagnostics or workspace');
   check(!/配置向导与运行状态|Setup and current status/.test(await page.$eval('body', element => element.innerText)),
@@ -21,18 +18,15 @@ async function entry(page, args, report, phase) {
       visible: rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight };
   });
   check(action.count === 1 && action.visible, 'Entry primary action must be unique and visible');
-  facts.entry_phases.push(phase);
-  if (phase === 'signin') {
-    const previousLanguage = await page.$eval('.language-selector [aria-pressed="true"]', button => button.lang);
-    await page.locator('.language-selector button[lang="zh-CN"]').click();
-    try {
-      await page.waitForFunction(() => document.querySelector('#signin-title')?.textContent === '账号登录');
-      await page.screenshot({ path: args.report.replace(/\.json$/, '-signin.png'), fullPage: false });
-    } finally {
-      if (previousLanguage !== 'zh-CN') await page.locator('.language-selector button[lang="' + previousLanguage + '"]').click();
-    }
+  const previousLanguage = await page.$eval('.language-selector [aria-pressed="true"]', button => button.lang);
+  await page.locator('.language-selector button[lang="zh-CN"]').click();
+  try {
+    await page.waitForFunction(() => document.querySelector('#signin-title')?.textContent === '账号登录');
+    await page.screenshot({ path: args.report.replace(/\.json$/, '-signin.png'), fullPage: false });
+  } finally {
+    if (previousLanguage !== 'zh-CN') await page.locator('.language-selector button[lang="' + previousLanguage + '"]').click();
   }
-  facts.entry_is_focused = facts.entry_phases.includes('connect') && facts.entry_phases.includes('signin');
+  facts.entry_is_focused = true;
 }
 async function openDevices(page) {
   await page.locator(devices).click();
@@ -85,7 +79,7 @@ async function sessions(page, sibling, args, report) {
       && new URL(response.url()).pathname === '/api/v3/auth/me' && response.status() === 401);
     await sibling.locator('.refresh-button').click();
     await denied;
-    await sibling.waitForSelector(entryAction.signin, { visible: true });
+    await sibling.waitForSelector(signinAction, { visible: true });
     check(await sibling.$('.workspace') === null, 'Revoked browser must lose authenticated controls');
     facts.revoked_browser_requires_signin = true;
     await page.bringToFront();

@@ -428,7 +428,7 @@ pub(super) fn SpacesPanel(
 
     view! {
             <section class="spaces-workspace" aria-label=move || t("网络空间", "Network spaces") aria-busy=move || busy.get().to_string()>
-                <div class="space-toolbar"><p class="info-callout">{move || t("管理多设备的私有组网、空间成员与服务访问权限。账号登录设备请在「设备管理」查看。", "Manage private networks, people and service access. Find account sign-ins under Login devices.")}</p><button class="secondary" type="button" data-space-action="join" on:click=move |_| dialog.set(2)>{move || t("加入空间", "Join space")}</button><Show when=move || is_admin><button class="secondary" type="button" data-space-action="network" on:click=move |_| tab.set(2)>{move || t("受管网络", "Managed networks")}</button></Show><button class="primary" type="button" data-space-action="create" on:click=move |_| dialog.set(1)>{move || t("新建空间", "New space")}</button></div>
+                <div class="space-toolbar"><button class="secondary" type="button" data-space-action="join" on:click=move |_| dialog.set(2)>{move || t("加入空间", "Join space")}</button><Show when=move || is_admin><button class="secondary" type="button" data-space-action="network" on:click=move |_| tab.set(2)>{move || t("受管网络", "Managed networks")}</button></Show><button class="primary" type="button" data-space-action="create" on:click=move |_| dialog.set(1)>{move || t("新建空间", "New space")}</button></div>
                 <Show when=move || !problem.get().is_empty()><p role="alert" class="error-message">{move || problem.get()}</p></Show>
                 <p role="status">{move || message.get()}</p>
                 <div class="space-layout"><aside class="space-list">
@@ -440,7 +440,7 @@ pub(super) fn SpacesPanel(
                     }).collect_view()}
                     <Show when=move || spaces.with(Vec::is_empty)><p class="muted">{move || t("创建空间或接受邀请，开始连接你的设备。", "Create a space or accept an invitation to connect your devices.")}</p></Show>
                 </aside><div class="space-detail">
-                    <Show when=move || details.get().is_some() fallback=move || view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Spaces /><h2>{move || t("选择网络空间", "Select a network space")}</h2><p>{move || t("从左侧选择空间，查看设备、成员与授权。", "Choose a space to review its devices, people and access.")}</p></div> }>
+                    <Show when=move || details.get().is_some() fallback=move || view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Spaces /><h2>{move || t("选择网络空间", "Select a network space")}</h2></div> }>
                         <header class="space-detail-head"><div class="device-symbol"><super::WorkspaceIcon kind=super::Section::Spaces /></div><div><h2>{move || details.with(|current| current.as_ref().map(|current| current.space.name.clone()).unwrap_or_default())}</h2><p class="muted">{move || details.with(|current| current.as_ref().map(|current| format!("{} · revision {}", role_name(current.space.role), current.space.revision)).unwrap_or_default())}</p></div></header>
                         <div class="workspace-tabs space-tabs" role="tablist" aria-label=move || t("空间页面", "Space pages")>
                             {[(0_u8,"空间设备","Devices"),(1,"空间成员","Members"),(2,"受管网络","Managed networks"),(3,"服务授权","Service access")].into_iter().map(|(value,zh,en)| view! { <button type="button" role="tab" class="nav-item" class:active=move || tab.get()==value aria-selected=move || (tab.get()==value).to_string() data-space-tab=value on:click=move |_| tab.set(value)>{move || t(zh,en)}</button> }).collect_view()}

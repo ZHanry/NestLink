@@ -62,8 +62,6 @@ async function signIn(page, ready, facts) {
   await page.goto(ready.origin, { waitUntil: 'networkidle0' });
   facts.stage = 'concurrent_language';
   await page.locator('.language-selector button[lang="en"]').click();
-  facts.stage = 'concurrent_trust';
-  await page.locator('.entry-panel button.primary').click();
   facts.stage = 'concurrent_signin_fields';
   await page.waitForSelector('#username', { visible: true });
   await page.locator('#username').fill(ready.username);

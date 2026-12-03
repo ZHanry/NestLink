@@ -103,16 +103,6 @@ impl DesktopApp {
                         ui.visuals().error_fg_color,
                         widgets::failure(error, self.english),
                     );
-                } else if verifying {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.small(self.t("正在验证服务器身份…", "Verifying the server identity…"));
-                    });
-                } else {
-                    ui.small(self.t(
-                        "登录前将验证服务器身份。",
-                        "The server identity is verified before sign-in.",
-                    ));
                 }
                 ui.separator();
                 egui::CollapsingHeader::new(self.t("本地开发设置", "Local development")).show(
@@ -430,30 +420,29 @@ impl DesktopApp {
             self.t("登录 NestLink", "Sign in to NestLink"),
             |ui| {
                 let change_server = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().interact_size.y = 22.;
-                        ui.small(self.t("当前控制中心", "Current control center"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label = self.t("连接其他服务器", "Connect to another server");
+                    .allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 30.),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().interact_size.y = 26.;
+                            let label = self.t("更换服务器", "Change server");
                             let text = RichText::new(label).color(ui.visuals().hyperlink_color);
-                            ui.add(egui::Button::new(text).frame(false)).clicked()
-                        })
-                        .inner
-                    })
+                            let change = ui.add(egui::Button::new(text).frame(false)).clicked();
+                            if let Some(server) = &snapshot.server {
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&server.origin).small()).truncate())
+                                        .on_hover_text(&server.origin);
+                                });
+                            }
+                            change
+                        },
+                    )
                     .inner;
                 if change_server {
                     self.credentials.clear();
                     self.screen = Screen::Server;
-                    self.set_message(
-                        self.t("请输入新的服务器地址。", "Enter the new server address.")
-                            .into(),
-                        MessageTone::Neutral,
-                    );
+                    self.message = None;
                     return;
-                }
-                if let Some(server) = &snapshot.server {
-                    ui.add(egui::Label::new(RichText::new(&server.origin).strong()).truncate())
-                        .on_hover_text(&server.origin);
                 }
                 ui.separator();
                 widgets::field(
@@ -512,12 +501,6 @@ impl DesktopApp {
                     };
                     widgets::clear_secret_widgets(ui.ctx(), self.generation);
                     self.action(snapshot, action);
-                }
-                if signing_in {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.small(self.t("正在验证账号…", "Verifying your account…"));
-                    });
                 }
                 if let Some(error) = &snapshot.authentication_error {
                     egui::ScrollArea::vertical()

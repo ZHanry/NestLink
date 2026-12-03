@@ -2,46 +2,46 @@
   "schema_version": 1,
   "product": "NestLink",
   "light": {
-    "primary": "#185CB7",
-    "primary_text": "#174E95",
-    "canvas": "#F5F7FA",
-    "sidebar": "#EDF2F8",
+    "primary": "#5B48A5",
+    "primary_text": "#4E3C92",
+    "canvas": "#F7F7F9",
+    "sidebar": "#F1EFF6",
     "surface": "#FFFFFF",
-    "text": "#182334",
-    "muted": "#536378",
-    "border": "#D9E1EB",
+    "text": "#24232B",
+    "muted": "#62616E",
+    "border": "#E1E0E6",
     "danger": "#AD3443",
-    "rail": "#EDF2F7",
-    "rail_text": "#1B2B42",
-    "rail_muted": "#506077",
-    "rail_selected": "#D8E6F8",
-    "rail_hover": "#E2E9F2",
-    "rail_focus": "#175BB0"
+    "rail": "#FAFAFB",
+    "rail_text": "#302F39",
+    "rail_muted": "#64616F",
+    "rail_selected": "#EDE9F7",
+    "rail_hover": "#F2F0F5",
+    "rail_focus": "#6550B0"
   },
   "dark": {
-    "primary": "#94BCFF",
-    "primary_text": "#A8CBFF",
-    "canvas": "#181E27",
-    "sidebar": "#2A3340",
-    "surface": "#212935",
-    "text": "#EDF2F8",
-    "muted": "#B0BDCD",
-    "border": "#3B4655",
+    "primary": "#C3B4F2",
+    "primary_text": "#D2C4FA",
+    "canvas": "#19191D",
+    "sidebar": "#303036",
+    "surface": "#232328",
+    "text": "#F1F0F5",
+    "muted": "#BDBBC7",
+    "border": "#3C3B45",
     "danger": "#FFA7B1",
-    "rail": "#121923",
-    "rail_text": "#F1F4FA",
-    "rail_muted": "#ACBBCF",
-    "rail_selected": "#273C59",
-    "rail_hover": "#202D3E",
-    "rail_focus": "#9CC3FF"
+    "rail": "#1C1C21",
+    "rail_text": "#F1F0F5",
+    "rail_muted": "#B7B4C2",
+    "rail_selected": "#393244",
+    "rail_hover": "#2B292F",
+    "rail_focus": "#C5B5F1"
   },
   "type": {
-    "body": 14,
-    "small": 12,
-    "title": 30,
+    "body": 15,
+    "small": 13,
+    "title": 26,
     "section": 18,
     "family": "OS UI font with a system-installed Chinese fallback; no unreviewed fonts bundled",
-    "css_family": "\"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft YaHei UI\", system-ui, sans-serif",
+    "css_family": "\"Segoe UI Variable Text\", \"Segoe UI\", system-ui, \"PingFang SC\", \"Microsoft YaHei UI\", \"Noto Sans CJK SC\", sans-serif",
     "css_code_family": "ui-monospace, \"Cascadia Code\", Consolas, monospace"
   },
   "layout": {
@@ -72,11 +72,11 @@
   "state": {
     "primary_action_text": {
       "light": "#FFFFFF",
-      "dark": "#102442"
+      "dark": "#211733"
     },
     "focus": {
-      "light": "#175BB0",
-      "dark": "#9CC3FF"
+      "light": "#6550B0",
+      "dark": "#C5B5F1"
     },
     "warning": {
       "light": "#895711",

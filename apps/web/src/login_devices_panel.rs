@@ -109,7 +109,7 @@ pub(super) fn LoginDevicesPanel(
     view! {
         <section class="login-devices" aria-label=move || t("账号登录设备", "Account login devices") aria-busy=move || busy.get().to_string()>
             <div class="account-summary"><super::WorkspaceIcon kind=super::Section::Devices />
-                <div><h2>{move || t("我的登录设备", "My signed-in devices")}</h2><p>{move || t("查看当前账号的 Windows 与浏览器登录，按需退出其他设备。", "Review this account's Windows and browser sign-ins, and sign out other devices.")}</p></div>
+                <div><h2>{move || t("我的登录设备", "My signed-in devices")}</h2></div>
                 <span class="status-label">{move || nestlink_web::localized_format!("{} 条登录记录", "{} sign-ins", sessions.with(Vec::len))}</span>
             </div>
             <Show when=move || loaded.get() && !available.get()><p class="info-callout">{move || t("当前服务器尚未提供登录设备管理，请先升级控制中心。", "This server does not provide login device management yet. Upgrade the control center first.")}</p></Show>
@@ -146,12 +146,11 @@ pub(super) fn LoginDevicesPanel(
                     }
                 }).collect_view()}
             </div>
-            <p class="info-callout">{move || t("退出登录会结束该设备的账号会话及依赖此登录的远程授权。主机身份与空间成员关系在各自页面管理。", "Signing out ends the account session and remote access that depends on it. Manage host identities and space membership in their respective pages.")}</p>
             <Show when=move || pending.with(Option::is_some)>
                 <TaskDialog open=Signal::derive(move || pending.with(Option::is_some)) label=Signal::derive(move || t("退出设备登录", "Sign out device").to_owned()) on_close=Callback::new(move |()| pending.set(None))>
                     <h2>{move || t("退出这台设备？", "Sign out this device?")}</h2>
                     <p>{move || pending.with(|value| value.as_ref().and_then(|value| value.device_name.clone()).unwrap_or_default())}</p>
-                    <p class="muted">{move || t("该设备需要重新登录才能继续使用账号服务。", "This device will need to sign in again to use account services.")}</p>
+                    <p class="muted">{move || t("该设备将退出账号，依赖此登录的远程授权也将结束。", "This signs out the device and ends remote access that depends on this sign-in.")}</p>
                     <div class="confirmation-actions"><button class="secondary" type="button" on:click=move |_| pending.set(None)>{move || t("取消", "Cancel")}</button>
                         <button class="danger" type="button" disabled=move || busy.get() on:click=move |_| {
                             if let Some(value) = pending.get_untracked() {
