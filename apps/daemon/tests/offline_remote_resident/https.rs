@@ -47,7 +47,8 @@ impl std::error::Error for RegistrationRateLimited {}
 fn reported_registration_limit(bytes: &[u8]) -> bool {
     String::from_utf8_lossy(bytes).lines().any(|line| {
         line.trim_start()
-            .starts_with("quick tunnel provisioning failed with status 429:")
+            .strip_prefix("quick tunnel provisioning failed with status ")
+            .is_some_and(|status| status == "429" || status.starts_with("429:"))
     })
 }
 
@@ -594,7 +595,19 @@ mod tests {
         const LIMIT: &[u8] =
             b"quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed";
         assert!(reported_registration_limit(LIMIT));
+        assert!(reported_registration_limit(
+            b"requesting tunnel\r\nquick tunnel provisioning failed with status 429\r\n"
+        ));
         assert!(!reported_registration_limit(b"SDK returned status 429"));
+        assert!(!reported_registration_limit(
+            b"SDK: quick tunnel provisioning failed with status 429"
+        ));
+        assert!(!reported_registration_limit(
+            b"quick tunnel provisioning failed with status 4290: unexpected"
+        ));
+        assert!(!reported_registration_limit(
+            b"quick tunnel provisioning failed with status 429 unrelated text"
+        ));
         assert!(!reported_registration_limit(
             b"quick tunnel provisioning failed with status 403: denied"
         ));

@@ -660,7 +660,17 @@ async fn exercise_management_cases(
 async fn pending_original_listener_eof_stop_logout_and_identity_change_join_actual_socket() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let platform = Platform::new(temporary.path()).await?;
+    let mut platform = Platform::new(temporary.path()).await?;
+    let result = exercise_pending_listener_cases(temporary.path(), &mut platform).await;
+    platform.shutdown().await;
+    result
+}
+
+async fn exercise_pending_listener_cases(directory: &Path, platform: &mut Platform) -> Result {
+    let mut ingress = support::ManagementIngress::start(directory, platform).await?;
+    let mut hosts = std::collections::HashSet::new();
+    let mut spaces = std::collections::HashSet::new();
+    let mut sessions = std::collections::HashSet::new();
     for (index, (transport, termination)) in [
         ("quic", "eof"),
         ("tls", "stop"),
@@ -673,16 +683,19 @@ async fn pending_original_listener_eof_stop_logout_and_identity_change_join_actu
         eprintln!(
             "original pending listener case={index} transport={transport} termination={termination}"
         );
-        let area = temporary.path().join(format!("pending-{index}"));
+        let area = directory.join(format!("pending-{index}"));
         std::fs::create_dir(&area)?;
-        let mut fixture = Fixture::new(&area, &platform).await.map_err(|error| {
+        let mut fixture = ingress.fixture(&area, platform).await.map_err(|error| {
             io::Error::other(format!(
                 "original pending listener case={index} {termination} setup: {error}"
             ))
         })?;
+        assert!(hosts.insert(fixture.host_device_id.clone()), "reused host");
+        assert!(spaces.insert(fixture.space.clone()), "reused space");
+        assert!(sessions.insert(fixture.session.clone()), "reused session");
         let peer = peer(transport)?;
-        let mut source = Resident::spawn(&platform, &fixture, false, transport, peer).await?;
-        let mut host = Resident::spawn(&platform, &fixture, true, transport, peer).await?;
+        let mut source = Resident::spawn(platform, &fixture, false, transport, peer).await?;
+        let mut host = Resident::spawn(platform, &fixture, true, transport, peer).await?;
         activate(&mut source, &mut host, &fixture).await?;
         fixture.offline().await?;
         host.request(json!({"command":"start"}), "listening")
@@ -723,12 +736,11 @@ async fn pending_original_listener_eof_stop_logout_and_identity_change_join_actu
         } else {
             drop(tokio::net::TcpListener::bind(peer).await?);
         }
-        fixture.finish().await.map_err(|error| {
+        ingress.finish_case(fixture).await.map_err(|error| {
             io::Error::other(format!(
                 "original pending listener case={index} {termination} HTTPS cleanup: {error}"
             ))
         })?;
     }
-    platform.shutdown().await;
     Ok(())
 }

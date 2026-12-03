@@ -688,6 +688,7 @@ impl Drop for Server {
 pub struct Fixture {
     pub source: PathBuf,
     pub host: PathBuf,
+    pub host_device_id: String,
     pub space: String,
     pub session: String,
     pub online_expiry: u64,
@@ -702,7 +703,8 @@ pub struct Fixture {
     pub requests: Arc<AtomicUsize>,
 }
 
-/// Only the eight sequential management-fence subcases share this transport.
+/// One public HTTPS origin serves sequential cases within one test group.
+/// Each case gets a fresh server, database, and set of device identities.
 /// The Platform owns/reaps its child, including on test failure or unwinding.
 pub struct ManagementIngress {
     origin: String,
@@ -1033,6 +1035,7 @@ impl Fixture {
         Ok(Self {
             source,
             host,
+            host_device_id: host_identity.device_id,
             space,
             session: trusted.id,
             online_expiry: original.claims().expires_at_unix_ms,
