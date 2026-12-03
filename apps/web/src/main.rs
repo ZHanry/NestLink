@@ -1334,7 +1334,7 @@ fn App() -> impl IntoView {
                                     </label>
                                     <div class="records" aria-live="polite">
                                         <Show when=move || list_loaded.get() && list_problem.with(String::is_empty) && visible_records.with(Vec::is_empty)><p class="empty-state">{move || if rows.with(Vec::is_empty) { empty_text.get().current() } else { t("没有匹配的记录。", "No matching records.").to_owned() }}</p></Show>
-                                        <ForEnumerate each=move || visible_records.with(|rows| rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>()) key=Clone::clone children=move |index: ReadSignal<usize>, key: String| {
+                                        <ForEnumerate each=move || visible_records.with(|rows| rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>()) key=Clone::clone children={move |index: ReadSignal<usize>, key: String| {
                                             let record = listed_record(visible_records, index, key.clone());
                                             let active = Memo::new(move |_| selected.with(|row| row.as_ref().is_some_and(|row| row.key == key)));
                                             view! {
@@ -1348,7 +1348,7 @@ fn App() -> impl IntoView {
                                                     <span class="record-status">{move || record.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default())}</span>
                                                 </button>
                                             }
-                                        } />
+                                        }} />
                                     </div>
                                     {move || (section.get() == Section::Audit).then(|| view! {
                                         <div class="audit-pagination" aria-live="polite">
@@ -1650,7 +1650,7 @@ fn DesktopWorkspace(
                             <Show when=move || list_loaded.get() && !busy.get() && list_problem.with(String::is_empty) && query.with(String::is_empty)><p>{move || t("在 Windows 客户端登记第一台设备。", "Enroll your first host in the Windows client.")}</p></Show>
                         </div>
                     </Show>
-                    <ForEnumerate each=move || hosts.with(|hosts| hosts.iter().map(|row| row.key.clone()).collect::<Vec<_>>()) key=Clone::clone children=move |index: ReadSignal<usize>, id: String| {
+                    <ForEnumerate each=move || hosts.with(|hosts| hosts.iter().map(|row| row.key.clone()).collect::<Vec<_>>()) key=Clone::clone children={move |index: ReadSignal<usize>, id: String| {
                         let host = listed_record(hosts, index, id.clone());
                         let title = move || host.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default());
                         let active_id = id.clone();
@@ -1665,7 +1665,7 @@ fn DesktopWorkspace(
                                 <svg class="device-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg>
                             </button>
                         }
-                    } />
+                    }} />
                 </div>
             </section>
             <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")>
