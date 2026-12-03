@@ -233,7 +233,10 @@ pub fn fonts(context: &egui::Context) -> io::Result<bool> {
                 (fonts.join("msyh.ttc"), 1, true),
                 (fonts.join("Deng.ttf"), 0, true),
             ],
-            vec![(fonts.join("seguisb.ttf"), 0), (fonts.join("msyhbd.ttc"), 1)],
+            vec![
+                (fonts.join("seguisb.ttf"), 0),
+                (fonts.join("msyhbd.ttc"), 1),
+            ],
         )
     };
     #[cfg(not(windows))]

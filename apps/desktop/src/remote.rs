@@ -113,6 +113,11 @@ impl RemoteForm {
     }
 
     fn reconcile_one_time_password_context(&mut self, snapshot: &Snapshot) {
+        if self.approval.as_ref().is_some_and(|draft| {
+            !selected_pending_matches(snapshot, self.selected.as_deref(), &draft.request)
+        }) {
+            self.approval = None;
+        }
         let password_context = one_time_password_context(snapshot, self.selected.as_deref());
         if self.one_time_password_context != password_context {
             self.one_time_password = Zeroizing::default();
@@ -122,6 +127,11 @@ impl RemoteForm {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OneTimePasswordContext {
+    account_id: String,
+    session_id: String,
+    generation: u64,
+    host_id: String,
+    controller_id: String,
     request_id: String,
     request_nonce: String,
     policy_revision: u64,
@@ -131,15 +141,15 @@ struct OneTimePasswordContext {
 impl OneTimePasswordContext {
     fn matches_request(&self, request: &RemoteView) -> bool {
         self.request_id == request.id
+            && self.host_id == request.host_device_id
+            && self.controller_id == request.controller_device_id
             && self.request_nonce == request.nonce
             && self.policy_revision == request.policy_revision
             && self.connection_generation == request.connection_generation
     }
 }
 struct ApprovalDraft {
-    id: String,
-    nonce: String,
-    policy_revision: u64,
+    request: RemoteView,
     permissions: [bool; 7],
     paths: Vec<i32>,
 }
@@ -650,6 +660,8 @@ impl DesktopApp {
                     .show(ui, |ui| {
                         if !spacious {
                             ui.spacing_mut().item_spacing.y = 4.;
+                            ui.spacing_mut().interact_size.y = 30.;
+                            ui.spacing_mut().button_padding.y = 4.;
                         }
                         if spacious && self.remote.inspector_tab == 1 {
                             if let Some(view) = selected {
@@ -689,7 +701,9 @@ impl DesktopApp {
                             });
                             ui.add_space(6.);
                         } else {
-                        ui.small(self.t("本次连接的权限", "Permissions for this connection"));
+                        if spacious {
+                            ui.small(self.t("本次连接的权限", "Permissions for this connection"));
+                        }
                         ui.horizontal(|ui| {
                             if ui
                                 .selectable_label(
@@ -1054,7 +1068,8 @@ impl DesktopApp {
                                 if ui
                                     .add_sized(
                                         egui::vec2(if self.english { 126. } else { 104. }, 40.),
-                                        egui::Button::new(self.t("本机被控", "Local sessions")).frame(false),
+                                        egui::Button::new(self.t("本机被控", "Local sessions"))
+                                            .frame(false),
                                     )
                                     .clicked()
                                 {
@@ -1062,19 +1077,23 @@ impl DesktopApp {
                                 }
                                 if waiting > 0
                                     && ui
-                                    .add(
-                                        egui::Button::new(self.t("查看并批准", "Review request"))
-                                            .min_size(egui::vec2(
-                                                if self.english { 126. } else { 114. },
-                                                40.,
-                                            )),
-                                    )
-                                    .on_hover_text(if self.english {
-                                        format!("{waiting} incoming request(s)")
-                                    } else {
-                                        format!("待批准请求：{waiting}")
-                                    })
-                                    .clicked()
+                                        .add(
+                                            egui::Button::new(
+                                                self.t("查看并批准", "Review request"),
+                                            )
+                                            .min_size(
+                                                egui::vec2(
+                                                    if self.english { 126. } else { 114. },
+                                                    40.,
+                                                ),
+                                            ),
+                                        )
+                                        .on_hover_text(if self.english {
+                                            format!("{waiting} incoming request(s)")
+                                        } else {
+                                            format!("待批准请求：{waiting}")
+                                        })
+                                        .clicked()
                                     && let Some(request) = incoming_requests(snapshot).next()
                                 {
                                     self.remote.selected = Some(request.id.clone());
@@ -1190,14 +1209,21 @@ impl DesktopApp {
                     });
             }
             RemoteTab::Host => {
-                egui::ScrollArea::vertical().id_salt("remote-host-access").auto_shrink([false, false]).show(ui, |ui| {
-                    ui.heading(self.t("访问这台电脑", "Access this computer"));
-                    self.remote_password_host_panel(ui, snapshot);
-                    if let Some(command) = self.privileged_panel.show(ui, snapshot, self.english, self.connected) {
-                        let submission = self.bridge.submit_tracked(snapshot.generation, command);
-                        self.privileged_panel.submitted(submission);
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt("remote-host-access")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.heading(self.t("访问这台电脑", "Access this computer"));
+                        self.remote_password_host_panel(ui, snapshot);
+                        if let Some(command) =
+                            self.privileged_panel
+                                .show(ui, snapshot, self.english, self.connected)
+                        {
+                            let submission =
+                                self.bridge.submit_tracked(snapshot.generation, command);
+                            self.privileged_panel.submitted(submission);
+                        }
+                    });
             }
         }
     }
@@ -2033,7 +2059,7 @@ impl DesktopApp {
         busy: bool,
     ) {
         let request_is_current =
-            selected_request_is_current(snapshot, self.remote.selected.as_deref(), request);
+            selected_pending_matches(snapshot, self.remote.selected.as_deref(), request);
         let current_context = one_time_password_context(snapshot, self.remote.selected.as_deref());
         let offer_ready = request_is_current
             && current_context.as_ref().is_some_and(|context| {
@@ -2173,14 +2199,15 @@ impl DesktopApp {
         let is_host = local == Some(request.host_device_id.as_str());
         let is_controller = local == Some(request.controller_device_id.as_str());
         let request_is_current =
-            selected_request_is_current(snapshot, self.remote.selected.as_deref(), request);
+            selected_pending_matches(snapshot, self.remote.selected.as_deref(), request);
         let busy = snapshot.selected_request.loading.is_some()
             || snapshot.native_session.loading.is_some()
             || snapshot.browser_host.loading.is_some();
-        if is_controller && request.status == "pending" && request_is_current {
-            self.remote_password_offer_panel(ui, snapshot, request, busy);
+        let approval_busy = busy || snapshot.requests.loading.is_some();
+        if is_controller && request_is_current {
+            self.remote_password_offer_panel(ui, snapshot, request, approval_busy);
         }
-        if is_host && request.status == "pending" && request_is_current {
+        if is_host && request_is_current {
             let files_only =
                 nestlink_protocol::files::file_session_permission(&request.permissions).is_some();
             let scope_loaded = files_only || snapshot.selected_media_scope.data.is_some();
@@ -2204,17 +2231,11 @@ impl DesktopApp {
                     "请刷新请求以查看视频格式。"
                 });
             }
-            if self.remote.approval.as_ref().is_none_or(|draft| {
-                draft.id != request.id
-                    || draft.nonce != request.nonce
-                    || draft.policy_revision != request.policy_revision
-            }) {
+            if self.remote.approval.as_ref().is_none_or(|draft| !same_pending_request(&draft.request, request)) {
                 let mut permissions = [false; 7];
                 permissions[0] = request.permissions.contains(&1);
                 self.remote.approval = Some(ApprovalDraft {
-                    id: request.id.clone(),
-                    nonce: request.nonce.clone(),
-                    policy_revision: request.policy_revision,
+                    request: request.clone(),
                     permissions,
                     paths: request.paths.clone(),
                 });
@@ -2260,7 +2281,7 @@ impl DesktopApp {
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
-                            !busy
+                            !approval_busy
                                 && scope_loaded
                                 && (draft.permissions[0]
                                     || (files_only
@@ -2278,7 +2299,7 @@ impl DesktopApp {
                     }
                     if ui
                         .add_enabled(
-                            !busy,
+                            !approval_busy,
                             egui::Button::new(if self.english { "Deny" } else { "拒绝" }),
                         )
                         .clicked()
@@ -2302,16 +2323,16 @@ impl DesktopApp {
                     };
                     let action = match snapshot.selected_media_scope.data.as_deref() {
                         Some(Some(scope)) => Action::ApproveMediaRemote {
-                            request_id: draft.id.clone(),
-                            expected_nonce: draft.nonce.clone(),
-                            expected_policy_revision: draft.policy_revision,
+                            request_id: draft.request.id.clone(),
+                            expected_nonce: draft.request.nonce.clone(),
+                            expected_policy_revision: draft.request.policy_revision,
                             choice,
                             reviewed_scope: scope.clone(),
                         },
                         Some(None) => Action::ApproveRemote {
-                            request_id: draft.id.clone(),
-                            expected_nonce: draft.nonce.clone(),
-                            expected_policy_revision: draft.policy_revision,
+                            request_id: draft.request.id.clone(),
+                            expected_nonce: draft.request.nonce.clone(),
+                            expected_policy_revision: draft.request.policy_revision,
                             choice,
                         },
                         None => return,
@@ -2524,11 +2545,7 @@ pub(super) fn incoming_requests(snapshot: &Snapshot) -> impl Iterator<Item = &Re
         .installation
         .as_ref()
         .map(|installation| installation.device_id.as_str());
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|now| u64::try_from(now.as_millis()).ok())
-        .unwrap_or(u64::MAX);
+    let now = unix_millis();
     snapshot
         .requests
         .data
@@ -2572,28 +2589,54 @@ fn is_eligible_host(device: &DeviceView, local_device_id: Option<&str>) -> bool 
             .any(|capability| capability == "host")
 }
 
-fn selected_request_is_current(
+fn unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|now| u64::try_from(now.as_millis()).ok())
+        .unwrap_or(u64::MAX)
+}
+
+fn same_pending_request(left: &RemoteView, right: &RemoteView) -> bool {
+    left.status == "pending"
+        && right.status == "pending"
+        && left.id == right.id
+        && left.host_device_id == right.host_device_id
+        && left.controller_device_id == right.controller_device_id
+        && left.nonce == right.nonce
+        && left.policy_revision == right.policy_revision
+        && left.connection_generation == right.connection_generation
+        && left.permissions == right.permissions
+        && left.paths == right.paths
+        && left.expires_at_unix_ms == right.expires_at_unix_ms
+}
+
+// Inputs stay mounted against the last verified binding during a read. Submit
+// buttons separately require both the inbox and the selected request to be idle.
+fn selected_pending_matches(
     snapshot: &Snapshot,
     selected_id: Option<&str>,
     request: &RemoteView,
 ) -> bool {
+    let local = snapshot.installation.as_ref().map(|view| view.device_id.as_str());
+    let inbox_matches = snapshot.requests.data.as_deref().is_none_or(|inbox| {
+        match inbox.iter().find(|item| item.id == request.id) {
+            Some(item) => same_pending_request(item, request),
+            // The inbox lists requests for the host account. A controller can
+            // have a valid inspected request that is absent from its own inbox.
+            None => local != Some(request.host_device_id.as_str()),
+        }
+    });
     selected_id == Some(request.id.as_str())
-        && snapshot.requests.loading.is_none()
+        && snapshot.authentication == nestlink_app_core::Authentication::SignedIn
+        && snapshot.principal.is_some()
+        && request.expires_at_unix_ms > unix_millis()
         && snapshot.requests.error.is_none()
-        && snapshot.selected_request.loading.is_none()
         && snapshot.selected_request.error.is_none()
-        && request.status == "pending"
-        && snapshot
-            .selected_request
-            .data
-            .as_deref()
-            .is_some_and(|current| {
-                current.id == request.id
-                    && current.nonce == request.nonce
-                    && current.policy_revision == request.policy_revision
-                    && current.connection_generation == request.connection_generation
-                    && current.status == "pending"
-            })
+        && inbox_matches
+        && snapshot.selected_request.data.as_deref().is_some_and(|current| {
+            same_pending_request(current, request)
+        })
 }
 
 fn one_time_password_context(
@@ -2605,15 +2648,24 @@ fn one_time_password_context(
     {
         return None;
     }
+    let principal = snapshot.principal.as_ref()?;
     let request = snapshot.selected_request.data.as_deref()?;
-    if !selected_request_is_current(snapshot, selected_id, request) {
+    if snapshot.authentication != nestlink_app_core::Authentication::SignedIn
+        || snapshot.installation.as_ref()?.device_id != request.controller_device_id
+        || !selected_pending_matches(snapshot, selected_id, request)
+    {
         return None;
     }
     let offer = snapshot.remote_password_offer.data.as_deref()?;
-    if offer.request_id != request.id || !offer.settings.active {
+    if offer.request_id != request.id || !offer.settings.active || offer.settings.expires_at_unix_ms <= unix_millis() {
         return None;
     }
     Some(OneTimePasswordContext {
+        account_id: principal.account_id.clone(),
+        session_id: principal.session_id.clone(),
+        generation: snapshot.generation,
+        host_id: request.host_device_id.clone(),
+        controller_id: request.controller_device_id.clone(),
         request_id: request.id.clone(),
         request_nonce: request.nonce.clone(),
         policy_revision: request.policy_revision,
@@ -2784,7 +2836,7 @@ mod tests {
             paths: vec![1],
             nonce: "request-nonce".into(),
             policy_revision: 4,
-            expires_at_unix_ms: 100,
+            expires_at_unix_ms: u64::MAX,
             status: status.into(),
             lease_sequence: 0,
             connection_generation: 7,
@@ -2800,7 +2852,7 @@ mod tests {
                 revision,
                 permissions: vec![1],
                 paths: vec![1],
-                expires_at_unix_ms: 200,
+                expires_at_unix_ms: u64::MAX,
                 active,
             },
         }
@@ -2808,7 +2860,21 @@ mod tests {
 
     fn snapshot_with_password_offer(status: &str, offer: RemotePasswordOffer) -> Snapshot {
         let request = request(status);
-        let mut snapshot = Snapshot::default();
+        let mut snapshot = Snapshot {
+            authentication: nestlink_app_core::Authentication::SignedIn,
+            principal: Some(nestlink_protocol::api::Principal {
+                account_id: "account".into(),
+                session_id: "session".into(),
+                name: "User".into(),
+                is_admin: false,
+                access_expires: u64::MAX,
+            }),
+            installation: Some(nestlink_app_core::InstallationView {
+                device_id: request.controller_device_id.clone(),
+                public_key_sha256: [0; 32],
+            }),
+            ..Default::default()
+        };
         snapshot.selected_request.data = Some(Arc::new(request));
         snapshot.remote_password_offer.data = Some(Arc::new(offer));
         snapshot
@@ -2915,6 +2981,11 @@ mod tests {
         assert_eq!(
             selected,
             Some(OneTimePasswordContext {
+                account_id: "account".into(),
+                session_id: "session".into(),
+                generation: snapshot.generation,
+                host_id: HOST_ID.into(),
+                controller_id: "00000000-0000-4000-8000-000000000002".into(),
                 request_id: REQUEST_ID.into(),
                 request_nonce: "request-nonce".into(),
                 policy_revision: 4,
@@ -2956,6 +3027,50 @@ mod tests {
             code: None,
         });
         assert_eq!(one_time_password_context(&snapshot, Some(REQUEST_ID)), None);
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn a_cached_request_keeps_the_typed_password_during_reads_and_clears_it_on_change() {
+        let mut snapshot =
+            snapshot_with_password_offer("pending", password_offer(REQUEST_ID, 8, true));
+        let mut form = RemoteForm {
+            selected: Some(REQUEST_ID.into()),
+            one_time_password_context: one_time_password_context(&snapshot, Some(REQUEST_ID)),
+            one_time_password: Zeroizing::new("user-typed-secret".into()),
+            ..RemoteForm::default()
+        };
+        let operation = serde_json::from_str("1").expect("operation ID");
+        snapshot.requests.loading = Some(operation);
+        snapshot.selected_request.loading = Some(operation);
+        form.reconcile_one_time_password_context(&snapshot);
+        assert_eq!(form.one_time_password.as_str(), "user-typed-secret");
+
+        snapshot.requests.loading = None;
+        snapshot.selected_request.loading = None;
+        form.reconcile_one_time_password_context(&snapshot);
+        assert_eq!(form.one_time_password.as_str(), "user-typed-secret");
+
+        for change in 0..5 {
+            let mut changed = snapshot.clone();
+            match change {
+                0 => changed.generation += 1,
+                1 => changed.principal.as_mut().expect("principal").session_id = "new".into(),
+                2 => Arc::make_mut(changed.selected_request.data.as_mut().expect("request"))
+                    .host_device_id = "another-host".into(),
+                3 => changed.requests.error = Some(Failure {
+                    kind: FailureKind::Timeout,
+                    status: None,
+                    code: None,
+                }),
+                _ => Arc::make_mut(changed.selected_request.data.as_mut().expect("request"))
+                    .expires_at_unix_ms = 0,
+            }
+            form.one_time_password_context = one_time_password_context(&snapshot, Some(REQUEST_ID));
+            form.one_time_password = Zeroizing::new("user-typed-secret".into());
+            form.reconcile_one_time_password_context(&changed);
+            assert!(form.one_time_password.is_empty());
+        }
     }
 
     #[test]

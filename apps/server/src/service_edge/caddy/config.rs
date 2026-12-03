@@ -187,7 +187,11 @@ impl CaddyServiceConfig {
         Ok(bootstrap)
     }
 }
-fn management_route(host: &str, upstream: SocketAddr, web_root: Option<&Path>) -> io::Result<Value> {
+fn management_route(
+    host: &str,
+    upstream: SocketAddr,
+    web_root: Option<&Path>,
+) -> io::Result<Value> {
     let proxy = json!({"handler":"reverse_proxy","upstreams":[{"dial":upstream.to_string()}]});
     let content = match web_root {
         None => proxy,

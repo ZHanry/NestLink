@@ -470,8 +470,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 nestlink_server::service_edge::caddy::CaddyServiceConfig::load(&caddy_config)?;
             let bytes = read_private(&namespace, 32 * 1024)?;
             let namespace = serde_json::from_slice(&bytes)?;
-            let json =
-                config.bootstrap_management(&namespace, management_upstream, web_root.as_deref())?;
+            let json = config.bootstrap_management(
+                &namespace,
+                management_upstream,
+                web_root.as_deref(),
+            )?;
             create_private(&output, &serde_json::to_vec_pretty(&json)?)?;
             println!(
                 "Dedicated Caddy configuration created; validate and load it before node-edge starts."

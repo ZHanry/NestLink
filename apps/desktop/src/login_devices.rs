@@ -34,7 +34,8 @@ impl DesktopApp {
             ),
         );
         ui.horizontal(|ui| {
-            if icons::tool_button(ui, Icon::Refresh, self.t("刷新登录设备", "Refresh logins")).clicked()
+            if icons::tool_button(ui, Icon::Refresh, self.t("刷新登录设备", "Refresh logins"))
+                .clicked()
             {
                 self.load(snapshot, Page::AccountSecurity);
             }
@@ -58,7 +59,13 @@ impl DesktopApp {
             return;
         };
         if !security.session_management_available {
-            widgets::notice(ui,self.t("请升级服务器以管理登录设备。", "Update the server to manage signed-in devices."));
+            widgets::notice(
+                ui,
+                self.t(
+                    "请升级服务器以管理登录设备。",
+                    "Update the server to manage signed-in devices.",
+                ),
+            );
             return;
         }
         widgets::surface(ui).show(ui, |ui| {

@@ -1779,7 +1779,14 @@ fn directory_refresh_is_silent_coalesced_and_recoverable() {
     workspace.frame(size, vec![]);
     assert!(matches!(
         workspace.app.bridge.layout_submission(),
-        Some((_, Command::Submit { action: Action::Load { page: Page::Devices } }))
+        Some((
+            _,
+            Command::Submit {
+                action: Action::Load {
+                    page: Page::Devices
+                }
+            }
+        ))
     ));
     workspace.frame(size, vec![]);
     assert!(workspace.app.bridge.layout_submission().is_none());
@@ -1792,7 +1799,12 @@ fn directory_refresh_is_silent_coalesced_and_recoverable() {
     workspace.app.remote.next_directory_poll = std::time::Instant::now();
     workspace.frame(size, vec![]);
     assert!(workspace.app.bridge.layout_submission().is_none());
-    assert_eq!(workspace.bounds("Test computer 2").len(), 1);
+    assert_eq!(
+        workspace
+            .bounds_with_role("Test computer 2", Some(egui::accesskit::Role::Button))
+            .len(),
+        1
+    );
     assert!(workspace.label_bounds("正在刷新设备").is_empty());
 
     let mut failed = enrolled_snapshot();
@@ -2057,6 +2069,41 @@ fn request_task_snapshot(status: &str) -> Snapshot {
     snapshot.selected_request.data = Some(Arc::new(request.clone()));
     snapshot.requests.data = Some(Arc::new(vec![request]));
     snapshot
+}
+
+#[test]
+fn pending_approval_stays_visible_but_cannot_submit_during_an_inbox_read() {
+    let size = egui::vec2(1200., 800.);
+    let mut snapshot = request_task_snapshot("pending");
+    snapshot.selected_media_scope.data = Some(Arc::new(None));
+    let mut workspace = Workspace::new(snapshot.clone());
+    workspace.app.remote.selected = snapshot.selected_request.data.as_ref().map(|request| request.id.clone());
+    for _ in 0..5 {
+        workspace.frame(size, vec![]);
+    }
+    let label = "批准所选权限";
+    let bounds = workspace.bounds_with_role(label, Some(egui::accesskit::Role::Button));
+    assert_eq!(bounds.len(), 1);
+    let button = *workspace.nodes.iter().find(|(_, node)| {
+        node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+    }).map(|(id, _)| id).expect("approval button");
+    assert!(!workspace.nodes[&button].is_disabled());
+
+    snapshot.requests.loading = Some(serde_json::from_str("1").expect("operation ID"));
+    workspace.app.bridge.layout_snapshot(snapshot.clone());
+    workspace.frame(size, vec![]);
+    assert_eq!(workspace.bounds_with_role(label, Some(egui::accesskit::Role::Button)), bounds);
+    assert!(workspace.nodes[&button].is_disabled());
+
+    snapshot.requests.loading = None;
+    workspace.app.bridge.layout_snapshot(snapshot.clone());
+    workspace.frame(size, vec![]);
+    assert!(!workspace.nodes[&button].is_disabled());
+
+    snapshot.requests.data = Some(Arc::new(Vec::new()));
+    workspace.app.bridge.layout_snapshot(snapshot);
+    workspace.frame(size, vec![]);
+    assert!(workspace.bounds_with_role(label, Some(egui::accesskit::Role::Button)).is_empty());
 }
 
 #[test]
@@ -2376,6 +2423,15 @@ fn selecting_devices_and_refreshing_long_names_keep_the_entry_visible_and_fixed(
             }
         }
         assert!(status_painted, "selected device status is missing");
+        if size == egui::vec2(760., 560.) {
+            let options = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "连接选项" => {
+                    Some((shape.clip_rect, text.galley.rect.translate(text.pos.to_vec2())))
+                }
+                _ => None,
+            }).expect("compact connection options");
+            assert!(options.0.expand(0.5).contains_rect(options.1), "compact connection options are clipped: {options:?}");
+        }
         for phase in 0..12 {
             let mut snapshot = enrolled_snapshot();
             if phase % 3 != 0 {

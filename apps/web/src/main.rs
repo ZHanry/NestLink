@@ -168,7 +168,11 @@ impl Record {
 
 // Keep the row's DOM identity across metadata updates while reading its
 // current position after filtering or reordering.
-fn listed_record(records: Memo<Vec<Record>>, index: ReadSignal<usize>, key: String) -> Memo<Option<Record>> {
+fn listed_record(
+    records: Memo<Vec<Record>>,
+    index: ReadSignal<usize>,
+    key: String,
+) -> Memo<Option<Record>> {
     Memo::new(move |_| {
         let index = index.get();
         records.with(|rows| rows.get(index).filter(|row| row.key == key).cloned())
@@ -493,72 +497,70 @@ fn App() -> impl IntoView {
         });
     });
 
-    let fetch_rows = Callback::new(
-        move |(sdk, current, quiet): (SdkHandle, Section, bool)| {
-            let revision = load_revision.get_untracked();
-            let session = session_revision.get_untracked();
-            let auth_sdk = sdk.clone();
-            spawn_local(async move {
-                let result = load_records(sdk, current, 0).await;
-                if quiet {
-                    let _ = sync_pending.try_set(false);
+    let fetch_rows = Callback::new(move |(sdk, current, quiet): (SdkHandle, Section, bool)| {
+        let revision = load_revision.get_untracked();
+        let session = session_revision.get_untracked();
+        let auth_sdk = sdk.clone();
+        spawn_local(async move {
+            let result = load_records(sdk, current, 0).await;
+            if quiet {
+                let _ = sync_pending.try_set(false);
+            }
+            if load_revision.try_get_untracked() != Some(revision)
+                || session_revision.get_untracked() != session
+                || screen.get_untracked() != Screen::Workspace
+            {
+                return;
+            }
+            match result {
+                Ok((data, policy, audit)) => {
+                    let query = record_query.get_untracked().trim().to_lowercase();
+                    #[cfg(target_arch = "wasm32")]
+                    if current == Section::Desktop {
+                        selected.with_untracked(|row| {
+                            restore_removed_device_focus(&data.rows, &query, row.as_ref())
+                        });
+                    }
+                    if let Some(previous) = selected.get_untracked() {
+                        let latest = data.rows.iter().find(|row| {
+                            row.key == previous.key
+                                && (current != Section::Desktop
+                                    || (row.connectable && row.matches_device_query(&query)))
+                        });
+                        if latest != Some(&previous) {
+                            selected.set(latest.cloned());
+                        }
+                    }
+                    if rows.with_untracked(|old| *old != data.rows) {
+                        rows.set(data.rows);
+                    }
+                    list_loaded.set(true);
+                    list_problem.set(String::new());
+                    empty_text.set(data.empty);
+                    audit_page.set(audit);
+                    if let Some((revision, value)) = policy {
+                        policy_revision.set(revision);
+                        forwarding.set(value.server_forwarding);
+                        peer_path.set(value.peer_path_mode);
+                        ingress.set(value.public_ingress);
+                    }
                 }
-                if load_revision.try_get_untracked() != Some(revision)
-                    || session_revision.get_untracked() != session
-                    || screen.get_untracked() != Screen::Workspace
-                {
+                Err(problem) if problem.requires_sign_in => {
+                    auth_failure.run(auth_sdk);
                     return;
                 }
-                match result {
-                    Ok((data, policy, audit)) => {
-                        let query = record_query.get_untracked().trim().to_lowercase();
-                        #[cfg(target_arch = "wasm32")]
-                        if current == Section::Desktop {
-                            selected.with_untracked(|row| {
-                                restore_removed_device_focus(&data.rows, &query, row.as_ref())
-                            });
-                        }
-                        if let Some(previous) = selected.get_untracked() {
-                            let latest = data.rows.iter().find(|row| {
-                                row.key == previous.key
-                                    && (current != Section::Desktop
-                                        || (row.connectable && row.matches_device_query(&query)))
-                            });
-                            if latest != Some(&previous) {
-                                selected.set(latest.cloned());
-                            }
-                        }
-                        if rows.with_untracked(|old| *old != data.rows) {
-                            rows.set(data.rows);
-                        }
-                        list_loaded.set(true);
-                        list_problem.set(String::new());
-                        empty_text.set(data.empty);
-                        audit_page.set(audit);
-                        if let Some((revision, value)) = policy {
-                            policy_revision.set(revision);
-                            forwarding.set(value.server_forwarding);
-                            peer_path.set(value.peer_path_mode);
-                            ingress.set(value.public_ingress);
-                        }
+                Err(problem) if current.live_list() => {
+                    if list_problem.get_untracked() != problem.message {
+                        list_problem.set(problem.message);
                     }
-                    Err(problem) if problem.requires_sign_in => {
-                        auth_failure.run(auth_sdk);
-                        return;
-                    }
-                    Err(problem) if current.live_list() => {
-                        if list_problem.get_untracked() != problem.message {
-                            list_problem.set(problem.message);
-                        }
-                    }
-                    Err(problem) => error.set(problem.message),
                 }
-                if !quiet {
-                    busy.set(false);
-                }
-            });
-        },
-    );
+                Err(problem) => error.set(problem.message),
+            }
+            if !quiet {
+                busy.set(false);
+            }
+        });
+    });
 
     let load = Callback::new({
         move |key: String| {
@@ -632,7 +634,9 @@ fn App() -> impl IntoView {
                 || remote_target.with_untracked(Option::is_some)
                 || pending_revoke.with_untracked(Option::is_some)
                 || (current == Section::Hosts && selected.with_untracked(Option::is_some))
-                || web_sys::window().and_then(|window| window.document()).is_none_or(|doc| doc.hidden())
+                || web_sys::window()
+                    .and_then(|window| window.document())
+                    .is_none_or(|doc| doc.hidden())
             {
                 return;
             }
@@ -764,10 +768,19 @@ fn App() -> impl IntoView {
                                 busy.set(false);
                                 let page = web_sys::window()
                                     .and_then(|window| window.session_storage().ok().flatten())
-                                    .and_then(|storage| storage.get_item("nestlink.management-section").ok().flatten())
+                                    .and_then(|storage| {
+                                        storage
+                                            .get_item("nestlink.management-section")
+                                            .ok()
+                                            .flatten()
+                                    })
                                     .map(|key| Section::from_key(&key))
                                     .unwrap_or(Section::Desktop);
-                                let page = if spaces_panel::invitation_pending() { Section::Spaces } else { page };
+                                let page = if spaces_panel::invitation_pending() {
+                                    Section::Spaces
+                                } else {
+                                    page
+                                };
                                 load.run(page.key().to_owned());
                                 return;
                             }
@@ -1323,9 +1336,9 @@ fn App() -> impl IntoView {
                                         <Show when=move || list_loaded.get() && list_problem.with(String::is_empty) && visible_records.with(Vec::is_empty)><p class="empty-state">{move || if rows.with(Vec::is_empty) { empty_text.get().current() } else { t("没有匹配的记录。", "No matching records.").to_owned() }}</p></Show>
                                         <ForEnumerate each=move || visible_records.with(|rows| rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>()) key=Clone::clone children=move |index: ReadSignal<usize>, key: String| {
                                             let record = listed_record(visible_records, index, key.clone());
-                                            let active = move || selected.with(|row| row.as_ref().is_some_and(|row| row.key == key));
+                                            let active = Memo::new(move |_| selected.with(|row| row.as_ref().is_some_and(|row| row.key == key)));
                                             view! {
-                                                <button class="record" class:selected=active.clone() type="button" aria-pressed=move || active().to_string() on:click=move |_| {
+                                                <button class="record" class:selected=move || active.get() type="button" aria-pressed=move || active.get().to_string() on:click=move |_| {
                                                     if let Some(row) = record.get_untracked()
                                                         && !selected.with_untracked(|chosen| chosen.as_ref().is_some_and(|chosen| chosen.key == row.key)) {
                                                         selected.set(Some(row));
@@ -1509,14 +1522,20 @@ fn restore_removed_device_focus(rows: &[Record], query: &str, selected: Option<&
         None
     };
     if let Some(id) = id
-        && !rows.iter().any(|row| row.id == id && row.connectable && row.matches_device_query(query))
+        && !rows
+            .iter()
+            .any(|row| row.id == id && row.connectable && row.matches_device_query(query))
     {
         request_animation_frame(move || {
             // Removing a focused card or hiding the permission pane normally
             // leaves focus on body. Respect a user who has already moved on.
             if document.active_element().is_some_and(|element| {
                 element.tag_name() == "BODY"
-                    || element.closest("#device-detail[hidden]").ok().flatten().is_some()
+                    || element
+                        .closest("#device-detail[hidden]")
+                        .ok()
+                        .flatten()
+                        .is_some()
             }) && let Some(input) = document
                 .get_element_by_id("device-search")
                 .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
@@ -1585,7 +1604,8 @@ fn DesktopWorkspace(
         })
     });
     // Keep the mounted permission draft and keyboard focus on a host rename.
-    let selected_id = Memo::new(move |_| selected.with(|row| row.as_ref().map(|row| row.id.clone())));
+    let selected_id =
+        Memo::new(move |_| selected.with(|row| row.as_ref().map(|row| row.id.clone())));
     let open_device = move |row: &Record, previous| {
         if selected.with_untracked(|chosen| chosen.as_ref() != Some(row)) {
             selected.set(Some(row.clone()));
@@ -1634,9 +1654,9 @@ fn DesktopWorkspace(
                         let host = listed_record(hosts, index, id.clone());
                         let title = move || host.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default());
                         let active_id = id.clone();
-                        let active = move || selected.with(|row| row.as_ref().is_some_and(|row| row.key == active_id));
+                        let active = Memo::new(move |_| selected.with(|row| row.as_ref().is_some_and(|row| row.key == active_id)));
                         view! {
-                            <button id=format!("host-row-{id}") class="record device-record" class:selected=active.clone() type="button" aria-controls="device-detail" aria-pressed=move || active().to_string() on:click=move |_| {
+                            <button id=format!("host-row-{id}") class="record device-record" class:selected=move || active.get() type="button" aria-controls="device-detail" aria-pressed=move || active.get().to_string() on:click=move |_| {
                                 if let Some(row) = host.get_untracked() {
                                     open_device(&row, Some("device-directory"));
                                 }

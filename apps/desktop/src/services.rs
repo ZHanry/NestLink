@@ -533,7 +533,11 @@ impl ServicePanel {
             |ui| {
                 if ui
                     .add_enabled_ui(!busy, |ui| {
-                        crate::icons::tool_button(ui, crate::icons::Icon::Refresh, t("刷新", "Refresh"))
+                        crate::icons::tool_button(
+                            ui,
+                            crate::icons::Icon::Refresh,
+                            t("刷新", "Refresh"),
+                        )
                     })
                     .inner
                     .clicked()

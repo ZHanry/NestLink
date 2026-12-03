@@ -383,7 +383,11 @@ pub fn section<T>(ui: &mut egui::Ui, section: &Section<T>, english: bool) {
     if section.loading.is_some() && section.data.is_none() {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(16.));
-            ui.small(if english { "Loading…" } else { "正在加载…" });
+            ui.small(if english {
+                "Loading…"
+            } else {
+                "正在加载…"
+            });
         });
     }
     if let Some(error) = &section.error {

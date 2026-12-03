@@ -164,8 +164,12 @@ impl DesktopApp {
             ),
             90.,
             |ui| {
-                if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
-                    .clicked()
+                if crate::icons::tool_button(
+                    ui,
+                    crate::icons::Icon::Refresh,
+                    self.t("刷新", "Refresh"),
+                )
+                .clicked()
                 {
                     self.load(snapshot, Page::AccountSecurity);
                 }
@@ -356,8 +360,12 @@ impl DesktopApp {
                 {
                     self.workspace.account_create_open = true;
                 }
-                if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
-                    .clicked()
+                if crate::icons::tool_button(
+                    ui,
+                    crate::icons::Icon::Refresh,
+                    self.t("刷新", "Refresh"),
+                )
+                .clicked()
                 {
                     self.load(snapshot, Page::Accounts);
                 }
@@ -442,8 +450,12 @@ impl DesktopApp {
                 {
                     self.workspace.quota_draft = snapshot.relay_quota.data.as_ref().map(|q| **q);
                 }
-                if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
-                    .clicked()
+                if crate::icons::tool_button(
+                    ui,
+                    crate::icons::Icon::Refresh,
+                    self.t("刷新", "Refresh"),
+                )
+                .clicked()
                 {
                     for page in [
                         Page::Policy,
@@ -677,8 +689,12 @@ impl DesktopApp {
             ),
             90.,
             |ui| {
-                if crate::icons::tool_button(ui, crate::icons::Icon::Refresh, self.t("刷新", "Refresh"))
-                    .clicked()
+                if crate::icons::tool_button(
+                    ui,
+                    crate::icons::Icon::Refresh,
+                    self.t("刷新", "Refresh"),
+                )
+                .clicked()
                 {
                     self.load(snapshot, Page::Nodes);
                 }

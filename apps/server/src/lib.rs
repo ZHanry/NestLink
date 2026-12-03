@@ -25,7 +25,6 @@ mod spaces;
 mod trusted;
 mod turn;
 mod web;
-pub use web::router_with_web;
 use axum::{
     Json, Router,
     body::Body,
@@ -63,6 +62,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Semaphore, broadcast};
+pub use web::router_with_web;
 
 type RateBuckets = HashMap<String, HashMap<String, (Instant, u32)>>;
 

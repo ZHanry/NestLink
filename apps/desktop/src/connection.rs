@@ -429,10 +429,16 @@ impl DesktopApp {
                             let text = RichText::new(label).color(ui.visuals().hyperlink_color);
                             let change = ui.add(egui::Button::new(text).frame(false)).clicked();
                             if let Some(server) = &snapshot.server {
-                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.add(egui::Label::new(RichText::new(&server.origin).small()).truncate())
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(RichText::new(&server.origin).small())
+                                                .truncate(),
+                                        )
                                         .on_hover_text(&server.origin);
-                                });
+                                    },
+                                );
                             }
                             change
                         },
