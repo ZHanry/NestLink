@@ -1655,14 +1655,16 @@ fn DesktopWorkspace(
                         let host = listed_record(hosts, index, id.clone());
                         let title = move || host.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default());
                         let active_id = id.clone();
+                        let device_row_id = format!("host-row-{id}");
+                        let id_tooltip = id.clone();
                         let active = Memo::new(move |_| selected.with(|row| row.as_ref().is_some_and(|row| row.key == active_id)));
                         view! {
-                            <button id=format!("host-row-{id}") class="record device-record" class:selected=move || active.get() type="button" aria-controls="device-detail" aria-pressed=move || active.get().to_string() on:click=move |_| {
+                            <button id=device_row_id class="record device-record" class:selected=move || active.get() type="button" aria-controls="device-detail" aria-pressed=move || active.get().to_string() on:click=move |_| {
                                 if let Some(row) = host.get_untracked() {
                                     open_device(&row, Some("device-directory"));
                                 }
                             }>
-                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=title>{title}</strong><span class="directory-device-id"><span>"ID"</span><code title=id.clone()>{id}</code></span></span><small class="device-availability">{move || host.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default())}</small>
+                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=title>{title}</strong><span class="directory-device-id"><span>"ID"</span><code title=id_tooltip>{id}</code></span></span><small class="device-availability">{move || host.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default())}</small>
                                 <svg class="device-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg>
                             </button>
                         }
