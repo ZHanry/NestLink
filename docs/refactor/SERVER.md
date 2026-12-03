@@ -4,7 +4,7 @@
 
 当前源码生成的候选服务端 DEB 自带 Web 界面，运行 `/opt/nestlink-rc/server/nestlink-server control --config <部署目录>/server.toml` 即可提供页面。部署目录和它的父目录须由服务账号持有且权限为 `0700`。OCI 镜像的默认启动命令提供相同入口。生产部署用 Caddy 将管理域名整站转发到控制服务，浏览器打开 `https://<管理域名>/`，Windows 客户端也填写这个地址。
 
-OCI 将持久卷挂载到 `/data`，由 UID/GID `65532:65532` 持有，权限为 `0700`。首次启动前用同一镜像执行 `init --directory /data/deployment --management-origin https://<管理域名>`。默认启动读取 `/data/deployment/server.toml`，部署锁保存在父目录 `/data`。从旧镜像升级时，先停服务并备份，再将旧部署目录放在持久卷的 `deployment` 子目录中完成迁移。控制服务监听回环地址。Linux 主机上的 Caddy 配合 `--network host` 启动服务容器；使用容器内的 Caddy 时，让它与控制服务共用网络命名空间。
+OCI 将持久卷挂载到 `/data`，由 UID/GID `65532:65532` 持有，权限为 `0700`。首次启动前用同一镜像执行 `init --directory /data/deployment --management-origin https://<管理域名>`。默认启动读取 `/data/deployment/server.toml`，部署锁保存在父目录 `/data`。从旧镜像升级时，先停服务并备份，再将旧部署目录放在持久卷的 `deployment` 子目录中完成迁移。若使用 Docker 命名卷并自行设定卷权限，挂载时添加 `volume-nocopy`。控制服务监听回环地址。Linux 主机上的 Caddy 配合 `--network host` 启动服务容器；使用容器内的 Caddy 时，让它与控制服务共用网络命名空间。
 
 单独部署 CI 生成的 Web 压缩包时，把它解压到只含公开站点文件的目录，用 `control --config <配置> --web-root <站点目录>` 启动。配置、数据库和密钥应保存在私密部署目录。
 

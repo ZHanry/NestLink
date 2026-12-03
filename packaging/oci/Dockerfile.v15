@@ -10,6 +10,7 @@ LABEL org.opencontainers.image.title="NestLink v15" \
 COPY --chmod=0755 nestlink-server /usr/local/bin/nestlink-server
 COPY web/ /usr/share/nestlink/web/
 COPY notices/ /usr/share/doc/nestlink/notices/
+RUN install -d -m 0700 -o 65532 -g 65532 /data
 USER 65532:65532
 WORKDIR /data
 VOLUME ["/data"]

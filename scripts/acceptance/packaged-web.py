@@ -40,7 +40,7 @@ def image_server(image, init):
     name = "nestlink-web-" + uuid4().hex
     docker = ["sudo", "docker"]
     run(*docker, "volume", "create", name)
-    mount = ["--volume", name + ":/data"]
+    mount = ["--mount", f"type=volume,source={name},target=/data,volume-nocopy"]
     try:
         run(*docker, "run", "--rm", *mount, "--user", "0", "--entrypoint", "/bin/sh",
             image, "-ec", "chown 65532:65532 /data && chmod 0700 /data")
