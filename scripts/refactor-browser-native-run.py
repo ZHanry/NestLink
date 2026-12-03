@@ -507,7 +507,8 @@ def validate_file_receipts(browser, host, data, database, exit_codes, expected_b
     for field in ("capture_prepared", "capture_reset", "audio_enabled", "audio_reset"):
         require(host.get(field) is False, field)
     owned = browser.get("owned_data", {})
-    for field in ("passed", "files_only", "upload_acknowledged_by_actual_ui", "private_stage_removed",
+    for field in ("passed", "files_only", "password_dialog_cancelled_without_submission",
+                  "upload_acknowledged_by_actual_ui", "private_stage_removed",
                   "panel_close_revoked_approvals", "owned_saved_file_removed", "browser_storage_lock_released",
                   "download_observers_closed"):
         require(owned.get(field) is True, field)

@@ -113,8 +113,8 @@ mod tests {
         assert_eq!(
             migrated
                 .connection
-                .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-            52
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
+            crate::SCHEMA_VERSION
         );
         Ok(())
     }

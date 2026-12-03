@@ -449,23 +449,49 @@ async function filesOnly(page, ready, args, report) {
   await page.locator(fields + ' label:nth-of-type(4) input').click();
   await page.locator(fields + ' .access-settings > button').click();
   await page.select(fields + ' select[name="connection-route"]', 'direct_only');
+  await page.select(fields + ' select[name="access-method"]', 'password');
   await page.locator(fields + ' dialog:modal .primary').click();
   const native = path.dirname(path.resolve(args.ready));
-  await page.locator('.desktop-detail-actions > button.primary').click();
-  const pending = path.join(native, 'cancel-pending.json');
-  const deadline = performance.now() + 20000;
-  while (!fs.existsSync(pending) && performance.now() < deadline) await sleep(25);
-  check(fs.existsSync(pending), 'Host did not observe the first pending file request');
-  const cancelled = JSON.parse(fs.readFileSync(pending)).id;
   const revoke = id => page.waitForResponse(response => response.request().method() === 'DELETE'
     && new URL(response.url()).pathname === '/api/v3/remote/' + id && response.status() === 204);
-  const cancelResponse = revoke(cancelled);
-  await page.locator('.remote-actions button.danger').click();
-  await cancelResponse;
-  await page.waitForFunction(() => !document.querySelector('.retry-cleanup-slot button')
-    && document.querySelector('.remote-footer > button.primary')?.disabled === false);
-  check(await page.evaluate(() => window.__nativeProbePeers.length === 0), 'Cancelling before approval created a peer');
-  data.cancelled_before_approval = cancelled;
+  let submissions = 0;
+  const observeSubmission = request => {
+    if (request.method() === 'POST' && /^\/api\/v3\/remote\/[^/]+\/password$/.test(new URL(request.url()).pathname)) submissions++;
+  };
+  page.on('request', observeSubmission);
+  try {
+    const [offer] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'GET' && response.status() === 200
+        && /^\/api\/v3\/remote\/[^/]+\/password$/.test(new URL(response.url()).pathname)),
+      page.locator('.desktop-detail-actions > button.primary').click(),
+    ]);
+    const pending = path.join(native, 'cancel-pending.json');
+    const deadline = performance.now() + 20000;
+    while (!fs.existsSync(pending) && performance.now() < deadline) await sleep(25);
+    check(fs.existsSync(pending), 'Host did not observe the first pending file request');
+    const cancelled = JSON.parse(fs.readFileSync(pending)).id;
+    check(new URL(offer.url()).pathname === '/api/v3/remote/' + cancelled + '/password', 'The password offer belongs to a different request');
+    const input = '#remote-session dialog:modal #remote-access-password';
+    await page.waitForSelector(input, { visible: true });
+    await page.locator(input).fill('unsent-fixture-text');
+    await Promise.all([revoke(cancelled), page.keyboard.press('Escape')]);
+    await page.waitForFunction(() => !document.querySelector('.remote-password')?.closest('dialog')?.open
+      && document.querySelector('#remote-access-password')?.value === ''
+      && !document.querySelector('.retry-cleanup-slot button') && document.querySelector('.remote-footer > button.primary')?.disabled === false);
+    check(submissions === 0, 'Cancelling the password prompt submitted a password');
+    check(await page.evaluate(() => window.__nativeProbePeers.length === 0), 'Cancelling before approval created a peer');
+    data.cancelled_before_approval = cancelled;
+    data.password_dialog_cancelled_without_submission = true;
+  } finally {
+    page.off('request', observeSubmission);
+  }
+  const remoteFields = '#remote-permissions';
+  if (!await page.$eval('[aria-controls="remote-permissions"]', button => button.getAttribute('aria-expanded') === 'true')) {
+    await page.locator('[aria-controls="remote-permissions"]').click();
+  }
+  await page.locator(remoteFields + ' .access-settings > button').click();
+  await page.select(remoteFields + ' dialog:modal select[name="access-method"]', 'local_approval');
+  await page.locator(remoteFields + ' dialog:modal .primary').click();
   await page.locator('.remote-footer > button.primary').click();
   await page.waitForFunction(() => {
     const panel = document.querySelector('.file-session-stage .remote-data-panel');
@@ -497,7 +523,7 @@ async function filesOnly(page, ready, args, report) {
   while (!report.initial_permits.length && performance.now() < permitDeadline) await sleep(25);
   check(report.initial_permits.length === 1, 'Exactly one approved permit required after the first cancelled request');
   const active = report.initial_permits[0].session_id;
-  check(active !== cancelled && typeof active === 'string', 'The new permit must belong to a fresh file request');
+  check(active !== data.cancelled_before_approval && typeof active === 'string', 'The new permit must belong to a fresh file request');
   const stopResponse = revoke(active);
   await page.locator('.remote-actions button.danger').click();
   await stopResponse;

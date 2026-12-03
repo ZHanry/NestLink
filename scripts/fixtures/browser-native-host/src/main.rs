@@ -778,6 +778,20 @@ async fn run() -> Result {
             _ => return Err("owned native fixture requires Windows or Linux".into()),
         };
         sdk.enroll(&installation, "Owned synthetic media fixture".into(), platform.into(), capabilities, "direct_only".into()).await?;
+        if files_only {
+            // The browser cancels the first request at the password prompt. It never receives this secret.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+            sdk.configure_remote_password(
+                &installation,
+                nestlink_protocol::api::RemotePasswordSettings {
+                    expected_revision: 0,
+                    permissions: permissions.clone(),
+                    paths: vec![Path::Direct as i32],
+                    expires_at_unix_ms: (now.as_secs() + 600) * 1000,
+                },
+                Secret::from_text(random_id()),
+            ).await?;
+        }
         let ready = json!({"scope":"Ephemeral local development fixture; synthetic owned pixels, real Core/WebRTC/VP8", "origin":browser_origin, "native_management_origin":origin, "browser_backend_origin":browser_backend_origin, "deployment_id":deployment_id, "permit_issuer":URL_SAFE_NO_PAD.encode(permit_issuer), "username":"fixture-admin", "password":password, "host_device_id":installation.device_id,
             "files_only":files_only, "capture_profile":{"name":profile_name,"width":profile.width,"height":profile.height,"fps":profile.fps,"duration_seconds":duration_seconds,"lifetime_seconds":lifetime.as_secs(),"management_rate_window_seconds":management_rate_window_seconds,"with_audio":with_audio},
             "edge_namespace":{"management_hostname":"manage.example.test","nodes":edge_nodes},
