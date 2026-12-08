@@ -31,6 +31,7 @@ $assets = @{
     'apps/web/static/nestlink-tokens.css' = 'nestlink-tokens.css'
     'apps/web/static/nestlink.css' = 'nestlink.css'
     'apps/web/static/console.css' = 'console.css'
+    'apps/web/static/tunnels.css' = 'tunnels.css'
     'crates/web-ui/static/sign-in.css' = 'sign-in.css'
     'crates/web-ui/static/devices.css' = 'devices.css'
 }

@@ -1266,13 +1266,4 @@ pub(super) fn local_platform() -> &'static str {
     }
 }
 
-pub(super) fn local_capabilities() -> Vec<String> {
-    if cfg!(any(windows, target_os = "linux")) {
-        vec!["controller", "host", "vp8", "opus"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    } else {
-        Vec::new()
-    }
-}
+pub(super) use nestlink_desktop_bridge::local_capabilities;

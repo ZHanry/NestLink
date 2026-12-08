@@ -31,6 +31,16 @@ const INPUT_QUEUE_CAPACITY: usize = 128;
 /// Notify a UI toolkit that a new daemon snapshot or event is available.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+pub fn local_capabilities() -> Vec<String> {
+    if cfg!(any(windows, target_os = "linux")) {
+        ["controller", "host", "vp8", "opus"]
+            .map(str::to_owned)
+            .to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn default_state_directory() -> io::Result<PathBuf> {
     #[cfg(windows)]
     let parent = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);

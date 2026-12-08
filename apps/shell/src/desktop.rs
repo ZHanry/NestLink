@@ -1,9 +1,17 @@
+mod pages;
+mod windows;
+
 use clap::Parser;
-use nestlink_app_core::{Action, ApprovedServer, Authentication, OperationStatus, Page, Snapshot};
+use nestlink_app_core::{
+    Action, ApprovedServer, Authentication, OperationStatus, Page, RemoteEffect, Snapshot,
+};
 use nestlink_app_ipc::wire::Command;
 use nestlink_desktop_bridge::{Bridge, Notice};
 use nestlink_local_ipc::maintenance::{self, DesktopInstance, DesktopLease, InstallationStartup};
-use nestlink_ui_model::{DesktopAction, Device, Problem, SessionStatus, Workspace};
+use nestlink_ui_model::{
+    Activity, ActivityState, DesktopAction, Device, LocalDeviceState, Problem, SessionStatus,
+    WindowControl, Workspace, WorkspacePage,
+};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -11,6 +19,7 @@ use std::{
     time::Duration,
 };
 use tauri::{Emitter, Manager, WebviewWindowBuilder, webview::NewWindowResponse};
+use windows::Autostart;
 
 #[derive(Parser)]
 #[command(name = "nestlink-shell", version)]
@@ -18,6 +27,9 @@ struct Args {
     /// Use an explicit private NestLink state directory.
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    /// Open in the notification area at Windows sign-in.
+    #[arg(long)]
+    background: bool,
 }
 
 struct Desktop {
@@ -27,18 +39,26 @@ struct Desktop {
     pending: Option<u64>,
     seen_devices: Option<(u64, u64)>,
     problem: Option<Problem>,
+    page: WorkspacePage,
+    activity: Option<(WorkspacePage, Activity)>,
+    requests_changed: Option<(u64, u64)>,
+    autostart: Autostart,
 }
 
 impl Desktop {
     fn new(directory: PathBuf) -> Self {
         let bridge = Bridge::start(directory.clone(), Arc::new(|| {}));
         Self {
+            autostart: Autostart::read(directory.clone()),
             directory,
             bridge,
             disconnected: false,
             pending: None,
             seen_devices: None,
             problem: None,
+            page: WorkspacePage::Devices,
+            activity: None,
+            requests_changed: None,
         }
     }
 
@@ -125,9 +145,30 @@ impl Desktop {
             origin: snapshot.server.as_ref().map(|server| server.origin.clone()),
             account_name: account.map(|account| account.name.clone()),
             local_id: local.map(|local| local.device_id.clone()),
+            local_device: if signed_in {
+                pages::local_device(&snapshot)
+            } else {
+                Default::default()
+            },
             devices,
             reading_devices: signed_in && snapshot.devices.loading.is_some(),
             problem,
+            is_admin: account.is_some_and(|account| account.is_admin),
+            autostart: if signed_in {
+                self.autostart.enabled()
+            } else {
+                None
+            },
+            page: if signed_in {
+                pages::page_view(&snapshot, self.page)
+            } else {
+                Default::default()
+            },
+            activity: self
+                .activity
+                .as_ref()
+                .filter(|(page, _)| signed_in && *page == self.page)
+                .map(|(_, activity)| activity.clone()),
         }
     }
 
@@ -147,9 +188,20 @@ impl Desktop {
         ) {
             return Err(Problem::DaemonUnavailable);
         }
+        if let DesktopAction::OpenPage { page } = &action {
+            if status != SessionStatus::SignedIn {
+                return Err(Problem::PleaseSignIn);
+            }
+            if *page == WorkspacePage::Administration && !pages::is_admin(&snapshot) {
+                return Err(Problem::AccessDenied);
+            }
+            self.open_page(&snapshot, *page)?;
+            return Ok(());
+        }
         if self.pending.is_some() && !matches!(&action, DesktopAction::SignOut) {
             return Err(Problem::Busy);
         }
+        let mut attempt = None;
         let command = match action {
             DesktopAction::ChooseServer { origin }
                 if status == SessionStatus::ChooseServer
@@ -196,6 +248,114 @@ impl Desktop {
                     page: Page::Devices,
                 },
             },
+            DesktopAction::SaveTunnel {
+                attempt: token,
+                draft,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Tunnels => {
+                attempt = Some(token);
+                Command::Submit {
+                    action: pages::save_tunnel(&snapshot, draft)?,
+                }
+            }
+            DesktopAction::RevokeTunnel {
+                attempt: token,
+                record,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Tunnels => {
+                pages::check_tunnel(&snapshot, &record)?;
+                attempt = Some(token);
+                Command::Submit {
+                    action: Action::RevokeService {
+                        service_id: record.id,
+                        expected_revision: record.revision,
+                    },
+                }
+            }
+            DesktopAction::NextTunnelPage
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Tunnels =>
+            {
+                let page = snapshot
+                    .services
+                    .data
+                    .as_deref()
+                    .filter(|page| page.more)
+                    .and_then(|page| page.next_id.clone())
+                    .ok_or(Problem::StaleView)?;
+                Command::Submit {
+                    action: Action::LoadServicesPage {
+                        after_id: Some(page),
+                        limit: 50,
+                    },
+                }
+            }
+            DesktopAction::EarlierAudit
+                if status == SessionStatus::SignedIn
+                    && pages::is_admin(&snapshot)
+                    && self.page == WorkspacePage::Administration =>
+            {
+                let page = snapshot
+                    .audit
+                    .data
+                    .as_deref()
+                    .filter(|page| page.more)
+                    .ok_or(Problem::StaleView)?;
+                Command::Submit {
+                    action: Action::LoadRecentAudit {
+                        before_sequence: page.next_sequence,
+                        limit: 50,
+                    },
+                }
+            }
+            DesktopAction::RevokeLogin {
+                attempt: token,
+                session_id,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Settings => {
+                pages::check_login(&snapshot, &session_id)?;
+                attempt = Some(token);
+                Command::Submit {
+                    action: Action::RevokeLoginSession { session_id },
+                }
+            }
+            DesktopAction::SaveLocalNetwork {
+                attempt: token,
+                settings,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Settings => {
+                let expected_revision = settings.revision;
+                attempt = Some(token);
+                Command::ConfigureNativeNetwork {
+                    expected_revision,
+                    settings: pages::local_network(&snapshot, settings)?,
+                }
+            }
+            DesktopAction::SetAutostart { enabled }
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Settings =>
+            {
+                self.autostart
+                    .set(enabled)
+                    .map_err(|_| Problem::LocalPreferencesUnavailable)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::RegisterLocalDevice {
+                attempt: token,
+                name,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Settings => {
+                if pages::local_device(&snapshot).state != LocalDeviceState::Unregistered {
+                    return Err(Problem::StaleView);
+                }
+                let name = name.trim();
+                if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+                    return Err(Problem::InvalidDeviceName);
+                }
+                attempt = Some(token);
+                Command::Submit {
+                    action: Action::EnrollLocalDevice {
+                        name: name.to_owned(),
+                        platform: "windows".into(),
+                        capabilities: nestlink_desktop_bridge::local_capabilities(),
+                        path_mode: "direct_preferred".into(),
+                    },
+                }
+            }
             _ => return Err(Problem::PleaseSignIn),
         };
         self.pending = Some(
@@ -203,6 +363,35 @@ impl Desktop {
                 .submit_tracked(snapshot.generation, command)
                 .ok_or(Problem::DaemonUnavailable)?,
         );
+        self.problem = None;
+        self.activity = attempt.map(|attempt| {
+            (
+                self.page,
+                Activity {
+                    attempt,
+                    state: ActivityState::Pending,
+                },
+            )
+        });
+        Ok(())
+    }
+
+    fn open_page(&mut self, snapshot: &Snapshot, page: WorkspacePage) -> Result<(), Problem> {
+        for read in pages::page_reads(snapshot, page) {
+            if !self
+                .bridge
+                .submit(snapshot.generation, Command::Submit { action: read })
+            {
+                return Err(Problem::Busy);
+            }
+        }
+        self.page = page;
+        if page == WorkspacePage::History {
+            self.requests_changed = Some((
+                snapshot.generation,
+                snapshot.management_updates.requests_changed,
+            ));
+        }
         self.problem = None;
         Ok(())
     }
@@ -215,6 +404,9 @@ impl Desktop {
                     self.disconnected = true;
                     self.pending = None;
                     self.seen_devices = None;
+                    self.requests_changed = None;
+                    self.activity = None;
+                    self.page = WorkspacePage::Devices;
                     self.problem = Some(Problem::DaemonUnavailable);
                 }
                 Notice::Completed {
@@ -223,7 +415,13 @@ impl Desktop {
                     ..
                 } if self.pending == Some(id) => {
                     self.pending = None;
-                    if result.status != OperationStatus::Succeeded {
+                    let succeeded = result.status == OperationStatus::Succeeded
+                        || result.remote_effect == RemoteEffect::Committed;
+                    if succeeded && result.kind == nestlink_app_core::OperationKind::EnrollDevice {
+                        self.seen_devices = None;
+                    }
+                    set_activity(&mut self.activity, succeeded);
+                    if !succeeded {
                         self.problem = Some(Problem::OperationFailed);
                     }
                 }
@@ -232,7 +430,24 @@ impl Desktop {
                     ..
                 } if self.pending == Some(id) => {
                     self.pending = None;
+                    set_activity(&mut self.activity, false);
                     self.problem = Some(Problem::OperationFailed);
+                }
+                Notice::NativeNetworkConfigured {
+                    submission_id: Some(id),
+                    result,
+                    ..
+                } if self.pending == Some(id) => {
+                    self.pending = None;
+                    set_activity(&mut self.activity, result.is_ok());
+                    self.problem = result.err().map(|error| match error {
+                        nestlink_app_core::NativeNetworkError::Invalid => Problem::InvalidNetwork,
+                        nestlink_app_core::NativeNetworkError::Busy => Problem::Busy,
+                        nestlink_app_core::NativeNetworkError::StaleGeneration => {
+                            Problem::StaleView
+                        }
+                        _ => Problem::OperationFailed,
+                    });
                 }
                 _ => {}
             }
@@ -240,7 +455,28 @@ impl Desktop {
         let snapshot = self.bridge.snapshot();
         if self.state(&snapshot) != SessionStatus::SignedIn {
             self.seen_devices = None;
+            self.requests_changed = None;
+            self.activity = None;
+            self.page = WorkspacePage::Devices;
             return;
+        }
+        let requests = (
+            snapshot.generation,
+            snapshot.management_updates.requests_changed,
+        );
+        if self.page == WorkspacePage::History
+            && self.requests_changed != Some(requests)
+            && snapshot.requests.loading.is_none()
+            && self.bridge.submit(
+                snapshot.generation,
+                Command::Submit {
+                    action: Action::Load {
+                        page: Page::Requests,
+                    },
+                },
+            )
+        {
+            self.requests_changed = Some(requests);
         }
         let stamp = (
             snapshot.generation,
@@ -260,6 +496,16 @@ impl Desktop {
         {
             self.seen_devices = Some(stamp);
         }
+    }
+}
+
+fn set_activity(activity: &mut Option<(WorkspacePage, Activity)>, succeeded: bool) {
+    if let Some((_, activity)) = activity {
+        activity.state = if succeeded {
+            ActivityState::Succeeded
+        } else {
+            ActivityState::Failed
+        };
     }
 }
 
@@ -305,13 +551,33 @@ fn submit(
         .submit(generation, action)
 }
 
-async fn publish_updates(app: tauri::AppHandle, directory: PathBuf) {
+#[tauri::command]
+fn window_control(window: tauri::WebviewWindow, control: WindowControl) -> Result<(), Problem> {
+    match control {
+        WindowControl::Drag => window.start_dragging(),
+        WindowControl::Minimize => window.minimize(),
+        WindowControl::ToggleMaximize => match window.is_maximized() {
+            Ok(true) => window.unmaximize(),
+            Ok(false) => window.maximize(),
+            Err(error) => Err(error),
+        },
+        WindowControl::Close => window.close(),
+    }
+    .map_err(|_| Problem::OperationFailed)
+}
+
+async fn publish_updates(
+    app: tauri::AppHandle,
+    directory: PathBuf,
+    tray: Arc<Mutex<Option<nestlink_platform_tray::Tray>>>,
+) {
     let mut ticks = tokio::time::interval(Duration::from_millis(100));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last = None;
     let mut maintenance_ticks = 0;
     loop {
         ticks.tick().await;
+        windows::process_tray(&app, &tray);
         let view = {
             let state = app.state::<Mutex<Desktop>>();
             let Ok(mut desktop) = state.lock() else {
@@ -331,12 +597,8 @@ async fn publish_updates(app: tauri::AppHandle, directory: PathBuf) {
                 app.exit(0);
                 return;
             }
-            if DesktopInstance::take_activation(&directory)
-                && let Some(window) = app.get_webview_window("main")
-            {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+            if DesktopInstance::take_activation(&directory) {
+                windows::restore(&app);
             }
         }
     }
@@ -375,15 +637,20 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .windows
                 .first()
                 .ok_or_else(|| io::Error::other("workspace window configuration missing"))?;
-            WebviewWindowBuilder::from_config(app, window)?
+            let window = WebviewWindowBuilder::from_config(app, window)?
                 .data_directory(directory.join("webview"))
+                .visible(!args.background)
                 .on_navigation(bundled_page)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
-            tauri::async_runtime::spawn(publish_updates(app.handle().clone(), directory));
+            let tray = windows::install_tray(app.handle(), &window);
+            if args.background && !windows::available(&tray) {
+                window.show()?;
+            }
+            tauri::async_runtime::spawn(publish_updates(app.handle().clone(), directory, tray));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![snapshot, submit])
+        .invoke_handler(tauri::generate_handler![snapshot, submit, window_control])
         .run(tauri::generate_context!())?;
     Ok(())
 }

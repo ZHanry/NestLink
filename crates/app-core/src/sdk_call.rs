@@ -443,6 +443,12 @@ async fn execute(
         } => patches.push(Patch::Audit(
             read(sdk.audit_page(after_sequence, limit), fence).await?,
         )),
+        Action::LoadRecentAudit {
+            before_sequence,
+            limit,
+        } => patches.push(Patch::Audit(
+            read(sdk.recent_audit_page(before_sequence, limit), fence).await?,
+        )),
         Action::LoadTurnEndpoints { node_id } => patches.push(Patch::TurnEndpoints(
             read(sdk.turn_endpoints(&node_id), fence).await?,
         )),

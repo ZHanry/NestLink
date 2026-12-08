@@ -1,0 +1,155 @@
+use nestlink_platform_tray::{Action, Icon, Labels, Tray};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::{Manager, WindowEvent};
+use winreg::{
+    RegKey,
+    enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE},
+};
+
+const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_NAME: &str = "NestLink";
+
+pub(super) struct Autostart {
+    directory: PathBuf,
+    value: Option<bool>,
+}
+
+impl Autostart {
+    pub(super) fn read(directory: PathBuf) -> Self {
+        let value = Self::registered().ok().map(|value| value.is_some());
+        Self { directory, value }
+    }
+
+    pub(super) fn enabled(&self) -> Option<bool> {
+        self.value
+    }
+
+    pub(super) fn set(&mut self, enabled: bool) -> io::Result<()> {
+        let registry = RegKey::predef(HKEY_CURRENT_USER);
+        if enabled {
+            let (key, _) = registry.create_subkey_with_flags(AUTOSTART_KEY, KEY_SET_VALUE)?;
+            key.set_value(
+                AUTOSTART_NAME,
+                &autostart_command(&std::env::current_exe()?, &self.directory)?,
+            )?;
+        } else if let Ok(key) = registry.open_subkey_with_flags(AUTOSTART_KEY, KEY_SET_VALUE) {
+            match key.delete_value(AUTOSTART_NAME) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        self.value = Some(Self::registered()?.is_some());
+        if self.value != Some(enabled) {
+            return Err(io::Error::other("NestLink startup setting did not change"));
+        }
+        Ok(())
+    }
+
+    fn registered() -> io::Result<Option<String>> {
+        let registry = RegKey::predef(HKEY_CURRENT_USER);
+        let value = registry
+            .open_subkey_with_flags(AUTOSTART_KEY, KEY_QUERY_VALUE)
+            .and_then(|key| key.get_value(AUTOSTART_NAME));
+        match value {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn autostart_command(executable: &Path, directory: &Path) -> io::Result<String> {
+    let invalid = || io::Error::other("invalid Windows startup path");
+    let executable = executable
+        .to_str()
+        .filter(|path| !path.contains('"'))
+        .ok_or_else(invalid)?;
+    let directory = directory
+        .to_str()
+        .filter(|path| !path.contains('"'))
+        .ok_or_else(invalid)?;
+    Ok(format!(
+        "\"{executable}\" --state-dir \"{directory}\" --background"
+    ))
+}
+
+pub(super) fn restore(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+pub(super) fn install_tray(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+) -> Arc<Mutex<Option<Tray>>> {
+    let tray = app.default_window_icon().and_then(|image| {
+        Tray::create(
+            Icon {
+                width: image.width(),
+                height: image.height(),
+                rgba: image.rgba().to_vec(),
+            },
+            Labels {
+                open: "打开 NestLink".into(),
+                exit: "退出 NestLink".into(),
+            },
+            Arc::new(|| {}),
+        )
+        .ok()
+    });
+    let tray = Arc::new(Mutex::new(tray));
+    let close_tray = tray.clone();
+    let close_window = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event
+            && available(&close_tray)
+            && close_window.hide().is_ok()
+        {
+            api.prevent_close();
+        }
+    });
+    tray
+}
+
+pub(super) fn available(tray: &Mutex<Option<Tray>>) -> bool {
+    tray.lock()
+        .is_ok_and(|tray| tray.as_ref().is_some_and(Tray::available))
+}
+
+pub(super) fn process_tray(app: &tauri::AppHandle, tray: &Mutex<Option<Tray>>) {
+    let actions: Vec<_> = tray
+        .lock()
+        .ok()
+        .and_then(|tray| tray.as_ref().map(|tray| tray.actions().collect()))
+        .unwrap_or_default();
+    for action in actions {
+        match action {
+            Action::Open => restore(app),
+            Action::Exit => app.exit(0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_quotes_paths_with_spaces() -> io::Result<()> {
+        let executable = Path::new(r"C:\Program Files\NestLink\nestlink-shell.exe");
+        let directory = Path::new(r"C:\Users\Test User\AppData\Local\NestLink");
+        assert_eq!(
+            autostart_command(executable, directory)?,
+            r#""C:\Program Files\NestLink\nestlink-shell.exe" --state-dir "C:\Users\Test User\AppData\Local\NestLink" --background"#,
+        );
+        assert!(autostart_command(Path::new("x\" --state-dir ignored"), directory).is_err());
+        Ok(())
+    }
+}

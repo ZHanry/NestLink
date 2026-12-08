@@ -1,8 +1,12 @@
 mod native;
+mod panels;
 
-use leptos::{mount::mount_to_body, prelude::*, task::spawn_local};
+use leptos::{html, mount::mount_to_body, prelude::*, task::spawn_local};
 use native::NativeBackend;
-use nestlink_ui_model::{DesktopAction, Device, Problem, SessionStatus, Workspace};
+use nestlink_ui_model::{
+    DesktopAction, Device, LocalDeviceState, Problem, SessionStatus, WindowControl, Workspace,
+    WorkspacePage,
+};
 use nestlink_web_ui::{DeviceCard, Glyph, Icon, SignInPage, SignInState, WorkspaceBackend};
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -46,6 +50,19 @@ fn message(problem: Problem) -> &'static str {
             "Couldn't save your sign-in preference.",
         ),
         Problem::DevicesUnavailable => t("无法读取设备列表。", "Couldn't load your devices."),
+        Problem::InvalidTunnel => t(
+            "请检查运行设备、入口和访问范围。",
+            "Check the host, ingress, and access settings.",
+        ),
+        Problem::InvalidNetwork => t(
+            "请输入规范的私有网段或网关。",
+            "Enter canonical private subnets and a valid private gateway.",
+        ),
+        Problem::InvalidDeviceName => t("请输入有效的设备名称。", "Enter a valid device name."),
+        Problem::AccessDenied => t(
+            "此账号没有操作权限。",
+            "This account does not have access to that action.",
+        ),
         Problem::OperationFailed => t(
             "操作未完成，请重试。",
             "The action couldn't be completed. Try again.",
@@ -66,6 +83,7 @@ fn App() -> impl IntoView {
     let changing_server = RwSignal::new(false);
     let address = RwSignal::new(String::new());
     let language = RwSignal::new(false);
+    let search_request = RwSignal::new(0u32);
     let sequence = Rc::new(Cell::new(0u64));
     let refresh = UnsyncCallback::new(move |()| {
         let current = sequence.get() + 1;
@@ -192,9 +210,59 @@ fn App() -> impl IntoView {
                 .unwrap_or_default()
         })
     };
+    let find_device = move || {
+        if status() == SessionStatus::SignedIn {
+            if model.with_untracked(|view| {
+                view.as_ref()
+                    .is_some_and(|view| view.page.page() != WorkspacePage::Devices)
+            }) {
+                submit.run(DesktopAction::OpenPage {
+                    page: WorkspacePage::Devices,
+                });
+            }
+            search_request.update(|request| *request = request.wrapping_add(1));
+        }
+    };
+    let keyboard = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.ctrl_key()
+            && !event.alt_key()
+            && event.key().eq_ignore_ascii_case("k")
+            && session_status.get_untracked() == SessionStatus::SignedIn
+        {
+            event.prevent_default();
+            find_device();
+        }
+    });
+    on_cleanup(move || keyboard.remove());
+    let window_control = move |control| {
+        spawn_local(async move {
+            if let Err(problem) = NativeBackend::control(control).await
+                && control != WindowControl::Drag
+            {
+                transport_error.set(Some(problem));
+            }
+        });
+    };
     view! {
         <header class="app-topbar shell-topbar">
-            <span class="brand"><img src="icon.svg" class="brand-mark" alt="" />"NestLink"</span>
+            <span class="brand" on:pointerdown=move |event| {
+                if event.button() == 0 { window_control(WindowControl::Drag); }
+            }><img src="icon.svg" class="brand-mark" alt="" />"NestLink"</span>
+            <Show when=move || status() == SessionStatus::SignedIn>
+                <button type="button" class="shell-search" on:click=move |_| find_device()>
+                    <Glyph icon=Icon::Search />
+                    <span>{move || { language.track(); t("搜索设备", "Search devices") }}</span>
+                    <kbd>"Ctrl K"</kbd>
+                </button>
+            </Show>
+            <div class="shell-drag-area" aria-hidden="true" on:pointerdown=move |event| {
+                if event.button() == 0 { window_control(WindowControl::Drag); }
+            } on:dblclick=move |_| window_control(WindowControl::ToggleMaximize)></div>
+            <Show when=move || status() == SessionStatus::SignedIn>
+                <span class="shell-connected"><i class="presence-dot online" aria-hidden="true"></i>
+                    {move || { language.track(); t("已连接", "Connected") }}
+                </span>
+            </Show>
             <div class="language-selector">
                 <button type="button" class="text-button" lang="zh-CN" aria-pressed=move || (!language.get()).to_string()
                     on:click=move |_| language_button(false)>"简体中文"</button>
@@ -212,12 +280,25 @@ fn App() -> impl IntoView {
                     </button></div>
                 </details>
             </Show>
+            <div class="shell-window-controls" role="group"
+                aria-label=move || { language.track(); t("窗口控制", "Window controls") }>
+                {[
+                    (WindowControl::Minimize, Icon::Minus, "最小化", "Minimize"),
+                    (WindowControl::ToggleMaximize, Icon::Square, "最大化或还原", "Maximize or restore"),
+                    (WindowControl::Close, Icon::Close, "关闭", "Close"),
+                ].into_iter().map(|(control, icon, zh, en)| view! {
+                    <button type="button" class:close=control == WindowControl::Close
+                        aria-label=move || { language.track(); t(zh, en) }
+                        title=move || { language.track(); t(zh, en) }
+                        on:click=move |_| window_control(control)><Glyph icon /></button>
+                }).collect_view()}
+            </div>
         </header>
         {move || {
             language.track();
             match status() {
                 SessionStatus::SignedIn => view! {
-                    <DeviceHome model submit language />
+                    <panels::ShellWorkspace model submit language busy search_request problem=Signal::derive(problem) />
                 }.into_any(),
                 SessionStatus::SignInRequired | SessionStatus::SigningIn if !changing_server.get() => view! {
                     <SignInPage state=sign_in translate=t submit=submit_sign_in retry=edit_server desktop=true>
@@ -268,12 +349,23 @@ fn DeviceHome(
     model: RwSignal<Option<Workspace>>,
     submit: UnsyncCallback<DesktopAction>,
     language: RwSignal<bool>,
+    search_request: RwSignal<u32>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let online = RwSignal::new(None::<bool>);
     let selected = RwSignal::new(None::<String>);
     let copying = RwSignal::new(false);
     let list = RwSignal::new(false);
+    let search = NodeRef::<html::Input>::new();
+    Effect::new(move |_| {
+        let request = search_request.get();
+        if request != 0
+            && let Some(input) = search.get()
+        {
+            let _ = input.focus();
+            search_request.set(0);
+        }
+    });
     let devices = Memo::new(move |_| {
         model.with(|value| {
             value
@@ -299,6 +391,14 @@ fn DeviceHome(
     });
     let local_id =
         move || model.with(|value| value.as_ref().and_then(|value| value.local_id.clone()));
+    let local_device = Memo::new(move |_| {
+        model.with(|value| {
+            value
+                .as_ref()
+                .map(|value| value.local_device.clone())
+                .unwrap_or_default()
+        })
+    });
     let selected_device = move || {
         selected.with(|selected| {
             devices.with(|devices| {
@@ -310,18 +410,13 @@ fn DeviceHome(
         })
     };
     view! {
-        <div class="workspace shell-workspace">
-            <aside class="sidebar"><nav aria-label=t("主导航", "Main navigation")>
-                <button class="nav-item active" type="button" aria-current="page" on:click=move |_| selected.set(None)>
-                    <Glyph icon=Icon::Monitor />{t("设备", "Devices")}
-                </button>
-            </nav></aside>
-            <main class="content" id="workspace-main">
                 <div class="desktop-workspace">
                     <div class="home-hero">
                         <article class="home-identity">
                             <header><span><Glyph icon=Icon::Monitor />{t("当前设备", "This device")}</span></header>
-                            <h2>{t("这台电脑", "This PC")}</h2>
+                            <h2>{move || local_device.with(|device| {
+                                if device.name.is_empty() { t("这台电脑", "This PC").into() } else { device.name.clone() }
+                            })}</h2>
                             <div class="identity-stats"><div><span>{t("设备识别码", "Device ID")}</span>
                                 <code>{move || local_id().unwrap_or_else(|| "—".into())}</code>
                             </div></div>
@@ -331,6 +426,11 @@ fn DeviceHome(
                                         spawn_local(async move { copying.set(NativeBackend::copy(id).await.is_ok()); });
                                     }
                                 }><Glyph icon=Icon::Copy />{move || if copying.get() { t("已复制", "Copied") } else { t("复制识别码", "Copy device ID") }}</button>
+                                <button type="button" on:click=move |_| submit.run(DesktopAction::OpenPage { page: WorkspacePage::Settings })>
+                                    {move || if local_device.with(|device| device.state == LocalDeviceState::Unregistered) {
+                                        t("登记这台设备", "Register this device")
+                                    } else { t("设备设置", "Device settings") }}
+                                </button>
                             </footer>
                         </article>
                         <section class="device-open">
@@ -338,7 +438,7 @@ fn DeviceHome(
                             <label class="device-search">
                                 <Glyph icon=Icon::Search />
                                 <span class="visually-hidden">{t("设备名称或识别码", "Device name or ID")}</span>
-                                <input type="search" placeholder=t("输入设备名称或识别码", "Enter a device name or ID")
+                                <input type="search" node_ref=search placeholder=t("输入设备名称或识别码", "Enter a device name or ID")
                                     on:input=move |event| query.set(event_target_value(&event)) prop:value=move || query.get() />
                             </label>
                         </section>
@@ -404,8 +504,6 @@ fn DeviceHome(
                         })}
                     </section>
                 </div>
-            </main>
-        </div>
     }
 }
 
@@ -415,5 +513,17 @@ fn device_status(device: &Device) -> String {
     } else {
         t("离线", "Offline")
     };
+    if !device.online
+        && let Some(last_seen) = device.last_seen_unix_ms
+    {
+        let minutes = ((native::now() as u64).saturating_sub(last_seen)) / 60_000;
+        let seen = match minutes {
+            0 => t("刚刚在线", "Seen just now").into(),
+            1..60 => format!("{minutes} {}", t("分钟前在线", "min ago")),
+            60..1440 => format!("{} {}", minutes / 60, t("小时前在线", "h ago")),
+            _ => format!("{} {}", minutes / 1440, t("天前在线", "d ago")),
+        };
+        return format!("{status} · {seen}");
+    }
     format!("{status} · {}", device.platform)
 }

@@ -1,6 +1,8 @@
 //! Session and device information shared by the Windows shell and its UI.
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
+mod pages;
+pub use pages::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +28,10 @@ pub enum Problem {
     StaleView,
     LocalPreferencesUnavailable,
     DevicesUnavailable,
+    InvalidTunnel,
+    InvalidNetwork,
+    InvalidDeviceName,
+    AccessDenied,
     OperationFailed,
 }
 
@@ -45,9 +51,30 @@ pub struct Workspace {
     pub origin: Option<String>,
     pub account_name: Option<String>,
     pub local_id: Option<String>,
+    pub local_device: LocalDevice,
     pub devices: Vec<Device>,
     pub reading_devices: bool,
     pub problem: Option<Problem>,
+    pub is_admin: bool,
+    pub autostart: Option<bool>,
+    pub page: PageView,
+    pub activity: Option<Activity>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct LocalDevice {
+    pub name: String,
+    pub state: LocalDeviceState,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalDeviceState {
+    #[default]
+    Unavailable,
+    Unregistered,
+    Registered,
+    Revoked,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +95,43 @@ pub enum DesktopAction {
     SignOut,
     RefreshDevices,
     Reconnect,
+    OpenPage {
+        page: WorkspacePage,
+    },
+    SaveTunnel {
+        attempt: u32,
+        draft: TunnelDraft,
+    },
+    RevokeTunnel {
+        attempt: u32,
+        record: TunnelRecordKey,
+    },
+    NextTunnelPage,
+    EarlierAudit,
+    RevokeLogin {
+        attempt: u32,
+        session_id: String,
+    },
+    SaveLocalNetwork {
+        attempt: u32,
+        settings: LocalNetwork,
+    },
+    SetAutostart {
+        enabled: bool,
+    },
+    RegisterLocalDevice {
+        attempt: u32,
+        name: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowControl {
+    Drag,
+    Minimize,
+    ToggleMaximize,
+    Close,
 }
 
 fn serialize_password<S: serde::Serializer>(

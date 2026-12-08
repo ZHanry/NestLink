@@ -3733,6 +3733,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nestlink-platform-tray"
+version = "1.0.0-rc.2"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
+ "zbus",
+]
+
+[[package]]
 name = "nestlink-policy"
 version = "1.0.0-rc.2"
 dependencies = [
@@ -3880,10 +3889,13 @@ dependencies = [
  "nestlink-desktop-bridge",
  "nestlink-local-ipc",
  "nestlink-platform-security",
+ "nestlink-platform-tray",
+ "nestlink-protocol",
  "nestlink-ui-model",
  "tauri",
  "tauri-build",
  "tokio",
+ "winreg",
 ]
 
 [[package]]

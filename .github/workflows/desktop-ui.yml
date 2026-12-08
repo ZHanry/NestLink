@@ -1,9 +1,9 @@
 name: Windows desktop UI regression
 on:
   push:
-    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
+    paths: ['apps/desktop/**', 'apps/shell/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/desktop-bridge/**', 'crates/platform-tray/**', 'crates/protocol/**', 'crates/ui-model/**', 'crates/web-ui/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
   pull_request:
-    paths: ['apps/desktop/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/protocol/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
+    paths: ['apps/desktop/**', 'apps/shell/**', 'config/ui-tokens.json', 'crates/app-core/**', 'crates/app-ipc/**', 'crates/desktop-bridge/**', 'crates/platform-tray/**', 'crates/protocol/**', 'crates/ui-model/**', 'crates/web-ui/**', 'crates/storage/src/accounts/**', 'crates/storage/migrations/052_account_login_metadata.sql', 'scripts/render-native-review.py', '.github/workflows/desktop-ui.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -71,7 +71,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
           toolchain: '1.96.0'
-          components: clippy
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - id: msys
         uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
         with:
@@ -105,6 +106,18 @@ jobs:
           "NESTLINK_UI_REVIEW_DIR=$testTemp/ui-review" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Verify ordinary Windows identity
         run: python scripts/refactor-windows-normal-user.py python scripts/refactor-windows-normal-user.py --check
+      - name: Compile and check the Windows WebView2 workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $shellManifest = 'apps/shell/Cargo.toml'
+          python scripts/refactor-windows-normal-user.py cargo fmt --manifest-path $shellManifest -p nestlink-shell -p nestlink-shell-ui -- --check
+          python scripts/refactor-windows-normal-user.py cargo install --locked --version 0.2.129 wasm-bindgen-cli
+          python scripts/refactor-windows-normal-user.py pwsh -NoProfile -File apps/shell/build-ui.ps1 -Profile debug
+          python scripts/refactor-windows-normal-user.py cargo clippy --locked --manifest-path $shellManifest -p nestlink-shell-ui --target wasm32-unknown-unknown -- -D warnings
+          python scripts/refactor-windows-normal-user.py cargo clippy --locked --manifest-path $shellManifest -p nestlink-shell --all-targets -- -D warnings
+          python scripts/refactor-windows-normal-user.py cargo test --locked --manifest-path $shellManifest -p nestlink-shell
       - name: Compile production Windows desktop and server
         run: python scripts/refactor-windows-normal-user.py cargo check --locked -p nestlink-desktop -p nestlink-server
       - name: Run Windows fonts, geometry, interaction and login regressions

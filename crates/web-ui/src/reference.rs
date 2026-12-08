@@ -16,6 +16,9 @@ pub enum Icon {
     More,
     Copy,
     External,
+    Minus,
+    Square,
+    Close,
 }
 
 #[component]
@@ -49,6 +52,9 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
             r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>"#
         }
         Icon::External => r#"<path d="M13 5h6v6m0-6-8 8M17 13v6H5V7h6"/>"#,
+        Icon::Minus => r#"<path d="M5 12h14"/>"#,
+        Icon::Square => r#"<rect x="4" y="4" width="16" height="16" rx="2"/>"#,
+        Icon::Close => r#"<path d="m18 6-12 12M6 6l12 12"/>"#,
     };
     view! {
         <svg class="reference-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"

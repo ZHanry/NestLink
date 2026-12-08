@@ -19,9 +19,12 @@ nestlink-auth = { path = "../../crates/auth", version = "=1.0.0-rc.2" }
 nestlink-desktop-bridge = { path = "../../crates/desktop-bridge", version = "=1.0.0-rc.2" }
 nestlink-local-ipc = { path = "../../crates/local-ipc", version = "=1.0.0-rc.2" }
 nestlink-platform-security = { path = "../../crates/platform-security", version = "=1.0.0-rc.2" }
+nestlink-platform-tray = { path = "../../crates/platform-tray", version = "=1.0.0-rc.2" }
+nestlink-protocol = { path = "../../crates/protocol", version = "=1.0.0-rc.2" }
 nestlink-ui-model = { path = "../../crates/ui-model", version = "=1.0.0-rc.2" }
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "custom-protocol", "dynamic-acl"] }
 tokio = { version = "1.53.3", features = ["time"] }
+winreg = "=0.55.0"
 
 [build-dependencies]
 tauri-build = "=2.8.0"

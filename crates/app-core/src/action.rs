@@ -117,6 +117,10 @@ pub enum Action {
         after_sequence: u64,
         limit: u16,
     },
+    LoadRecentAudit {
+        before_sequence: u64,
+        limit: u16,
+    },
     LoadTurnEndpoints {
         node_id: String,
     },
@@ -273,6 +277,7 @@ impl Action {
             | Self::LoadServicesPage { .. }
             | Self::InspectService { .. }
             | Self::LoadAudit { .. }
+            | Self::LoadRecentAudit { .. }
             | Self::LoadTurnEndpoints { .. }
             | Self::LoadNodeUsage { .. }
             | Self::InspectRemote { .. }
@@ -418,6 +423,10 @@ impl Action {
                 after_sequence,
                 limit,
             } => *after_sequence <= i64::MAX as u64 && (1..=100).contains(limit),
+            Self::LoadRecentAudit {
+                before_sequence,
+                limit,
+            } => *before_sequence <= i64::MAX as u64 && (1..=100).contains(limit),
             Self::LoadNodeUsage {
                 node_id,
                 after_generation,
@@ -560,7 +569,7 @@ impl Action {
             | Self::CreateService { .. }
             | Self::UpdateService { .. }
             | Self::RevokeService { .. } => SectionKey::SelectedService,
-            Self::LoadAudit { .. } => SectionKey::Audit,
+            Self::LoadAudit { .. } | Self::LoadRecentAudit { .. } => SectionKey::Audit,
             Self::LoadTurnEndpoints { .. } => SectionKey::TurnEndpoints,
             Self::LoadNodeUsage { .. } => SectionKey::NodeUsage,
             Self::EnrollLocalDevice { .. } | Self::RevokeDevice { .. } => SectionKey::Devices,
