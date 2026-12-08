@@ -1,0 +1,724 @@
+use nestlink_app_core::{
+    Action, BrowserHostStatus, NativeSessionStatus, OperationResult, OperationStatus, RemoteEffect,
+    Snapshot,
+};
+use nestlink_app_ipc::wire::Command;
+use nestlink_desktop_bridge::Bridge;
+use nestlink_protocol::{
+    Permission,
+    api::{ApprovalChoice, RemoteView, TrustChoice},
+    media_authority::FrozenMediaScope,
+};
+use nestlink_ui_model::{
+    HostAction, HostNotice, HostPermission, HostRequestView, HostSessionPhase, HostSessionView,
+    Problem,
+};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const APPROVAL_TIME: Duration = Duration::from_secs(15);
+const TRUST_MS: u64 = 3_600_000;
+
+#[derive(Default)]
+pub(super) struct Host {
+    next_ticket: u32,
+    generation: Option<u64>,
+    request: Option<Request>,
+    session: Option<Session>,
+    trust: Option<Trust>,
+}
+
+struct Request {
+    ticket: u32,
+    generation: u64,
+    remote: RemoteView,
+    deadline: Instant,
+    expires_at_ms: u64,
+    review: Option<Option<FrozenMediaScope>>,
+    inspect: Option<u64>,
+    decision: Option<(u64, bool)>,
+    decided: bool,
+    retry_at: Instant,
+    problem: Option<Problem>,
+}
+
+#[derive(PartialEq, Eq)]
+struct SessionKey {
+    request_id: String,
+    connection: u64,
+    browser: bool,
+}
+
+struct Session {
+    ticket: u32,
+    generation: u64,
+    key: SessionKey,
+    phase: HostSessionPhase,
+    started_at_ms: Option<u64>,
+    ending: Option<u64>,
+    problem: Option<Problem>,
+}
+
+struct Trust {
+    request: RemoteView,
+    generation: u64,
+    pending: Option<(u64, bool)>,
+    loaded: bool,
+    until: Instant,
+}
+
+impl Host {
+    fn ticket(&mut self) -> u32 {
+        self.next_ticket = self.next_ticket.wrapping_add(1);
+        self.next_ticket
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.generation = None;
+        self.request = None;
+        self.session = None;
+        self.trust = None;
+    }
+
+    pub(super) fn views(&self, snapshot: &Snapshot) -> [Option<HostNotice>; 2] {
+        [
+            self.request_view(snapshot).map(HostNotice::Request),
+            self.session_view(snapshot).map(HostNotice::Session),
+        ]
+    }
+
+    fn request_view(&self, snapshot: &Snapshot) -> Option<HostRequestView> {
+        let request = self.request.as_ref()?;
+        if request.decided || (Instant::now() >= request.deadline && request.decision.is_none()) {
+            return None;
+        }
+        let media_formats = request
+            .review
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|scope| scope.validate().ok())
+            .map(|formats| {
+                formats
+                    .formats()
+                    .iter()
+                    .map(|format| {
+                        format!(
+                            "H.264 · {} × {} · {:.0} fps",
+                            format.width,
+                            format.height,
+                            f64::from(format.frame_rate.numerator)
+                                / f64::from(format.frame_rate.denominator)
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(HostRequestView {
+            ticket: request.ticket,
+            peer: device_name(snapshot, &request.remote.controller_device_id),
+            permissions: ui_permissions(&request.remote.permissions),
+            media_formats,
+            expires_at_ms: request.expires_at_ms,
+            review_ready: request.review.is_some(),
+            busy: request.decision.is_some(),
+            problem: request.problem,
+        })
+    }
+
+    fn session_view(&self, snapshot: &Snapshot) -> Option<HostSessionView> {
+        let session = self.session.as_ref()?;
+        let request = selected_session(snapshot, &session.key);
+        Some(HostSessionView {
+            ticket: session.ticket,
+            peer: request
+                .map(|request| device_name(snapshot, &request.controller_device_id))
+                .unwrap_or_default(),
+            permissions: request
+                .map(|request| ui_permissions(&request.permissions))
+                .unwrap_or_default(),
+            phase: session.phase,
+            started_at_ms: session.started_at_ms,
+            busy: session.ending.is_some(),
+            problem: session.problem,
+        })
+    }
+
+    pub(super) fn update(&mut self, bridge: &Bridge, snapshot: &Snapshot) {
+        if self.generation != Some(snapshot.generation) {
+            self.clear();
+            self.generation = Some(snapshot.generation);
+        }
+        let in_flight = self
+            .request
+            .as_ref()
+            .is_some_and(|request| request.decision.is_some());
+        let current = self
+            .request
+            .as_ref()
+            .and_then(|saved| {
+                incoming_requests(snapshot).find(|request| identical_offer(request, &saved.remote))
+            })
+            .or_else(|| {
+                (!in_flight)
+                    .then(|| incoming_requests(snapshot).next())
+                    .flatten()
+            });
+        if let Some(remote) = current {
+            if self
+                .request
+                .as_ref()
+                .is_none_or(|request| !identical_offer(&request.remote, remote))
+            {
+                let ticket = self.ticket();
+                self.request = Some(Request::new(ticket, snapshot.generation, remote.clone()));
+            }
+        } else if self
+            .request
+            .as_ref()
+            .is_none_or(|request| request.decision.is_none())
+        {
+            // A successful decision can remove the row before its notice is delivered.
+            self.request = None;
+        }
+        if let Some(request) = &mut self.request {
+            request.advance(bridge, snapshot);
+        }
+
+        if let Some((key, phase)) =
+            current_session(snapshot, self.session.as_ref().map(|session| &session.key))
+        {
+            if self
+                .session
+                .as_ref()
+                .is_none_or(|session| session.key != key)
+            {
+                self.session = Some(Session {
+                    ticket: self.ticket(),
+                    generation: snapshot.generation,
+                    key,
+                    phase,
+                    started_at_ms: None,
+                    ending: None,
+                    problem: None,
+                });
+            }
+            if let Some(session) = &mut self.session {
+                session.phase = phase;
+                if phase == HostSessionPhase::Sharing && session.started_at_ms.is_none() {
+                    session.started_at_ms = Some(unix_ms());
+                }
+            }
+        } else {
+            self.session = None;
+        }
+        if let Some(trust) = &mut self.trust {
+            if trust.generation != snapshot.generation || Instant::now() >= trust.until {
+                self.trust = None;
+            } else if let Some(session) = &self.session
+                && session.phase == HostSessionPhase::Sharing
+                && session.key.request_id == trust.request.id
+            {
+                trust.advance(bridge, snapshot, &session.key);
+            }
+        }
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        bridge: &Bridge,
+        snapshot: &Snapshot,
+        action: HostAction,
+    ) -> Result<(), Problem> {
+        match action {
+            HostAction::Accept {
+                ticket,
+                permissions,
+                trust,
+            } => {
+                let request = self
+                    .request
+                    .as_mut()
+                    .filter(|request| request.ticket == ticket)
+                    .ok_or(Problem::StaleView)?;
+                request.decide(bridge, snapshot, Some(permissions), trust, false)
+            }
+            HostAction::Reject { ticket } => {
+                let request = self
+                    .request
+                    .as_mut()
+                    .filter(|request| request.ticket == ticket)
+                    .ok_or(Problem::StaleView)?;
+                request.decide(bridge, snapshot, None, false, false)
+            }
+            HostAction::End { ticket } => {
+                let session = self
+                    .session
+                    .as_mut()
+                    .filter(|session| session.ticket == ticket)
+                    .ok_or(Problem::StaleView)?;
+                if session.generation != snapshot.generation
+                    || current_session(snapshot, Some(&session.key))
+                        .is_none_or(|(key, _)| key != session.key)
+                {
+                    return Err(Problem::StaleView);
+                }
+                if session.ending.is_some() || session.phase == HostSessionPhase::Ending {
+                    return Err(Problem::Busy);
+                }
+                let action = if session.key.browser {
+                    Action::StopBrowserHost {
+                        request_id: session.key.request_id.clone(),
+                        connection_generation: session.key.connection,
+                    }
+                } else {
+                    Action::StopNativeSession {
+                        request_id: session.key.request_id.clone(),
+                        connection_generation: session.key.connection,
+                    }
+                };
+                session.ending = Some(queue(bridge, snapshot, action)?);
+                session.problem = None;
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn completed(&mut self, id: u64, result: &OperationResult, snapshot: &Snapshot) {
+        let succeeded = result.status == OperationStatus::Succeeded;
+        if let Some(request) = &mut self.request
+            && request.generation == result.generation
+        {
+            if request.inspect == Some(id) {
+                request.inspect = None;
+                if succeeded
+                    && snapshot
+                        .selected_request
+                        .data
+                        .as_ref()
+                        .is_some_and(|selected| identical_offer(&request.remote, selected))
+                {
+                    request.review = snapshot.selected_media_scope.data.as_deref().cloned();
+                    request.problem = None;
+                } else {
+                    request.problem = Some(Problem::OperationFailed);
+                }
+                return;
+            }
+            if let Some((decision, trust)) = request.decision
+                && decision == id
+            {
+                request.decision = None;
+                request.decided = succeeded || result.remote_effect == RemoteEffect::Committed;
+                if request.decided && trust {
+                    self.trust = Some(Trust {
+                        request: request.remote.clone(),
+                        generation: request.generation,
+                        pending: None,
+                        loaded: false,
+                        until: Instant::now() + Duration::from_secs(120),
+                    });
+                } else if !request.decided {
+                    request.problem = Some(Problem::OperationFailed);
+                }
+                return;
+            }
+        }
+        self.finish_other(
+            id,
+            succeeded || result.remote_effect == RemoteEffect::Committed,
+        );
+    }
+
+    pub(super) fn rejected(&mut self, id: u64) {
+        if let Some(request) = &mut self.request {
+            if request.inspect == Some(id) {
+                request.inspect = None;
+                request.problem = Some(Problem::OperationFailed);
+                return;
+            }
+            if request.decision.is_some_and(|(decision, _)| decision == id) {
+                request.decision = None;
+                request.problem = Some(Problem::OperationFailed);
+                return;
+            }
+        }
+        self.finish_other(id, false);
+    }
+
+    fn finish_other(&mut self, id: u64, succeeded: bool) {
+        if let Some(session) = &mut self.session
+            && session.ending == Some(id)
+        {
+            session.ending = None;
+            if !succeeded {
+                session.problem = Some(Problem::OperationFailed);
+            }
+        }
+        if let Some(trust) = &mut self.trust
+            && let Some((pending, writing)) = trust.pending
+            && pending == id
+        {
+            if succeeded && !writing {
+                trust.pending = None;
+                trust.loaded = true;
+            } else {
+                if !succeeded
+                    && let Some(session) = &mut self.session
+                    && session.key.request_id == trust.request.id
+                {
+                    session.problem = Some(Problem::OperationFailed);
+                }
+                self.trust = None;
+            }
+        }
+    }
+}
+
+impl Request {
+    fn new(ticket: u32, generation: u64, remote: RemoteView) -> Self {
+        let now = Instant::now();
+        let milliseconds = unix_ms();
+        let lifetime = APPROVAL_TIME.min(Duration::from_millis(
+            remote.expires_at_unix_ms.saturating_sub(milliseconds),
+        ));
+        Self {
+            ticket,
+            generation,
+            remote,
+            deadline: now + lifetime,
+            expires_at_ms: milliseconds.saturating_add(lifetime.as_millis() as u64),
+            review: None,
+            inspect: None,
+            decision: None,
+            decided: false,
+            retry_at: now,
+            problem: None,
+        }
+    }
+
+    fn advance(&mut self, bridge: &Bridge, snapshot: &Snapshot) {
+        let now = Instant::now();
+        if self.generation != snapshot.generation
+            || self.decided
+            || self.decision.is_some()
+            || self.inspect.is_some()
+            || now < self.retry_at
+        {
+            return;
+        }
+        if self.review.is_none() {
+            self.retry_at = now + Duration::from_secs(1);
+            self.inspect = queue(
+                bridge,
+                snapshot,
+                Action::InspectRemote {
+                    request_id: self.remote.id.clone(),
+                },
+            )
+            .ok();
+        } else if now >= self.deadline {
+            self.retry_at = now + Duration::from_secs(1);
+            let _ = self.decide(bridge, snapshot, None, false, true);
+        }
+    }
+
+    fn decide(
+        &mut self,
+        bridge: &Bridge,
+        snapshot: &Snapshot,
+        selected: Option<Vec<HostPermission>>,
+        trust: bool,
+        expired: bool,
+    ) -> Result<(), Problem> {
+        if self.generation != snapshot.generation
+            || self.decided
+            || !incoming_requests(snapshot).any(|request| identical_offer(&self.remote, request))
+            || (!expired && Instant::now() >= self.deadline)
+        {
+            return Err(Problem::StaleView);
+        }
+        if self.decision.is_some() {
+            return Err(Problem::Busy);
+        }
+        let review = self.review.as_ref().ok_or(Problem::Busy)?;
+        let choice = match selected {
+            Some(permissions) => {
+                let permissions = approve_permissions(&self.remote.permissions, permissions)
+                    .ok_or(Problem::AccessDenied)?;
+                ApprovalChoice {
+                    approved: true,
+                    permissions,
+                    paths: self.remote.paths.clone(),
+                }
+            }
+            None => ApprovalChoice {
+                approved: false,
+                permissions: Vec::new(),
+                paths: Vec::new(),
+            },
+        };
+        let remember = trust && choice.approved;
+        let action = if let Some(reviewed_scope) = review {
+            Action::ApproveMediaRemote {
+                request_id: self.remote.id.clone(),
+                expected_nonce: self.remote.nonce.clone(),
+                expected_policy_revision: self.remote.policy_revision,
+                choice,
+                reviewed_scope: reviewed_scope.clone(),
+            }
+        } else {
+            Action::ApproveRemote {
+                request_id: self.remote.id.clone(),
+                expected_nonce: self.remote.nonce.clone(),
+                expected_policy_revision: self.remote.policy_revision,
+                choice,
+            }
+        };
+        self.decision = Some((queue(bridge, snapshot, action)?, remember));
+        self.problem = None;
+        Ok(())
+    }
+}
+
+impl Trust {
+    fn advance(&mut self, bridge: &Bridge, snapshot: &Snapshot, key: &SessionKey) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(approved) = selected_session(snapshot, key).filter(|request| {
+            request.host_device_id == self.request.host_device_id
+                && request.controller_device_id == self.request.controller_device_id
+                && request.lease_sequence > 0
+        }) else {
+            return;
+        };
+        let writing = self.loaded;
+        let action = if writing {
+            let Some(devices) = snapshot
+                .trusted_devices
+                .data
+                .as_ref()
+                .filter(|devices| devices.host_device_id == approved.host_device_id)
+            else {
+                return;
+            };
+            let expected_revision = devices
+                .devices
+                .iter()
+                .find(|device| device.controller_device_id == approved.controller_device_id)
+                .map_or(0, |device| device.revision);
+            Action::TrustRemote {
+                request_id: approved.id.clone(),
+                choice: TrustChoice {
+                    expected_revision,
+                    expires_at_unix_ms: unix_ms().saturating_add(TRUST_MS),
+                },
+            }
+        } else {
+            Action::LoadTrustedDevices {
+                host_device_id: approved.host_device_id.clone(),
+            }
+        };
+        self.pending = queue(bridge, snapshot, action).ok().map(|id| (id, writing));
+    }
+}
+
+fn incoming_requests(snapshot: &Snapshot) -> impl Iterator<Item = &RemoteView> {
+    let local = snapshot
+        .installation
+        .as_ref()
+        .map(|install| install.device_id.as_str());
+    let now = unix_ms();
+    snapshot
+        .requests
+        .data
+        .as_deref()
+        .into_iter()
+        .flatten()
+        .filter(move |request| {
+            Some(request.host_device_id.as_str()) == local
+                && Some(request.controller_device_id.as_str()) != local
+                && request.status == "pending"
+                && request.expires_at_unix_ms > now
+        })
+}
+
+fn identical_offer(a: &RemoteView, b: &RemoteView) -> bool {
+    a.id == b.id
+        && a.nonce == b.nonce
+        && a.policy_revision == b.policy_revision
+        && a.host_device_id == b.host_device_id
+        && a.controller_device_id == b.controller_device_id
+        && a.connection_generation == b.connection_generation
+        && a.permissions == b.permissions
+        && a.paths == b.paths
+        && a.expires_at_unix_ms == b.expires_at_unix_ms
+        && b.status == "pending"
+}
+
+fn selected_session<'a>(snapshot: &'a Snapshot, key: &SessionKey) -> Option<&'a RemoteView> {
+    snapshot.selected_request.data.as_deref().filter(|request| {
+        request.id == key.request_id
+            && request.connection_generation == key.connection
+            && request.status == "approved"
+            && snapshot
+                .installation
+                .as_ref()
+                .is_some_and(|install| install.device_id == request.host_device_id)
+    })
+}
+
+fn current_session(
+    snapshot: &Snapshot,
+    last: Option<&SessionKey>,
+) -> Option<(SessionKey, HostSessionPhase)> {
+    if let Some(host) = snapshot.browser_host.data.as_ref() {
+        let phase = match host.status {
+            BrowserHostStatus::Establishing => Some(HostSessionPhase::Preparing),
+            BrowserHostStatus::Connected => Some(HostSessionPhase::Sharing),
+            BrowserHostStatus::Stopping => Some(HostSessionPhase::Ending),
+            _ => None,
+        };
+        if let Some(phase) = phase {
+            return Some((
+                SessionKey {
+                    request_id: host.request_id.clone(),
+                    connection: host.connection_generation,
+                    browser: true,
+                },
+                phase,
+            ));
+        }
+    }
+    let session = snapshot.native_session.data.as_ref()?;
+    let key = SessionKey {
+        request_id: session.request_id.clone(),
+        connection: session.connection_generation,
+        browser: false,
+    };
+    let locally_hosted = last == Some(&key)
+        || session.host_view_authorized
+        || selected_session(snapshot, &key).is_some()
+        || snapshot.native_offline.as_ref().is_some_and(|offline| {
+            offline.is_host
+                && offline.request_id == key.request_id
+                && offline.connection_generation == key.connection
+        });
+    if !locally_hosted {
+        return None;
+    }
+    let phase = match session.status {
+        NativeSessionStatus::Establishing => HostSessionPhase::Preparing,
+        NativeSessionStatus::Connected => HostSessionPhase::Sharing,
+        NativeSessionStatus::Stopping => HostSessionPhase::Ending,
+        _ => return None,
+    };
+    Some((key, phase))
+}
+
+fn device_name(snapshot: &Snapshot, id: &str) -> String {
+    snapshot
+        .devices
+        .data
+        .as_deref()
+        .into_iter()
+        .flatten()
+        .find(|device| device.device.id == id)
+        .map(|device| device.device.name.clone())
+        .unwrap_or_default()
+}
+
+fn queue(bridge: &Bridge, snapshot: &Snapshot, action: Action) -> Result<u64, Problem> {
+    bridge
+        .submit_tracked(snapshot.generation, Command::Submit { action })
+        .ok_or(Problem::Busy)
+}
+
+pub(super) fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(u64::MAX)
+}
+
+const PERMISSIONS: [(Permission, HostPermission); 7] = [
+    (Permission::View, HostPermission::Screen),
+    (Permission::Input, HostPermission::Input),
+    (Permission::Audio, HostPermission::Audio),
+    (Permission::FileRead, HostPermission::ReadFiles),
+    (Permission::FileWrite, HostPermission::WriteFiles),
+    (Permission::ClipboardRead, HostPermission::ReadClipboard),
+    (Permission::ClipboardWrite, HostPermission::WriteClipboard),
+];
+
+fn ui_permissions(permissions: &[i32]) -> Vec<HostPermission> {
+    PERMISSIONS
+        .iter()
+        .filter_map(|(wire, permission)| {
+            permissions.contains(&(*wire as i32)).then_some(*permission)
+        })
+        .collect()
+}
+
+fn approve_permissions(requested: &[i32], selected: Vec<HostPermission>) -> Option<Vec<i32>> {
+    let permissions: Vec<_> = PERMISSIONS
+        .iter()
+        .filter_map(|(wire, permission)| selected.contains(permission).then_some(*wire as i32))
+        .collect();
+    let files_only = nestlink_protocol::files::file_session_permission(requested).is_some();
+    if permissions.len() != selected.len()
+        || permissions.iter().any(|value| !requested.contains(value))
+        || (files_only && nestlink_protocol::files::file_session_permission(&permissions).is_none())
+        || (!files_only && !permissions.contains(&(Permission::View as i32)))
+    {
+        None
+    } else {
+        Some(permissions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_selection_cannot_add_capabilities_or_remove_required_screen_permission() {
+        let requested = [Permission::View as i32, Permission::Input as i32];
+        assert_eq!(
+            approve_permissions(
+                &requested,
+                vec![HostPermission::Screen, HostPermission::Input]
+            ),
+            Some(requested.to_vec()),
+        );
+        assert_eq!(
+            approve_permissions(
+                &requested,
+                vec![HostPermission::Screen, HostPermission::Audio]
+            ),
+            None,
+        );
+        assert_eq!(
+            approve_permissions(&requested, vec![HostPermission::Input]),
+            None
+        );
+        assert_eq!(
+            approve_permissions(&requested, vec![HostPermission::Screen; 2]),
+            None
+        );
+    }
+
+    #[test]
+    fn file_only_selection_requires_an_offered_file_direction() {
+        let requested = [Permission::FileRead as i32, Permission::FileWrite as i32];
+        assert_eq!(
+            approve_permissions(&requested, vec![HostPermission::ReadFiles]),
+            Some(vec![Permission::FileRead as i32]),
+        );
+        assert_eq!(approve_permissions(&requested, Vec::new()), None);
+        assert_eq!(
+            approve_permissions(&requested, vec![HostPermission::Screen]),
+            None
+        );
+    }
+}

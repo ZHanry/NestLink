@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "host-notice",
+  "description": "A local host can review incoming requests and end the displayed session.",
+  "windows": ["host-request", "host-session"],
+  "permissions": [
+    "allow-host-notice",
+    "allow-host-action",
+    "allow-host-drag",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

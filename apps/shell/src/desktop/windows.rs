@@ -2,7 +2,10 @@ use nestlink_platform_tray::{Action, Icon, Labels, Tray};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tauri::{Manager, WindowEvent};
 use winreg::{
@@ -88,6 +91,7 @@ pub(super) fn restore(app: &tauri::AppHandle) {
 pub(super) fn install_tray(
     app: &tauri::AppHandle,
     window: &tauri::WebviewWindow,
+    close_requested: Arc<AtomicBool>,
 ) -> Arc<Mutex<Option<Tray>>> {
     let tray = app.default_window_icon().and_then(|image| {
         Tray::create(
@@ -108,11 +112,11 @@ pub(super) fn install_tray(
     let close_tray = tray.clone();
     let close_window = window.clone();
     window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event
-            && available(&close_tray)
-            && close_window.hide().is_ok()
-        {
+        if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
+            if !available(&close_tray) || close_window.hide().is_err() {
+                close_requested.store(true, Ordering::Release);
+            }
         }
     });
     tray
@@ -123,18 +127,20 @@ pub(super) fn available(tray: &Mutex<Option<Tray>>) -> bool {
         .is_ok_and(|tray| tray.as_ref().is_some_and(Tray::available))
 }
 
-pub(super) fn process_tray(app: &tauri::AppHandle, tray: &Mutex<Option<Tray>>) {
+pub(super) fn process_tray(app: &tauri::AppHandle, tray: &Mutex<Option<Tray>>) -> bool {
     let actions: Vec<_> = tray
         .lock()
         .ok()
         .and_then(|tray| tray.as_ref().map(|tray| tray.actions().collect()))
         .unwrap_or_default();
+    let mut exit = false;
     for action in actions {
         match action {
             Action::Open => restore(app),
-            Action::Exit => app.exit(0),
+            Action::Exit => exit = true,
         }
     }
+    exit
 }
 
 #[cfg(test)]

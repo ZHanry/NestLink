@@ -1,3 +1,5 @@
+mod host;
+mod host_windows;
 mod pages;
 mod viewer;
 mod windows;
@@ -6,18 +8,21 @@ use clap::Parser;
 use nestlink_app_core::{
     Action, ApprovedServer, Authentication, OperationStatus, Page, RemoteEffect, Snapshot,
 };
-use nestlink_app_ipc::wire::Command;
+use nestlink_app_ipc::wire::{Command, ExitResult};
 use nestlink_desktop_bridge::{Bridge, Notice};
 use nestlink_local_ipc::maintenance::{self, DesktopInstance, DesktopLease, InstallationStartup};
 use nestlink_ui_model::{
-    Activity, ActivityState, DesktopAction, Device, LocalDeviceState, Problem, SessionStatus,
-    WindowControl, Workspace, WorkspacePage,
+    Activity, ActivityState, DesktopAction, Device, HostAction, HostNotice, LocalDeviceState,
+    Problem, SessionStatus, WindowControl, Workspace, WorkspacePage,
 };
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager, WebviewWindowBuilder, webview::NewWindowResponse};
 use windows::Autostart;
@@ -43,8 +48,12 @@ struct Desktop {
     page: WorkspacePage,
     activity: Option<(WorkspacePage, Activity)>,
     requests_changed: Option<(u64, u64)>,
+    next_requests_poll: Instant,
     autostart: Autostart,
     viewer: viewer::Viewer,
+    host: host::Host,
+    exiting: Option<u64>,
+    exit_result: Option<bool>,
 }
 
 impl Desktop {
@@ -62,6 +71,10 @@ impl Desktop {
             page: WorkspacePage::Devices,
             activity: None,
             requests_changed: None,
+            next_requests_poll: Instant::now(),
+            host: host::Host::default(),
+            exiting: None,
+            exit_result: None,
         }
     }
 
@@ -183,6 +196,9 @@ impl Desktop {
     }
 
     fn submit(&mut self, expected_generation: u64, action: DesktopAction) -> Result<(), Problem> {
+        if self.exiting.is_some() {
+            return Err(Problem::Busy);
+        }
         let snapshot = self.bridge.snapshot();
         let status = self.state(&snapshot);
         if expected_generation != snapshot.generation {
@@ -414,17 +430,23 @@ impl Desktop {
                 snapshot.generation,
                 snapshot.management_updates.requests_changed,
             ));
+            self.next_requests_poll = Instant::now() + Duration::from_secs(3);
         }
         self.problem = None;
         Ok(())
     }
 
     fn update(&mut self) {
-        for notice in self.bridge.drain() {
+        let notices: Vec<_> = self.bridge.drain().collect();
+        let observed = self.bridge.snapshot();
+        for notice in notices {
             match notice {
                 Notice::Connected => self.disconnected = false,
                 Notice::Disconnected => {
                     self.disconnected = true;
+                    if self.exiting.take().is_some() {
+                        self.exit_result = Some(false);
+                    }
                     self.pending = None;
                     self.seen_devices = None;
                     self.requests_changed = None;
@@ -451,6 +473,14 @@ impl Desktop {
                 Notice::Rejected {
                     submission_id: Some(id),
                     ..
+                } if self.exiting == Some(id) => {
+                    self.exiting = None;
+                    self.exit_result = Some(false);
+                    self.problem = Some(Problem::OperationFailed);
+                }
+                Notice::Rejected {
+                    submission_id: Some(id),
+                    ..
                 } if self.pending == Some(id) => {
                     self.pending = None;
                     set_activity(&mut self.activity, false);
@@ -462,11 +492,22 @@ impl Desktop {
                     ..
                 } => {
                     self.viewer.completed(id, &result);
+                    self.host.completed(id, &result, &observed);
                 }
                 Notice::Rejected {
                     submission_id: Some(id),
                     ..
-                } => self.viewer.rejected(id),
+                } => {
+                    self.viewer.rejected(id);
+                    self.host.rejected(id);
+                }
+                Notice::Exited(result) if self.exiting.take().is_some() => {
+                    let complete = result == ExitResult::Complete;
+                    self.exit_result = Some(complete);
+                    if !complete {
+                        self.problem = Some(Problem::OperationFailed);
+                    }
+                }
                 Notice::NativeNetworkConfigured {
                     submission_id: Some(id),
                     result,
@@ -487,8 +528,12 @@ impl Desktop {
             }
         }
         let snapshot = self.bridge.snapshot();
+        if self.exiting.is_some() || self.exit_result == Some(true) {
+            return;
+        }
         if self.state(&snapshot) != SessionStatus::SignedIn {
             self.viewer.clear();
+            self.host.clear();
             self.seen_devices = None;
             self.requests_changed = None;
             self.activity = None;
@@ -496,12 +541,14 @@ impl Desktop {
             return;
         }
         self.viewer.update(&self.bridge, &snapshot, &self.directory);
+        self.host.update(&self.bridge, &snapshot);
         let requests = (
             snapshot.generation,
             snapshot.management_updates.requests_changed,
         );
-        if self.page == WorkspacePage::History
-            && self.requests_changed != Some(requests)
+        if (self.requests_changed != Some(requests)
+            || (!snapshot.management_updates.connected || snapshot.requests.error.is_some())
+                && Instant::now() >= self.next_requests_poll)
             && snapshot.requests.loading.is_none()
             && self.bridge.submit(
                 snapshot.generation,
@@ -513,6 +560,7 @@ impl Desktop {
             )
         {
             self.requests_changed = Some(requests);
+            self.next_requests_poll = Instant::now() + Duration::from_secs(3);
         }
         let stamp = (
             snapshot.generation,
@@ -533,6 +581,75 @@ impl Desktop {
             self.seen_devices = Some(stamp);
         }
     }
+
+    fn request_exit(&mut self) {
+        if self.exiting.is_some() {
+            return;
+        }
+        let snapshot = self.bridge.snapshot();
+        if self.bridge.runtime_id().is_none() {
+            self.exit_result = Some(true);
+            return;
+        }
+        self.exiting = self
+            .bridge
+            .submit_tracked(snapshot.generation, Command::Exit);
+        if self.exiting.is_none() {
+            self.problem = Some(Problem::OperationFailed);
+            self.exit_result = Some(false);
+        }
+    }
+}
+
+#[tauri::command]
+fn host_notice(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Mutex<Desktop>>,
+) -> Result<Option<HostNotice>, Problem> {
+    let index = host_windows::index(window.label()).ok_or(Problem::AccessDenied)?;
+    let desktop = state.lock().map_err(|_| Problem::DaemonUnavailable)?;
+    let snapshot = desktop.bridge.snapshot();
+    if desktop.state(&snapshot) != SessionStatus::SignedIn
+        && !(index == 1 && desktop.exiting.is_some())
+    {
+        return Ok(None);
+    }
+    Ok(desktop.host.views(&snapshot)[index].take())
+}
+
+#[tauri::command]
+fn host_action(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Mutex<Desktop>>,
+    action: HostAction,
+) -> Result<(), Problem> {
+    let expected = match action {
+        HostAction::Accept { .. } | HostAction::Reject { .. } => 0,
+        HostAction::End { .. } => 1,
+    };
+    if host_windows::index(window.label()) != Some(expected) {
+        return Err(Problem::AccessDenied);
+    }
+    let mut desktop = state.lock().map_err(|_| Problem::DaemonUnavailable)?;
+    let snapshot = desktop.bridge.snapshot();
+    if desktop.state(&snapshot) != SessionStatus::SignedIn {
+        return Err(Problem::PleaseSignIn);
+    }
+    if desktop.exiting.is_some() {
+        return Err(Problem::Busy);
+    }
+    let Desktop { bridge, host, .. } = &mut *desktop;
+    host.submit(bridge, &snapshot, action)
+}
+
+#[tauri::command]
+fn host_drag(window: tauri::WebviewWindow) -> Result<(), Problem> {
+    if host_windows::index(window.label()) != Some(1) {
+        return Err(Problem::AccessDenied);
+    }
+    window
+        .start_dragging()
+        .map_err(|_| Problem::OperationFailed)
 }
 
 fn set_activity(activity: &mut Option<(WorkspacePage, Activity)>, succeeded: bool) {
@@ -606,22 +723,47 @@ async fn publish_updates(
     app: tauri::AppHandle,
     directory: PathBuf,
     tray: Arc<Mutex<Option<nestlink_platform_tray::Tray>>>,
+    close_requested: Arc<AtomicBool>,
 ) {
     let mut ticks = tokio::time::interval(Duration::from_millis(100));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last = None;
+    let mut host_popups = host_windows::Popups::default();
     let mut maintenance_ticks = 0;
     loop {
         ticks.tick().await;
-        windows::process_tray(&app, &tray);
-        let view = {
+        let requested_exit =
+            windows::process_tray(&app, &tray) | close_requested.swap(false, Ordering::AcqRel);
+        let (view, host_views, exit_result) = {
             let state = app.state::<Mutex<Desktop>>();
             let Ok(mut desktop) = state.lock() else {
                 return;
             };
+            if requested_exit {
+                desktop.request_exit();
+            }
             desktop.update();
-            desktop.view()
+            let view = desktop.view();
+            let host_views = if view.status == SessionStatus::SignedIn {
+                desktop.host.views(&desktop.bridge.snapshot())
+            } else if desktop.exiting.is_some() {
+                [
+                    None,
+                    desktop.host.views(&desktop.bridge.snapshot())[1].take(),
+                ]
+            } else {
+                [None, None]
+            };
+            (view, host_views, desktop.exit_result.take())
         };
+        if exit_result == Some(true) {
+            app.exit(0);
+            return;
+        }
+        if exit_result == Some(false) {
+            windows::restore(&app);
+        }
+        host_popups.update(&app, &tray, host_views);
         if last.as_ref() != Some(&view) {
             let _ = app.emit_to("main", "snapshot-changed", ());
             last = Some(view);
@@ -679,14 +821,28 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .on_navigation(bundled_page)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
-            let tray = windows::install_tray(app.handle(), &window);
+            let close_requested = Arc::new(AtomicBool::new(false));
+            let tray = windows::install_tray(app.handle(), &window, close_requested.clone());
+            host_windows::install(app.handle(), &directory)?;
             if args.background && !windows::available(&tray) {
                 window.show()?;
             }
-            tauri::async_runtime::spawn(publish_updates(app.handle().clone(), directory, tray));
+            tauri::async_runtime::spawn(publish_updates(
+                app.handle().clone(),
+                directory,
+                tray,
+                close_requested,
+            ));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![snapshot, submit, window_control])
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            submit,
+            window_control,
+            host_notice,
+            host_action,
+            host_drag
+        ])
         .run(tauri::generate_context!())?;
     Ok(())
 }

@@ -1,3 +1,4 @@
+mod host;
 mod native;
 mod panels;
 
@@ -80,7 +81,11 @@ fn message(problem: Problem) -> &'static str {
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    mount_to_body(|| view! { <App /> });
+    match native::host_window() {
+        1 => mount_to_body(|| view! { <host::HostWindow session=false /> }),
+        2 => mount_to_body(|| view! { <host::HostWindow session=true /> }),
+        _ => mount_to_body(|| view! { <App /> }),
+    }
 }
 
 #[component]

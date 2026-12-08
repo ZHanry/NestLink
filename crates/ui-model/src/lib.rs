@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 mod pages;
 pub use pages::*;
+mod host;
+pub use host::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

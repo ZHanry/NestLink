@@ -17,13 +17,16 @@ use windows_sys::Win32::{
     System::Threading::{CreateEventW, INFINITE, SetEvent},
     UI::{
         Shell::{
-            NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-            NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+            NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_ADD,
+            NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
+            Shell_NotifyIconW,
         },
         WindowsAndMessaging::*,
     },
 };
 const CALLBACK: u32 = WM_APP + 17;
+const REMOTE_REQUEST: u32 = WM_APP + 18;
+const ATTENTION_TIMER: usize = 2;
 static CLASS: AtomicU32 = AtomicU32::new(1);
 struct StopEvent(AtomicIsize);
 impl StopEvent {
@@ -117,6 +120,15 @@ impl Worker {
         // SAFETY: a plain identity structure and initialized output; this call
         // consults Shell state and does not dereference our window Context.
         unsafe { Shell_NotifyIconGetRect(&identity, &mut rect) == 0 }
+    }
+    pub fn remote_request_notification(&self) {
+        let window = self.window.load(Ordering::Acquire) as HWND;
+        if !window.is_null() {
+            // This message has no pointers or owned values and changes only presentation.
+            unsafe {
+                PostMessageW(window, REMOTE_REQUEST, 0, 0);
+            }
+        }
     }
     pub fn stop(&mut self) {
         // The manual-reset event remains alive while either owner references it.
@@ -219,10 +231,66 @@ fn native_icon(icon: Icon) -> io::Result<NativeIcon> {
 }
 struct Context {
     icon: NativeIcon,
+    attention_icon: Option<NativeIcon>,
+    attention: AtomicU32,
     labels: Labels,
     sink: Sink,
     available: Arc<AtomicBool>,
     taskbar: u32,
+}
+
+fn attention_icon(icon: &Icon) -> io::Result<NativeIcon> {
+    let mut badge = Icon {
+        width: icon.width,
+        height: icon.height,
+        rgba: icon.rgba.clone(),
+    };
+    let radius = (badge.width.min(badge.height) / 4) as i32;
+    let cx = badge.width as i32 - radius;
+    let cy = badge.height as i32 - radius;
+    for (index, pixel) in badge.rgba.chunks_exact_mut(4).enumerate() {
+        let dx = index as i32 % badge.width as i32 - cx;
+        let dy = index as i32 / badge.width as i32 - cy;
+        let distance = dx * dx + dy * dy;
+        if distance < (radius - 1).pow(2) {
+            pixel.copy_from_slice(&[229, 72, 77, 255]);
+        } else if distance < radius * radius {
+            pixel.copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    native_icon(badge)
+}
+
+fn show_remote_request(window: HWND, context: &Context) {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO | NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    for (target, source) in data.szInfoTitle.iter_mut().zip("NestLink".encode_utf16()) {
+        *target = source;
+    }
+    for (target, source) in data
+        .szInfo
+        .iter_mut()
+        .zip("收到远程控制请求。".encode_utf16())
+    {
+        *target = source;
+    }
+    // The registered icon and notification fields remain live through the synchronous call.
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+    if let Some(icon) = &context.attention_icon {
+        context.attention.store(5, Ordering::Release);
+        notify(window, icon.0, NIM_MODIFY);
+        unsafe {
+            SetTimer(window, ATTENTION_TIMER, 300, None);
+        }
+    }
 }
 fn notify(window: HWND, icon: HICON, command: u32) -> bool {
     let mut data = NOTIFYICONDATAW {
@@ -266,6 +334,7 @@ fn run(
     if unsafe { RegisterClassW(&class) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    let attention_icon = attention_icon(&icon).ok();
     let icon = match native_icon(icon) {
         Ok(icon) => icon,
         Err(error) => {
@@ -285,6 +354,8 @@ fn run(
     };
     let mut context = Box::new(Context {
         icon,
+        attention_icon,
+        attention: AtomicU32::new(0),
         labels,
         sink,
         available,
@@ -401,6 +472,29 @@ unsafe extern "system" fn callback(
             return 0;
         }
         match message {
+            REMOTE_REQUEST => {
+                show_remote_request(window, context);
+                return 0;
+            }
+            WM_TIMER if wparam == ATTENTION_TIMER => {
+                let remaining = context.attention.load(Ordering::Acquire);
+                if remaining <= 1 {
+                    context.attention.store(0, Ordering::Release);
+                    notify(window, context.icon.0, NIM_MODIFY);
+                    unsafe {
+                        KillTimer(window, ATTENTION_TIMER);
+                    }
+                } else {
+                    context.attention.store(remaining - 1, Ordering::Release);
+                    let icon = if remaining % 2 == 0 {
+                        context.attention_icon.as_ref().unwrap_or(&context.icon)
+                    } else {
+                        &context.icon
+                    };
+                    notify(window, icon.0, NIM_MODIFY);
+                }
+                return 0;
+            }
             WM_TIMER => {
                 if !context.available.load(Ordering::Acquire) {
                     context

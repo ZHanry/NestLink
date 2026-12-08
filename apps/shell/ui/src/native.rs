@@ -1,4 +1,4 @@
-use nestlink_ui_model::{DesktopAction, Problem, WindowControl, Workspace};
+use nestlink_ui_model::{DesktopAction, HostAction, HostNotice, Problem, WindowControl, Workspace};
 use nestlink_web_ui::WorkspaceBackend;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -8,6 +8,12 @@ use wasm_bindgen::prelude::*;
     export const submit = (generation, action) => window.__TAURI__.core.invoke("submit", { generation, action });
     export const window_control = control => window.__TAURI__.core.invoke("window_control", { control });
     export const listen = callback => window.__TAURI__.event.listen("snapshot-changed", callback);
+    export const host_window = () => window.location.pathname === "/host-request.html" ? 1
+        : window.location.pathname === "/host-session.html" ? 2 : 0;
+    export const host_notice = () => window.__TAURI__.core.invoke("host_notice");
+    export const host_action = action => window.__TAURI__.core.invoke("host_action", { action });
+    export const host_drag = () => window.__TAURI__.core.invoke("host_drag");
+    export const host_listen = callback => window.__TAURI__.event.listen("host-notice-changed", callback);
     export const copy = value => navigator.clipboard.writeText(value);
     export const make_id = () => crypto.randomUUID();
     export const now = () => Date.now();
@@ -24,6 +30,15 @@ unsafe extern "C" {
     async fn window_control(control: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn listen(callback: JsValue) -> Result<JsValue, JsValue>;
+    pub(super) fn host_window() -> u8;
+    #[wasm_bindgen(catch)]
+    async fn host_notice() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn host_action(action: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn host_drag() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn host_listen(callback: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn copy(value: String) -> Result<JsValue, JsValue>;
     pub(super) fn make_id() -> String;
@@ -35,6 +50,31 @@ unsafe extern "C" {
 pub(super) struct NativeBackend;
 
 impl NativeBackend {
+    pub async fn observe_host(callback: impl FnMut(JsValue) + 'static) -> Result<(), Problem> {
+        let callback = Closure::<dyn FnMut(JsValue)>::new(callback);
+        host_listen(callback.into_js_value())
+            .await
+            .map_err(problem)?;
+        Ok(())
+    }
+
+    pub async fn host_notice() -> Result<Option<HostNotice>, Problem> {
+        let value = host_notice().await.map_err(problem)?;
+        serde_wasm_bindgen::from_value(value).map_err(|_| Problem::OperationFailed)
+    }
+
+    pub async fn host_action(action: HostAction) -> Result<(), Problem> {
+        let value = action
+            .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+            .map_err(|_| Problem::OperationFailed)?;
+        host_action(value).await.map_err(problem)?;
+        Ok(())
+    }
+
+    pub async fn host_drag() {
+        let _ = host_drag().await;
+    }
+
     pub async fn observe(callback: impl FnMut(JsValue) + 'static) -> Result<(), Problem> {
         let callback = Closure::<dyn FnMut(JsValue)>::new(callback);
         // The listener and root component have the same lifetime as the WebView.

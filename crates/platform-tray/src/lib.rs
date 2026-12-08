@@ -116,6 +116,12 @@ impl Tray {
     pub fn actions(&self) -> impl Iterator<Item = Action> + '_ {
         self.actions.try_iter()
     }
+
+    /// Ask Windows to announce a new request without including account details.
+    #[cfg(windows)]
+    pub fn remote_request_notification(&self) {
+        self.worker.remote_request_notification();
+    }
 }
 impl Drop for Tray {
     fn drop(&mut self) {

@@ -1,10 +1,12 @@
 //! Shared presentation for the browser and the Windows shell.
 
 mod device_card;
+mod host_notice;
 mod reference;
 mod sign_in;
 mod tunnel_card;
 pub use device_card::DeviceCard;
+pub use host_notice::{HostRequestCard, HostSessionBar};
 pub use reference::{Glyph, Icon, ScreenArt};
 pub use sign_in::{SignInPage, SignInState};
 pub use tunnel_card::TunnelCard;
