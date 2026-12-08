@@ -3,6 +3,7 @@ mod host;
 mod host_windows;
 mod pages;
 mod private_access;
+mod private_proxy;
 mod publication;
 mod viewer;
 mod windows;
@@ -384,6 +385,35 @@ impl Desktop {
                 let command = access.read();
                 next_access = Some(access);
                 command
+            }
+            DesktopAction::LoadPrivateTunnels { next } if on_tunnels => Command::Submit {
+                action: private_proxy::load(&snapshot, next)?,
+            },
+            DesktopAction::StartTunnelProxy {
+                attempt: token,
+                key,
+            } if on_tunnels => {
+                attempt = Some(token);
+                Command::Submit {
+                    action: private_proxy::start(&snapshot, key)?,
+                }
+            }
+            DesktopAction::StopTunnelProxy {
+                attempt: token,
+                owner_id,
+            } if on_tunnels => {
+                let Some(proxy) = snapshot.private_service_proxy.as_ref().filter(|proxy| {
+                    proxy.owner_id == owner_id
+                        && proxy.state == nestlink_app_core::PrivateServiceProxyState::Running
+                }) else {
+                    return Err(Problem::StaleView);
+                };
+                attempt = Some(token);
+                Command::Submit {
+                    action: Action::StopPrivateServiceProxy {
+                        owner_id: proxy.owner_id.clone(),
+                    },
+                }
             }
             DesktopAction::CloseTunnelAccess if on_tunnels => {
                 self.private_access = None;

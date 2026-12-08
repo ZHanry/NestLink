@@ -44,6 +44,7 @@ pub enum PageView {
         hosts: Vec<Choice>,
         edges: Vec<Choice>,
         more: bool,
+        private_services: PrivateTunnels,
     },
     History {
         state: LoadState,
@@ -275,6 +276,63 @@ impl Default for TunnelDraft {
 pub struct TunnelRecordKey {
     pub id: String,
     pub revision: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PrivateTunnels {
+    pub registered: bool,
+    pub state: LoadState,
+    pub entries: Vec<PrivateTunnel>,
+    pub more: bool,
+    pub later_page: bool,
+    pub proxy: Option<TunnelProxy>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PrivateTunnel {
+    pub key: PrivateTunnelKey,
+    pub name: String,
+    pub protocol: TunnelProtocol,
+    pub availability: PrivateTunnelAvailability,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateTunnelKey {
+    pub service_id: String,
+    pub service_revision: u64,
+    pub exposure_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivateTunnelAvailability {
+    Ready,
+    Offline,
+    QuotaExceeded,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelProxy {
+    pub owner_id: String,
+    pub service_name: String,
+    pub state: TunnelProxyState,
+    pub connection: Option<TunnelProxyConnection>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelProxyState {
+    Running,
+    Stopping,
+    CleanupFailed,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelProxyConnection {
+    pub socks_address: String,
+    pub target: String,
+    pub credentials_path: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]

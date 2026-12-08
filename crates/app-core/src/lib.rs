@@ -4,6 +4,7 @@ mod action;
 mod model;
 mod native_network;
 mod private_service_access;
+mod private_service_proxy;
 mod spaces;
 pub use action::*;
 pub use model::*;
@@ -12,6 +13,7 @@ pub use nestlink_protocol::service_plane::observation::{
     ServiceLeaseObservation, ServiceLeaseObservationRequest,
 };
 pub use private_service_access::*;
+pub use private_service_proxy::*;
 pub use spaces::*;
 
 #[cfg(not(target_arch = "wasm32"))]

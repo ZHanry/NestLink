@@ -173,6 +173,17 @@ pub enum DesktopAction {
     OpenTunnelAccess {
         record: TunnelRecordKey,
     },
+    LoadPrivateTunnels {
+        next: bool,
+    },
+    StartTunnelProxy {
+        attempt: u32,
+        key: PrivateTunnelKey,
+    },
+    StopTunnelProxy {
+        attempt: u32,
+        owner_id: String,
+    },
     CloseTunnelAccess,
     LoadTunnelRecipients {
         first: bool,

@@ -101,6 +101,15 @@ pub enum Action {
         after: Option<nestlink_protocol::services::private::PrivateServiceSubject>,
         access: crate::PrivateServiceAccessAction,
     },
+    LoadPrivateServices {
+        after_id: Option<String>,
+    },
+    StartPrivateServiceProxy {
+        selection: crate::PrivateServiceProxySelection,
+    },
+    StopPrivateServiceProxy {
+        owner_id: String,
+    },
     LoadServiceEdgeNamespace {
         node_id: String,
     },
@@ -285,6 +294,7 @@ impl Action {
             }
             Self::Load { .. }
             | Self::LoadServicesPage { .. }
+            | Self::LoadPrivateServices { .. }
             | Self::InspectService { .. }
             | Self::PrivateServiceAccess {
                 access: crate::PrivateServiceAccessAction::Read,
@@ -305,6 +315,8 @@ impl Action {
             | Self::StopServicePublication { .. }
             | Self::PrivateServiceAccess { .. } => OperationKind::UpdateService,
             Self::RevokeService { .. } => OperationKind::RevokeService,
+            Self::StartPrivateServiceProxy { .. } => OperationKind::StartPrivateServiceProxy,
+            Self::StopPrivateServiceProxy { .. } => OperationKind::StopPrivateServiceProxy,
             Self::EnrollLocalDevice { .. } => OperationKind::EnrollDevice,
             Self::RevokeDevice { .. } => OperationKind::RevokeDevice,
             Self::RequestRemote { .. } => OperationKind::RequestRemote,
@@ -352,6 +364,8 @@ impl Action {
         matches!(
             self,
             Self::EnrollLocalDevice { .. }
+                | Self::LoadPrivateServices { .. }
+                | Self::StartPrivateServiceProxy { .. }
                 | Self::PreviewNativeSpace { .. }
                 | Self::ConfirmNativeSpace { .. }
                 | Self::RequestRemote { .. }
@@ -420,6 +434,11 @@ impl Action {
                     && update.config.validate().is_ok()
             }
             Self::InspectService { service_id } => valid_id(service_id),
+            Self::LoadPrivateServices { after_id } => {
+                after_id.as_ref().is_none_or(|id| valid_id(id))
+            }
+            Self::StartPrivateServiceProxy { selection } => selection.valid(),
+            Self::StopPrivateServiceProxy { owner_id } => valid_id(owner_id),
             Self::PrivateServiceAccess {
                 service_id,
                 after,
@@ -595,6 +614,10 @@ impl Action {
             }
             Self::LoadServicesPage { .. } => SectionKey::Services,
             Self::PrivateServiceAccess { .. } => SectionKey::PrivateServiceAccess,
+            Self::LoadPrivateServices { .. } => SectionKey::PrivateServiceDirectory,
+            Self::StartPrivateServiceProxy { .. } | Self::StopPrivateServiceProxy { .. } => {
+                SectionKey::PrivateServiceProxy
+            }
             Self::InspectService { .. }
             | Self::CreateService { .. }
             | Self::UpdateService { .. }
@@ -645,6 +668,8 @@ pub(crate) enum SectionKey {
     NativeSpacePreview,
     SelectedService,
     PrivateServiceAccess,
+    PrivateServiceDirectory,
+    PrivateServiceProxy,
     ServiceEdgeNamespace,
     Requests,
     SelectedRequest,
@@ -732,6 +757,13 @@ impl SectionKey {
                 }
                 set!(private_service_access);
             }
+            Self::PrivateServiceDirectory => {
+                if error.is_some() {
+                    view.private_service_directory.data = None;
+                }
+                set!(private_service_directory);
+            }
+            Self::PrivateServiceProxy => {}
             Self::ServiceEdgeNamespace => {
                 // A namespace section is scoped to its node. Never retain a previous
                 // node's configuration while a new selection is loading or rejected.

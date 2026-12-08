@@ -184,6 +184,7 @@ async fn private_host_serves_the_reviewed_target_and_withdraws_on_stop() -> Resu
     .await?;
     sdk.login("admin".into(), password(), None).await?;
     let consumer = DeviceIdentity::generate();
+    let consumer_id = consumer.device_id.clone();
     sdk.enroll(
         &consumer,
         "Private visitor".into(),
@@ -332,6 +333,7 @@ async fn private_host_serves_the_reviewed_target_and_withdraws_on_stop() -> Resu
     served?;
     received?;
     connection.close().await?;
+    verify_private_service_proxy(&server, consumer, &directory, &id, &backend).await?;
     assert!(handle.stop_local_service_host(runtime, generation).await?);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -347,7 +349,7 @@ async fn private_host_serves_the_reviewed_target_and_withdraws_on_stop() -> Resu
         }
     })
     .await?;
-    let page = sdk.private_services(&consumer.device_id, None, 10).await?;
+    let page = sdk.private_services(&consumer_id, None, 10).await?;
     assert_eq!(
         page.entries[0].availability,
         PrivateServiceAvailability::Offline
@@ -361,6 +363,138 @@ async fn private_host_serves_the_reviewed_target_and_withdraws_on_stop() -> Resu
         ShutdownState::Complete
     );
     std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+async fn verify_private_service_proxy(
+    server: &Server,
+    identity: DeviceIdentity,
+    directory: &std::path::Path,
+    service_id: &str,
+    backend: &tokio::net::TcpListener,
+) -> Result {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+
+    let mut native = NativeSessionConfig::new(Arc::new(NetworkMonitor::start()?));
+    native.private_service_proxy_directory = Some(directory.to_path_buf());
+    let mut core = AppCore::with_identity_and_native_session(Limits::default(), identity, native)?;
+    let handle = connect(&core, server).await?;
+    success(handle.submit(Action::LoadPrivateServices { after_id: None })?).await?;
+    let snapshot = handle.snapshot();
+    let directory_view = snapshot
+        .private_service_directory
+        .data
+        .as_ref()
+        .ok_or("private directory missing")?;
+    let entry = directory_view
+        .entries
+        .first()
+        .ok_or("expected authorized private service")?;
+    assert_eq!(entry.service_id, service_id);
+    let selection = PrivateServiceProxySelection {
+        service_id: service_id.into(),
+        service_revision: entry.service_revision,
+        exposure_revision: entry.exposure_revision,
+        after_id: None,
+    };
+    let wrong = PrivateServiceProxySelection {
+        service_revision: selection.service_revision + 1,
+        ..selection.clone()
+    };
+    let rejected =
+        done(handle.submit(Action::StartPrivateServiceProxy { selection: wrong })?).await?;
+    assert_eq!(rejected.result.status, OperationStatus::Failed);
+    assert!(handle.snapshot().private_service_proxy.is_none());
+    success(handle.submit(Action::StartPrivateServiceProxy {
+        selection: selection.clone(),
+    })?)
+    .await?;
+    let snapshot = handle.snapshot();
+    let proxy = snapshot
+        .private_service_proxy
+        .as_ref()
+        .ok_or("proxy view missing")?;
+    let connection = proxy
+        .connection
+        .as_ref()
+        .ok_or("proxy connection missing")?;
+    assert!(connection.socks_address.ip().is_loopback());
+    assert_eq!(connection.credentials_path.parent(), Some(directory));
+
+    #[derive(serde::Deserialize)]
+    struct Credentials {
+        username: String,
+        password: String,
+    }
+    let protected = nestlink_platform_security::read_private(&connection.credentials_path, 4096)?;
+    let credentials: Credentials = serde_json::from_slice(&protected)?;
+    let snapshot_json = serde_json::to_string(&*snapshot)?;
+    assert!(!snapshot_json.contains(&credentials.username));
+    assert!(!snapshot_json.contains(&credentials.password));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut socket = TcpStream::connect(connection.socks_address).await?;
+        socket.write_all(&[5, 1, 2]).await?;
+        let mut method = [0; 2];
+        socket.read_exact(&mut method).await?;
+        assert_eq!(method, [5, 2]);
+        let mut auth = vec![1, u8::try_from(credentials.username.len())?];
+        auth.extend_from_slice(credentials.username.as_bytes());
+        auth.push(u8::try_from(credentials.password.len())?);
+        auth.extend_from_slice(credentials.password.as_bytes());
+        socket.write_all(&auth).await?;
+        socket.read_exact(&mut method).await?;
+        assert_eq!(method, [1, 0]);
+        let host = connection.target_host.as_bytes();
+        let mut connect = vec![5, 1, 0, 3, u8::try_from(host.len())?];
+        connect.extend_from_slice(host);
+        connect.extend_from_slice(&connection.target_port.to_be_bytes());
+        socket.write_all(&connect).await?;
+        let mut reply = [0; 10];
+        socket.read_exact(&mut reply).await?;
+        assert_eq!(&reply[..4], [5, 0, 0, 1]);
+        let (mut backend, _) = backend.accept().await?;
+        socket.write_all(b"ping").await?;
+        let mut data = [0; 4];
+        backend.read_exact(&mut data).await?;
+        assert_eq!(&data, b"ping");
+        backend.write_all(b"pong").await?;
+        socket.read_exact(&mut data).await?;
+        assert_eq!(&data, b"pong");
+        success(handle.submit(Action::StopPrivateServiceProxy {
+            owner_id: proxy.owner_id.clone(),
+        })?)
+        .await?;
+        assert_eq!(socket.read(&mut data).await?, 0);
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    wait_view(&handle, |snapshot| snapshot.private_service_proxy.is_none()).await?;
+    assert!(!connection.credentials_path.exists());
+    assert!(TcpStream::connect(connection.socks_address).await.is_err());
+    success(handle.submit(Action::StartPrivateServiceProxy { selection })?).await?;
+    let second = handle.snapshot();
+    let second = second
+        .private_service_proxy
+        .as_ref()
+        .and_then(|proxy| proxy.connection.as_ref())
+        .ok_or("second proxy was not opened")?;
+    success(handle.logout()?).await?;
+    assert!(handle.snapshot().private_service_directory.data.is_none());
+    assert!(handle.snapshot().private_service_proxy.is_none());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while second.credentials_path.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    assert!(TcpStream::connect(second.socks_address).await.is_err());
+    assert_eq!(
+        core.shutdown(Duration::from_secs(5)).await,
+        ShutdownState::Complete
+    );
     Ok(())
 }
 

@@ -172,6 +172,27 @@ mod native_tests;
 mod session_refresh_tests;
 
 impl Sdk {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn private_service_worker(&self) -> Result<std::sync::Arc<Self>, SdkError> {
+        let login = self.login.as_ref().ok_or(SdkError::SignIn)?;
+        Ok(std::sync::Arc::new(Self {
+            client: self.client.clone(),
+            origin: self.origin.clone(),
+            trust: DeploymentTrust {
+                deployment_id: self.trust.deployment_id.clone(),
+                permit_issuer: self.trust.permit_issuer,
+            },
+            health: self.health.clone(),
+            login: Some(LoginState {
+                principal: login.principal.clone(),
+                access: Secret::from_text(login.access.expose().to_owned()),
+                refresh: None,
+                generation: login.generation,
+                refresh_expires: login.refresh_expires,
+            }),
+        }))
+    }
+
     /// Discover deployment metadata over the origin's authenticated HTTPS
     /// connection, then verify a fresh signed identity challenge. HTTP is
     /// available only for an explicitly allowed loopback development server.

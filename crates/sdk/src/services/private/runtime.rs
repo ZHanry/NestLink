@@ -291,24 +291,7 @@ impl Sdk {
         consent: LocalServiceTargetConsent,
         config: PrivateServiceHostConfig,
     ) -> Result<PrivateServiceHost, SdkError> {
-        let login = self.login.as_ref().ok_or(SdkError::SignIn)?;
-        let worker = Arc::new(Self {
-            client: self.client.clone(),
-            origin: self.origin.clone(),
-            trust: crate::DeploymentTrust {
-                deployment_id: self.trust.deployment_id.clone(),
-                permit_issuer: self.trust.permit_issuer,
-            },
-            health: self.health.clone(),
-            login: Some(crate::LoginState {
-                principal: login.principal.clone(),
-                access: nestlink_auth::Secret::from_text(login.access.expose().to_owned()),
-                refresh: None,
-                generation: login.generation,
-                refresh_expires: login.refresh_expires,
-            }),
-        });
-        worker
+        self.private_service_worker()?
             .start_private_service_host(host, consent, config)
             .await
     }

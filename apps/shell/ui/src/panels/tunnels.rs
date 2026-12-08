@@ -1,4 +1,5 @@
 mod private_access;
+mod private_proxy;
 
 use super::{Context, Modal, load_notice, next_attempt};
 use crate::{
@@ -448,6 +449,7 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                 }>{t("撤销隧道", "Revoke tunnel")}</button>
             </div>
         </Modal>
+        <private_proxy::PrivateTunnelsPanel context />
         <TunnelSetupPanel context />
         <private_access::TunnelAccessPanel context />
     }

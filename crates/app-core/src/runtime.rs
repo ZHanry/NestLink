@@ -70,7 +70,9 @@ use nestlink_remote::{
 };
 pub use nestlink_sdk::download_queue::{NativeDownloadQueueLimits, NativeDownloadQueueStatus};
 use nestlink_sdk::network::{LegacyConnection, LegacyEndpoint};
-use nestlink_sdk::services::{HttpsBackendTls, LocalServiceTargetConsent, ServiceHostWait};
+use nestlink_sdk::services::{
+    HttpsBackendTls, LocalProxyWait, LocalServiceTargetConsent, ServiceHostWait,
+};
 use nestlink_sdk::{
     DeploymentTrust, DeviceIdentity, PathSet, Sdk, StopReason,
     download_queue::{
@@ -82,6 +84,7 @@ use nestlink_sdk::{
     },
 };
 use nestlink_transport_stream::Channel;
+use sdk_call::PrivateServiceProxyOwner;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -1991,6 +1994,7 @@ impl AppCore {
             space_selection: 0,
             service_host_start_cancel: None,
             service_host_owner: None,
+            private_service_proxy_owner: None,
             native_poll_deadline: None,
             local_stop_reason: None,
             active: None,
@@ -2356,6 +2360,7 @@ struct Actor {
     /// Kept by the actor until the SDK's owned startup/cleanup future returns.
     service_host_start_cancel: Option<watch::Sender<bool>>,
     service_host_owner: Option<ServiceHostOwner>,
+    private_service_proxy_owner: Option<PrivateServiceProxyOwner>,
     native_poll_deadline: Option<tokio::time::Instant>,
     local_stop_reason: Option<NativeSessionStopReason>,
     active: Option<Active>,
@@ -2382,6 +2387,7 @@ impl Actor {
                     && self.native_session_task.is_none()
                     && self.browser_host.is_none()
                     && self.service_host_owner.is_none()
+                    && self.private_service_proxy_owner.is_none()
                 {
                     self.view.lifecycle = Lifecycle::Stopped;
                     self.publish();
@@ -2393,6 +2399,7 @@ impl Actor {
                 // revoke the independent, still-valid refresh credential.
                 self.request_native_stop(StopReason::Expired, None);
                 self.stop_local_service_host_owner();
+                self.stop_private_service_proxy();
             }
             if presence_generation != self.view.generation {
                 presence = crate::presence::PresenceReporter::default();
@@ -2424,6 +2431,18 @@ impl Actor {
                 self.view.management_updates = updates;
                 self.publish();
             }
+            if self
+                .private_service_proxy_owner
+                .as_ref()
+                .is_some_and(|owner| {
+                    owner.view.state == crate::PrivateServiceProxyState::Running
+                        && (owner.generation != self.view.generation
+                            || !principal_matches_sdk(&self.view, &owner.principal))
+                })
+            {
+                self.stop_private_service_proxy();
+                self.publish();
+            }
             self.start_next();
             enum Step {
                 Stop,
@@ -2433,6 +2452,7 @@ impl Actor {
                 NativeStopped(Result<Box<NativeSessionStop>, JoinError>),
                 BrowserHost(Option<Box<BrowserHostEvent>>),
                 ServiceHostCleanup(ServiceHostWait),
+                PrivateProxyFinished(LocalProxyWait),
                 Tick,
             }
             let running = self.view.lifecycle == Lifecycle::Running;
@@ -2448,6 +2468,9 @@ impl Actor {
                 },
                 host_cleanup = next_service_host_cleanup(&mut self.service_host_owner) => {
                     Step::ServiceHostCleanup(host_cleanup)
+                },
+                private_proxy = next_private_service_proxy(&mut self.private_service_proxy_owner) => {
+                    Step::PrivateProxyFinished(private_proxy)
                 },
                 control = self.controlling.recv(), if running => {
                     Step::Control(control.map(Box::new))
@@ -2479,6 +2502,7 @@ impl Actor {
                 },
                 Step::BrowserHost(None) => self.browser_host_event_lost(),
                 Step::ServiceHostCleanup(result) => self.service_host_cleanup_result(result),
+                Step::PrivateProxyFinished(result) => self.private_service_proxy_finished(result),
                 Step::Tick => {
                     if self
                         .native_space_preview
@@ -2632,6 +2656,30 @@ impl Actor {
                     );
                     return;
                 }
+            }
+            if let Some(Action::StopPrivateServiceProxy { owner_id }) = envelope.action.as_ref() {
+                let accepted = self
+                    .private_service_proxy_owner
+                    .as_ref()
+                    .is_some_and(|owner| {
+                        owner.view.owner_id == *owner_id && owner.generation == envelope.generation
+                    });
+                if accepted {
+                    self.stop_private_service_proxy();
+                }
+                self.deliver(
+                    envelope,
+                    if accepted {
+                        OperationStatus::Succeeded
+                    } else {
+                        OperationStatus::Failed
+                    },
+                    RemoteEffect::None,
+                    (!accepted).then(|| Failure::local(FailureKind::Invalid)),
+                    PublicOutput::None,
+                    None,
+                );
+                return;
             }
             if let Some(Action::StopNativeSession {
                 request_id,
@@ -3032,10 +3080,43 @@ impl Actor {
         accepted
     }
 
+    fn stop_private_service_proxy(&mut self) {
+        let Some(owner) = self
+            .private_service_proxy_owner
+            .as_mut()
+            .filter(|owner| owner.view.state == crate::PrivateServiceProxyState::Running)
+        else {
+            return;
+        };
+        owner.runtime.request_shutdown();
+        owner.view.state = crate::PrivateServiceProxyState::Stopping;
+        owner.view.connection = None;
+        if self.view.private_service_proxy.is_some() {
+            self.view.private_service_proxy = Some(owner.view.clone());
+        }
+    }
+
+    fn private_service_proxy_finished(&mut self, result: LocalProxyWait) {
+        if matches!(result, LocalProxyWait::CleanupPending) {
+            return;
+        }
+        self.private_service_proxy_owner = None;
+        if let Some(view) = &mut self.view.private_service_proxy {
+            if matches!(result, LocalProxyWait::CleanupFailed(_)) {
+                view.state = crate::PrivateServiceProxyState::CleanupFailed;
+                view.connection = None;
+            } else {
+                self.view.private_service_proxy = None;
+            }
+            self.publish();
+        }
+    }
+
     fn fence(&mut self) {
         self.native_space_preview = None;
         self.service_host_preview = None;
         self.stop_local_service_host_owner();
+        self.stop_private_service_proxy();
         self.request_native_stop(StopReason::ExplicitExit, None);
         let browser_start = self.browser_host.as_mut().and_then(|host| {
             host.cancel.send_replace(true);
@@ -3842,7 +3923,11 @@ impl Actor {
                 return;
             }
         }
-        let failure = if self.sdk.is_none() {
+        let failure = if matches!(action, Action::StartPrivateServiceProxy { .. })
+            && self.private_service_proxy_owner.is_some()
+        {
+            Some(Failure::local(FailureKind::Capacity))
+        } else if self.sdk.is_none() {
             Some(Failure::local(FailureKind::SignInRequired))
         } else if action.local_identity() && self.identity.is_none() {
             Some(Failure::local(FailureKind::LocalIdentityRequired))
@@ -5166,6 +5251,16 @@ impl Actor {
                         .space_selection
                         .is_none_or(|selection| selection == self.space_selection);
                 let visible = current && context_current && active.cancelled.is_none();
+                if let Some(mut owner) = response.private_service_proxy.take() {
+                    if visible && response.failure.is_none() {
+                        self.view.private_service_proxy = Some(owner.view.clone());
+                    } else {
+                        owner.runtime.request_shutdown();
+                        owner.view.state = crate::PrivateServiceProxyState::Stopping;
+                        owner.view.connection = None;
+                    }
+                    self.private_service_proxy_owner = Some(owner);
+                }
                 if visible {
                     if let Some(pending) = response.native_space_preview.take() {
                         let selected =
@@ -6632,6 +6727,14 @@ async fn next_browser_host_event(
 async fn next_service_host_cleanup(owner: &mut Option<ServiceHostOwner>) -> ServiceHostWait {
     match owner {
         Some(owner) => owner.runtime.next_cleanup(owner.cleanup_requested).await,
+        None => std::future::pending().await,
+    }
+}
+async fn next_private_service_proxy(
+    owner: &mut Option<PrivateServiceProxyOwner>,
+) -> LocalProxyWait {
+    match owner {
+        Some(owner) => owner.runtime.wait_finished().await,
         None => std::future::pending().await,
     }
 }

@@ -98,10 +98,11 @@ pub(super) fn page_reads(snapshot: &Snapshot, page: WorkspacePage) -> Vec<Action
     let load = |page| Action::Load { page };
     match page {
         WorkspacePage::Devices => vec![load(Page::Devices)],
-        WorkspacePage::Tunnels if is_admin(snapshot) => {
-            vec![load(Page::Services), load(Page::Spaces), load(Page::Nodes)]
-        }
-        WorkspacePage::Tunnels => vec![load(Page::Services), load(Page::Spaces)],
+        WorkspacePage::Tunnels => [load(Page::Services), load(Page::Spaces)]
+            .into_iter()
+            .chain(is_admin(snapshot).then(|| load(Page::Nodes)))
+            .chain(super::private_proxy::load(snapshot, false).ok())
+            .collect(),
         WorkspacePage::History => vec![load(Page::Requests)],
         WorkspacePage::Settings => std::iter::once(load(Page::AccountSecurity))
             .chain(load_local_password(snapshot))
@@ -146,6 +147,7 @@ pub(super) fn page_view(snapshot: &Snapshot, page: WorkspacePage) -> PageView {
                 .data
                 .as_ref()
                 .is_some_and(|page| page.more),
+            private_services: super::private_proxy::view(snapshot),
         },
         WorkspacePage::History => PageView::History {
             state: load_state(&snapshot.requests),
@@ -238,7 +240,7 @@ pub(super) fn page_view(snapshot: &Snapshot, page: WorkspacePage) -> PageView {
     }
 }
 
-fn load_state<T>(section: &Section<T>) -> LoadState {
+pub(super) fn load_state<T>(section: &Section<T>) -> LoadState {
     if section.loading.is_some() {
         LoadState::Loading
     } else if section.error.is_some() {
@@ -345,6 +347,14 @@ fn tunnel(snapshot: &Snapshot, service: &ServiceView) -> Tunnel {
         .local_service_host
         .as_ref()
         .filter(|host| host.service_id == service.id);
+    let private_running = definition.edge_node_id.is_empty()
+        && snapshot.private_service_directory.data.as_ref().is_some_and(|directory| {
+            directory.entries.iter().any(|entry| {
+                entry.service_id == service.id
+                    && entry.service_revision == service.revision
+                    && entry.availability != nestlink_protocol::services::private::PrivateServiceAvailability::Offline
+            })
+        });
     let online = snapshot.devices.data.as_deref().and_then(|devices| {
         devices
             .iter()
@@ -371,6 +381,7 @@ fn tunnel(snapshot: &Snapshot, service: &ServiceView) -> Tunnel {
         (Some(LocalServiceHostStatus::Running), _, _) => TunnelState::Starting,
         (_, _, ServiceApprovalState::Pending) => TunnelState::PendingApproval,
         (_, _, ServiceApprovalState::Invalidated) => TunnelState::ApprovalExpired,
+        (None, _, ServiceApprovalState::ApprovedTarget) if private_running => TunnelState::Running,
         _ if online == Some(false) => TunnelState::HostOffline,
         _ => TunnelState::Unpublished,
     };

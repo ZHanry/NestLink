@@ -296,11 +296,16 @@ impl LocalServiceProxy {
     }
     pub async fn wait_stopped(&mut self, budget: Duration) -> LocalProxyWait {
         self.request_shutdown();
+        tokio::time::timeout(budget, self.wait_finished())
+            .await
+            .unwrap_or(LocalProxyWait::CleanupPending)
+    }
+
+    /// Observe the original owner through expiry or shutdown. A cancelled
+    /// wait leaves the listener and cleanup task with this owner.
+    pub async fn wait_finished(&mut self) -> LocalProxyWait {
         if let Some(task) = self.task.as_mut() {
-            let result = match tokio::time::timeout(budget, &mut *task).await {
-                Err(_) => return LocalProxyWait::CleanupPending,
-                Ok(result) => result,
-            };
+            let result = task.await;
             self.task.take();
             self.report = Some(result.unwrap_or_else(|_| LocalProxyStopReport {
                 cleanup_failures: 1,
@@ -381,6 +386,20 @@ fn flows() -> &'static Arc<Semaphore> {
 }
 
 impl Sdk {
+    /// Use the original access credential without transferring the daemon's
+    /// refresh credential to the proxy owner.
+    pub async fn start_private_service_socks_for_current_login(
+        &self,
+        consumer: Arc<DeviceIdentity>,
+        choice: LocalProxyServiceChoice,
+        bind: SocketAddr,
+        credential_directory: &Path,
+    ) -> Result<LocalServiceProxy, LocalProxyError> {
+        self.private_service_worker()?
+            .start_private_service_socks(consumer, choice, bind, credential_directory)
+            .await
+    }
+
     /// Start a standard password-authenticated SOCKS5 entry for one
     /// fixed service. The caller supplies an existing protected local directory
     /// (platform-security::new_private_directory creates one) and owns shutdown.

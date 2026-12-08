@@ -30,6 +30,7 @@ pub fn TunnelCard(
     let name = tunnel.draft.name;
     let title = name.clone();
     let unpublished = tunnel.address.is_none();
+    let private = tunnel.draft.edge_id.is_empty();
     let host = if tunnel.host_name.is_empty() {
         translate("设备不可用", "Device unavailable").into()
     } else {
@@ -46,8 +47,9 @@ pub fn TunnelCard(
         tunnel.state,
         TunnelState::PendingApproval | TunnelState::ApprovalExpired
     );
-    let running_port = (tunnel.state == TunnelState::Running && !tunnel.draft.protocol.is_web())
-        .then(|| format!("{} {}", tunnel.draft.protocol.label(), tunnel.draft.ingress));
+    let running_port =
+        (tunnel.state == TunnelState::Running && !private && !tunnel.draft.protocol.is_web())
+            .then(|| format!("{} {}", tunnel.draft.protocol.label(), tunnel.draft.ingress));
     let host_title = host.clone();
     view! {
         <article class="tunnel-record">
@@ -77,6 +79,7 @@ pub fn TunnelCard(
                     view! { <code>{port}</code> }.into_any()
                 } else {
                     view! { <span>{if pending { translate("主机批准后可访问", "Available after host approval") }
+                        else if private { translate("私有访问", "Private access") }
                         else { translate("尚未发布", "Unpublished") }}</span> }.into_any()
                 }}
             </div>

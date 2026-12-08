@@ -514,6 +514,8 @@ pub enum OperationKind {
     StartBrowserHost,
     StopBrowserHost,
     StartLocalServiceHost,
+    StartPrivateServiceProxy,
+    StopPrivateServiceProxy,
     ChangePassword,
     CreateAccount,
     DisableAccount,
@@ -620,6 +622,10 @@ pub struct Snapshot {
     pub selected_service: Section<ServiceView>,
     #[serde(default)]
     pub private_service_access: Section<crate::PrivateServiceAccessView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_service_proxy: Option<crate::PrivateServiceProxyView>,
+    #[serde(default)]
+    pub private_service_directory: Section<crate::PrivateServiceDirectory>,
     #[serde(default)]
     pub service_edge_namespace: Section<ServiceEdgeNamespaceView>,
     pub requests: Section<Vec<RemoteView>>,
@@ -684,6 +690,8 @@ impl Default for Snapshot {
             native_space_preview: Section::default(),
             selected_service: Section::default(),
             private_service_access: Section::default(),
+            private_service_proxy: None,
+            private_service_directory: Section::default(),
             service_edge_namespace: Section::default(),
             requests: Section::default(),
             management_updates: ManagementUpdates::default(),
@@ -732,6 +740,8 @@ impl Snapshot {
         self.native_space_preview = Section::default();
         self.selected_service = Section::default();
         self.private_service_access = Section::default();
+        self.private_service_proxy = None;
+        self.private_service_directory = Section::default();
         self.service_edge_namespace = Section::default();
         self.requests = Section::default();
         self.selected_request = Section::default();

@@ -15,6 +15,8 @@ use std::{
 };
 mod native_space;
 mod private_service_access;
+mod private_service_proxy;
+pub(crate) use private_service_proxy::PrivateServiceProxyOwner;
 mod spaces;
 pub(crate) use native_space::{ApprovedNativeSpace, PendingNativeSpace};
 
@@ -64,6 +66,7 @@ pub(crate) enum Patch {
     },
     SelectedService(ServiceView),
     PrivateServiceAccess(crate::PrivateServiceAccessView),
+    PrivateServiceDirectory(crate::PrivateServiceDirectory),
     ServiceEdgeNamespace(ServiceEdgeNamespaceView),
     Requests(Vec<RemoteView>),
     SelectedRequest(RemoteView),
@@ -107,6 +110,7 @@ impl Patch {
             Self::SpaceDetails { .. } | Self::SpaceAudit { .. } | Self::SpaceServices { .. } => {}
             Self::SelectedService(value) => view.selected_service.replace(value),
             Self::PrivateServiceAccess(value) => view.private_service_access.replace(value),
+            Self::PrivateServiceDirectory(value) => view.private_service_directory.replace(value),
             Self::ServiceEdgeNamespace(value) => view.service_edge_namespace.replace(value),
             Self::Requests(value) => view.requests.replace(value),
             Self::SelectedRequest(value) => {
@@ -133,6 +137,7 @@ impl Patch {
 }
 
 pub(crate) struct Response {
+    pub private_service_proxy: Option<PrivateServiceProxyOwner>,
     pub native_space_preview: Option<PendingNativeSpace>,
     pub approved_native_space: Option<ApprovedNativeSpace>,
     pub sdk: Sdk,
@@ -230,6 +235,7 @@ pub(crate) async fn run_with_native_config(
     let reauthentication = action.reauthentication();
     let sign_in = matches!(action, Action::SignIn { .. });
     let mut response = Response {
+        private_service_proxy: None,
         native_space_preview: None,
         approved_native_space: None,
         sdk,
@@ -246,15 +252,28 @@ pub(crate) async fn run_with_native_config(
         patches: Vec::new(),
         session_lost: false,
     };
-    let result = execute(
-        &mut response,
-        identity.as_deref(),
-        action,
-        &fence,
-        native.as_ref(),
-        pending_space,
-    )
-    .await;
+    let result = match action {
+        Action::StartPrivateServiceProxy { selection } => private_service_proxy::start(
+            &response.sdk,
+            identity,
+            native.as_ref(),
+            selection,
+            &fence,
+        )
+        .await
+        .map(|proxy| response.private_service_proxy = Some(proxy)),
+        action => {
+            execute(
+                &mut response,
+                identity.as_deref(),
+                action,
+                &fence,
+                native.as_ref(),
+                pending_space,
+            )
+            .await
+        }
+    };
     if let Err(failure) = result {
         if !sign_in && failure.authentication_rejected() {
             // A bad reauthentication factor is not evidence that a management
@@ -303,6 +322,12 @@ async fn execute(
             })
     };
     match action {
+        Action::LoadPrivateServices { after_id } => patches.push(Patch::PrivateServiceDirectory(
+            private_service_proxy::directory(sdk, local()?, after_id, fence).await?,
+        )),
+        Action::StartPrivateServiceProxy { .. } | Action::StopPrivateServiceProxy { .. } => {
+            return Err(Failure::local(FailureKind::Invalid));
+        }
         Action::PreviewNativeSpace { request } => {
             return native_space::preview(
                 response,
