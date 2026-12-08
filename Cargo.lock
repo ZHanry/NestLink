@@ -4434,6 +4434,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nestlink-viewer"
+version = "1.0.0-rc.2"
+dependencies = [
+ "clap",
+ "nestlink-desktop",
+ "nestlink-local-ipc",
+ "nestlink-protocol",
+]
+
+[[package]]
 name = "nestlink-web"
 version = "1.0.0-rc.2"
 dependencies = [

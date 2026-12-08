@@ -1,57 +1,21 @@
 //! The controller's explicit Connect action continues through approval and proof.
 use crate::{
-    DesktopApp, RemoteViewportTarget, Screen,
+    DesktopApp, MessageTone, RemoteViewportTarget, Screen,
     icons::{self, Icon},
     widgets,
 };
 use eframe::egui;
 use nestlink_app_core::{
-    Action, Authentication, NativeSessionStatus, OperationKind, OperationResult, OperationStatus,
-    Page, PublicOutput, RemoteAccess, Snapshot,
+    Authentication, NativeSessionStatus, OperationResult, Page, RemoteAccess, Snapshot,
 };
-use nestlink_app_ipc::wire::Command;
+pub(crate) use nestlink_desktop_bridge::connection::ConnectionFlow;
+use nestlink_desktop_bridge::connection::{ConnectionError, ConnectionOptions, Stage};
 use std::time::{Duration, Instant};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Requesting,
-    Approval,
-    Permit,
-    Connecting,
-    Connected,
-    Ended,
-    Failed,
-}
-
-pub(crate) struct ConnectionFlow {
-    stage: Stage,
-    request: Option<String>,
-    submission: Option<u64>,
-    deadline: Instant,
-    next_poll: Instant,
-    requests_read: u64,
-    error: Option<String>,
-    opened: bool,
-    relay_node_id: Option<String>,
-}
-impl ConnectionFlow {
-    fn active(&self) -> bool {
-        !matches!(self.stage, Stage::Failed | Stage::Connected | Stage::Ended)
-    }
-    pub(super) fn is_busy(&self) -> bool {
-        self.active()
-    }
-}
 
 impl DesktopApp {
     pub(crate) fn remote_flow_rejected(&mut self, submission: Option<u64>, message: &str) {
-        if let Some(flow) = &mut self.remote.flow
-            && submission.is_some()
-            && flow.submission == submission
-        {
-            flow.submission = None;
-            flow.stage = Stage::Failed;
-            flow.error = Some(message.into());
+        if let (Some(flow), Some(submission)) = (&mut self.remote.flow, submission) {
+            flow.reject(submission, Some(message.to_owned()));
         }
     }
 
@@ -60,7 +24,7 @@ impl DesktopApp {
             .remote
             .flow
             .as_ref()
-            .is_some_and(ConnectionFlow::active)
+            .is_some_and(ConnectionFlow::is_busy)
         {
             return;
         }
@@ -76,56 +40,35 @@ impl DesktopApp {
         let Some(permissions) = self.remote.request_permissions(host) else {
             return;
         };
-        let relay_node_id = self.remote.relay_node_id();
-        let selection_valid = self
+        if !self
             .remote
-            .relay_selection_valid(self.remote.path != "direct_only");
-        let submission = if selection_valid {
-            self.bridge.submit_tracked(
-                snapshot.generation,
-                Command::Submit {
-                    action: Action::RequestRemote {
-                        host_device_id: host_device_id.clone(),
-                        permissions,
-                        path_mode: self.remote.path.clone(),
-                        access: if self.remote.trusted {
-                            RemoteAccess::TrustedDevice
-                        } else {
-                            RemoteAccess::LocalApproval
-                        },
-                    },
+            .relay_selection_valid(self.remote.path != "direct_only")
+        {
+            self.set_message(
+                self.t("请输入规范的中继节点 UUID；仅直连不能指定中继。", "Enter a canonical relay node UUID. Direct-only connections cannot select a relay.").into(),
+                MessageTone::Danger,
+            );
+            return;
+        }
+        let flow = ConnectionFlow::start(
+            &self.bridge,
+            snapshot,
+            ConnectionOptions {
+                device_id: host_device_id.clone(),
+                permissions,
+                path_mode: self.remote.path.clone(),
+                access: if self.remote.trusted {
+                    RemoteAccess::TrustedDevice
+                } else {
+                    RemoteAccess::LocalApproval
                 },
-            )
-        } else {
-            None
-        };
-        if submission.is_some() {
+                relay_node_id: self.remote.relay_node_id(),
+            },
+        );
+        if flow.is_busy() {
             self.remember_remote_permissions(host_device_id);
         }
-        self.remote.flow = Some(ConnectionFlow {
-            stage: if submission.is_some() {
-                Stage::Requesting
-            } else {
-                Stage::Failed
-            },
-            request: None,
-            submission,
-            deadline: Instant::now() + Duration::from_secs(120),
-            next_poll: Instant::now(),
-            requests_read: snapshot.management_updates.requests_changed,
-            error: submission.is_none().then(|| {
-                if !selection_valid {
-                    return self.t("请输入规范的中继节点 UUID；仅直连不能指定中继。", "Enter a canonical relay node UUID. Direct-only connections cannot select a relay.").into();
-                }
-                self.t(
-                    "请求未送出，请检查本机服务后重试。",
-                    "Request was not sent. Check the local service and retry.",
-                )
-                .into()
-            }),
-            opened: false,
-            relay_node_id,
-        });
+        self.remote.flow = Some(flow);
     }
 
     pub(crate) fn remote_flow_completed(
@@ -133,33 +76,10 @@ impl DesktopApp {
         submission: Option<u64>,
         result: &OperationResult,
     ) -> bool {
-        let Some(flow) = &mut self.remote.flow else {
+        let (Some(flow), Some(submission)) = (&mut self.remote.flow, submission) else {
             return false;
         };
-        if submission.is_none() || flow.submission != submission {
-            return false;
-        }
-        flow.submission = None;
-        if result.status != OperationStatus::Succeeded {
-            flow.stage = Stage::Failed;
-            flow.error = Some(widgets::operation_message(result, self.english));
-            return true;
-        }
-        match result.kind {
-            OperationKind::RequestRemote => {
-                if let PublicOutput::Created { id } = &result.output {
-                    flow.request = Some(id.clone());
-                    self.remote.selected = Some(id.clone());
-                    flow.stage = Stage::Approval;
-                } else {
-                    flow.stage = Stage::Failed;
-                }
-            }
-            OperationKind::IssueRemotePermit => flow.stage = Stage::Approval,
-            OperationKind::StartNativeSession => flow.stage = Stage::Connected,
-            _ => {}
-        }
-        true
+        flow.complete(submission, result)
     }
 
     pub(crate) fn advance_remote_flow(&mut self, snapshot: &Snapshot) {
@@ -189,125 +109,19 @@ impl DesktopApp {
             self.remote.next_devices_poll = now + Duration::from_secs(5);
             self.load(snapshot, Page::Devices);
         }
-        let Some(flow) = &mut self.remote.flow else {
-            return;
-        };
-        if flow.stage == Stage::Connected
-            && let Some(session) = snapshot
-                .native_session
-                .data
-                .as_ref()
-                .filter(|session| Some(session.request_id.as_str()) == flow.request.as_deref())
-            && matches!(
-                session.status,
-                NativeSessionStatus::Stopped | NativeSessionStatus::Failed
-            )
+        if let Some(ready) = self
+            .remote
+            .flow
+            .as_mut()
+            .and_then(|flow| flow.advance(&self.bridge, snapshot))
         {
-            flow.stage = if session.status == NativeSessionStatus::Failed {
-                Stage::Failed
-            } else {
-                Stage::Ended
-            };
-            flow.error = session
-                .failure
-                .as_ref()
-                .map(|error| widgets::failure(error, self.english));
-        }
-        if flow.stage == Stage::Connected
-            && !flow.opened
-            && let Some(session) = snapshot.native_session.data.as_ref().filter(|session| {
-                Some(session.request_id.as_str()) == flow.request.as_deref()
-                    && session.status == NativeSessionStatus::Connected
-            })
-        {
-            flow.opened = true;
-            let target = RemoteViewportTarget {
-                request_id: session.request_id.clone(),
-                connection_generation: session.connection_generation,
-            };
-            self.open_remote_viewport(snapshot, target);
-            return;
-        }
-        if !flow.active() {
-            return;
-        }
-        if now >= flow.deadline {
-            flow.stage = Stage::Failed;
-            flow.error = Some(if self.english { "Connection timed out. Keep the host signed in and check its relay configuration, then request access again." } else { "连接超时。请确认被控端已登录、服务器中继可用，再重新申请连接。" }.into());
-            let request = flow.request.clone();
-            if let Some(operation) = snapshot.native_session.loading {
-                self.send(snapshot, Command::Cancel { operation });
-            }
-            if let Some(request_id) = request {
-                self.action(snapshot, Action::RevokeRemote { request_id });
-            }
-            return;
-        }
-        if flow.submission.is_some() {
-            return;
-        }
-        let Some(id) = flow.request.clone() else {
-            return;
-        };
-        let current = snapshot
-            .selected_request
-            .data
-            .as_deref()
-            .filter(|request| request.id == id);
-        let action = match current {
-            Some(request)
-                if matches!(request.status.as_str(), "denied" | "revoked" | "expired") =>
-            {
-                flow.stage = Stage::Failed;
-                flow.error = Some(
-                    if self.english {
-                        "Access was denied, revoked or expired. Request access again."
-                    } else {
-                        "访问已拒绝、撤销或过期，请重新申请。"
-                    }
-                    .into(),
-                );
-                None
-            }
-            Some(request) if request.status == "approved" && request.lease_sequence == 0 => {
-                flow.stage = Stage::Permit;
-                Some(Action::IssueRemotePermit { request_id: id })
-            }
-            Some(request) if request.status == "approved" && request.lease_sequence > 0 => {
-                flow.stage = Stage::Connecting;
-                Some(Action::StartNativeSession {
-                    request_id: id,
-                    relay_node_id: flow.relay_node_id.clone(),
-                })
-            }
-            _ if snapshot.selected_request.loading.is_none()
-                && (updates.requests_changed != flow.requests_read
-                    || now >= flow.next_poll
-                        && (!updates.connected
-                            || current.is_none()
-                            || flow.stage != Stage::Approval)) =>
-            {
-                flow.requests_read = updates.requests_changed;
-                flow.next_poll = now + Duration::from_secs(1);
-                Some(Action::InspectRemote { request_id: id })
-            }
-            _ => None,
-        };
-        if let Some(action) = action {
-            flow.submission = self
-                .bridge
-                .submit_tracked(snapshot.generation, Command::Submit { action });
-            if flow.submission.is_none() {
-                flow.stage = Stage::Failed;
-                flow.error = Some(
-                    if self.english {
-                        "Connection could not continue. Check the local service and retry."
-                    } else {
-                        "连接操作未送出，请检查本机服务并重试。"
-                    }
-                    .into(),
-                );
-            }
+            self.open_remote_viewport(
+                snapshot,
+                RemoteViewportTarget {
+                    request_id: ready.request_id,
+                    connection_generation: ready.connection_generation,
+                },
+            );
         }
     }
 
@@ -315,38 +129,45 @@ impl DesktopApp {
         self.remote
             .flow
             .as_ref()
-            .is_some_and(|flow| flow.active() && flow.request.is_some())
+            .is_some_and(|flow| flow.is_busy() && flow.request_id().is_some())
     }
 
     pub(crate) fn cancel_remote_connection(&mut self, snapshot: &Snapshot) {
-        if let Some(request_id) = self
+        if self
             .remote
             .flow
             .as_ref()
-            .and_then(|flow| flow.request.clone())
+            .is_some_and(|flow| flow.cancel(&self.bridge, snapshot))
         {
-            if let Some(operation) = snapshot.native_session.loading {
-                self.send(snapshot, Command::Cancel { operation });
-            }
-            self.action(snapshot, Action::RevokeRemote { request_id });
             self.remote.flow = None;
         }
     }
 
+    fn connection_error(&self, error: &ConnectionError) -> String {
+        match error {
+            ConnectionError::Operation(result) => widgets::operation_message(result, self.english),
+            ConnectionError::Session(error) => widgets::failure(error, self.english),
+            ConnectionError::ActionRejected(Some(reason)) => reason.clone(),
+            ConnectionError::QueueUnavailable => self.t("连接操作未送出，请检查本机服务并重试。", "The connection operation could not be queued. Check the local service and retry.").into(),
+            ConnectionError::TimedOut => self.t("连接超时。请确认被控端在线并重试。", "The connection timed out. Keep the host online and try again.").into(),
+            ConnectionError::AccessEnded => self.t("访问已拒绝、撤销或过期，请重新申请。", "Access was denied, revoked or expired. Request access again.").into(),
+            ConnectionError::MissingRequest | ConnectionError::ActionRejected(None) => self.t("连接请求未完成。", "The connection request could not be completed.").into(),
+        }
+    }
     pub(crate) fn connection_progress(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         let Some(flow) = &self.remote.flow else {
             return;
         };
-        let stage = flow.stage;
-        let active = flow.active();
-        let error = flow.error.clone();
+        let stage = flow.stage();
+        let active = flow.is_busy();
+        let error = flow.error().map(|error| self.connection_error(error));
         let recovering = stage == Stage::Connected
             && snapshot
                 .native_session
                 .data
                 .as_ref()
                 .is_some_and(|session| {
-                    Some(session.request_id.as_str()) == flow.request.as_deref()
+                    Some(session.request_id.as_str()) == flow.request_id()
                         && session.is_recovering()
                 });
         ui.add_space(12.);

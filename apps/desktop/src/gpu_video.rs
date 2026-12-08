@@ -171,9 +171,13 @@ impl DesktopApp {
     ) -> bool {
         self.poll_gpu_cleanup(context);
         let gpu = &mut self.gpu_video;
-        // Embedded egui windows share the root HWND. Only a real native remote
-        // viewport may discover/create the child surface; otherwise use CPU.
-        let interested = interested && viewport_class == egui::ViewportClass::Immediate;
+        // An embedded egui window uses the workspace's HWND. The standalone
+        // viewer can instead own GPU presentation in its native root window.
+        let interested = interested
+            && matches!(
+                viewport_class,
+                egui::ViewportClass::Immediate | egui::ViewportClass::Root
+            );
         self.bridge
             .enable_compressed_video(gpu.enabled && interested);
         if !gpu.enabled || !interested {

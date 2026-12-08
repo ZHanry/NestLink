@@ -250,6 +250,20 @@ impl DesktopLease {
     }
 }
 
+/// The independent viewer shares desktop maintenance admission while owning
+/// a separate, exclusive presentation slot for this state directory.
+pub struct ViewerInstance {
+    _owner: File,
+}
+
+impl ViewerInstance {
+    pub fn acquire(directory: &Path) -> Result<Self> {
+        let owner = open_lock(directory, "viewer-instance.lock")?;
+        owner.try_lock().map_err(busy)?;
+        Ok(Self { _owner: owner })
+    }
+}
+
 /// A held exclusive admission is a maintenance request to existing UIs.
 /// Invalid directories/locks remain errors, never an implicit permission.
 pub fn requested(directory: &Path) -> Result<bool> {
@@ -515,6 +529,21 @@ mod tests {
         assert!(DesktopInstance::acquire_or_activate(&other)?.is_some());
         drop(first);
         assert!(DesktopInstance::acquire_or_activate(&directory)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn viewer_slot_is_exclusive_and_independent_from_the_workspace_slot() -> TestResult {
+        let temporary = tempfile::tempdir()?;
+        let directory = temporary.path().join("state");
+        let _desktop = DesktopLease::acquire(&directory)?;
+        let _workspace =
+            DesktopInstance::acquire_or_activate(&directory)?.ok_or("missing workspace")?;
+        let viewer = ViewerInstance::acquire(&directory)?;
+        assert!(ViewerInstance::acquire(&directory).is_err());
+        assert!(!DesktopInstance::take_activation(&directory));
+        drop(viewer);
+        ViewerInstance::acquire(&directory)?;
         Ok(())
     }
 

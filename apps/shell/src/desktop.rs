@@ -1,4 +1,5 @@
 mod pages;
+mod viewer;
 mod windows;
 
 use clap::Parser;
@@ -43,6 +44,7 @@ struct Desktop {
     activity: Option<(WorkspacePage, Activity)>,
     requests_changed: Option<(u64, u64)>,
     autostart: Autostart,
+    viewer: viewer::Viewer,
 }
 
 impl Desktop {
@@ -50,6 +52,7 @@ impl Desktop {
         let bridge = Bridge::start(directory.clone(), Arc::new(|| {}));
         Self {
             autostart: Autostart::read(directory.clone()),
+            viewer: viewer::Viewer::new(),
             directory,
             bridge,
             disconnected: false,
@@ -112,6 +115,11 @@ impl Desktop {
                 name: view.device.name.clone(),
                 platform: view.device.platform.clone(),
                 online: view.online,
+                file_access: view
+                    .device
+                    .capabilities
+                    .iter()
+                    .any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY),
                 last_seen_unix_ms: view.last_seen_unix_ms,
             })
             .collect();
@@ -151,6 +159,8 @@ impl Desktop {
                 Default::default()
             },
             devices,
+            viewer_available: signed_in && self.viewer.available(),
+            connection: if signed_in { self.viewer.view() } else { None },
             reading_devices: signed_in && snapshot.devices.loading.is_some(),
             problem,
             is_admin: account.is_some_and(|account| account.is_admin),
@@ -203,6 +213,19 @@ impl Desktop {
         }
         let mut attempt = None;
         let command = match action {
+            DesktopAction::ConnectDevice { device_id, files }
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
+            {
+                self.viewer
+                    .connect(&self.bridge, &snapshot, &device_id, files)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::DismissConnection if status == SessionStatus::SignedIn => {
+                self.viewer.dismiss(&self.bridge, &snapshot)?;
+                self.problem = None;
+                return Ok(());
+            }
             DesktopAction::ChooseServer { origin }
                 if status == SessionStatus::ChooseServer
                     || status == SessionStatus::SignInRequired =>
@@ -433,6 +456,17 @@ impl Desktop {
                     set_activity(&mut self.activity, false);
                     self.problem = Some(Problem::OperationFailed);
                 }
+                Notice::Completed {
+                    submission_id: Some(id),
+                    result,
+                    ..
+                } => {
+                    self.viewer.completed(id, &result);
+                }
+                Notice::Rejected {
+                    submission_id: Some(id),
+                    ..
+                } => self.viewer.rejected(id),
                 Notice::NativeNetworkConfigured {
                     submission_id: Some(id),
                     result,
@@ -454,12 +488,14 @@ impl Desktop {
         }
         let snapshot = self.bridge.snapshot();
         if self.state(&snapshot) != SessionStatus::SignedIn {
+            self.viewer.clear();
             self.seen_devices = None;
             self.requests_changed = None;
             self.activity = None;
             self.page = WorkspacePage::Devices;
             return;
         }
+        self.viewer.update(&self.bridge, &snapshot, &self.directory);
         let requests = (
             snapshot.generation,
             snapshot.management_updates.requests_changed,

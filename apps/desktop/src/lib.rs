@@ -41,6 +41,8 @@ mod session_workspace;
 mod spaces;
 pub mod theme;
 mod tray;
+#[cfg(windows)]
+pub mod viewer;
 mod widgets;
 mod workspace;
 

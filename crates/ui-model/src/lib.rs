@@ -31,6 +31,9 @@ pub enum Problem {
     InvalidTunnel,
     InvalidNetwork,
     InvalidDeviceName,
+    RegisterDeviceFirst,
+    DeviceUnavailable,
+    ViewerUnavailable,
     AccessDenied,
     OperationFailed,
 }
@@ -41,6 +44,7 @@ pub struct Device {
     pub name: String,
     pub platform: String,
     pub online: bool,
+    pub file_access: bool,
     pub last_seen_unix_ms: Option<u64>,
 }
 
@@ -53,12 +57,36 @@ pub struct Workspace {
     pub local_id: Option<String>,
     pub local_device: LocalDevice,
     pub devices: Vec<Device>,
+    pub viewer_available: bool,
+    pub connection: Option<ConnectionView>,
     pub reading_devices: bool,
     pub problem: Option<Problem>,
     pub is_admin: bool,
     pub autostart: Option<bool>,
     pub page: PageView,
     pub activity: Option<Activity>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ConnectionView {
+    pub device_name: String,
+    pub stage: ConnectionStage,
+    pub can_cancel: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStage {
+    Requesting,
+    Approval,
+    Connecting,
+    OpeningViewer,
+    InViewer,
+    Finished,
+    AccessEnded,
+    TimedOut,
+    ViewerFailed,
+    Failed,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -123,6 +151,11 @@ pub enum DesktopAction {
         attempt: u32,
         name: String,
     },
+    ConnectDevice {
+        device_id: String,
+        files: bool,
+    },
+    DismissConnection,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]

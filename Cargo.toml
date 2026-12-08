@@ -37,6 +37,7 @@ members = [
     "apps/web",
     "apps/daemon",
     "apps/desktop",
+    "apps/viewer",
     "apps/privileged",
     "xtask",
 ]

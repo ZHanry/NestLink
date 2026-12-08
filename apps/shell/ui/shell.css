@@ -84,6 +84,46 @@
   box-shadow: var(--surface-shadow);
 }
 .shell-workspace .device-open { align-content: start; }
+.shell-connect .home-segment button,
+.shell-connect > .primary,
+.shell-connect > p {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.shell-connect .home-segment button {
+  flex: 1;
+}
+
+.shell-connect > p {
+  justify-content: start;
+  margin: 0;
+  font-size: var(--text-small);
+}
+
+.connection-steps {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.connection-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--subtle);
+}
+
+.connection-steps .reached {
+  color: var(--ink);
+}
+
+.connection-steps .reached .presence-dot {
+  background: var(--plum);
+}
 .shell-workspace .sidebar .nav-item:only-child { margin-top: 0; }
 .shell-workspace .desktop-detail { padding: 24px; }
 .shell-workspace .desktop-detail-head { justify-content: space-between; }

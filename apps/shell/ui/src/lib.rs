@@ -59,6 +59,14 @@ fn message(problem: Problem) -> &'static str {
             "Enter canonical private subnets and a valid private gateway.",
         ),
         Problem::InvalidDeviceName => t("请输入有效的设备名称。", "Enter a valid device name."),
+        Problem::RegisterDeviceFirst => t(
+            "请先在设置中登记这台电脑。",
+            "Register this PC in Settings first.",
+        ),
+        Problem::DeviceUnavailable => {
+            t("所选设备暂不可用。", "The selected device is unavailable.")
+        }
+        Problem::ViewerUnavailable => t("无法打开远控视窗。", "The remote viewer is unavailable."),
         Problem::AccessDenied => t(
             "此账号没有操作权限。",
             "This account does not have access to that action.",
@@ -356,6 +364,7 @@ fn DeviceHome(
     let selected = RwSignal::new(None::<String>);
     let copying = RwSignal::new(false);
     let list = RwSignal::new(false);
+    let files = RwSignal::new(false);
     let search = NodeRef::<html::Input>::new();
     Effect::new(move |_| {
         let request = search_request.get();
@@ -399,6 +408,42 @@ fn DeviceHome(
                 .unwrap_or_default()
         })
     });
+    let viewer_ready = move || {
+        model.with(|view| {
+            view.as_ref()
+                .is_some_and(|view| view.viewer_available && view.connection.is_none())
+        })
+    };
+    let connection_ready = move || {
+        viewer_ready() && local_device.with(|device| device.state == LocalDeviceState::Registered)
+    };
+    let destination = Memo::new(move |_| {
+        let term = query.get().trim().to_lowercase();
+        if term.is_empty() {
+            return None;
+        }
+        devices.with(|rows| {
+            if let Some(device) = rows
+                .iter()
+                .find(|device| device.id.eq_ignore_ascii_case(&term))
+            {
+                return Some(device.clone());
+            }
+            let mut matches = rows
+                .iter()
+                .filter(|device| device.name.to_lowercase().contains(&term));
+            let device = matches.next()?;
+            matches.next().is_none().then(|| device.clone())
+        })
+    });
+    let connect = move |device: &Device, files: bool| {
+        if connection_ready() && device.online && (!files || device.file_access) {
+            submit.run(DesktopAction::ConnectDevice {
+                device_id: device.id.clone(),
+                files,
+            });
+        }
+    };
     let selected_device = move || {
         selected.with(|selected| {
             devices.with(|devices| {
@@ -433,15 +478,46 @@ fn DeviceHome(
                                 </button>
                             </footer>
                         </article>
-                        <section class="device-open">
-                            <h2>{t("查找设备", "Find a device")}</h2>
+                        <form class="device-open shell-connect" on:submit=move |event: leptos::ev::SubmitEvent| {
+                            event.prevent_default();
+                            if let Some(device) = destination.get_untracked() {
+                                connect(&device, files.get_untracked());
+                            }
+                        }>
+                            <h2>{t("远程控制设备", "Control a device")}</h2>
                             <label class="device-search">
-                                <Glyph icon=Icon::Search />
+                                <Glyph icon=Icon::Monitor />
                                 <span class="visually-hidden">{t("设备名称或识别码", "Device name or ID")}</span>
                                 <input type="search" node_ref=search placeholder=t("输入设备名称或识别码", "Enter a device name or ID")
                                     on:input=move |event| query.set(event_target_value(&event)) prop:value=move || query.get() />
                             </label>
-                        </section>
+                            <div class="home-segment" role="group" aria-label=t("会话类型", "Session type")>
+                                <button type="button" aria-pressed=move || (!files.get()).to_string()
+                                    on:click=move |_| files.set(false)><Glyph icon=Icon::Monitor />{t("远程桌面", "Remote desktop")}</button>
+                                <button type="button" aria-pressed=move || files.get().to_string()
+                                    on:click=move |_| files.set(true)><Glyph icon=Icon::Folder />{t("文件传输", "File transfer")}</button>
+                            </div>
+                            <button type="submit" class="primary"
+                                disabled=move || !connection_ready() || !destination.with(|device| {
+                                    device.as_ref().is_some_and(|device| device.online && (!files.get() || device.file_access))
+                                })>
+                                {t("连接", "Connect")}<Glyph icon=Icon::Arrow />
+                            </button>
+                            <p class="muted" aria-live="polite">
+                                <Glyph icon=Icon::Shield />
+                                {move || {
+                                    if local_device.with(|device| device.state == LocalDeviceState::Unregistered) {
+                                        t("请先登记这台电脑。", "Register this PC first.")
+                                    } else if destination.with(|device| device.as_ref().is_some_and(|device| !device.online)) {
+                                        t("所选设备已离线。", "The selected device is offline.")
+                                    } else if files.get() && destination.with(|device| device.as_ref().is_some_and(|device| !device.file_access)) {
+                                        t("所选设备暂不支持文件传输。", "The selected device does not support file transfer.")
+                                    } else {
+                                        t("从账号设备中选择。对方批准后开始连接。", "Choose an account device. The connection starts after the host approves.")
+                                    }
+                                }}
+                            </p>
+                        </form>
                     </div>
                     <section class="desktop-directory">
                         <header class="directory-head">
@@ -485,10 +561,10 @@ fn DeviceHome(
                                         })
                                         online=Signal::derive(move || card.with(|card| card.as_ref().is_some_and(|device| device.online)))
                                         selected=Signal::derive(move || selected.with(|selected| key.with_value(|id| selected.as_ref() == Some(id))))
-                                        can_connect=Signal::derive(|| false)
-                                        can_transfer=Signal::derive(|| false)
+                                        can_connect=Signal::derive(move || connection_ready() && card.with(|card| card.as_ref().is_some_and(|device| device.online)))
+                                        can_transfer=Signal::derive(move || card.with(|card| card.as_ref().is_some_and(|device| device.file_access)))
                                         translate=t details=Callback::new(move |()| selected.set(Some(key.get_value())))
-                                        connect=Callback::new(|_| {}) />
+                                        connect=Callback::new(move |files| if let Some(device) = card.get_untracked() { connect(&device, files); }) />
                                 }
                             } />
                         </div>

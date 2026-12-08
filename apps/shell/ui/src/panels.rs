@@ -3,8 +3,8 @@ mod tunnels;
 use super::{DeviceHome, message, native, t};
 use leptos::{html, prelude::*};
 use nestlink_ui_model::{
-    ActivityState, DesktopAction, LoadState, LocalDeviceState, LocalNetwork, PageView, Problem,
-    Workspace, WorkspacePage,
+    ActivityState, ConnectionStage, DesktopAction, LoadState, LocalDeviceState, LocalNetwork,
+    PageView, Problem, Workspace, WorkspacePage,
 };
 use nestlink_web_ui::{Glyph, Icon, ScreenArt};
 use std::cell::Cell;
@@ -106,7 +106,88 @@ pub(super) fn ShellWorkspace(
                     WorkspacePage::Administration => view! { <Administration context /> }.into_any(),
                 }}
             </main>
+            <ConnectionProgress context />
         </div>
+    }
+}
+
+#[component]
+fn ConnectionProgress(context: Context) -> impl IntoView {
+    let connection = Memo::new(move |_| {
+        context
+            .model
+            .with(|view| view.as_ref().and_then(|view| view.connection.clone()))
+    });
+    let stage = move || connection.with(|view| view.as_ref().map(|view| view.stage));
+    let failed = move || {
+        matches!(
+            stage(),
+            Some(
+                ConnectionStage::AccessEnded
+                    | ConnectionStage::TimedOut
+                    | ConnectionStage::ViewerFailed
+                    | ConnectionStage::Failed
+            )
+        )
+    };
+    let may_close = move || {
+        !context.busy.get()
+            && (failed()
+                || stage() == Some(ConnectionStage::Finished)
+                || connection.with(|view| view.as_ref().is_some_and(|view| view.can_cancel)))
+    };
+    let close = UnsyncCallback::new(move |()| {
+        if may_close() {
+            context.submit.run(DesktopAction::DismissConnection);
+        }
+    });
+    let progress = move || match stage() {
+        Some(ConnectionStage::Requesting) => 0,
+        Some(ConnectionStage::Approval) => 1,
+        Some(ConnectionStage::Connecting | ConnectionStage::OpeningViewer) => 2,
+        _ => 3,
+    };
+    view! {
+        <Modal open=Signal::derive(move || stage().is_some_and(|stage| stage != ConnectionStage::InViewer))
+            label=t("远程连接", "Remote connection") close>
+            <div class="shell-connection">
+                <h2>{move || connection.with(|view| {
+                    view.as_ref().map(|view| view.device_name.clone()).unwrap_or_default()
+                })}</h2>
+                <p role="status">{move || match stage() {
+                    Some(ConnectionStage::Requesting) => t("正在申请访问…", "Requesting access…"),
+                    Some(ConnectionStage::Approval) => t("等待对方批准。批准后自动继续。", "Waiting for the host. The connection continues after approval."),
+                    Some(ConnectionStage::Connecting) => t("正在连接设备…", "Connecting to the device…"),
+                    Some(ConnectionStage::OpeningViewer) => t("正在打开远控视窗…", "Opening the remote viewer…"),
+                    Some(ConnectionStage::Finished) => t("会话已结束。", "The session has ended."),
+                    Some(ConnectionStage::AccessEnded) => t("对方拒绝了访问，或请求已过期。", "Access was denied or the request expired."),
+                    Some(ConnectionStage::TimedOut) => t("连接超时。请确认设备在线后重试。", "The connection timed out. Check that the device is online and retry."),
+                    Some(ConnectionStage::ViewerFailed) => t("远控视窗未能启动。", "The remote viewer could not start."),
+                    Some(ConnectionStage::Failed) => t("连接未完成。", "The connection could not be completed."),
+                    _ => "",
+                }}</p>
+                <Show when=move || !failed() && stage() != Some(ConnectionStage::Finished)>
+                    <ol class="connection-steps">
+                        {["申请访问", "对方批准", "建立连接"].into_iter().zip(["Request access", "Host approval", "Connect"])
+                            .enumerate().map(move |(step, (zh, en))| view! {
+                                <li class:reached={move || progress() >= step}
+                                    aria-current=move || (progress() == step).then_some("step")>
+                                    <span class="presence-dot" aria-hidden="true"></span>{t(zh, en)}
+                                </li>
+                            }).collect_view()}
+                    </ol>
+                </Show>
+                <p class="form-error" role="status">{move || context.problem.get().map(message)}</p>
+                <div class="confirmation-actions">
+                    <button class="secondary" type="button" disabled=move || !may_close()
+                        on:click=move |_| close.run(())>
+                        {move || if failed() || stage() == Some(ConnectionStage::Finished) {
+                            t("关闭", "Close")
+                        } else { t("取消连接", "Cancel connection") }}
+                    </button>
+                </div>
+            </div>
+        </Modal>
     }
 }
 

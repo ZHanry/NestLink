@@ -1,4 +1,5 @@
 //! A bounded client bridge for native windows connected to the local daemon.
+pub mod connection;
 use nestlink_app_core::{
     LocalServiceHostPreview, NativeDisplayRequest, NativeDisplayState, NativeInputAction,
     NativeInputBinding, NativeInputLayout, NativeSessionBinding, OperationId, Snapshot,
@@ -320,6 +321,15 @@ impl Bridge {
     }
 
     pub fn start(directory: PathBuf, context: Wake) -> Self {
+        Self::open(directory, context, true)
+    }
+
+    /// Attach to an existing daemon for a session handed off by the workspace.
+    pub fn attach(directory: PathBuf, context: Wake) -> Self {
+        Self::open(directory, context, false)
+    }
+
+    fn open(directory: PathBuf, context: Wake, start_daemon: bool) -> Self {
         let (compressed, compressed_feedback) = CompressedBridgeState::new();
         let video_compressed = compressed.clone();
         let (commands, incoming) = mpsc::sync_channel(16);
@@ -357,6 +367,7 @@ impl Bridge {
             let finished = match runtime {
                 Ok(runtime) => runtime.block_on(run(
                     directory,
+                    start_daemon,
                     context.clone(),
                     incoming,
                     outgoing.clone(),
@@ -934,6 +945,7 @@ fn apply(
 }
 async fn run(
     directory: PathBuf,
+    start_daemon: bool,
     context: Wake,
     incoming: Receiver<QueuedCommand>,
     outgoing: SyncSender<Notice>,
@@ -944,7 +956,13 @@ async fn run(
         runtime_id,
         displays,
     } = media;
-    let mut client = connect(&directory).await?;
+    let mut client = if start_daemon {
+        connect(&directory).await?
+    } else {
+        Client::connect(&directory)
+            .await
+            .map_err(io::Error::other)?
+    };
     if let Ok(mut current) = runtime_id.lock() {
         *current = Some(client.runtime_id().to_owned());
     }
