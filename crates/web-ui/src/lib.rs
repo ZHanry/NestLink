@@ -8,3 +8,17 @@ pub use reference::{Glyph, Icon, ScreenArt};
 pub use sign_in::{SignInPage, SignInState};
 
 pub type Translate = fn(&'static str, &'static str) -> &'static str;
+
+/// User-level workspace requests. Implementations own the platform transport.
+pub trait WorkspaceBackend {
+    fn snapshot(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<nestlink_ui_model::Workspace, nestlink_ui_model::Problem>,
+    >;
+    fn submit(
+        &self,
+        generation: u64,
+        action: nestlink_ui_model::DesktopAction,
+    ) -> impl std::future::Future<Output = Result<(), nestlink_ui_model::Problem>>;
+}

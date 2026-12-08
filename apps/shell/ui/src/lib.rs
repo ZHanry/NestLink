@@ -1,0 +1,419 @@
+mod native;
+
+use leptos::{mount::mount_to_body, prelude::*, task::spawn_local};
+use native::NativeBackend;
+use nestlink_ui_model::{DesktopAction, Device, Problem, SessionStatus, Workspace};
+use nestlink_web_ui::{DeviceCard, Glyph, Icon, SignInPage, SignInState, WorkspaceBackend};
+use std::{cell::Cell, rc::Rc};
+use wasm_bindgen::prelude::wasm_bindgen;
+use zeroize::Zeroizing;
+
+thread_local! { static ENGLISH: Cell<bool> = const { Cell::new(false) }; }
+
+fn t(chinese: &'static str, english: &'static str) -> &'static str {
+    if ENGLISH.get() { english } else { chinese }
+}
+
+fn message(problem: Problem) -> &'static str {
+    match problem {
+        Problem::DaemonUnavailable => t(
+            "无法连接本机服务。",
+            "Can't reach the local NestLink service.",
+        ),
+        Problem::ServerNotVerified => t(
+            "无法验证服务器，请检查地址后重试。",
+            "The server could not be verified. Check the address and try again.",
+        ),
+        Problem::InvalidOrigin => t(
+            "请输入完整的 HTTPS 服务器地址。",
+            "Enter a complete HTTPS server address.",
+        ),
+        Problem::PleaseSignIn => t("请先登录。", "Sign in first."),
+        Problem::SignInRejected => t(
+            "登录未成功，请检查账号或密码。",
+            "Sign-in failed. Check your account and password.",
+        ),
+        Problem::Busy => t(
+            "上一项操作仍在进行。",
+            "The previous action is still in progress.",
+        ),
+        Problem::StaleView => t(
+            "账号状态已更新，请重试。",
+            "The account state changed. Try again.",
+        ),
+        Problem::LocalPreferencesUnavailable => t(
+            "无法保存登录偏好。",
+            "Couldn't save your sign-in preference.",
+        ),
+        Problem::DevicesUnavailable => t("无法读取设备列表。", "Couldn't load your devices."),
+        Problem::OperationFailed => t(
+            "操作未完成，请重试。",
+            "The action couldn't be completed. Try again.",
+        ),
+    }
+}
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    mount_to_body(|| view! { <App /> });
+}
+
+#[component]
+fn App() -> impl IntoView {
+    let model = RwSignal::new(None::<Workspace>);
+    let transport_error = RwSignal::new(None::<Problem>);
+    let busy = RwSignal::new(false);
+    let changing_server = RwSignal::new(false);
+    let address = RwSignal::new(String::new());
+    let language = RwSignal::new(false);
+    let sequence = Rc::new(Cell::new(0u64));
+    let refresh = UnsyncCallback::new(move |()| {
+        let current = sequence.get() + 1;
+        sequence.set(current);
+        let sequence = sequence.clone();
+        spawn_local(async move {
+            let result = NativeBackend.snapshot().await;
+            if sequence.get() != current {
+                return;
+            }
+            match result {
+                Ok(value) => model.set(Some(value)),
+                Err(error) => {
+                    transport_error.set(Some(error));
+                    model.set(None);
+                }
+            }
+        });
+    });
+    spawn_local(async move {
+        if let Err(problem) = NativeBackend::observe(move |_| refresh.run(())).await {
+            transport_error.set(Some(problem));
+        }
+        refresh.run(());
+    });
+    let submit = UnsyncCallback::new(move |action: DesktopAction| {
+        let Some(generation) =
+            model.with_untracked(|value| value.as_ref().map(|view| view.generation))
+        else {
+            return;
+        };
+        if busy.get_untracked() && !matches!(&action, DesktopAction::SignOut) {
+            return;
+        }
+        busy.set(true);
+        transport_error.set(None);
+        spawn_local(async move {
+            if let Err(problem) = NativeBackend.submit(generation, action).await {
+                transport_error.set(Some(problem));
+            }
+            busy.set(false);
+            refresh.run(());
+        });
+    });
+    let session_status = Memo::new(move |_| {
+        model.with(|value| {
+            value
+                .as_ref()
+                .map(|value| value.status)
+                .unwrap_or(SessionStatus::Connecting)
+        })
+    });
+    let status = move || session_status.get();
+    let problem = move || {
+        transport_error
+            .get()
+            .or_else(|| model.with(|value| value.as_ref().and_then(|value| value.problem)))
+    };
+    let sign_in = SignInState {
+        username: RwSignal::new(String::new()),
+        password: RwSignal::new(String::new()),
+        remember: RwSignal::new(false),
+        busy: RwSignal::new(false),
+        server_ready: RwSignal::new(false),
+        origin: Signal::derive(move || {
+            model.with(|value| {
+                value
+                    .as_ref()
+                    .and_then(|value| value.origin.clone())
+                    .unwrap_or_default()
+            })
+        }),
+    };
+    Effect::new(move |_| {
+        let status = status();
+        sign_in
+            .busy
+            .set(busy.get() || status == SessionStatus::SigningIn);
+        sign_in.server_ready.set(matches!(
+            status,
+            SessionStatus::SignInRequired | SessionStatus::SigningIn
+        ));
+        if status == SessionStatus::VerifyingServer {
+            changing_server.set(false);
+        }
+        if status == SessionStatus::SignedIn {
+            sign_in.username.set(String::new());
+            sign_in.password.update(|password| {
+                let _ = Zeroizing::new(std::mem::take(password));
+            });
+        }
+    });
+    let submit_sign_in = UnsyncCallback::new(move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if !sign_in.busy.get_untracked() && sign_in.server_ready.get_untracked() {
+            let mut password = String::new();
+            sign_in
+                .password
+                .update(|value| password = std::mem::take(value));
+            submit.run(DesktopAction::SignIn {
+                username: sign_in.username.get_untracked(),
+                password: Zeroizing::new(password),
+                remember: sign_in.remember.get_untracked(),
+            });
+        }
+    });
+    let edit_server = UnsyncCallback::new(move |()| {
+        address.set(sign_in.origin.get_untracked());
+        transport_error.set(None);
+        sign_in.password.update(|password| {
+            let _ = Zeroizing::new(std::mem::take(password));
+        });
+        changing_server.set(true);
+    });
+    let language_button = move |english| {
+        ENGLISH.set(english);
+        language.set(english);
+    };
+    let account = move || {
+        model.with(|value| {
+            value
+                .as_ref()
+                .and_then(|value| value.account_name.clone())
+                .unwrap_or_default()
+        })
+    };
+    view! {
+        <header class="app-topbar shell-topbar">
+            <span class="brand"><img src="icon.svg" class="brand-mark" alt="" />"NestLink"</span>
+            <div class="language-selector">
+                <button type="button" class="text-button" lang="zh-CN" aria-pressed=move || (!language.get()).to_string()
+                    on:click=move |_| language_button(false)>"简体中文"</button>
+                <button type="button" class="text-button" lang="en" aria-pressed=move || language.get().to_string()
+                    on:click=move |_| language_button(true)>"English"</button>
+            </div>
+            <Show when=move || status() == SessionStatus::SignedIn>
+                <details class="account-menu">
+                    <summary>
+                        <span class="account-avatar" aria-hidden="true">{move || account().chars().next().unwrap_or('N').to_uppercase().to_string()}</span>
+                        <span>{account}</span><Glyph icon=Icon::Chevron />
+                    </summary>
+                    <div><button type="button" class="text-button" on:click=move |_| submit.run(DesktopAction::SignOut)>
+                        {move || { language.track(); t("退出登录", "Sign out") }}
+                    </button></div>
+                </details>
+            </Show>
+        </header>
+        {move || {
+            language.track();
+            match status() {
+                SessionStatus::SignedIn => view! {
+                    <DeviceHome model submit language />
+                }.into_any(),
+                SessionStatus::SignInRequired | SessionStatus::SigningIn if !changing_server.get() => view! {
+                    <SignInPage state=sign_in translate=t submit=submit_sign_in retry=edit_server desktop=true>
+                        <button type="button" class="text-button" disabled=move || sign_in.busy.get()
+                            on:click=move |_| edit_server.run(())>{t("更换服务器", "Change server")}</button>
+                    </SignInPage>
+                }.into_any(),
+                SessionStatus::ChooseServer | SessionStatus::VerifyingServer | SessionStatus::SignInRequired => view! {
+                    <main class="shell-entry">
+                        <section class="detail-pane">
+                            <h1>{t("连接服务器", "Connect to your server")}</h1>
+                            <form class="form-stack" on:submit=move |event: leptos::ev::SubmitEvent| {
+                                event.prevent_default();
+                                submit.run(DesktopAction::ChooseServer { origin: address.get_untracked() });
+                            }>
+                                <label for="shell-server">{t("服务器地址", "Server address")}</label>
+                                <input id="shell-server" type="url" required maxlength="2048" placeholder="https://nestlink.example"
+                                    prop:value=move || address.get() on:input=move |event| address.set(event_target_value(&event)) />
+                                <button type="submit" class="primary" disabled=move || busy.get() || status() == SessionStatus::VerifyingServer>
+                                    {move || if status() == SessionStatus::VerifyingServer { t("正在验证服务器…", "Verifying the server…") } else { t("连接", "Connect") }}
+                                </button>
+                            </form>
+                        </section>
+                    </main>
+                }.into_any(),
+                _ => view! {
+                    <main class="shell-entry">
+                        <section class="detail-pane">
+                            <h1>{if status() == SessionStatus::Unavailable { t("本机服务已断开", "Local service disconnected") }
+                                else { t("正在启动 NestLink", "Starting NestLink") }}</h1>
+                            <button type="button" class="secondary" on:click=move |_| {
+                                if model.with_untracked(Option::is_some) { submit.run(DesktopAction::Reconnect); }
+                                else { refresh.run(()); }
+                            }>{t("重试", "Retry")}</button>
+                        </section>
+                    </main>
+                }.into_any(),
+            }
+        }}
+        <Show when=move || problem().is_some()>
+            <aside class="shell-feedback" role="alert">{move || { language.track(); problem().map(message).unwrap_or_default() }}</aside>
+        </Show>
+    }
+}
+
+#[component]
+fn DeviceHome(
+    model: RwSignal<Option<Workspace>>,
+    submit: UnsyncCallback<DesktopAction>,
+    language: RwSignal<bool>,
+) -> impl IntoView {
+    let query = RwSignal::new(String::new());
+    let online = RwSignal::new(None::<bool>);
+    let selected = RwSignal::new(None::<String>);
+    let copying = RwSignal::new(false);
+    let list = RwSignal::new(false);
+    let devices = Memo::new(move |_| {
+        model.with(|value| {
+            value
+                .as_ref()
+                .map(|value| value.devices.clone())
+                .unwrap_or_default()
+        })
+    });
+    let found = Memo::new(move |_| {
+        let query = query.get().trim().to_lowercase();
+        let online = online.get();
+        devices.with(|devices| {
+            devices
+                .iter()
+                .filter(|device| {
+                    online.is_none_or(|filter| filter == device.online)
+                        && (device.name.to_lowercase().contains(&query)
+                            || device.id.to_lowercase().contains(&query))
+                })
+                .map(|device| device.id.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    let local_id =
+        move || model.with(|value| value.as_ref().and_then(|value| value.local_id.clone()));
+    let selected_device = move || {
+        selected.with(|selected| {
+            devices.with(|devices| {
+                devices
+                    .iter()
+                    .find(|device| Some(&device.id) == selected.as_ref())
+                    .cloned()
+            })
+        })
+    };
+    view! {
+        <div class="workspace shell-workspace">
+            <aside class="sidebar"><nav aria-label=t("主导航", "Main navigation")>
+                <button class="nav-item active" type="button" aria-current="page" on:click=move |_| selected.set(None)>
+                    <Glyph icon=Icon::Monitor />{t("设备", "Devices")}
+                </button>
+            </nav></aside>
+            <main class="content" id="workspace-main">
+                <div class="desktop-workspace">
+                    <div class="home-hero">
+                        <article class="home-identity">
+                            <header><span><Glyph icon=Icon::Monitor />{t("当前设备", "This device")}</span></header>
+                            <h2>{t("这台电脑", "This PC")}</h2>
+                            <div class="identity-stats"><div><span>{t("设备识别码", "Device ID")}</span>
+                                <code>{move || local_id().unwrap_or_else(|| "—".into())}</code>
+                            </div></div>
+                            <footer>
+                                <button type="button" disabled=move || local_id().is_none() on:click=move |_| {
+                                    if let Some(id) = local_id() {
+                                        spawn_local(async move { copying.set(NativeBackend::copy(id).await.is_ok()); });
+                                    }
+                                }><Glyph icon=Icon::Copy />{move || if copying.get() { t("已复制", "Copied") } else { t("复制识别码", "Copy device ID") }}</button>
+                            </footer>
+                        </article>
+                        <section class="device-open">
+                            <h2>{t("查找设备", "Find a device")}</h2>
+                            <label class="device-search">
+                                <Glyph icon=Icon::Search />
+                                <span class="visually-hidden">{t("设备名称或识别码", "Device name or ID")}</span>
+                                <input type="search" placeholder=t("输入设备名称或识别码", "Enter a device name or ID")
+                                    on:input=move |event| query.set(event_target_value(&event)) prop:value=move || query.get() />
+                            </label>
+                        </section>
+                    </div>
+                    <section class="desktop-directory">
+                        <header class="directory-head">
+                            <h2>{t("我的设备", "My devices")}</h2>
+                            <div class="host-filters" role="group" aria-label=t("设备状态", "Device status")>
+                                {[(None, "全部", "All"), (Some(true), "在线", "Online"), (Some(false), "离线", "Offline")].into_iter()
+                                    .map(|(value, zh, en)| view! {
+                                        <button type="button" aria-pressed=move || (online.get() == value).to_string()
+                                            on:click=move |_| online.set(value)>{t(zh, en)}</button>
+                                    }).collect_view()}
+                            </div>
+                            <div class="directory-controls">
+                                <button type="button" class="secondary" disabled=move || model.with(|value| value.as_ref().is_none_or(|state| state.reading_devices))
+                                    on:click=move |_| submit.run(DesktopAction::RefreshDevices)>{t("刷新设备", "Refresh devices")}</button>
+                                <button type="button" class="secondary" on:click=move |_| list.update(|value| *value = !*value)>
+                                    {move || if list.get() { t("卡片", "Cards") } else { t("列表", "List") }}
+                                </button>
+                            </div>
+                        </header>
+                        <div class="host-grid" class:list-mode=move || list.get()>
+                            <Show when=move || found.with(Vec::is_empty)>
+                                <div class="empty-state"><Glyph icon=Icon::Monitor /><h3>{move || {
+                                    if model.with(|value| value.as_ref().is_some_and(|value| value.reading_devices)) {
+                                        t("正在读取设备", "Loading devices")
+                                    } else if devices.with(Vec::is_empty) {
+                                        t("还没有远程设备", "No remote devices yet")
+                                    } else { t("没有匹配的设备", "No matching devices") }
+                                }}</h3></div>
+                            </Show>
+                            <For each=move || found.get() key=String::clone children=move |id| {
+                                let key = StoredValue::new(id.clone());
+                                let card = Memo::new(move |_| devices.with(|devices| devices.iter().find(|device| key.with_value(|id| id == &device.id)).cloned()));
+                                view! {
+                                    <DeviceCard
+                                        row_id=format!("host-row-{id}")
+                                        palette=id.bytes().map(usize::from).sum()
+                                        name=Signal::derive(move || card.with(|card| card.as_ref().map(|card| card.name.clone()).unwrap_or_default()))
+                                        status=Signal::derive(move || {
+                                            language.track();
+                                            card.with(|card| card.as_ref().map(device_status).unwrap_or_default())
+                                        })
+                                        online=Signal::derive(move || card.with(|card| card.as_ref().is_some_and(|device| device.online)))
+                                        selected=Signal::derive(move || selected.with(|selected| key.with_value(|id| selected.as_ref() == Some(id))))
+                                        can_connect=Signal::derive(|| false)
+                                        can_transfer=Signal::derive(|| false)
+                                        translate=t details=Callback::new(move |()| selected.set(Some(key.get_value())))
+                                        connect=Callback::new(|_| {}) />
+                                }
+                            } />
+                        </div>
+                    </section>
+                    <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected_device().is_none()
+                        aria-label=t("设备详情", "Device details")>
+                        {move || selected_device().map(|device| view! {
+                            <header class="desktop-detail-head"><h2>{device.name}</h2>
+                                <button type="button" class="text-button" on:click=move |_| selected.set(None)>{t("关闭", "Close")}</button>
+                            </header>
+                            <p>{device.platform}</p>
+                            <code>{device.id}</code>
+                        })}
+                    </section>
+                </div>
+            </main>
+        </div>
+    }
+}
+
+fn device_status(device: &Device) -> String {
+    let status = if device.online {
+        t("在线", "Online")
+    } else {
+        t("离线", "Offline")
+    };
+    format!("{status} · {}", device.platform)
+}

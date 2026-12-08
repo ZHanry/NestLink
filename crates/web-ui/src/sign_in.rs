@@ -17,6 +17,7 @@ pub fn SignInPage(
     translate: Translate,
     submit: UnsyncCallback<leptos::ev::SubmitEvent>,
     retry: UnsyncCallback<()>,
+    #[prop(optional)] desktop: bool,
     children: Children,
 ) -> impl IntoView {
     let reveal = RwSignal::new(false);
@@ -35,7 +36,9 @@ pub fn SignInPage(
                     <p class="entry-tagline">{move || translate("随时随地，连回你的电脑", "Your computers, wherever you are")}</p>
                     <p>{move || translate("自托管的远程桌面与内网穿透。", "Self-hosted remote desktop and tunnels.")}</p>
                     <ul>
-                        <li><span><Glyph icon=Icon::Monitor /></span>{move || translate("浏览器即可远程控制 Windows 电脑", "Control a Windows computer from your browser")}</li>
+                        <li><span><Glyph icon=Icon::Monitor /></span>{move || if desktop {
+                            translate("随时连接你的 Windows 电脑", "Connect to your Windows computers")
+                        } else { translate("浏览器即可远程控制 Windows 电脑", "Control a Windows computer from your browser") }}</li>
                         <li><span><Glyph icon=Icon::Link /></span>{move || translate("发布内网服务，随取随用", "Publish a local service and access it anywhere")}</li>
                         <li><span><Glyph icon=Icon::Shield /></span>{move || translate("端到端加密，优先点对点直连", "End-to-end encryption with direct connections when available")}</li>
                     </ul>
@@ -60,14 +63,18 @@ pub fn SignInPage(
                             </button>
                         </div>
                     </div>
-                    <label class="checkbox-row"><input type="checkbox" prop:checked=move || state.remember.get() on:change=move |event| state.remember.set(event_target_checked(&event)) />{move || translate("在此浏览器保持登录", "Keep me signed in on this browser")}</label>
+                    <label class="checkbox-row"><input type="checkbox" prop:checked=move || state.remember.get() on:change=move |event| state.remember.set(event_target_checked(&event)) />{move || if desktop {
+                        translate("在此设备保持登录", "Keep me signed in on this device")
+                    } else { translate("在此浏览器保持登录", "Keep me signed in on this browser") }}</label>
                     <button class="primary" type="submit" disabled=move || working() || !confirmed()>
                         {move || if working() && confirmed() { translate("请稍候…", "Please wait…") } else { translate("登录", "Sign in") }}
                     </button>
                 </form>
                 <div class="entry-server" aria-live="polite">
                     <span class="entry-server-label" class:verified=confirmed>
-                        {move || if confirmed() { translate("已安全连接到", "Securely connected to") } else { translate("当前服务器", "Current server") }}
+                        {move || if confirmed() && desktop && state.origin.with(|origin| origin.starts_with("http://")) {
+                            translate("本机测试服务器", "Local test server")
+                        } else if confirmed() { translate("已安全连接到", "Securely connected to") } else { translate("当前服务器", "Current server") }}
                     </span>
                     <code>{move || state.origin.get()}</code>
                     <Show when=move || !confirmed()>

@@ -1,0 +1,36 @@
+[workspace]
+members = ["ui"]
+resolver = "3"
+
+[package]
+name = "nestlink-shell"
+version = "1.0.0-rc.2"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+repository = "https://github.com/ZHanry/NestLink"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+clap = { version = "4.5.50", features = ["derive"] }
+nestlink-app-core = { path = "../../crates/app-core", version = "=1.0.0-rc.2" }
+nestlink-app-ipc = { path = "../../crates/app-ipc", version = "=1.0.0-rc.2" }
+nestlink-auth = { path = "../../crates/auth", version = "=1.0.0-rc.2" }
+nestlink-desktop-bridge = { path = "../../crates/desktop-bridge", version = "=1.0.0-rc.2" }
+nestlink-local-ipc = { path = "../../crates/local-ipc", version = "=1.0.0-rc.2" }
+nestlink-platform-security = { path = "../../crates/platform-security", version = "=1.0.0-rc.2" }
+nestlink-ui-model = { path = "../../crates/ui-model", version = "=1.0.0-rc.2" }
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "custom-protocol", "dynamic-acl"] }
+tokio = { version = "1.53.3", features = ["time"] }
+
+[build-dependencies]
+tauri-build = "=2.8.0"
+
+[patch.crates-io]
+dtls = { version = "=0.13.0", git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
+turn = { version = "=0.17.2", git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
+turn-client = { package = "turn", version = "=0.11.0", git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
+leptos_macro = { git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
+tachys = { git = "https://github.com/ZHanry/NestLink-dependencies.git", branch = "main" }
+webrtc-ice = { path = "../../third-party/webrtc-ice" }
+mdns-sd = { path = "../../third-party/mdns-sd" }

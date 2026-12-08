@@ -21,30 +21,11 @@ struct Args {
     native_file_selector: Option<String>,
 }
 
-fn default_state_directory() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    let parent = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let parent = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|value| PathBuf::from(value).join(".local/state"))
-        });
-    let parent = parent.ok_or_else(|| io::Error::other("user state location unavailable"))?;
-    if !parent.is_absolute() {
-        return Err(io::Error::other("user state location must be absolute"));
-    }
-    // Parent creation contains no key material. The daemon creates the private
-    // final directory and validates ownership/mode without following links.
-    std::fs::create_dir_all(&parent)?;
-    Ok(parent.join("NestLink-v15"))
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args = Args::parse();
     let directory = match args.state_dir {
         Some(path) => path,
-        None => default_state_directory()?,
+        None => nestlink_desktop_bridge::default_state_directory()?,
     };
     if !directory.is_absolute() {
         return Err(io::Error::other("state-dir must be absolute").into());

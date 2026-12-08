@@ -4426,6 +4426,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nestlink-ui-model"
+version = "1.0.0-rc.2"
+dependencies = [
+ "serde",
+ "zeroize",
+]
+
+[[package]]
 name = "nestlink-web"
 version = "1.0.0-rc.2"
 dependencies = [
@@ -4458,6 +4466,7 @@ name = "nestlink-web-ui"
 version = "1.0.0-rc.2"
 dependencies = [
  "leptos",
+ "nestlink-ui-model",
 ]
 
 [[package]]

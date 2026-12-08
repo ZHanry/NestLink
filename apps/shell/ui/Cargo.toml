@@ -1,0 +1,20 @@
+[package]
+name = "nestlink-shell-ui"
+version = "1.0.0-rc.2"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+leptos = { version = "=0.8.19", default-features = false, features = ["csr"] }
+nestlink-ui-model = { path = "../../../crates/ui-model", version = "=1.0.0-rc.2" }
+nestlink-web-ui = { path = "../../../crates/web-ui", version = "=1.0.0-rc.2" }
+serde-wasm-bindgen = "0.6"
+serde = "1.0.228"
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+zeroize = "1.9.0"

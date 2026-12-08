@@ -1,4 +1,4 @@
-"""Audit both locked graphs with the upstream dalek workaround tied to the actual release inputs."""
+"""Audit the locked product graphs with the upstream dalek workaround tied to the release inputs."""
 import argparse
 import os
 from pathlib import Path
@@ -19,7 +19,8 @@ def audit(executable, offline):
     if flags != ["--cfg", 'curve25519_dalek_backend="serial"']:
         raise ValueError("Reviewed x86_64 dalek backend selection changed")
 
-    manifests = [Path("Cargo.toml"), Path("scripts/fixtures/browser-native-host/Cargo.toml")]
+    shell = Path("apps/shell/Cargo.toml")
+    manifests = [Path("Cargo.toml"), Path("scripts/fixtures/browser-native-host/Cargo.toml"), shell]
     for manifest in manifests:
         packages = tomllib.loads(manifest.with_name("Cargo.lock").read_text())["package"]
         dalek = [(p["version"], p.get("source"), p.get("checksum")) for p in packages if p["name"] == "curve25519-dalek"]
@@ -40,6 +41,8 @@ def audit(executable, offline):
         checked.write_text(policy.replace(marker, marker + "\n    " + exception))
         for manifest in manifests:
             command = [executable, "--manifest-path", str(manifest), "--locked", "--all-features", "--config", str(checked)]
+            if manifest == shell:
+                command.extend(["--workspace", "--target", "x86_64-pc-windows-msvc", "--target", "wasm32-unknown-unknown"])
             if offline:
                 command.append("--offline")
             subprocess.run([*command, "check", "--hide-inclusion-graph"], check=True)

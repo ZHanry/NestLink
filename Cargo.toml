@@ -32,6 +32,7 @@ members = [
     "crates/app-ipc",
     "crates/desktop-bridge",
     "crates/web-ui",
+    "crates/ui-model",
     "apps/server",
     "apps/web",
     "apps/daemon",
@@ -39,7 +40,7 @@ members = [
     "apps/privileged",
     "xtask",
 ]
-exclude = ["third-party/fast-socks5", "third-party/mdns-sd", "third-party/webrtc-ice"]
+exclude = ["apps/shell", "third-party/fast-socks5", "third-party/mdns-sd", "third-party/webrtc-ice"]
 resolver = "3"
 
 [workspace.package]
@@ -82,6 +83,7 @@ nestlink-local-ipc = { version = "=1.0.0-rc.2", path = "crates/local-ipc" }
 nestlink-app-ipc = { version = "=1.0.0-rc.2", path = "crates/app-ipc" }
 nestlink-desktop-bridge = { version = "=1.0.0-rc.2", path = "crates/desktop-bridge" }
 nestlink-web-ui = { version = "=1.0.0-rc.2", path = "crates/web-ui" }
+nestlink-ui-model = { version = "=1.0.0-rc.2", path = "crates/ui-model" }
 nestlink-privileged = { version = "=1.0.0-rc.2", path = "apps/privileged" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"

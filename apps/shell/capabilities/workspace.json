@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "workspace",
+  "description": "Allows the bundled workspace to read its view and submit workspace actions.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-snapshot",
+    "allow-submit",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

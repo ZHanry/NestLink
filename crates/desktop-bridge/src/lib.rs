@@ -31,6 +31,24 @@ const INPUT_QUEUE_CAPACITY: usize = 128;
 /// Notify a UI toolkit that a new daemon snapshot or event is available.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+pub fn default_state_directory() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    let parent = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let parent = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|value| PathBuf::from(value).join(".local/state"))
+        });
+    let parent = parent.ok_or_else(|| io::Error::other("user state location unavailable"))?;
+    if !parent.is_absolute() {
+        return Err(io::Error::other("user state location must be absolute"));
+    }
+    // The daemon and IPC lease validate the final private directory.
+    std::fs::create_dir_all(&parent)?;
+    Ok(parent.join("NestLink-v15"))
+}
+
 pub enum Notice {
     Connected,
     PrivilegedInput {

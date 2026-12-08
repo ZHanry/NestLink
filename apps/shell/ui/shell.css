@@ -1,0 +1,24 @@
+.shell-topbar .language-selector { margin-inline-start: auto; }
+.shell-entry {
+  display: grid;
+  min-height: calc(100dvh - 42px);
+  place-items: center;
+  padding: 24px;
+}
+.shell-entry .detail-pane { width: min(440px, 100%); padding: 24px; }
+.shell-feedback {
+  position: fixed;
+  z-index: 50;
+  inset: auto 24px 24px auto;
+  width: min(360px, calc(100vw - 48px));
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--danger-text, var(--ink));
+  background: var(--paper);
+  box-shadow: var(--surface-shadow);
+}
+.shell-workspace .device-open { align-content: start; }
+.shell-workspace .sidebar .nav-item:only-child { margin-top: 0; }
+.shell-workspace .desktop-detail { padding: 24px; }
+.shell-workspace .desktop-detail-head { justify-content: space-between; }

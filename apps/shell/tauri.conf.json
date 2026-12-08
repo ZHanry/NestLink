@@ -1,0 +1,23 @@
+{
+  "productName": "NestLink",
+  "identifier": "com.nestlink.windows",
+  "build": { "frontendDist": "ui/dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "create": false,
+      "label": "main",
+      "title": "NestLink",
+      "width": 1360,
+      "height": 860,
+      "minWidth": 760,
+      "minHeight": 560,
+      "devtools": false
+    }],
+    "security": {
+      "capabilities": ["workspace"],
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["../../brand/nestlink.ico"] }
+}

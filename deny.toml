@@ -48,6 +48,33 @@ name = "winx"
 version = "=0.36.4"
 allow = ["Apache-2.0 WITH LLVM-exception"]
 
+# Unmodified WebView2 shell dependencies under file-level MPL-2.0.
+# Exact upstream sources are listed in packaging/notices/nestlink-shell-MPL-SOURCES.txt.
+[[licenses.exceptions]]
+name = "cssparser"
+version = "=0.38.0"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "cssparser-macros"
+version = "=0.7.0"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "dtoa-short"
+version = "=0.3.5"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "option-ext"
+version = "=0.2.0"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "selectors"
+version = "=0.41.0"
+allow = ["MPL-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
