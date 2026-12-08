@@ -146,6 +146,7 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                 ConnectionStage::AccessEnded
                     | ConnectionStage::TimedOut
                     | ConnectionStage::ViewerFailed
+                    | ConnectionStage::CodePasswordRejected
                     | ConnectionStage::Failed
             )
         )
@@ -185,6 +186,7 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                     Some(ConnectionStage::AccessEnded) => t("对方拒绝了访问，或请求已过期。", "Access was denied or the request expired."),
                     Some(ConnectionStage::TimedOut) => t("连接超时。请确认设备在线后重试。", "The connection timed out. Check that the device is online and retry."),
                     Some(ConnectionStage::ViewerFailed) => t("远控视窗未能启动。", "The remote viewer could not start."),
+                    Some(ConnectionStage::CodePasswordRejected) => t("无法验证设备识别码和临时密码。请检查后重试。", "Couldn't verify the device code and temporary password. Check both and try again."),
                     Some(ConnectionStage::Failed) => t("连接未完成。", "The connection could not be completed."),
                     _ => "",
                 }}</p>
@@ -491,6 +493,55 @@ fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView 
                     }
                 }>{t("退出设备", "Sign out device")}</button>
             </div>
+        </Modal>
+    }
+}
+
+#[component]
+pub(super) fn DeviceCodePrompt(
+    selection: RwSignal<Option<(u32, bool)>>,
+    submit: UnsyncCallback<DesktopAction>,
+) -> impl IntoView {
+    let password = NodeRef::<html::Input>::new();
+    let valid = RwSignal::new(false);
+    let close = UnsyncCallback::new(move |()| {
+        if let Some(field) = password.get_untracked() {
+            field.set_value("");
+        }
+        valid.set(false);
+        selection.set(None);
+    });
+    view! {
+        <Modal open=Signal::derive(move || selection.with(Option::is_some))
+            label=t("临时密码", "Temporary password") close>
+            <form id="shell-code-password" class="shell-password-editor" on:submit=move |event: leptos::ev::SubmitEvent| {
+                event.prevent_default();
+                if let Some((code, files)) = selection.get_untracked()
+                    && let Some(field) = password.get_untracked()
+                {
+                    let value = Zeroizing::new(field.value());
+                    if (12..=1024).contains(&value.len()) {
+                        close.run(());
+                        submit.run(DesktopAction::ConnectDeviceCode { code, files, password: value });
+                    }
+                }
+            }>
+                <h2>{t("临时密码", "Temporary password")}</h2>
+                <p class="muted">{move || selection.get().map(|(code, _)| nestlink_ui_model::format_device_code(code))}</p>
+                <label class="form-stack" for="shell-code-password-value">
+                    {t("输入对方提供的临时密码", "Enter the temporary password from the other device")}
+                    <input id="shell-code-password-value" node_ref=password type="password" required
+                        minlength="12" maxlength="1024" autocomplete="off" spellcheck="false" autofocus
+                        on:input=move |event| {
+                            let input = Zeroizing::new(event_target_value(&event));
+                            valid.set((12..=1024).contains(&input.len()));
+                        } />
+                </label>
+                <div class="shell-connection-actions">
+                    <button class="secondary" type="button" on:click=move |_| close.run(())>{t("取消", "Cancel")}</button>
+                    <button class="primary" type="submit" disabled=move || !valid.get()>{t("连接", "Connect")}</button>
+                </div>
+            </form>
         </Modal>
     }
 }

@@ -106,4 +106,62 @@ impl Sdk {
         )
         .await
     }
+
+    /// Use the caller's enrolled key to bind the short code, password and
+    /// requested scope to this login. No device lookup precedes authorization.
+    pub async fn request_remote_device_code(
+        &self,
+        controller: &DeviceIdentity,
+        code: u32,
+        permissions: Vec<i32>,
+        path_mode: String,
+        password: Secret,
+    ) -> Result<RemoteView, SdkError> {
+        if !(100_000_000..=999_999_999).contains(&code) {
+            return Err(SdkError::Invalid);
+        }
+        let challenge: EnrollmentChallenge = self
+            .required(Method::POST, "/devices/challenge", None::<&()>)
+            .await?;
+        if challenge.deployment_id != self.trust.deployment_id
+            || challenge.security_epoch != self.health.security_epoch
+        {
+            return Err(SdkError::Trust);
+        }
+        let actor = self.principal().ok_or(SdkError::SignIn)?;
+        let choice = RemoteDeviceCodeChoice {
+            id: random_id(),
+            controller_device_id: controller.device_id.clone(),
+            code,
+            permissions,
+            path_mode,
+            password: password.expose().into(),
+        };
+        let proof = nestlink_identity::remote_password::device_code_transcript(
+            &challenge,
+            &actor.account_id,
+            &actor.session_id,
+            &choice,
+        )?;
+        let body = RemoteDeviceCodeSubmission {
+            challenge_id: challenge.id,
+            choice,
+            signature: URL_SAFE_NO_PAD.encode(controller.identity.sign_action(&proof)?),
+        };
+        let view: RemoteView = self
+            .required(Method::POST, "/remote/device-code", Some(&body))
+            .await?;
+        if view.id != body.choice.id
+            || view.controller_device_id != controller.device_id
+            || view.host_device_id == controller.device_id
+            || !valid_id(&view.host_device_id)
+            || view.permissions != body.choice.permissions
+            || view.status != "approved"
+            || view.lease_sequence != 0
+            || view.password_revision.is_none()
+        {
+            return Err(SdkError::Trust);
+        }
+        Ok(view)
+    }
 }

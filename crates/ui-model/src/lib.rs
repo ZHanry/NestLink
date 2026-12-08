@@ -52,6 +52,7 @@ pub struct Device {
     pub online: bool,
     pub file_access: bool,
     pub last_seen_unix_ms: Option<u64>,
+    pub connection_code: Option<u32>,
 }
 
 /// A short alias for looking up a device in the current account's directory.
@@ -125,6 +126,7 @@ pub enum ConnectionStage {
     AccessEnded,
     TimedOut,
     ViewerFailed,
+    CodePasswordRejected,
     Failed,
 }
 
@@ -134,6 +136,7 @@ pub struct LocalDevice {
     pub state: LocalDeviceState,
     pub online: bool,
     pub password: Option<LocalPassword>,
+    pub connection_code: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -279,6 +282,15 @@ pub enum DesktopAction {
     ConnectDevice {
         device_id: String,
         files: bool,
+    },
+    ConnectDeviceCode {
+        code: u32,
+        files: bool,
+        #[serde(
+            serialize_with = "serialize_password",
+            deserialize_with = "deserialize_password"
+        )]
+        password: Zeroizing<String>,
     },
     LoadConnectionPassword {
         attempt: u32,

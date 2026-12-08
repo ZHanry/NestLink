@@ -98,9 +98,9 @@ mod tests {
         let dummy = nestlink_auth::hash_password(CREDENTIAL)?;
         store.bootstrap_admin("migration-user", CREDENTIAL)?;
         let login = store.login("migration-user", CREDENTIAL, None, 1000, &vault, &dummy)?;
-        store
-            .connection
-            .execute("DROP TABLE management_login_metadata", [])?;
+        store.connection.execute_batch(
+            "DROP TABLE management_login_metadata; DROP TABLE device_connection_codes;",
+        )?;
         store.connection.pragma_update(None, "user_version", 51)?;
         let Store { connection, .. } = store;
         let migrated = Store::initialize(connection, &deployment)?;
@@ -114,7 +114,7 @@ mod tests {
             migrated
                 .connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-            52
+            crate::SCHEMA_VERSION as u32
         );
         Ok(())
     }

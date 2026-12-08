@@ -99,7 +99,13 @@ fn hevc_signed_lifecycle(version: u32) -> TestResult {
             )
             .is_err()
     );
-    let view = store.create_remote_kind(&principal, request, 1000, false, true)?;
+    let view = store.create_remote_kind(
+        &principal,
+        request,
+        1000,
+        RemoteRequestAccess::Approval,
+        true,
+    )?;
     let scope = store
         .remote_media_scope(&principal, &view.id, 1000)?
         .ok_or("missing exact scope")?;
@@ -247,7 +253,13 @@ fn frozen_scope_requires_explicit_signed_approval_and_never_widens_from_latest_c
     };
     // Exercise dormant transaction logic directly inside its private module;
     // public creation and all production signing remain hard disabled.
-    let view = s.create_remote_kind(&p, request.clone(), 1000, false, true)?;
+    let view = s.create_remote_kind(
+        &p,
+        request.clone(),
+        1000,
+        RemoteRequestAccess::Approval,
+        true,
+    )?;
     let scope = s
         .remote_media_scope(&p, &view.id, 1000)?
         .ok_or("missing scope")?;

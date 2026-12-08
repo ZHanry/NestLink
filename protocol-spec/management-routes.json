@@ -112,6 +112,7 @@
   {"path":"/remote/{id}/browser-host-ready","method":"post","operation":"mark_browser_host_ready","request":"BrowserHostReadinessSubmission","response":"BrowserHostReadiness","status":200,"auth":true},
   {"path":"/remote","method":"post","operation":"create_remote","request":"RemoteRequest","response":"RemoteView","status":201,"auth":true},
   {"path":"/remote/trusted","method":"post","operation":"trusted::connect","request":"RemoteRequest","response":"RemoteView","status":201,"auth":true},
+  {"path":"/remote/device-code","method":"post","operation":"remote_password::authorize_device_code","request":"RemoteDeviceCodeSubmission","response":"RemoteView","status":201,"auth":true},
   {"path":"/remote/{id}","method":"get","operation":"remote","response":"RemoteView","status":200,"auth":true},
   {"path":"/remote/{id}/peer-keys","method":"get","operation":"remote_peer_keys","response":"RemotePeerKeys","status":200,"auth":true},
   {"path":"/remote/{id}","method":"delete","operation":"revoke_remote","status":204,"auth":true},

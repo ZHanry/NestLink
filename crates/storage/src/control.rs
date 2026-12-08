@@ -35,6 +35,39 @@ type RemoteRow = (
     Option<u64>,
 );
 
+pub(crate) enum RemoteRequestAccess<'a> {
+    Approval,
+    Trusted,
+    Password(&'a crate::remote_password::CodePasswordApproval),
+}
+
+pub(crate) fn assign_connection_code(
+    transaction: &rusqlite::Transaction<'_>,
+    id: &str,
+) -> Result<(), StorageError> {
+    const FIRST_CODE: u32 = 100_000_000;
+    const CODE_COUNT: u32 = 900_000_000;
+    // Preserve the earlier client-side alias whenever no installation owns it.
+    let tail = id
+        .get(24..)
+        .and_then(|tail| u64::from_str_radix(tail, 16).ok())
+        .ok_or(StorageError::Invalid("invalid registered device identity"))?;
+    let default = FIRST_CODE + (tail % u64::from(CODE_COUNT)) as u32;
+    let alternatives = std::iter::repeat_with(|| {
+        FIRST_CODE + u32::from_le_bytes(random_bytes::<4>()) % CODE_COUNT
+    })
+    .take(31);
+    for code in std::iter::once(default).chain(alternatives) {
+        if transaction.execute(
+            "INSERT INTO device_connection_codes(device_id,code) VALUES(?1,?2) ON CONFLICT(code) DO NOTHING",
+            params![id, code],
+        )? == 1 {
+            return Ok(());
+        }
+    }
+    Err(StorageError::RateLimited)
+}
+
 impl Store {
     pub fn remote_event_accounts(&self, id: &str) -> Result<Vec<String>, StorageError> {
         let pair:(String,String)=self.connection.query_row("SELECT r.controller_account_id,h.account_id FROM remote_requests r JOIN devices h ON h.id=r.host_device_id WHERE r.id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
@@ -135,6 +168,7 @@ impl Store {
                 submission.device.path_mode
             ],
         )?;
+        assign_connection_code(&tx, &submission.device.id)?;
         audit(
             &tx,
             "device_registered",
@@ -345,7 +379,7 @@ impl Store {
         )
     }
     pub fn devices_at(&self, actor: &Principal, now: u64) -> Result<Vec<DeviceView>, StorageError> {
-        let mut statement = self.connection.prepare("SELECT d.id,x.name,x.platform,x.public_key,x.capabilities_json,x.path_mode,d.revoked FROM devices d JOIN device_details x ON x.device_id=d.id WHERE d.account_id=?1 AND (d.expires_at IS NULL OR d.expires_at>?2) ORDER BY x.name LIMIT 1000")?;
+        let mut statement = self.connection.prepare("SELECT d.id,x.name,x.platform,x.public_key,x.capabilities_json,x.path_mode,d.revoked,c.code FROM devices d JOIN device_details x ON x.device_id=d.id LEFT JOIN device_connection_codes c ON c.device_id=d.id WHERE d.account_id=?1 AND (d.expires_at IS NULL OR d.expires_at>?2) ORDER BY x.name LIMIT 1000")?;
         let rows = statement.query_map(params![actor.account_id, now], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -355,11 +389,13 @@ impl Store {
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, bool>(6)?,
+                r.get::<_, Option<u32>>(7)?,
             ))
         })?;
         let mut result = Vec::new();
         for row in rows {
-            let (id, name, platform, public_key, capabilities, path_mode, revoked) = row?;
+            let (id, name, platform, public_key, capabilities, path_mode, revoked, connection_code) =
+                row?;
             result.push(DeviceView {
                 device: DeviceDescriptor {
                     id,
@@ -372,6 +408,7 @@ impl Store {
                 revoked,
                 online: false,
                 last_seen_unix_ms: None,
+                connection_code,
             });
         }
         Ok(result)
@@ -382,7 +419,7 @@ impl Store {
         request: RemoteRequest,
         now: u64,
     ) -> Result<RemoteView, StorageError> {
-        self.create_remote_kind(actor, request, now, false, false)
+        self.create_remote_kind(actor, request, now, RemoteRequestAccess::Approval, false)
     }
     pub fn create_trusted_remote(
         &mut self,
@@ -390,7 +427,7 @@ impl Store {
         request: RemoteRequest,
         now: u64,
     ) -> Result<RemoteView, StorageError> {
-        self.create_remote_kind(actor, request, now, true, false)
+        self.create_remote_kind(actor, request, now, RemoteRequestAccess::Trusted, false)
     }
     pub fn create_media_remote(
         &mut self,
@@ -439,22 +476,47 @@ impl Store {
         {
             return Err(StorageError::Forbidden);
         }
-        self.create_remote_kind(actor, body.request, now, false, true)
+        self.create_remote_kind(
+            actor,
+            body.request,
+            now,
+            RemoteRequestAccess::Approval,
+            true,
+        )
     }
     fn create_remote_kind(
         &mut self,
         actor: &Principal,
         request: RemoteRequest,
         now: u64,
-        trusted: bool,
+        access: RemoteRequestAccess<'_>,
+        media: bool,
+    ) -> Result<RemoteView, StorageError> {
+        let tx = self.connection.unchecked_transaction()?;
+        let view = self.create_remote_in_transaction(&tx, actor, request, now, access, media)?;
+        tx.commit()?;
+        Ok(view)
+    }
+
+    pub(crate) fn create_remote_in_transaction(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        actor: &Principal,
+        request: RemoteRequest,
+        now: u64,
+        access: RemoteRequestAccess<'_>,
         media: bool,
     ) -> Result<RemoteView, StorageError> {
         require_id(&request.id)?;
         require_id(&request.controller_device_id)?;
         require_id(&request.host_device_id)?;
         validate_permissions(&request.permissions)?;
-        let tx = self.connection.unchecked_transaction()?;
         self.validate_management_session(actor, now)?;
+        let trusted = matches!(access, RemoteRequestAccess::Trusted);
+        let password = match access {
+            RemoteRequestAccess::Password(approval) => Some(approval),
+            RemoteRequestAccess::Approval | RemoteRequestAccess::Trusted => None,
+        };
         let requested_mode = parse_mode(&request.path_mode)?;
         let controller = self.device_record_at(&request.controller_device_id, now)?;
         let host = self.device_record_at(&request.host_device_id, now)?;
@@ -497,7 +559,7 @@ impl Store {
         ));
         let trust = if trusted {
             let trust = crate::trusted::active_trust(
-                &tx,
+                tx,
                 &request.host_device_id,
                 &request.controller_device_id,
                 now,
@@ -515,6 +577,9 @@ impl Store {
         } else {
             None
         };
+        if let Some(password) = password {
+            paths = paths.intersection(password.paths);
+        }
         if paths.is_empty() {
             return Err(StorageError::Forbidden);
         }
@@ -528,7 +593,8 @@ impl Store {
             )
             .optional()?;
         if let Some((account, original, original_trust)) = existing {
-            if account == actor.account_id
+            if password.is_none()
+                && account == actor.account_id
                 && original == request_json
                 && original_trust.is_some() == trusted
                 && self.frozen_media_scope(&request.id)?.is_some() == media
@@ -547,7 +613,18 @@ impl Store {
                 return Err(StorageError::RateLimited);
             }
         }
-        tx.execute("INSERT INTO remote_requests(id,controller_device_id,host_device_id,controller_account_id,permissions_json,paths_json,capability_sha256,nonce,policy_revision,expires,status,request_json,management_session_id,trust_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",params![request.id,request.controller_device_id,request.host_device_id,actor.account_id,serde_json::to_string(&request.permissions)?,serde_json::to_string(&paths.to_wire())?,digest(&serde_json::to_vec(&common)?),random_bytes::<32>(),revision,now+60,if trusted{"approved"}else{"pending"},request_json,actor.session_id,trust.map(|trust|trust.revision)])?;
+        let approved = trusted || password.is_some();
+        tx.execute(
+            "INSERT INTO remote_requests(id,controller_device_id,host_device_id,controller_account_id,permissions_json,paths_json,capability_sha256,nonce,policy_revision,expires,status,request_json,management_session_id,trust_revision,password_revision,password_controller_key_sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            params![
+                request.id, request.controller_device_id, request.host_device_id, actor.account_id,
+                serde_json::to_string(&request.permissions)?, serde_json::to_string(&paths.to_wire())?,
+                digest(&serde_json::to_vec(&common)?), random_bytes::<32>(), revision, now+60,
+                if approved { "approved" } else { "pending" }, request_json, actor.session_id,
+                trust.map(|trust| trust.revision), password.map(|password| password.revision),
+                password.map(|password| digest(&password.controller_key)),
+            ],
+        )?;
         if media {
             let scope =
                 self.intersect_media(&request.controller_device_id, &request.host_device_id, now)?;
@@ -556,20 +633,25 @@ impl Store {
                 params![request.id, serde_json::to_string(&scope)?, scope.sha256],
             )?;
         }
-        if trusted {
+        if approved {
             tx.execute("INSERT INTO sessions(id,controller_device_id,host_device_id,connection_generation) VALUES(?1,?2,?3,1)",params![request.id,request.controller_device_id,request.host_device_id])?;
         }
         audit(
-            &tx,
-            if trusted {
+            tx,
+            if password.is_some() {
+                "remote_password_authorized"
+            } else if trusted {
                 "remote_trusted"
             } else {
                 "remote_requested"
             },
             &request.id,
-            auditing::management(actor),
+            if password.is_some() {
+                auditing::device(actor, &request.controller_device_id)
+            } else {
+                auditing::management(actor)
+            },
         )?;
-        tx.commit()?;
         self.remote(actor, &request.id)
     }
     pub fn remote(&self, actor: &Principal, id: &str) -> Result<RemoteView, StorageError> {

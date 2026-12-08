@@ -5,9 +5,9 @@ use nestlink_app_core::{
 use nestlink_protocol::{
     NodeRole,
     api::{
-        AuditActor, RemotePasswordView, ServiceApprovalState, ServiceCreate, ServiceDefinition,
-        ServiceIngress, ServiceLimits, ServicePublicationStatus, ServiceSourceNetwork,
-        ServiceUpdate, ServiceView,
+        AuditActor, DeviceView, RemotePasswordView, ServiceApprovalState, ServiceCreate,
+        ServiceDefinition, ServiceIngress, ServiceLimits, ServicePublicationStatus,
+        ServiceSourceNetwork, ServiceUpdate, ServiceView,
     },
     files::file_session_permission,
 };
@@ -36,6 +36,7 @@ pub(super) fn local_device(snapshot: &Snapshot) -> LocalDevice {
             return LocalDevice {
                 name: device.device.name.clone(),
                 online: device.online && !device.revoked,
+                connection_code: connection_code(device),
                 password: (!device.revoked)
                     .then(|| password_for(snapshot, &installation.device_id))
                     .flatten()
@@ -59,6 +60,15 @@ pub(super) fn local_device(snapshot: &Snapshot) -> LocalDevice {
         }
     }
     LocalDevice::default()
+}
+
+pub(super) fn connection_code(device: &DeviceView) -> Option<u32> {
+    if device.revoked {
+        return None;
+    }
+    device
+        .connection_code
+        .or_else(|| nestlink_ui_model::device_code(&device.device.id))
 }
 
 pub(super) fn password_for<'a>(

@@ -647,6 +647,26 @@ async fn execute(
             };
             patches.push(Patch::SelectedRequest(value));
         }
+        Action::RequestRemoteByCode {
+            code,
+            permissions,
+            path_mode,
+            password,
+        } => {
+            if native.is_some_and(crate::NativeSessionConfig::requires_local_media_approval) {
+                return Err(Failure::local(FailureKind::NativeSessionUnavailable));
+            }
+            let value = write(
+                sdk.request_remote_device_code(local()?, code, permissions, path_mode, password),
+                effect,
+                fence,
+            )
+            .await?;
+            response.output = PublicOutput::Created {
+                id: value.id.clone(),
+            };
+            patches.push(Patch::SelectedRequest(value));
+        }
         Action::ApproveRemote {
             request_id,
             expected_nonce,

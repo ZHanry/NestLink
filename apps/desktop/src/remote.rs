@@ -2872,6 +2872,7 @@ mod tests {
             revoked,
             online: !revoked,
             last_seen_unix_ms: None,
+            connection_code: None,
         }
     }
 
@@ -3158,6 +3159,7 @@ mod enrollment_tests {
             revoked: false,
             online: true,
             last_seen_unix_ms: None,
+            connection_code: None,
         };
         assert!(!local_enrollment_missing(
             &snapshot,

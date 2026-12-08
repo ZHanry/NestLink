@@ -397,6 +397,28 @@ pub struct RemotePasswordSubmission {
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RemoteDeviceCodeChoice {
+    pub id: String,
+    pub controller_device_id: String,
+    pub code: u32,
+    pub permissions: Vec<i32>,
+    pub path_mode: String,
+    pub password: String,
+}
+impl Drop for RemoteDeviceCodeChoice {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.password);
+    }
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteDeviceCodeSubmission {
+    pub challenge_id: String,
+    pub choice: RemoteDeviceCodeChoice,
+    pub signature: String,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RemotePasswordRevocation {
     pub expected_revision: u64,
 }
@@ -592,6 +614,8 @@ pub struct DeviceView {
     pub online: bool,
     #[serde(default)]
     pub last_seen_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_code: Option<u32>,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

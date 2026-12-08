@@ -32,6 +32,146 @@ fn trust(deployment_id: &str, issuer: [u8; 32]) -> DeploymentTrust {
 }
 
 #[tokio::test]
+async fn device_code_password_authorizes_a_scoped_cross_account_request_without_media() -> Result {
+    use nestlink_protocol::api::RemotePasswordSettings;
+
+    let deployment = random_id();
+    let signer = PermitSigner::generate();
+    let issuer = signer.public_key();
+    let mut store = Store::in_memory(&deployment)?;
+    store.bootstrap_admin("admin", password().expose())?;
+    let http = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", http.local_addr()?);
+    let app = router(AppState::new(
+        store,
+        VaultKey::from_bytes([25; 32]),
+        signer,
+        origin.clone(),
+        false,
+    )?);
+    let _service = Running(tokio::spawn(async move {
+        let _ = axum_serve(http, app).await;
+    }));
+    let mut controller_sdk = Sdk::connect(&origin, trust(&deployment, issuer), true).await?;
+    controller_sdk
+        .login("admin".into(), password(), None)
+        .await?;
+    controller_sdk
+        .create_account("host-owner".into(), password())
+        .await?;
+    let mut host_sdk = Sdk::connect(&origin, trust(&deployment, issuer), true).await?;
+    host_sdk
+        .login("host-owner".into(), password(), None)
+        .await?;
+    let controller = DeviceIdentity::generate();
+    let host = DeviceIdentity::generate();
+    controller_sdk
+        .enroll(
+            &controller,
+            "Controller".into(),
+            "windows".into(),
+            vec!["controller".into(), "vp8".into()],
+            "direct_preferred".into(),
+        )
+        .await?;
+    host_sdk
+        .enroll(
+            &host,
+            "Host".into(),
+            "windows".into(),
+            vec!["host".into(), "vp8".into()],
+            "direct_preferred".into(),
+        )
+        .await?;
+    let host_code = host_sdk.devices().await?[0]
+        .connection_code
+        .ok_or("missing host code")?;
+    let controller_devices = controller_sdk.devices().await?;
+    assert_eq!(controller_devices.len(), 1);
+    assert_eq!(controller_devices[0].device.id, controller.device_id);
+    let unknown_code = (100_000_000..)
+        .find(|code| *code != host_code && Some(*code) != controller_devices[0].connection_code)
+        .ok_or("missing test code")?;
+    let expiration = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )? + 120_000;
+    let view_scope = vec![Permission::View as i32];
+    let settings = RemotePasswordSettings {
+        expected_revision: 0,
+        permissions: view_scope.clone(),
+        paths: vec![Path::Direct as i32],
+        expires_at_unix_ms: expiration,
+    };
+    let credential = "device-code-test-credential";
+    let request = |code, permissions, password: &str| {
+        controller_sdk.request_remote_device_code(
+            &controller,
+            code,
+            permissions,
+            "direct_preferred".into(),
+            Secret::from_text(password.into()),
+        )
+    };
+    assert!(matches!(
+        request(host_code, view_scope.clone(), credential).await,
+        Err(SdkError::Api(reqwest::StatusCode::UNAUTHORIZED, _))
+    ));
+    let revision = host_sdk
+        .configure_remote_password(
+            &host,
+            settings.clone(),
+            Secret::from_text(credential.into()),
+        )
+        .await?;
+    assert_eq!(revision, 1);
+    for (code, password) in [
+        (unknown_code, credential),
+        (host_code, "incorrect-test-password"),
+    ] {
+        assert!(matches!(
+            request(code, view_scope.clone(), password).await,
+            Err(SdkError::Api(reqwest::StatusCode::UNAUTHORIZED, _))
+        ));
+    }
+    assert!(
+        request(
+            host_code,
+            vec![Permission::View as i32, Permission::ClipboardRead as i32],
+            credential
+        )
+        .await
+        .is_err()
+    );
+    assert!(host_sdk.pending_remote().await?.is_empty());
+    let request = request(host_code, view_scope.clone(), credential).await?;
+    assert_eq!(request.status, "approved");
+    assert_eq!(request.host_device_id, host.device_id);
+    assert_eq!(request.permissions, view_scope);
+    assert_eq!(request.paths, [Path::Direct as i32]);
+    assert_eq!(request.password_revision, Some(revision));
+    let permit = controller_sdk.permit(&request.id).await?;
+    assert_eq!(permit.claims().host_device_id, host.device_id);
+    assert_eq!(permit.claims().permissions, view_scope);
+    assert_eq!(permit.claims().paths, [Path::Direct as i32]);
+    let next = host_sdk
+        .configure_remote_password(
+            &host,
+            RemotePasswordSettings {
+                expected_revision: revision,
+                ..settings
+            },
+            Secret::from_text("device-code-test-rotated-credential".into()),
+        )
+        .await?;
+    assert_eq!(next, 2);
+    assert_eq!(controller_sdk.remote(&request.id).await?.status, "revoked");
+    assert!(controller_sdk.permit(&request.id).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn real_http_sdk_registration_approval_native_quic_and_revoke() -> Result {
     actual_http_quic_with_budget(false).await
 }

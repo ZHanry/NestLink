@@ -73,6 +73,7 @@ fn pre_fence_schema_twenty_snapshot_migrates_the_quota_restore_fence() -> Result
 
     // Model a development v20 database created before restore_fenced existed.
     let legacy = Connection::open(&path)?;
+    legacy.execute_batch("DROP TABLE device_connection_codes;")?;
     legacy.execute_batch("DROP TABLE management_login_metadata; DROP TABLE network_direct_recovery_lineage; DROP INDEX network_remote_paths_business; DROP TABLE offline_remote_bundles; DROP TABLE offline_remote_reservations; DROP TABLE remote_usage_budgets; DROP TABLE remote_budget_ledgers; DROP TABLE remote_budget_limits; DROP TABLE offline_service_reservations; DROP TABLE offline_bundles; DROP TABLE offline_settings; DROP TABLE network_wireguard_bindings; DROP TABLE network_wireguard_clients; DROP TABLE network_subnet_packet_bindings; DROP TABLE network_subnet_installations; ALTER TABLE network_packet_access DROP COLUMN subnet_binding_count; DROP TABLE network_subnet_mappings; DROP TABLE service_edge_group_ingress; DROP TABLE service_edge_groups; DROP INDEX service_definition_member_owner; DROP INDEX service_definition_owner; ALTER TABLE service_publications DROP COLUMN edge_group_id; ALTER TABLE service_publications DROP COLUMN edge_group_revision; CREATE UNIQUE INDEX service_definition_owner ON service_publications(service_id) WHERE state IN(0,1);")?;
     legacy.execute_batch("DROP TABLE network_packet_access; DROP VIEW all_relay_capacity; DROP TABLE private_service_relay_hops; DROP TABLE private_service_usage_reports; DROP TABLE private_service_leases; DROP TABLE private_service_hosts; DROP TABLE private_service_acl; DROP TABLE service_exposures; DROP TABLE network_space_addresses; DROP TABLE network_space_address_directories; DROP TABLE network_remote_chain_topology_bindings; DROP TABLE network_topology_publisher_exports; DROP TABLE network_route_exports; DROP TABLE network_remote_route_set_members; DROP TABLE network_remote_route_sets; DROP TABLE network_remote_chain_hops; DROP TABLE network_remote_chains; DROP TABLE network_topology_changes; DROP TABLE network_topology_cursors; DROP TABLE network_topology_heads; DROP TABLE network_topology_publishers; DROP TABLE node_relay_attributes; DROP TABLE space_service_rules; DROP TABLE space_service_bindings; DROP TABLE network_space_audit; DROP TABLE network_space_invitations; DROP TABLE network_space_members; DROP TABLE network_spaces; DROP TABLE network_remote_relays; DROP TABLE network_remote_paths; DROP TABLE network_grant_revocations; DROP TABLE network_grants; DROP TABLE network_memberships; DROP TABLE network_authority_key_history; DROP TABLE network_authorities; DROP TABLE remote_media_scopes; DROP TABLE device_media_announcements; ALTER TABLE service_quota_settings DROP COLUMN restore_fenced; DROP TABLE browser_host_readiness; DROP TABLE management_refresh_receipts; DROP INDEX remote_pending_inbox;")?;
     legacy.pragma_update(None, "user_version", 20)?;
@@ -87,6 +88,53 @@ fn pre_fence_schema_twenty_snapshot_migrates_the_quota_restore_fence() -> Result
         [],
         |row| row.get::<_, bool>(0),
     )?);
+    Ok(())
+}
+
+#[test]
+fn connection_code_upgrade_preserves_existing_alias_and_resolves_collisions() -> Result {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("connection-codes.sqlite3");
+    let deployment = random_id();
+    let account = random_id();
+    let mut store = Store::open(&path, &deployment)?;
+    store.add_account(&account, "owner")?;
+    drop(store);
+
+    let raw = Connection::open(&path)?;
+    raw.execute_batch("DROP TABLE device_connection_codes; PRAGMA user_version=52;")?;
+    let first = "00000000-0000-4000-8000-000000000023";
+    let second = "00000000-0000-4000-8001-000000000023";
+    let browser = "00000000-0000-4000-8002-000000000023";
+    for (index, id) in [first, second, browser].iter().enumerate() {
+        let key = [(index + 1) as u8; 32];
+        let expires = (index == 2).then_some(100);
+        raw.execute(
+            "INSERT INTO devices(id,account_id,key_sha256,expires_at) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![id, account, key, expires],
+        )?;
+        raw.execute(
+            "INSERT INTO device_details VALUES(?1,?2,'PC','windows','[]','direct_preferred')",
+            rusqlite::params![id, key],
+        )?;
+    }
+    drop(raw);
+
+    let codes = || -> Result<Vec<(String, u32)>> {
+        drop(Store::open_existing(&path, &deployment)?);
+        let raw = Connection::open(&path)?;
+        let mut query =
+            raw.prepare("SELECT device_id,code FROM device_connection_codes ORDER BY device_id")?;
+        Ok(query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?)
+    };
+    let upgraded = codes()?;
+    assert_eq!(upgraded.len(), 2);
+    assert_eq!(upgraded[0], (first.into(), 100_000_035));
+    assert_eq!(upgraded[1].0, second);
+    assert_ne!(upgraded[1].1, upgraded[0].1);
+    assert_eq!(codes()?, upgraded);
     Ok(())
 }
 

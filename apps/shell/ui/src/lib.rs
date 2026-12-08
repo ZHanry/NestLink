@@ -6,7 +6,7 @@ use leptos::{html, mount::mount_to_body, prelude::*, task::spawn_local};
 use native::NativeBackend;
 use nestlink_ui_model::{
     DesktopAction, Device, LocalDeviceState, Problem, SessionStatus, WindowControl, Workspace,
-    WorkspacePage, device_code, format_device_code,
+    WorkspacePage, format_device_code,
 };
 use nestlink_web_ui::{DeviceCard, Glyph, Icon, SignInPage, SignInState, WorkspaceBackend};
 use std::{cell::Cell, rc::Rc};
@@ -393,6 +393,7 @@ fn DeviceHome(
     let copying = RwSignal::new(false);
     let list = RwSignal::new(false);
     let files = RwSignal::new(false);
+    let code_prompt = RwSignal::new(None::<(u32, bool)>);
     let search = NodeRef::<html::Input>::new();
     let directory_search = NodeRef::<html::Input>::new();
     Effect::new(move |_| {
@@ -429,14 +430,12 @@ fn DeviceHome(
                 .filter(|device| {
                     online.is_none_or(|filter| filter == device.online)
                         && (device.name.to_lowercase().contains(&query)
-                            || short_code.is_some_and(|code| device_code(&device.id) == Some(code)))
+                            || short_code.is_some_and(|code| device.connection_code == Some(code)))
                 })
                 .map(|device| device.id.clone())
                 .collect::<Vec<_>>()
         })
     });
-    let local_id =
-        move || model.with(|value| value.as_ref().and_then(|value| value.local_id.clone()));
     let local_device = Memo::new(move |_| {
         model.with(|value| {
             value
@@ -449,12 +448,12 @@ fn DeviceHome(
         if local_device.with(|value| value.state != LocalDeviceState::Registered) {
             return None;
         }
-        let code = device_code(&local_id()?)?;
+        let code = local_device.with(|value| value.connection_code)?;
         devices
             .with(|devices| {
                 devices
                     .iter()
-                    .all(|device| device_code(&device.id) != Some(code))
+                    .all(|device| device.connection_code != Some(code))
             })
             .then(|| format_device_code(code))
     });
@@ -491,7 +490,7 @@ fn DeviceHome(
             if let Some(code) = short_code {
                 return only_device(
                     rows.iter()
-                        .filter(|device| device_code(&device.id) == Some(code)),
+                        .filter(|device| device.connection_code == Some(code)),
                 );
             }
             let mut exact = rows
@@ -513,6 +512,11 @@ fn DeviceHome(
                 files,
             });
         }
+    };
+    let external_code = move || {
+        let code = query.with(|text| parse_device_code(text))?;
+        let own_code = local_device.with(|local| local.connection_code);
+        (Some(code) != own_code).then_some(code)
     };
     let selected_device = move || {
         selected.with(|selected| {
@@ -590,12 +594,14 @@ fn DeviceHome(
                             event.prevent_default();
                             if let Some(device) = destination.get_untracked() {
                                 connect(&device, files.get_untracked());
+                            } else if connection_ready() && let Some(code) = external_code() {
+                                code_prompt.set(Some((code, files.get_untracked())));
                             }
                         }>
                             <h2>{t("远程控制设备", "Control a device")}</h2>
                             <label class="device-search">
                                 <Glyph icon=Icon::Monitor />
-                                <span class="visually-hidden">{t("设备名称或识别码", "Device name or ID")}</span>
+                                <span class="visually-hidden">{t("设备名称或识别码", "Device name or code")}</span>
                                 <input type="search" node_ref=search placeholder=t("输入设备识别码或名称", "Enter a device code or name")
                                     list="shell-device-suggestions" autocomplete="off"
                                     on:input=move |event| query.set(event_target_value(&event)) prop:value=move || query.get() />
@@ -613,8 +619,9 @@ fn DeviceHome(
                                     on:click=move |_| files.set(true)><Glyph icon=Icon::Folder />{t("文件传输", "File transfer")}</button>
                             </div>
                             <button type="submit" class="primary connect-submit"
-                                disabled=move || !connection_ready() || !destination.with(|device| {
-                                    device.as_ref().is_some_and(|device| device.online && (!files.get() || device.file_access))
+                                disabled=move || !connection_ready() || !destination.with(|device| match device.as_ref() {
+                                    Some(device) => device.online && (!files.get() || device.file_access),
+                                    None => external_code().is_some(),
                                 })>
                                 {t("连接", "Connect")}<Glyph icon=Icon::Arrow />
                             </button>
@@ -628,7 +635,8 @@ fn DeviceHome(
                                     } else if files.get() && destination.with(|device| device.as_ref().is_some_and(|device| !device.file_access)) {
                                         t("所选设备暂不支持文件传输。", "The selected device does not support file transfer.")
                                     } else {
-                                        t("选择同账号的设备，等待对方接受请求。", "Choose a device on this account and wait for it to accept.")
+                                        t("可直接向同账号设备发起连接。连接其他设备需输入临时密码。",
+                                            "Connect to devices on this account directly. Other devices require a temporary password.")
                                     }
                                 }}
                             </p>
@@ -721,8 +729,8 @@ fn DeviceHome(
                         aria-label=t("设备详情", "Device details")>
                         {move || selected_device().map(|device| {
                             let status = device_status(&device);
-                            let code = device_code(&device.id).filter(|code| {
-                                devices.with(|rows| only_device(rows.iter().filter(|row| device_code(&row.id) == Some(*code))).is_some())
+                            let code = device.connection_code.filter(|code| {
+                                devices.with(|rows| only_device(rows.iter().filter(|row| row.connection_code == Some(*code))).is_some())
                             });
                             view! {
                                 <header class="desktop-detail-head"><h2>{device.name}</h2>
@@ -734,6 +742,7 @@ fn DeviceHome(
                         })}
                     </section>
                 </div>
+                <panels::DeviceCodePrompt selection=code_prompt submit />
     }
 }
 
@@ -750,7 +759,10 @@ fn parse_device_code(input: &str) -> Option<u32> {
     if digits.len() != 9 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok()
+    digits
+        .parse::<u32>()
+        .ok()
+        .filter(|code| *code >= 100_000_000)
 }
 
 fn device_status(device: &Device) -> String {

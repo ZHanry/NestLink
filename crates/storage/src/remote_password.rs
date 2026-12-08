@@ -1,4 +1,9 @@
 //! Host-signed, scoped password authority. CPU work never holds the database lock.
+mod device_code;
+
+pub(crate) use device_code::CodePasswordApproval;
+pub use device_code::{DeviceCodePasswordSnapshot, DeviceCodePasswordVerification};
+
 use crate::{StorageError, Store, accounts::Principal, audit, require_id, trusted::unix_ms};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nestlink_auth::{Secret, hash_password, verify_password};
@@ -416,14 +421,11 @@ impl Store {
         }
         let time = unix_ms(now)?;
         let (start, count) = reserve(row.window_start, row.window_count, time, 5)?;
-        let account:Option<(u64,u64)>=tx.query_row("SELECT window_start,window_count FROM remote_password_account_limits WHERE account_id=?1",[&actor.account_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        let (a_start, a_count) = account.unwrap_or((0, 0));
-        let (a_start, a_count) = reserve(a_start, a_count, time, 30)?;
+        reserve_account_attempt(&tx, &actor.account_id, time)?;
         tx.execute(
             "UPDATE remote_passwords SET window_start=?1,window_count=?2 WHERE host_device_id=?3",
             params![start, count, view.host_device_id],
         )?;
-        tx.execute("INSERT INTO remote_password_account_limits VALUES(?1,?2,?3) ON CONFLICT(account_id) DO UPDATE SET window_start=excluded.window_start,window_count=excluded.window_count",params![actor.account_id,a_start,a_count])?;
         // Reservation commits before releasing the DB for Argon2. Cancellation,
         // concurrent hashes and process restart cannot recover this attempt.
         audit(
@@ -474,10 +476,7 @@ impl Store {
             tx.commit()?;
             return Err(StorageError::Unauthorized);
         }
-        let active:u64=tx.query_row("SELECT count(*) FROM remote_requests WHERE (controller_account_id=?1 OR host_device_id=?2) AND password_revision IS NOT NULL AND status='approved' AND (last_renewed+15>?3 OR (lease_sequence=0 AND expires>?3))",params![a.stamp.actor.account_id,view.host_device_id,now],|r|r.get(0))?;
-        if active >= 32 {
-            return Err(StorageError::RateLimited);
-        }
+        check_password_session_capacity(&tx, &a.stamp.actor.account_id, &view.host_device_id, now)?;
         if tx.execute("UPDATE remote_requests SET status='approved',paths_json=?1,password_revision=?2,password_controller_key_sha256=?3 WHERE id=?4 AND status='pending'",params![serde_json::to_string(&a.paths)?,a.revision,digest(&a.controller_key),view.id])?!=1 {return Err(StorageError::Conflict);}
         tx.execute("INSERT INTO sessions(id,controller_device_id,host_device_id,connection_generation) VALUES(?1,?2,?3,1)",params![view.id,view.controller_device_id,view.host_device_id])?;
         audit(
@@ -523,6 +522,38 @@ fn reserve(start: u64, count: u64, now: u64, maximum: u64) -> Result<(u64, u64),
         return Err(StorageError::RateLimited);
     }
     Ok((start, count + 1))
+}
+fn reserve_account_attempt(
+    tx: &Transaction<'_>,
+    account: &str,
+    time: u64,
+) -> Result<(), StorageError> {
+    let window: Option<(u64, u64)> = tx.query_row(
+        "SELECT window_start,window_count FROM remote_password_account_limits WHERE account_id=?1",
+        [account], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
+    let (start, count) = window.unwrap_or((0, 0));
+    let (start, count) = reserve(start, count, time, 30)?;
+    tx.execute(
+        "INSERT INTO remote_password_account_limits VALUES(?1,?2,?3) ON CONFLICT(account_id) DO UPDATE SET window_start=excluded.window_start,window_count=excluded.window_count",
+        params![account, start, count],
+    )?;
+    Ok(())
+}
+fn check_password_session_capacity(
+    tx: &Transaction<'_>,
+    account: &str,
+    host: &str,
+    now: u64,
+) -> Result<(), StorageError> {
+    let active: u64 = tx.query_row(
+        "SELECT count(*) FROM remote_requests WHERE (controller_account_id=?1 OR host_device_id=?2) AND password_revision IS NOT NULL AND status='approved' AND (last_renewed+15>?3 OR (lease_sequence=0 AND expires>?3))",
+        params![account, host, now], |r| r.get(0),
+    )?;
+    if active >= 32 {
+        return Err(StorageError::RateLimited);
+    }
+    Ok(())
 }
 fn invalidate(tx: &Transaction<'_>, host: &str, now: u64) -> Result<Vec<String>, StorageError> {
     let mut statement=tx.prepare("SELECT id FROM remote_requests WHERE host_device_id=?1 AND password_revision IS NOT NULL AND status='approved' AND (last_renewed+15>?2 OR (lease_sequence=0 AND expires>?2)) LIMIT 32")?;

@@ -5,8 +5,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use nestlink_protocol::api::{
-    RemotePasswordRevocation, RemotePasswordSetup, RemotePasswordSubmission, RemotePasswordView,
-    RemoteView, RevisionResponse,
+    RemoteDeviceCodeSubmission, RemotePasswordRevocation, RemotePasswordSetup,
+    RemotePasswordSubmission, RemotePasswordView, RemoteView, RevisionResponse,
 };
 use nestlink_storage::{StorageError, Store, remote_password::PasswordUpdate};
 use serde_json::json;
@@ -135,6 +135,40 @@ pub(crate) async fn authorize(
         json!({"authorization":"fixed_password"}),
     );
     Ok(Json(view))
+}
+
+pub(crate) async fn authorize_device_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RemoteDeviceCodeSubmission>,
+) -> Result<(StatusCode, Json<RemoteView>), ApiError> {
+    let token = limited_token(&state, &headers).await?;
+    let check = token.clone();
+    let dummy_hash = state.dummy_hash.clone();
+    let snapshot = state
+        .db(move |store| {
+            let at = now()?;
+            let actor = store.authenticate(&check, at)?;
+            store.prepare_device_code_password(&actor, body, &dummy_hash, at)
+        })
+        .await?;
+    let verified = state.cpu(move || Ok(snapshot.verify())).await?;
+    let (view, audience) = state
+        .db(move |store| {
+            let at = now()?;
+            store.authenticate(&token, at)?;
+            let view = store.complete_device_code_password(verified, at)?;
+            let audience = store.remote_event_accounts(&view.id)?;
+            Ok((view, audience))
+        })
+        .await?;
+    state.emit(
+        "approval_changed",
+        Some(view.id.clone()),
+        Some(audience),
+        json!({"authorization":"fixed_password"}),
+    );
+    Ok((StatusCode::CREATED, Json(view)))
 }
 
 #[cfg(test)]

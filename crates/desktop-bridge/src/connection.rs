@@ -55,17 +55,26 @@ pub struct ConnectionFlow {
 
 impl ConnectionFlow {
     pub fn start(bridge: &Bridge, snapshot: &Snapshot, options: ConnectionOptions) -> Self {
-        let submission = bridge.submit_tracked(
-            snapshot.generation,
-            Command::Submit {
-                action: Action::RequestRemote {
-                    host_device_id: options.device_id,
-                    permissions: options.permissions,
-                    path_mode: options.path_mode,
-                    access: options.access,
-                },
+        Self::start_request(
+            bridge,
+            snapshot,
+            Action::RequestRemote {
+                host_device_id: options.device_id,
+                permissions: options.permissions,
+                path_mode: options.path_mode,
+                access: options.access,
             },
-        );
+            options.relay_node_id,
+        )
+    }
+
+    pub fn start_request(
+        bridge: &Bridge,
+        snapshot: &Snapshot,
+        action: Action,
+        relay_node_id: Option<String>,
+    ) -> Self {
+        let submission = bridge.submit_tracked(snapshot.generation, Command::Submit { action });
         let now = Instant::now();
         Self {
             stage: if submission.is_some() {
@@ -82,7 +91,7 @@ impl ConnectionFlow {
                 .is_none()
                 .then_some(ConnectionError::QueueUnavailable),
             opened: false,
-            relay_node_id: options.relay_node_id,
+            relay_node_id,
         }
     }
 

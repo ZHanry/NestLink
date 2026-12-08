@@ -611,6 +611,14 @@
       },
       "DeviceView": {
         "properties": {
+          "connection_code": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "device": {
             "$ref": "#/components/schemas/DeviceDescriptor"
           },
@@ -4976,6 +4984,65 @@
           "closed_allocations"
         ],
         "title": "RelayUsage",
+        "type": "object"
+      },
+      "RemoteDeviceCodeChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "controller_device_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "path_mode": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "controller_device_id",
+          "code",
+          "permissions",
+          "path_mode",
+          "password"
+        ],
+        "type": "object"
+      },
+      "RemoteDeviceCodeSubmission": {
+        "additionalProperties": false,
+        "properties": {
+          "challenge_id": {
+            "type": "string"
+          },
+          "choice": {
+            "$ref": "#/components/schemas/RemoteDeviceCodeChoice"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "challenge_id",
+          "choice",
+          "signature"
+        ],
+        "title": "RemoteDeviceCodeSubmission",
         "type": "object"
       },
       "RemotePasswordAttempt": {
@@ -24056,6 +24123,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RemoteRequestsResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "accessCookie": []
+          }
+        ],
+        "x-server-role": "control"
+      }
+    },
+    "/remote/device-code": {
+      "post": {
+        "operationId": "remote_password::authorize_device_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteDeviceCodeSubmission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteView"
                 }
               }
             },

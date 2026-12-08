@@ -3,7 +3,10 @@ use crate::{digest, validate_action};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nestlink_protocol::{
     ContractError, DeviceAction, DeviceActionClaims, ErrorCode, SCHEMA_VERSION,
-    api::{EnrollmentChallenge, RemotePasswordAttempt, RemotePasswordChoice, RemoteView},
+    api::{
+        EnrollmentChallenge, RemoteDeviceCodeChoice, RemotePasswordAttempt, RemotePasswordChoice,
+        RemoteView,
+    },
 };
 use zeroize::Zeroizing;
 
@@ -53,6 +56,34 @@ pub fn use_transcript(
         challenge: URL_SAFE_NO_PAD.decode(&view.nonce).map_err(|_| invalid())?,
         payload_sha256: digest(&payload).to_vec(),
         expires_at_unix_ms: view.expires_at_unix_ms,
+    };
+    validate_action(&claims)?;
+    Ok(claims)
+}
+
+pub fn device_code_transcript(
+    challenge: &EnrollmentChallenge,
+    account: &str,
+    login: &str,
+    choice: &RemoteDeviceCodeChoice,
+) -> Result<DeviceActionClaims, ContractError> {
+    if !nestlink_protocol::valid_id(login) || !nestlink_protocol::valid_id(&choice.id) {
+        return Err(invalid());
+    }
+    let payload = Zeroizing::new(serde_json::to_vec(&(login, choice)).map_err(|_| invalid())?);
+    let claims = DeviceActionClaims {
+        schema_version: SCHEMA_VERSION,
+        action: DeviceAction::UseRemoteDeviceCode as i32,
+        deployment_id: challenge.deployment_id.clone(),
+        security_epoch: challenge.security_epoch,
+        account_id: account.into(),
+        device_id: choice.controller_device_id.clone(),
+        resource_id: challenge.id.clone(),
+        challenge: URL_SAFE_NO_PAD
+            .decode(&challenge.nonce)
+            .map_err(|_| invalid())?,
+        payload_sha256: digest(&payload).to_vec(),
+        expires_at_unix_ms: challenge.expires_at_unix_ms,
     };
     validate_action(&claims)?;
     Ok(claims)

@@ -11,6 +11,7 @@ use nestlink_protocol::{
 };
 use nestlink_ui_model::{
     ConnectionPasswordStatus, ConnectionStage, ConnectionView, LocalDeviceState, Problem,
+    format_device_code,
 };
 use std::{
     io::{self, BufRead, BufReader, Read},
@@ -31,6 +32,7 @@ struct Connection {
     name: String,
     started: Instant,
     files: bool,
+    by_code: bool,
     flow: ConnectionFlow,
     process: Option<ViewerProcess>,
     terminal: Option<ConnectionStage>,
@@ -77,6 +79,11 @@ impl Viewer {
                 Stage::Failed => match connection.flow.error() {
                     Some(ConnectionError::AccessEnded) => ConnectionStage::AccessEnded,
                     Some(ConnectionError::TimedOut) => ConnectionStage::TimedOut,
+                    Some(ConnectionError::Operation(_))
+                        if connection.by_code && connection.flow.request_id().is_none() =>
+                    {
+                        ConnectionStage::CodePasswordRejected
+                    }
                     _ => ConnectionStage::Failed,
                 },
             }
@@ -157,30 +164,7 @@ impl Viewer {
         id: &str,
         files: bool,
     ) -> Result<(), Problem> {
-        if self.active.is_some()
-            || snapshot.native_session.loading.is_some()
-            || snapshot
-                .native_session
-                .data
-                .as_ref()
-                .is_some_and(|session| {
-                    matches!(
-                        session.status,
-                        NativeSessionStatus::Establishing
-                            | NativeSessionStatus::Connected
-                            | NativeSessionStatus::Stopping
-                    )
-                })
-        {
-            return Err(Problem::Busy);
-        }
-        if self.executable.as_ref().is_none_or(|path| !path.is_file()) {
-            return Err(Problem::ViewerUnavailable);
-        }
-        let runtime = bridge.runtime_id().ok_or(Problem::DaemonUnavailable)?;
-        if pages::local_device(snapshot).state != LocalDeviceState::Registered {
-            return Err(Problem::RegisterDeviceFirst);
-        }
+        let runtime = self.connection_runtime(bridge, snapshot)?;
         let local = snapshot
             .installation
             .as_ref()
@@ -209,20 +193,12 @@ impl Viewer {
                 })
             })
             .ok_or(Problem::DeviceUnavailable)?;
-        let permissions = if files {
-            PermissionSet {
-                file_read: true,
-                ..PermissionSet::default()
-            }
-        } else {
-            PermissionSet::DESKTOP
-        };
         let flow = ConnectionFlow::start(
             bridge,
             snapshot,
             ConnectionOptions {
                 device_id: host.device.id.clone(),
-                permissions: permissions.wire(),
+                permissions: permissions(files),
                 path_mode: "direct_preferred".into(),
                 access: RemoteAccess::LocalApproval,
                 relay_node_id: None,
@@ -234,11 +210,77 @@ impl Viewer {
             name: host.device.name.clone(),
             started: Instant::now(),
             files,
+            by_code: false,
             flow,
             process: None,
             terminal: None,
         });
         Ok(())
+    }
+
+    pub(super) fn connect_by_code(
+        &mut self,
+        bridge: &Bridge,
+        snapshot: &Snapshot,
+        code: u32,
+        files: bool,
+        password: nestlink_auth::Secret,
+    ) -> Result<(), Problem> {
+        let runtime = self.connection_runtime(bridge, snapshot)?;
+        if pages::local_device(snapshot).connection_code == Some(code) {
+            return Err(Problem::DeviceUnavailable);
+        }
+        let flow = ConnectionFlow::start_request(
+            bridge,
+            snapshot,
+            Action::RequestRemoteByCode {
+                code,
+                permissions: permissions(files),
+                path_mode: "direct_preferred".into(),
+                password,
+            },
+            None,
+        );
+        self.active = Some(Connection {
+            runtime,
+            generation: snapshot.generation,
+            name: format_device_code(code),
+            started: Instant::now(),
+            files,
+            by_code: true,
+            flow,
+            process: None,
+            terminal: None,
+        });
+        Ok(())
+    }
+
+    fn connection_runtime(&self, bridge: &Bridge, snapshot: &Snapshot) -> Result<String, Problem> {
+        if self.active.is_some()
+            || snapshot.native_session.loading.is_some()
+            || snapshot
+                .native_session
+                .data
+                .as_ref()
+                .is_some_and(|session| {
+                    matches!(
+                        session.status,
+                        NativeSessionStatus::Establishing
+                            | NativeSessionStatus::Connected
+                            | NativeSessionStatus::Stopping
+                    )
+                })
+        {
+            return Err(Problem::Busy);
+        }
+        if self.executable.as_ref().is_none_or(|path| !path.is_file()) {
+            return Err(Problem::ViewerUnavailable);
+        }
+        let runtime = bridge.runtime_id().ok_or(Problem::DaemonUnavailable)?;
+        if pages::local_device(snapshot).state != LocalDeviceState::Registered {
+            return Err(Problem::RegisterDeviceFirst);
+        }
+        Ok(runtime)
     }
 
     pub(super) fn dismiss(&mut self, bridge: &Bridge, snapshot: &Snapshot) -> Result<(), Problem> {
@@ -328,6 +370,18 @@ impl Viewer {
 
     pub(super) fn clear(&mut self) {
         self.active = None;
+    }
+}
+
+fn permissions(files: bool) -> Vec<i32> {
+    if files {
+        PermissionSet {
+            file_read: true,
+            ..PermissionSet::default()
+        }
+        .wire()
+    } else {
+        PermissionSet::DESKTOP.wire()
     }
 }
 

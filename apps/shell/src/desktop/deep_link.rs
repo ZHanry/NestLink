@@ -1,6 +1,6 @@
 use nestlink_app_core::Snapshot;
 use nestlink_platform_security::{read_private, replace_private_metadata};
-use nestlink_ui_model::{Problem, device_code};
+use nestlink_ui_model::Problem;
 use std::{
     io,
     path::Path,
@@ -36,7 +36,7 @@ impl Target {
         let mut matching = directory.iter().filter(|device| {
             !device.revoked
                 && (device.device.id == self.0
-                    || code.is_some_and(|code| device_code(&device.device.id) == Some(code)))
+                    || code.is_some_and(|code| super::pages::connection_code(device) == Some(code)))
         });
         let device = matching.next().ok_or(Problem::DeviceUnavailable)?;
         if matching.next().is_some() {

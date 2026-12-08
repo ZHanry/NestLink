@@ -779,6 +779,10 @@ pub fn router(state: AppState) -> Router {
             get(browser_host_readiness).post(mark_browser_host_ready),
         )
         .route("/api/v3/remote/trusted", post(trusted::connect))
+        .route(
+            "/api/v3/remote/device-code",
+            post(remote_password::authorize_device_code),
+        )
         .route("/api/v3/remote/{id}", get(remote).delete(revoke_remote))
         .route("/api/v3/remote/{id}/peer-keys", get(remote_peer_keys))
         .route("/api/v3/remote/{id}/approval", post(approve))

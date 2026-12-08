@@ -6,7 +6,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::{path::Path, time::Duration};
 
 pub const APPLICATION_ID: i32 = 1_313_622_833;
-pub const SCHEMA_VERSION: i32 = 52;
+pub const SCHEMA_VERSION: i32 = 53;
 const MIGRATION: &str = include_str!("../migrations/001_initial.sql");
 const CONTROL_MIGRATION: &str = include_str!("../migrations/002_control.sql");
 const SCOPES_MIGRATION: &str = include_str!("../migrations/003_policy_scopes.sql");
@@ -527,6 +527,25 @@ impl Store {
             transaction
                 .execute_batch(include_str!("../migrations/052_account_login_metadata.sql"))?;
             transaction.pragma_update(None, "user_version", 52)?;
+            transaction.commit()?;
+        }
+        if version < 53 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!(
+                "../migrations/053_device_connection_codes.sql"
+            ))?;
+            {
+                let mut devices = transaction.prepare(
+                    "SELECT d.id FROM devices d JOIN device_details x ON x.device_id=d.id
+                     WHERE d.expires_at IS NULL ORDER BY d.revoked,d.id",
+                )?;
+                let mut rows = devices.query([])?;
+                while let Some(row) = rows.next()? {
+                    let id: String = row.get(0)?;
+                    control::assign_connection_code(&transaction, &id)?;
+                }
+            }
+            transaction.pragma_update(None, "user_version", 53)?;
             transaction.commit()?;
         }
         Ok(Self {

@@ -156,6 +156,7 @@ impl Desktop {
                     .iter()
                     .any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY),
                 last_seen_unix_ms: view.last_seen_unix_ms,
+                connection_code: pages::connection_code(view),
             })
             .collect();
         devices.sort_by(|left, right| {
@@ -281,6 +282,22 @@ impl Desktop {
             {
                 self.viewer
                     .connect(&self.bridge, &snapshot, &device_id, files)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::ConnectDeviceCode {
+                code,
+                files,
+                mut password,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices => {
+                if !(100_000_000..=999_999_999).contains(&code)
+                    || !(12..=1024).contains(&password.len())
+                {
+                    return Err(Problem::ConnectionPasswordRejected);
+                }
+                let password = nestlink_auth::Secret::from_text(std::mem::take(&mut *password));
+                self.viewer
+                    .connect_by_code(&self.bridge, &snapshot, code, files, password)?;
                 self.problem = None;
                 return Ok(());
             }
@@ -958,11 +975,8 @@ impl Desktop {
 
     fn tray_device_code(&self) -> Option<u32> {
         let snapshot = self.bridge.snapshot();
-        if self.state(&snapshot) == SessionStatus::SignedIn
-            && self.exiting.is_none()
-            && pages::local_device(&snapshot).state == LocalDeviceState::Registered
-        {
-            nestlink_ui_model::device_code(&snapshot.installation.as_ref()?.device_id)
+        if self.state(&snapshot) == SessionStatus::SignedIn && self.exiting.is_none() {
+            pages::local_device(&snapshot).connection_code
         } else {
             None
         }

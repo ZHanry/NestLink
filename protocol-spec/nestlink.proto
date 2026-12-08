@@ -104,6 +104,7 @@ enum DeviceAction {
   PREPARE_BROWSER_HOST = 16;
   ANNOUNCE_MEDIA = 17;
   REPORT_DEVICE_PRESENCE = 18;
+  USE_REMOTE_DEVICE_CODE = 19;
 }
 
 message DeviceActionClaims {

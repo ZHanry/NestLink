@@ -92,6 +92,8 @@ pub fn document(root: &Path) -> Result<(Value, Value), Box<dyn std::error::Error
         RemotePasswordSetup,
         RemotePasswordAttempt,
         RemotePasswordSubmission,
+        RemoteDeviceCodeChoice,
+        RemoteDeviceCodeSubmission,
         RemotePasswordRevocation,
         RemotePasswordView,
         RenewalSubmission,

@@ -308,7 +308,7 @@
   content: "";
 }
 
-.task-dialog:has(.shell-connection) {
+.task-dialog:has(.shell-connection, #shell-code-password) {
   --task-dialog-width: 420px;
   --task-dialog-padding: 26px;
   --task-dialog-radius: var(--radius-sheet);
