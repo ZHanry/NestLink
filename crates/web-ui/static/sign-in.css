@@ -1,7 +1,7 @@
 .entry-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  min-block-size: calc(100dvh - var(--control-height));
+  min-block-size: calc(100dvh - 42px);
   color: var(--ink);
   background: var(--paper);
 }
@@ -12,7 +12,7 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: calc(var(--content-padding) * 6);
+  gap: clamp(100px, 22vh, 235px);
   padding: var(--login-padding);
   color: var(--login-foreground);
   background:
@@ -25,7 +25,7 @@
   display: flex;
   align-items: center;
   gap: var(--radius-control);
-  font-size: var(--text-section);
+  font-size: 18px;
 }
 
 .entry-mark {
@@ -45,7 +45,7 @@
 }
 
 .entry-tagline {
-  max-inline-size: 14ch;
+  max-inline-size: 11em;
   margin: 0;
   font-size: var(--login-display);
   line-height: 1.2;
@@ -59,35 +59,40 @@
 
 .entry-brand-content ul {
   display: grid;
-  gap: var(--radius-panel);
-  margin-block: 0;
-  padding-inline-start: var(--text-section);
-  color: var(--login-secondary);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.entry-brand-content li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13.5px;
+}
+
+.entry-brand-content li span {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 12%);
 }
 
 .entry-preview {
   position: absolute;
   z-index: -1;
-  inset-block-start: min(17%, var(--login-preview-offset));
-  inset-inline-end: calc(var(--content-padding) * -1);
-  inline-size: min(75%, var(--login-panel-width));
+  top: min(17%, 110px);
+  right: -60px;
+  width: min(85%, 360px);
   aspect-ratio: 16 / 10;
-  border-radius: var(--radius-panel);
+  overflow: hidden;
+  border-radius: 12px;
   transform: rotate(-6deg);
-  background: linear-gradient(135deg, var(--login-preview), var(--login-glow));
-  box-shadow: var(--login-shadow);
-}
-
-.entry-preview span {
-  position: absolute;
-  inset: 14% 40% 28% 8%;
-  border-radius: var(--radius-control);
-  background: var(--login-plate);
-}
-
-.entry-preview span + span {
-  inset: 32% 10% 17% 43%;
-  background: var(--login-start);
+  box-shadow: 0 30px 60px rgb(0 0 0 / 45%);
+  opacity: .9;
 }
 
 .entry-panel {
@@ -98,7 +103,7 @@
 
 .entry-panel h1 {
   margin-block-end: calc(var(--radius-control) / 2);
-  font-size: var(--text-title);
+  font-size: 24px;
 }
 
 .entry-subtitle {
@@ -130,7 +135,8 @@
 
 .entry-password button {
   position: absolute;
-  inset-block: 0;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
   inset-inline-end: var(--radius-control);
 }
 
@@ -147,7 +153,8 @@
   margin-block-start: var(--radius-panel);
   padding: var(--radius-panel);
   border-radius: var(--radius-control);
-  background: var(--canvas);
+  background: color-mix(in srgb, var(--paper) 55%, var(--canvas));
+  border: 1px solid var(--line);
   color: var(--subtle);
   font-size: var(--text-small);
 }

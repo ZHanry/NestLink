@@ -1,4 +1,4 @@
-use crate::Translate;
+use crate::{Glyph, Icon, ScreenArt, Translate};
 use leptos::prelude::*;
 
 #[derive(Clone, Copy)]
@@ -30,14 +30,14 @@ pub fn SignInPage(
                     <span class="entry-mark" aria-hidden="true" inner_html=include_str!("../../../brand/icon.svg")></span>
                     <strong>"NestLink"</strong>
                 </div>
-                <div class="entry-preview" aria-hidden="true"><span></span><span></span></div>
+                <div class="entry-preview"><ScreenArt /></div>
                 <div class="entry-brand-content">
                     <p class="entry-tagline">{move || translate("随时随地，连回你的电脑", "Your computers, wherever you are")}</p>
                     <p>{move || translate("自托管的远程桌面与内网穿透。", "Self-hosted remote desktop and tunnels.")}</p>
                     <ul>
-                        <li>{move || translate("从浏览器远程控制 Windows 电脑", "Control a Windows computer from your browser")}</li>
-                        <li>{move || translate("发布内网服务，随取随用", "Publish a local service and access it anywhere")}</li>
-                        <li>{move || translate("端到端加密，优先点对点直连", "End-to-end encryption with direct connections when available")}</li>
+                        <li><span><Glyph icon=Icon::Monitor /></span>{move || translate("浏览器即可远程控制 Windows 电脑", "Control a Windows computer from your browser")}</li>
+                        <li><span><Glyph icon=Icon::Link /></span>{move || translate("发布内网服务，随取随用", "Publish a local service and access it anywhere")}</li>
+                        <li><span><Glyph icon=Icon::Shield /></span>{move || translate("端到端加密，优先点对点直连", "End-to-end encryption with direct connections when available")}</li>
                     </ul>
                 </div>
             </aside>
@@ -53,8 +53,10 @@ pub fn SignInPage(
                         <label for="password">{move || translate("密码", "Password")}</label>
                         <div class="entry-password">
                             <input id="password" required maxlength="1024" disabled=working type=move || if reveal.get() { "text" } else { "password" } autocomplete="current-password" prop:value=move || state.password.get() on:input=set_password />
-                            <button class="text-button" type="button" aria-controls="password" aria-pressed=move || reveal.get().to_string() on:click=move |_| reveal.update(|value| *value = !*value)>
-                                {move || if reveal.get() { translate("隐藏", "Hide") } else { translate("显示", "Show") }}
+                            <button class="reference-icon-button" type="button" aria-controls="password"
+                                aria-label=move || if reveal.get() { translate("隐藏密码", "Hide password") } else { translate("显示密码", "Show password") }
+                                aria-pressed=move || reveal.get().to_string() on:click=move |_| reveal.update(|value| *value = !*value)>
+                                <Glyph icon=Icon::Eye />
                             </button>
                         </div>
                     </div>

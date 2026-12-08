@@ -6,7 +6,7 @@ use leptos::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use leptos::task::spawn_local;
 use nestlink_web::localized_format;
-use nestlink_web_ui::DeviceCard;
+use nestlink_web_ui::{DeviceCard, Glyph, Icon};
 
 // Pointer selection transfers focus if the responsive layout hides the list.
 fn focus_device_pane(previous: Option<&'static str>, destination: String) {
@@ -40,6 +40,8 @@ pub(super) fn DesktopWorkspace(
     selected: RwSignal<Option<Record>>,
     loading: RwSignal<bool>,
     remote_target: RwSignal<Option<RemoteTarget>>,
+    connected: RwSignal<bool>,
+    load: Callback<String>,
 ) -> impl IntoView {
     let device = Memo::new(move |_| {
         selected.with(|selection| {
@@ -70,6 +72,10 @@ pub(super) fn DesktopWorkspace(
         })
     };
     let query = RwSignal::new(String::new());
+    let directory_query = RwSignal::new(String::new());
+    let file_mode = RwSignal::new(false);
+    let list_mode = RwSignal::new(false);
+    let searching = RwSignal::new(false);
     let online_filter = RwSignal::new(None::<bool>);
     let counts = Memo::new(move |_| {
         rows.with(|rows| {
@@ -82,15 +88,20 @@ pub(super) fn DesktopWorkspace(
         })
     });
     let hosts = Memo::new(move |_| {
-        let query = query.get().trim().to_lowercase();
+        let query = directory_query.get().trim().to_lowercase();
         let filter = online_filter.get();
         rows.with(|rows| {
-            rows.iter()
+            let mut eligible = rows
+                .iter()
                 .filter(|row| {
                     row.connectable
                         && filter.is_none_or(|online| row.online == Some(online))
                         && row.matches_device_query(&query)
                 })
+                .collect::<Vec<_>>();
+            eligible.sort_by_key(|row| row.online != Some(true));
+            eligible
+                .into_iter()
                 .map(|row| row.key.clone())
                 .collect::<Vec<_>>()
         })
@@ -101,13 +112,26 @@ pub(super) fn DesktopWorkspace(
         if term.is_empty() {
             return None;
         }
-        let matches = hosts.get();
-        rows.with(|rows| match matches.as_slice() {
-            [key] => rows.iter().find(|row| &row.key == key).cloned(),
-            several => rows
-                .iter()
-                .find(|row| row.id == term && several.contains(&row.key))
-                .cloned(),
+        let lower = term.to_lowercase();
+        let wants_files = file_mode.get();
+        rows.with(|rows| {
+            let matches = |row: &&Record| {
+                row.connectable
+                    && (!wants_files || row.file_session)
+                    && row.matches_device_query(&lower)
+            };
+            let mut available = rows.iter().filter(matches);
+            let first = available.next()?;
+            if available.next().is_none() {
+                Some(first.clone())
+            } else {
+                rows.iter()
+                    .filter(matches)
+                    .find(|row| {
+                        row.id.eq_ignore_ascii_case(term) || row.title.eq_ignore_ascii_case(term)
+                    })
+                    .cloned()
+            }
         })
     });
     let open_device = move |row: &Record, previous| {
@@ -118,33 +142,62 @@ pub(super) fn DesktopWorkspace(
     };
     view! {
         <div class="desktop-workspace" class:has-selection=move || selected.with(Option::is_some)>
+            <div class="home-hero">
+                <article class="home-identity">
+                    <header>
+                        <span><Glyph icon=Icon::Monitor />{move || t("当前设备", "This device")}</span>
+                        <span class="identity-badge"><i class:online=move || connected.get()></i>
+                            {move || if connected.get() { t("已连接", "Connected") } else { t("正在连接", "Connecting") }}
+                        </span>
+                    </header>
+                    <h2>{move || t("此浏览器", "This browser")}</h2>
+                    <div class="identity-stats">
+                        <div><span>{move || t("我的设备", "My devices")}</span><strong>{move || counts.get().0}</strong></div>
+                        <div><span>{move || t("在线设备", "Online devices")}</span><strong>{move || counts.get().1}</strong></div>
+                    </div>
+                    <footer>
+                        <span>{move || t("从这里连接你的设备", "Connect to your devices here")}</span>
+                        <button type="button" on:click=move |_| load.run(Section::Security.key().to_owned())>
+                            {move || t("安全设置", "Security settings")}<Glyph icon=Icon::Arrow />
+                        </button>
+                    </footer>
+                </article>
+                <form class="device-open" role="search" aria-label=move || t("远程控制设备", "Control a device") on:submit=move |event: leptos::ev::SubmitEvent| {
+                    event.prevent_default();
+                    if let Some(host) = search_target.get_untracked() {
+                        open_device(&host, None);
+                    }
+                }>
+                    <h2>{move || t("远程控制设备", "Control a device")}</h2>
+                    <label class="device-search" for="device-search">
+                        <Glyph icon=Icon::Monitor />
+                        <span class="visually-hidden">{move || t("搜索设备名或 ID", "Search device name or ID")}</span>
+                        <input id="device-search" type="search" list="remote-device-suggestions" placeholder=move || t("输入设备识别码或名称", "Enter a device ID or name")
+                            autocomplete="off" prop:value=move || query.get() on:input=move |event| query.set(event_target_value(&event)) />
+                    </label>
+                    <datalist id="remote-device-suggestions">
+                        {move || rows.with(|rows| rows.iter().filter(|row| row.connectable && (!file_mode.get() || row.file_session))
+                            .map(|row| view! { <option value=row.title.clone()></option> })
+                            .collect_view())}
+                    </datalist>
+                    <div class="home-segment" role="group" aria-label=move || t("会话类型", "Session type")>
+                        <button type="button" aria-pressed=move || (!file_mode.get()).to_string() on:click=move |_| file_mode.set(false)>
+                            <Glyph icon=Icon::Monitor />{move || t("远程桌面", "Remote desktop")}
+                        </button>
+                        <button type="button" aria-pressed=move || file_mode.get().to_string() on:click=move |_| file_mode.set(true)>
+                            <Glyph icon=Icon::Folder />{move || t("文件传输", "File transfer")}
+                        </button>
+                    </div>
+                    <button class="primary connect-submit" type="submit" disabled=move || search_target.with(Option::is_none)>
+                        {move || t("连接", "Connect")}<Glyph icon=Icon::Arrow />
+                    </button>
+                    <p><Glyph icon=Icon::Shield />{move || t("可按设备名称搜索，也可直接输入设备识别码。", "Search by device name or enter its device ID.")}</p>
+                </form>
+            </div>
             <section class="desktop-directory" id="device-directory" aria-label=move || t("可连接设备", "Remote devices")>
                 <header class="directory-head">
                     <h2>{move || t("我的设备", "My devices")}</h2>
-                    <span class="directory-count" aria-live="polite">{move || hosts.with(Vec::len)}<span class="visually-hidden">{move || t(" 台设备", " devices")}</span></span>
-                    <form class="device-open" role="search" aria-label=move || t("查找设备", "Find a device") on:submit=move |event: leptos::ev::SubmitEvent| {
-                        event.prevent_default();
-                        if let Some(host) = search_target.get_untracked() {
-                            open_device(&host, None);
-                        }
-                    }>
-                        <label class="device-search" for="device-search">
-                            <svg class="device-search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6.5" /><path d="m15 15 5 5" /></svg>
-                            <span class="visually-hidden">{move || t("搜索设备名或 ID", "Search device name or ID")}</span>
-                            <input id="device-search" type="search" enterkeyhint="go" placeholder=move || t("输入设备 ID 或名称", "Enter a device ID or name") autocomplete="off" prop:value=move || query.get() on:input=move |event| {
-                                let value = event_target_value(&event);
-                                let search = value.trim().to_lowercase();
-                                if selected.with_untracked(|record| record.as_ref().is_some_and(|row| !row.matches_device_query(&search))) {
-                                    selected.set(None);
-                                }
-                                query.set(value);
-                            } />
-                        </label>
-                        <button class="secondary" type="submit" title=move || t("打开设备", "Open device") disabled=move || search_target.with(Option::is_none)>
-                            <span>{move || t("打开设备", "Open device")}</span>
-                            <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15m-6-6 6 6-6 6" /></svg>
-                        </button>
-                    </form>
+                    <span class="directory-count" aria-live="polite">{move || counts.get().0}<span class="visually-hidden">{move || t(" 台设备", " devices")}</span></span>
                     <div class="host-filters" role="group" aria-label=move || t("设备状态", "Device status")>
                         <button type="button" aria-pressed=move || online_filter.get().is_none().to_string()
                             on:click=move |_| online_filter.set(None)>{move || t("全部", "All")}</button>
@@ -157,30 +210,51 @@ pub(super) fn DesktopWorkspace(
                             {move || { let (total, online) = counts.get(); localized_format!("离线 {}", "Offline {}", total - online) }}
                         </button>
                     </div>
+                    <div class="directory-controls">
+                        <button class="reference-icon-button refresh-button" type="button" disabled=move || loading.get()
+                            title=move || t("刷新设备", "Refresh devices") aria-label=move || t("刷新设备", "Refresh devices")
+                            on:click=move |_| load.run(Section::Desktop.key().to_owned())>
+                            <svg class="reference-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg>
+                        </button>
+                        <button class="reference-icon-button" type="button" aria-controls="directory-device-search"
+                            aria-expanded=move || searching.get().to_string() title=move || t("筛选设备", "Filter devices")
+                            on:click=move |_| {
+                                searching.update(|value| *value = !*value);
+                                if searching.get_untracked() {
+                                    focus_device_pane(None, "directory-device-search".into());
+                                } else {
+                                    directory_query.set(String::new());
+                                }
+                            }><Glyph icon=Icon::Search /></button>
+                        <div class="home-segment" role="group" aria-label=move || t("显示方式", "View layout")>
+                            <button type="button" aria-pressed=move || (!list_mode.get()).to_string() aria-label=move || t("卡片", "Cards") on:click=move |_| list_mode.set(false)><Glyph icon=Icon::Grid /></button>
+                            <button type="button" aria-pressed=move || list_mode.get().to_string() aria-label=move || t("列表", "List") on:click=move |_| list_mode.set(true)><Glyph icon=Icon::List /></button>
+                        </div>
+                    </div>
+                    <input hidden=move || !searching.get() id="directory-device-search" type="search" placeholder=move || t("筛选设备名称或识别码", "Filter by device name or ID")
+                        on:input=move |event| directory_query.set(event_target_value(&event)) prop:value=move || directory_query.get() />
                 </header>
-                <div class="host-grid" aria-busy=move || loading.get().to_string()>
+                <div class="host-grid" class:list-mode=move || list_mode.get() aria-busy=move || loading.get().to_string()>
                     <Show when=move || hosts.with(Vec::is_empty)>
                         <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if loading.get() { t("正在读取设备", "Loading devices") } else if counts.get().0 > 0 { t("没有匹配的设备", "No matching devices") } else { t("还没有远程设备", "No remote devices yet") }}</h3>
-                            <Show when=move || !loading.get() && counts.get().0 == 0>
-                                <p>{move || t("在要控制的电脑上安装 NestLink 并登录。", "Install NestLink and sign in on the PC you want to control.")}</p>
-                                <a href="https://github.com/ZHanry/NestLink/releases" target="_blank" rel="noopener noreferrer">
-                                    {move || t("下载 Windows 客户端", "Download NestLink for Windows")}
-                                </a>
-                            </Show>
+
                         </div>
                     </Show>
                     <For each=move || hosts.get() key=String::clone children=move |key| {
                         let row_id = format!("host-row-{key}");
+                        let palette = key.bytes().map(usize::from).sum::<usize>() % 4;
                         let row = Memo::new(move |_| rows.with(|rows| rows.iter().find(|row| row.key == key).cloned()));
                         let details = Callback::new(move |()| {
                             if let Some(row) = row.get_untracked() {
-                                open_device(&row, Some("device-directory"));
+                                file_mode.set(false);
+                                open_device(&row, None);
                             }
                         });
                         let connect = Callback::new(move |files_only| {
                             if let Some(row) = row.get_untracked() {
                                 if row.online == Some(false) {
-                                    details.run(());
+                                    file_mode.set(files_only);
+                                    open_device(&row, None);
                                     return;
                                 }
                                 let mut options = SessionOptions::for_device(&row.id);
@@ -191,7 +265,7 @@ pub(super) fn DesktopWorkspace(
                             }
                         });
                         view! {
-                            <DeviceCard row_id translate=t details connect
+                            <DeviceCard row_id palette translate=t details connect
                                 name=Signal::derive(move || row.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default()))
                                 status=Signal::derive(move || row.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default()))
                                 online=Signal::derive(move || row.with(|row| row.as_ref().is_some_and(|row| row.online == Some(true))))
@@ -201,11 +275,28 @@ pub(super) fn DesktopWorkspace(
                                 }))) />
                         }
                     } />
+                    <a class="add-host" href="https://github.com/ZHanry/NestLink/releases" target="_blank" rel="noopener noreferrer">
+                        <span><Glyph icon=Icon::Plus /></span>
+                        <strong>{move || t("添加设备", "Add device")}</strong>
+                        <small>{move || t("在另一台电脑安装 NestLink 并登录", "Install NestLink and sign in on another computer")}</small>
+                    </a>
                 </div>
             </section>
-            <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")>
+            <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")
+                on:keydown=move |event: leptos::ev::KeyboardEvent| {
+                    if event.key() == "Escape"
+                        && let Some(row) = selected.get_untracked()
+                    {
+                        selected.set(None);
+                        focus_device_pane(Some("device-detail"), format!("host-row-{}", row.key));
+                    }
+                }>
                 {move || if let Some((id, name, file_session, key, detail)) = device.get() {
-                    let options = RwSignal::new(SessionOptions::for_device(&id));
+                    let mut draft = SessionOptions::for_device(&id);
+                    if file_session && file_mode.get_untracked() {
+                        draft.permissions = remote_access::RequestedPermissions::for_device(&id, true);
+                    }
+                    let options = RwSignal::new(draft);
                     let files_only = move || options.with(|v| v.permissions.files_only);
                     let mode_device = id.clone();
                     let set_mode = move |files_only| {

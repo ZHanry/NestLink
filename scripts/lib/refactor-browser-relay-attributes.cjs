@@ -237,7 +237,10 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     facts.unmounted_response_ignored = true;
 
     facts.stage = 'logout_during_read';
-    const loggedOut = await leaveDuringRead(sibling, () => sibling.locator('[data-action="sign-out"]').click());
+    const loggedOut = await leaveDuringRead(sibling, async () => {
+      await sibling.locator('.account-menu summary').click();
+      await sibling.locator('[data-action="sign-out"]').click();
+    });
     await sibling.waitForFunction(() => !document.querySelector('.workspace')
       && document.querySelector('.entry-panel button.primary')?.disabled === false);
     check(loggedOut.revision === cleared.revision && await sibling.$(PANEL) === null,

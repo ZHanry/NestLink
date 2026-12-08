@@ -18,6 +18,7 @@ const EDITOR = Object.freeze({
 });
 const OPTIONS = '[aria-controls="remote-permissions"]';
 const TOOLS = '[aria-controls="remote-operation-center"]';
+const PENDING = { card: '.connection-card', cancel: '.connection-card-actions button' };
 const NAME = '.service-fields .form-section:first-child > label:first-of-type > input';
 const state = new WeakMap();
 function check(value, message) { if (!value) throw new Error('Workspace UI: ' + message); }
@@ -198,11 +199,10 @@ async function workspaces(page, args, report) {
       const search = page.locator('#device-search').setTimeout(3000);
       await search.fill(host.id + '-missing');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => document.querySelector('.device-open button').disabled
-        && document.querySelector('.desktop-directory .empty-state')
+      await page.waitForFunction(() => document.querySelector('.connect-submit').disabled
         && document.querySelector('.desktop-detail').hidden && !document.querySelector('#remote-session'));
       await search.fill(host.id);
-      await page.waitForFunction(() => !document.querySelector('.device-open button').disabled);
+      await page.waitForFunction(() => !document.querySelector('.connect-submit').disabled);
       await page.keyboard.press('Enter');
       await page.waitForFunction(title => document.activeElement?.id === 'selected-device-title'
         && document.activeElement.textContent === title && !document.querySelector('#remote-session'), {}, host.title);
@@ -229,12 +229,12 @@ async function workspaces(page, args, report) {
         text.selectNodeContents(label);
         return text.getClientRects().length === 1;
       })), 'Both session type labels must fit on one line at 390px');
-      check(await page.$$eval('.desktop-detail .access-option', options => options.length === 6 &&
-        options.every(label => label.querySelector('svg[aria-hidden="true"]') && label.textContent.trim()
-          && label.scrollWidth <= label.clientWidth + 1)), 'Phone permission choices need a readable label and icon');
       const options = '.desktop-detail .session-options';
       check(!await page.$eval(options, details => details.open), 'Session options must start collapsed');
       await namedClick(page, options + ' > summary', ['会话选项', 'Session options']);
+      check(await page.$$eval('.desktop-detail .access-option', options => options.length === 6 &&
+        options.every(label => label.querySelector('svg[aria-hidden="true"]') && label.textContent.trim()
+          && label.scrollWidth <= label.clientWidth + 1)), 'Phone permission choices need a readable label and icon');
       const settings = options + ' .access-settings';
       check(!await page.$eval(settings, details => details.open), 'Connection options must start collapsed');
       await namedClick(page, settings + ' > summary', ['连接选项', 'Connection options']);
@@ -260,9 +260,12 @@ async function workspaces(page, args, report) {
     assertVisibleGeometry(tunnels, ['create']);
     await namedClick(page, '.tunnel-heading > button.primary', ['新建隧道', 'New tunnel']);
     await page.waitForSelector('.task-dialog[open] .service-editor', { visible: true, timeout: 5000 });
-    check(await page.$$eval('.service-editor select', elements => elements.length) >= 3 &&
+    check(await page.$$eval('.service-editor select', elements => elements.length) >= 2 &&
+      await page.$$eval('.tunnel-protocol-field button', elements => elements.length) === 4 &&
       await page.$('.service-editor input[list]') === null,
-      'Tunnel creation must use device and access pickers');
+      'Tunnel creation must use device, access and protocol pickers');
+    check(await page.$eval('.task-drawer', dialog => Math.abs(dialog.getBoundingClientRect().right - innerWidth) < 2),
+      'The tunnel drawer must align with the right edge');
     const editor = await geometry(page, EDITOR);
     assertVisibleGeometry(editor, ['save', 'close']);
     if (viewport.width === 390) {
@@ -321,22 +324,13 @@ async function permissions(page, report) {
 }
 
 async function requestStarted(page, report) {
-  await page.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-expanded') === 'false' &&
-    document.querySelector('#remote-permissions')?.hidden === true && document.querySelector('.remote-footer > button.primary')?.disabled,
-  { timeout: 5000 }, OPTIONS);
-  const frame = await geometry(page, SESSION);
-  assertVisibleGeometry(frame, Object.keys(SESSION), ['stop', 'close', 'request']);
-  await toggle(page, OPTIONS, true);
-  const reopened = await geometry(page, SESSION);
-  assertStable(frame, reopened, Object.keys(SESSION));
-  const requested = await permissionValues(page, '#remote-permissions');
-  check(isDeepStrictEqual(state.get(page).requested, requested), 'The launched session changed the requested access');
-  await toggle(page, OPTIONS, false);
-  const collapsed = await geometry(page, SESSION);
-  assertStable(frame, collapsed, Object.keys(SESSION));
-  Object.assign(report.workspace_ui.permissions, { toggled_through_ui: true, requested_values_preserved: true,
-    initial_frame: frame, reopened_frame: reopened });
-  report.workspace_ui.request_hid_options_without_moving_actions = true;
+  await page.waitForSelector(PENDING.cancel, { visible: true, timeout: 5000 });
+  const frame = await geometry(page, PENDING);
+  assertVisibleGeometry(frame, ['card', 'cancel'], ['cancel']);
+  check(!frame.items.cancel.disabled &&
+    await page.$eval('.remote-toolbar', toolbar => toolbar.getClientRects().length === 0),
+  'The connection card must keep cancel available while hiding the session toolbar');
+  report.workspace_ui.pending_frame = frame;
 }
 
 async function activeLayouts(page, args, report) {
@@ -361,6 +355,11 @@ async function activeLayouts(page, args, report) {
     assertStable(baseline, drawer, ['request', 'canvas']);
     await toggle(page, TOOLS, false);
     await toggle(page, OPTIONS, true);
+    if (viewport === VIEWPORTS[0]) {
+      const requested = await permissionValues(page, '#remote-permissions');
+      check(isDeepStrictEqual(state.get(page).requested, requested), 'The launched session changed the requested access');
+      Object.assign(facts.permissions, { toggled_through_ui: true, requested_values_preserved: true });
+    }
     check(await page.$$eval('#remote-permissions input, #remote-permissions select', elements =>
       elements.length === 8 && elements.every(element => element.disabled)), 'An active session must freeze its granted access controls');
     const options = await geometry(page, SESSION);
@@ -429,7 +428,7 @@ async function close(page, report) {
   check(isDeepStrictEqual(facts.navigation.map(item => item.viewport), VIEWPORTS) &&
     isDeepStrictEqual(facts.active_layouts.map(item => item.viewport), VIEWPORTS), 'One or more required layout sizes were skipped');
   check(facts.steady_layout_samples.length >= 3 && facts.permissions.requested_values_preserved &&
-    facts.request_hid_options_without_moving_actions, 'The fixed-frame observations are incomplete');
+    facts.pending_frame, 'The fixed-frame observations are incomplete');
   facts.trusted_clicks = clicks;
   facts.close_clicked_after_cleanup = true;
   facts.passed = true;

@@ -1,10 +1,66 @@
 use crate::{
     DesktopApp, Screen,
     icons::{self, Icon},
-    theme, widgets,
+    theme,
 };
 use eframe::egui::{self, Align, RichText};
 use nestlink_app_core::{Action, Page, Snapshot};
+
+fn rail_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    short: &str,
+    active: bool,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 52.), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            active,
+            label,
+        )
+    });
+    let palette = ui.visuals();
+    if active || response.hovered() || response.has_focus() {
+        let fill = if active {
+            palette.selection.bg_fill.gamma_multiply(0.14)
+        } else {
+            palette.faint_bg_color
+        };
+        ui.painter().rect_filled(rect, 9., fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            9.,
+            egui::Stroke::new(1.5, palette.hyperlink_color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if active {
+        palette.hyperlink_color
+    } else {
+        palette.weak_text_color()
+    };
+    icons::paint(
+        ui,
+        icon,
+        rect.center_top() + egui::vec2(0., 17.),
+        19.,
+        color,
+    );
+    ui.painter().text(
+        rect.center_top() + egui::vec2(0., 37.),
+        egui::Align2::CENTER_CENTER,
+        short,
+        egui::FontId::proportional(11.),
+        color,
+    );
+    response.on_hover_text(label)
+}
 
 impl DesktopApp {
     pub(crate) fn navigate(&mut self, screen: Screen, snapshot: &Snapshot) {
@@ -60,306 +116,87 @@ impl DesktopApp {
 
     pub(crate) fn navigation(
         &mut self,
-        context: &egui::Context,
+        _context: &egui::Context,
         parent: &mut egui::Ui,
         snapshot: &Snapshot,
     ) {
-        let compact = context.content_rect().width() < 1000.;
-        let short = context.content_rect().height() < 700.;
-        let palette = if self.dark {
-            &self.tokens.dark
-        } else {
-            &self.tokens.light
-        };
-        let fill = theme::color(&palette.rail);
-        let muted = theme::color(&palette.rail_muted);
-        let success = theme::color(if self.dark {
-            &self.tokens.state.success.dark
-        } else {
-            &self.tokens.state.success.light
-        });
-        let width = if compact {
-            self.tokens.layout.sidebar_width_compact
-        } else {
-            self.tokens.layout.sidebar_width
-        };
+        let fill = parent.visuals().window_fill;
+        let available = self.connected && !self.exiting && snapshot.principal.is_some();
         egui::Panel::left("navigation")
-            .exact_size(width)
+            .exact_size(72.)
             .resizable(false)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(fill)
-                    .inner_margin(egui::Margin::symmetric(13, if short { 12 } else { 24 })),
-            )
+            .frame(egui::Frame::new().fill(fill).inner_margin(8))
             .show_inside(parent, |ui| {
-                theme::apply_rail(
-                    ui,
-                    if self.dark {
-                        &self.tokens.dark
-                    } else {
-                        &self.tokens.light
-                    },
-                );
-                ui.spacing_mut().item_spacing.y = if short { 2. } else { 4. };
+                ui.spacing_mut().item_spacing.y = 6.;
                 egui::Panel::bottom("navigation-footer")
-                    .exact_size(if short { 112. } else { 224. })
+                    .exact_size(52.)
                     .resizable(false)
                     .show_separator_line(false)
                     .frame(egui::Frame::new())
                     .show_inside(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.;
-                        let signed_in = snapshot.principal.is_some();
-                        if !short && !compact {
-                            egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(10, 6))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    // Information rows do not need the normal
-                                    // button height, which overflows this footer
-                                    // with Windows UI font metrics.
-                                    ui.spacing_mut().interact_size.y = 20.;
-                                    let verified = self.connected
-                                        && snapshot.server.as_ref().is_some_and(|server| {
-                                            server.verified_health.is_some()
-                                                && server.error.is_none()
-                                        });
-                                    ui.horizontal(|ui| {
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(6., 6.),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(
-                                            rect.center(),
-                                            3.,
-                                            if verified { success } else { muted },
-                                        );
-                                        let status = self.t(
-                                            if verified {
-                                                "控制中心已连接"
-                                            } else {
-                                                "控制中心未连接"
-                                            },
-                                            if verified {
-                                                "Control center connected"
-                                            } else {
-                                                "Control center disconnected"
-                                            },
-                                        );
-                                        ui.add(
-                                            egui::Label::new(RichText::new(status).small())
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(status);
-                                    });
-                                    let origin = snapshot
-                                        .server
-                                        .as_ref()
-                                        .map(|server| server.origin.as_str())
-                                        .unwrap_or("—");
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(origin).size(10.).color(muted),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(origin);
-                                });
-                            ui.add_space(6.);
-                        }
-                        ui.add_enabled_ui(signed_in && self.connected && !self.exiting, |ui| {
-                            if widgets::nav_button(
-                                ui,
-                                Icon::Shield,
-                                self.t("账号与安全", "Account and security"),
-                                self.screen == Screen::Security,
-                            )
-                            .clicked()
-                            {
-                                self.navigate(Screen::Security, snapshot);
-                            }
-                        });
-                        if widgets::nav_button(
+                        if rail_button(
                             ui,
                             Icon::Settings,
                             self.t("设置", "Settings"),
-                            self.screen == Screen::Server,
+                            self.t("设置", "Settings"),
+                            matches!(
+                                self.screen,
+                                Screen::Server
+                                    | Screen::Security
+                                    | Screen::Devices
+                                    | Screen::Accounts
+                                    | Screen::Network
+                                    | Screen::Nodes
+                                    | Screen::Audit
+                                    | Screen::Spaces
+                            ),
                         )
                         .clicked()
                         {
                             self.screen = Screen::Server;
                         }
-                        ui.separator();
-                        let label = snapshot
-                            .principal
-                            .as_ref()
-                            .map(|p| p.name.as_str())
-                            .unwrap_or(self.t("尚未登录", "Sign in"));
-                        let account_clicked = if compact || short {
-                            widgets::nav_button(ui, Icon::Account, label, false).clicked()
-                        } else {
-                            let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 46.),
-                                egui::Sense::click(),
-                            );
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    ui.is_enabled(),
-                                    label,
-                                )
-                            });
-                            if response.hovered() || response.has_focus() {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    8.,
-                                    ui.visuals().widgets.hovered.weak_bg_fill,
-                                );
-                            }
-                            if response.has_focus() {
-                                ui.painter().rect_stroke(
-                                    rect.shrink(1.),
-                                    8.,
-                                    egui::Stroke::new(1.5, ui.visuals().selection.bg_fill),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            let center = rect.left_center() + egui::vec2(26., 0.);
-                            ui.painter()
-                                .circle_filled(center, 16., ui.visuals().window_fill);
-                            let initial: String =
-                                label.chars().take(2).flat_map(char::to_uppercase).collect();
-                            ui.painter().text(
-                                center,
-                                egui::Align2::CENTER_CENTER,
-                                initial,
-                                theme::heading_font(11.),
-                                ui.visuals().hyperlink_color,
-                            );
-                            let painter = ui.painter().with_clip_rect(rect);
-                            painter.text(
-                                rect.min + egui::vec2(52., 15.),
-                                egui::Align2::LEFT_CENTER,
-                                label,
-                                theme::heading_font(12.),
-                                ui.visuals().text_color(),
-                            );
-                            painter.text(
-                                rect.min + egui::vec2(52., 34.),
-                                egui::Align2::LEFT_CENTER,
-                                self.t(
-                                    if snapshot.principal.as_ref().is_some_and(|p| p.is_admin) {
-                                        "个人账号 · 管理员"
-                                    } else {
-                                        "个人账号"
-                                    },
-                                    if snapshot.principal.as_ref().is_some_and(|p| p.is_admin) {
-                                        "Account · Admin"
-                                    } else {
-                                        "Personal account"
-                                    },
-                                ),
-                                egui::FontId::proportional(10.),
-                                muted,
-                            );
-                            response.on_hover_text(label).clicked()
-                        };
-                        if account_clicked {
-                            if signed_in {
-                                self.navigate(Screen::Security, snapshot);
-                            } else {
-                                self.screen = Screen::Remote;
+                    });
+                ui.add_enabled_ui(available, |ui| {
+                    let history = self.screen == Screen::Remote && self.remote_requests_selected();
+                    for (screen, icon, label, short, selected) in [
+                        (
+                            Screen::Remote,
+                            Icon::Monitor,
+                            self.t("远程控制", "Remote workspace"),
+                            self.t("远控", "Remote"),
+                            self.screen == Screen::Remote && !history,
+                        ),
+                        (
+                            Screen::Services,
+                            Icon::Share,
+                            self.t("内网穿透", "Tunnels"),
+                            self.t("穿透", "Tunnels"),
+                            self.screen == Screen::Services,
+                        ),
+                        (
+                            Screen::Remote,
+                            Icon::Audit,
+                            self.t("会话记录", "Sessions"),
+                            self.t("记录", "History"),
+                            history,
+                        ),
+                    ] {
+                        if rail_button(ui, icon, label, short, selected).clicked() {
+                            self.navigate(screen, snapshot);
+                            if matches!(icon, Icon::Audit) {
+                                self.show_remote_requests();
+                            } else if screen == Screen::Remote {
+                                self.show_remote_home();
                             }
                         }
-                    });
-                ui.horizontal(|ui| {
-                    if !compact {
-                        ui.add_space(13.);
-                    }
-                    if compact {
-                        ui.add_space(6.);
-                    }
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
-                    icons::brand(ui, rect);
-                    if !compact {
-                        ui.label(RichText::new("NestLink").font(theme::heading_font(21.)));
                     }
                 });
-                ui.add_space(if short { 12. } else { 24. });
-                egui::ScrollArea::vertical()
-                    .id_salt("sidebar-navigation")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if !compact {
-                            ui.label(
-                                RichText::new(self.t("工作区", "Workspace"))
-                                    .small()
-                                    .color(muted),
-                            );
-                        }
-                        let signed_in = snapshot.principal.is_some();
-                        ui.add_enabled_ui(signed_in && self.connected && !self.exiting, |ui| {
-                            for (screen, icon, zh, en) in [
-                                (Screen::Remote, Icon::Monitor, "远程桌面", "Remote desktop"),
-                                (Screen::Services, Icon::Share, "内网穿透", "Tunnels"),
-                                (Screen::Spaces, Icon::Spaces, "网络空间", "Network spaces"),
-                                (Screen::Devices, Icon::Devices, "设备管理", "Login devices"),
-                            ] {
-                                if widgets::nav_button(
-                                    ui,
-                                    icon,
-                                    self.t(zh, en),
-                                    self.screen == screen,
-                                )
-                                .clicked()
-                                {
-                                    self.navigate(screen, snapshot);
-                                }
-                            }
-                        });
-                        ui.add_space(if short { 8. } else { 20. });
-                        if !compact {
-                            ui.label(
-                                RichText::new(self.t("管理控制台", "Administration"))
-                                    .small()
-                                    .color(muted),
-                            );
-                        }
-                        let admin = self.connected
-                            && snapshot.principal.as_ref().is_some_and(|p| p.is_admin)
-                            && !self.exiting;
-                        ui.add_enabled_ui(admin, |ui| {
-                            for (screen, icon, zh, en) in [
-                                (Screen::Accounts, Icon::Account, "账号管理", "Accounts"),
-                                (
-                                    Screen::Network,
-                                    Icon::Network,
-                                    "网络策略与配额",
-                                    "Policy and quotas",
-                                ),
-                                (Screen::Nodes, Icon::Server, "转发节点", "Relay nodes"),
-                                (Screen::Audit, Icon::Audit, "审计记录", "Audit log"),
-                            ] {
-                                if widgets::nav_button(
-                                    ui,
-                                    icon,
-                                    self.t(zh, en),
-                                    self.screen == screen,
-                                )
-                                .clicked()
-                                {
-                                    self.navigate(screen, snapshot);
-                                }
-                            }
-                        });
-                    });
             });
     }
 
     pub(crate) fn workspace_toolbar(&mut self, parent: &mut egui::Ui, snapshot: &Snapshot) {
         egui::Panel::top("window-titlebar")
-            .exact_size(38.)
+            .exact_size(42.)
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -370,17 +207,17 @@ impl DesktopApp {
             .show_inside(parent, |ui| {
                 ui.spacing_mut().interact_size.y = 28.;
                 ui.spacing_mut().button_padding = egui::vec2(8., 4.);
+                let search = egui::Rect::from_center_size(
+                    ui.max_rect().center() - egui::vec2(70., 0.),
+                    egui::vec2((ui.max_rect().width() * 0.26).clamp(144., 340.), 30.),
+                );
                 ui.horizontal(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(17., 17.), egui::Sense::hover());
                     icons::brand(ui, rect);
                     let title = ui.add(
-                        egui::Label::new(
-                            RichText::new("NestLink / Windows")
-                                .small()
-                                .color(ui.visuals().weak_text_color()),
-                        )
-                        .sense(egui::Sense::click_and_drag()),
+                        egui::Label::new(RichText::new("NestLink").strong())
+                            .sense(egui::Sense::click_and_drag()),
                     );
                     if title.drag_started() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -440,6 +277,24 @@ impl DesktopApp {
                             self.workspace.help_open = true;
                         }
                         if snapshot.principal.is_some() {
+                            if let Some(principal) = &snapshot.principal {
+                                let initial: String = principal.name.chars().take(2).collect();
+                                ui.menu_button(initial, |ui| {
+                                    ui.strong(&principal.name);
+                                    if ui
+                                        .button(self.t("账号与安全", "Account and security"))
+                                        .clicked()
+                                    {
+                                        self.navigate(Screen::Security, snapshot);
+                                        ui.close();
+                                    }
+                                    if ui.button(self.t("设备管理", "Login devices")).clicked()
+                                    {
+                                        self.navigate(Screen::Devices, snapshot);
+                                        ui.close();
+                                    }
+                                });
+                            }
                             if icons::tool_button(
                                 ui,
                                 Icon::Bell,
@@ -450,22 +305,27 @@ impl DesktopApp {
                                 self.navigate(Screen::Remote, snapshot);
                                 self.show_remote_requests();
                             }
-                            if ui
-                                .button(if ui.available_width() > 350. {
-                                    self.t(
-                                        "搜索设备与功能  Ctrl K",
-                                        "Search devices / actions  Ctrl K",
-                                    )
-                                } else {
-                                    self.t("搜索", "Search")
-                                })
-                                .clicked()
-                            {
-                                self.workspace.search_open = true;
-                            }
+                            let color = if self.connected {
+                                theme::color("#17995A")
+                            } else {
+                                ui.visuals().weak_text_color()
+                            };
+                            let (dot, _) =
+                                ui.allocate_exact_size(egui::vec2(8., 8.), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3., color);
+                            ui.small(if self.connected {
+                                self.t("已连接", "Connected")
+                            } else {
+                                self.t("未连接", "Disconnected")
+                            });
+                        }
+                        let mut drag_bounds = ui.available_rect_before_wrap();
+                        if snapshot.principal.is_some() {
+                            drag_bounds.max.x =
+                                drag_bounds.max.x.min(search.left()).max(drag_bounds.min.x);
                         }
                         let drag = ui.interact(
-                            ui.available_rect_before_wrap(),
+                            drag_bounds,
                             ui.id().with("titlebar-drag"),
                             egui::Sense::click_and_drag(),
                         );
@@ -479,6 +339,16 @@ impl DesktopApp {
                         }
                     });
                 });
+                if snapshot.principal.is_some()
+                    && ui
+                        .put(
+                            search,
+                            egui::Button::new(self.t("搜索设备  Ctrl K", "Search devices  Ctrl K")),
+                        )
+                        .clicked()
+                {
+                    self.workspace.search_open = true;
+                }
             });
     }
 }

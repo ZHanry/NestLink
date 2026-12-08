@@ -1,4 +1,4 @@
-use crate::{DesktopApp, MessageTone, Screen, widgets};
+use crate::{DesktopApp, MessageTone, Screen, icons, reference_art, theme, widgets};
 use eframe::egui::{self, RichText};
 use nestlink_app_core::{Action, ApprovedServer, Authentication, Snapshot};
 use nestlink_app_ipc::wire::Command;
@@ -423,9 +423,96 @@ impl DesktopApp {
     }
 
     pub(crate) fn sign_in_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        if ui.available_width() < 690. {
+            self.sign_in_form(ui, snapshot, true);
+            return;
+        }
+        let width = ui.available_width();
+        let height = (ui.clip_rect().height() - 14.).max(434.);
+        let form_width = width * 0.5;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            widgets::fixed_region(
+                ui,
+                "sign-in-brand",
+                egui::vec2(width - form_width, height),
+                |ui| {
+                    let rect = ui.max_rect();
+                    reference_art::gradient(
+                        ui.painter(),
+                        rect,
+                        18.,
+                        theme::color("#2C1F6B"),
+                        theme::color("#1A1442"),
+                    );
+                    egui::Frame::new().inner_margin(28).show(ui, |ui| {
+                        ui.visuals_mut().override_text_color = Some(egui::Color32::WHITE);
+                        ui.horizontal(|ui| {
+                            let (logo, _) =
+                                ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
+                            icons::brand(ui, logo);
+                            ui.strong("NestLink");
+                        });
+                        ui.add_space(20.);
+                        let art_width = ui.available_width();
+                        let (art, _) = ui.allocate_exact_size(
+                            egui::vec2(art_width, (height * 0.35).clamp(110., 250.)),
+                            egui::Sense::hover(),
+                        );
+                        let art = egui::Rect::from_min_max(
+                            art.min + egui::vec2(art_width * 0.25, 0.),
+                            art.max,
+                        );
+                        reference_art::screen(ui.painter(), art, 0, true);
+                        ui.add_space((height * 0.12 - 35.).max(10.));
+                        ui.label(
+                            RichText::new(
+                                self.t("随时连接你的电脑。", "Your computers, within reach."),
+                            )
+                            .font(theme::heading_font(30.)),
+                        );
+                        ui.label(self.t(
+                            "远程桌面、文件传输和内网穿透。",
+                            "Remote desktop, file transfer and tunnels.",
+                        ));
+                        ui.add_space(6.);
+                        for (icon, zh, en) in [
+                            (icons::Icon::Monitor, "远程桌面", "Remote desktop"),
+                            (icons::Icon::Files, "文件传输", "File transfer"),
+                            (icons::Icon::Share, "内网穿透", "Tunnels"),
+                        ] {
+                            ui.horizontal(|ui| {
+                                let (item, _) = ui.allocate_exact_size(
+                                    egui::vec2(18., 18.),
+                                    egui::Sense::hover(),
+                                );
+                                icons::paint(ui, icon, item.center(), 16., egui::Color32::WHITE);
+                                ui.label(self.t(zh, en));
+                            });
+                        }
+                    });
+                },
+            );
+            widgets::fixed_region(ui, "sign-in-form", egui::vec2(form_width, height), |ui| {
+                ui.painter()
+                    .rect_filled(ui.max_rect(), 18., ui.visuals().window_fill);
+                ui.add_space((height - 500.).max(0.) * 0.5 + 12.);
+                let mut bounds = ui.available_rect_before_wrap().shrink2(egui::vec2(20., 0.));
+                let center = bounds.center().x;
+                let half_width = bounds.width().min(408.) * 0.5;
+                bounds.min.x = center - half_width;
+                bounds.max.x = center + half_width;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+                    self.sign_in_form(ui, snapshot, false);
+                });
+            });
+        });
+    }
+
+    fn sign_in_form(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, standalone: bool) {
         entry_form(
             ui,
-            true,
+            standalone,
             crate::icons::Icon::Account,
             self.t("登录 NestLink", "Sign in to NestLink"),
             |ui| {

@@ -4,7 +4,10 @@ use crate::{
     Api, RemoteTarget, SdkHandle,
     remote_access::{AccessFields, RequestedPermissions, SessionOptions},
 };
-use gloo_timers::{callback::Timeout, future::TimeoutFuture};
+use gloo_timers::{
+    callback::{Interval, Timeout},
+    future::TimeoutFuture,
+};
 use leptos::{prelude::*, task::spawn_local};
 use nestlink_auth::Secret;
 use nestlink_protocol::api::{RemotePasswordView, RemoteRequest, RemoteView};
@@ -29,6 +32,7 @@ use nestlink_web::{
     i18n::{self, text as t},
     localized_format,
 };
+use nestlink_web_ui::{Glyph, Icon, ScreenArt};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -474,6 +478,8 @@ pub fn RemotePanel(
     let remote_password = RwSignal::new(Zeroizing::new(String::new()));
     let fullscreen = RwSignal::new(false);
     let active = RwSignal::new(false);
+    let connection_seconds = RwSignal::new(0_u32);
+    let connection_timer = StoredValue::new_local(None::<Interval>);
     let phase = RwSignal::new(0_u8);
     let picture = RwSignal::new(false);
     let approved_paths = RwSignal::new(Vec::<i32>::new());
@@ -978,6 +984,20 @@ pub fn RemotePanel(
     let progress_phase =
         move || (active.get() || problem.with(|text| !text.is_empty())).then(|| phase.get());
     let toolbar_shown = move || !toolbar_hidden.get() || !picture.get();
+    let pending_screen =
+        Memo::new(move |_| active.get() && phase.get() < 3 && !files_only() && !fullscreen.get());
+    let connecting = move || pending_screen.get();
+    Effect::new(move |_| {
+        if connecting() {
+            connection_seconds.set(0);
+            connection_timer.set_value(Some(Interval::new(1_000, move || {
+                let _ =
+                    connection_seconds.try_update(|seconds| *seconds = seconds.saturating_add(1));
+            })));
+        } else {
+            connection_timer.set_value(None);
+        }
+    });
     let schedule_toolbar = move || {
         if fullscreen.get_untracked()
             && picture.get_untracked()
@@ -1003,6 +1023,22 @@ pub fn RemotePanel(
         toolbar_hidden.set(false);
         schedule_toolbar();
     };
+    let open_tool = move |section: &'static str, data_panel: bool| {
+        tools_open.set(true);
+        request_animation_frame(move || {
+            if let Some(document) = web_sys::window().and_then(|window| window.document()) {
+                if data_panel
+                    && let Ok(Some(details)) =
+                        document.query_selector("#remote-operation-center .remote-data-panel")
+                {
+                    let _ = details.set_attribute("open", "");
+                }
+                if let Some(element) = document.get_element_by_id(section) {
+                    element.scroll_into_view();
+                }
+            }
+        });
+    };
     let toolbar_handle = NodeRef::<leptos::html::Button>::new();
     let collapse_toolbar = move |_| {
         toolbar_timeout.set_value(None);
@@ -1018,8 +1054,16 @@ pub fn RemotePanel(
             <dialog node_ref=remote_dialog id="remote-session" class="remote-session"
                 class:remote-streaming=move || picture.get() && !files_only()
                 class:remote-tools-open=move || tools_open.get()
+                class:remote-connecting=connecting
                 aria-label=move || target.get().map(|host| host.name).unwrap_or_else(|| t("远程会话", "Remote session").into())
                 on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); reset(); target.set(None); }>
+                <Show when=move || picture.get() && !files_only() && !fullscreen.get()>
+                    <div class="remote-title-row">
+                        <span class="remote-tab"><span class="presence-dot online"></span>
+                            {move || target.get().map(|host| host.name).unwrap_or_default()}
+                        </span>
+                    </div>
+                </Show>
                 <Show when=move || !toolbar_shown()>
                     <button type="button" node_ref=toolbar_handle class="remote-toolbar-handle" title=move || t("显示会话工具", "Show session tools")
                         aria-label=move || t("显示会话工具", "Show session tools")
@@ -1050,12 +1094,33 @@ pub fn RemotePanel(
                         <p role="status">{move || status.get()}</p>
                     </div>
                     <div class="remote-actions">
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
+                            aria-label=move || t("显示器", "Displays") title=move || t("显示器", "Displays")
+                            on:click=move |_| open_tool("remote-playback-title", false)><Glyph icon=Icon::Monitor /></button>
                         <span class="retry-cleanup-slot"><Show when=move || pending_cleanup.get() != 0 && !active.get()><button class="secondary session-tool" type="button" title=move || t("重试清理", "Retry cleanup") on:click=retry_cleanup><SessionGlyph path="M20 5v5h-5 M20 10a8 8 0 1 0 0 5" /><span class="visually-hidden">{move || t("重试清理", "Retry cleanup")}</span></button></Show></span>
                         <button class="secondary session-tool" type="button" title=move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") } on:click=toggle_fullscreen>
                             <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=move || if fullscreen.get() { "M3 9h6V3 M21 9h-6V3 M3 15h6v6 M21 15h-6v6" } else { "M9 3H3v6 M15 3h6v6 M3 15v6h6 M21 15v6h-6" } /></svg>
                             <span class="visually-hidden">{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</span>
                         </button>
-                        <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("会话工具", "Session tools") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><SessionGlyph path="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M15 9v6 M10 15v6" /><span class="visually-hidden">{move || t("会话工具", "Session tools")}</span></button>
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
+                            aria-label=move || t("剪贴板", "Clipboard") title=move || t("剪贴板", "Clipboard")
+                            on:click=move |_| open_tool("remote-clipboard-title", true)><Glyph icon=Icon::Copy /></button>
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
+                            aria-label=move || t("文件传输", "File transfer") title=move || t("文件传输", "File transfer")
+                            on:click=move |_| open_tool("remote-files-title", true)><Glyph icon=Icon::Folder /></button>
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
+                            aria-label=move || t("画质", "Quality") title=move || t("画质", "Quality")
+                            on:click=move |_| open_tool("remote-video-quality", false)><SessionGlyph path="M4 18a8 8 0 1 1 16 0m-8-2 4-6" /></button>
+                        <button hidden=move || !picture.get() || statistics.get().is_none() class="secondary session-network" type="button"
+                            title=move || t("查看连接详情", "Connection details") on:click=move |_| open_tool("remote-performance-title", false)>
+                            <span class="presence-dot online"></span>
+                            {move || statistics.with(|value| {
+                                let Some(stats) = value else { return String::new() };
+                                [stats.sample.rtt_ms.map(|ms| format!("{ms:.0} ms")), stats.fps.map(|fps| format!("{fps:.0} fps"))]
+                                    .into_iter().flatten().collect::<Vec<_>>().join(" · ")
+                            })}
+                        </button>
+                        <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("会话工具", "Session tools") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><Glyph icon=Icon::More /><span class="visually-hidden">{move || t("会话工具", "Session tools")}</span></button>
                         <button hidden=move || files_only() || playing.get() || phase.get() < 2 class="secondary session-tool" type="button" title=move || t("开始播放", "Start playback") on:click=play disabled=move || !active.get()><SessionGlyph path="M8 4l12 8-12 8z" /><span class="visually-hidden">{move || t("开始播放", "Start playback")}</span></button>
                         <button hidden=move || !picture.get() class="secondary session-tool" type="button"
                             disabled=move || tools_open.get() title=move || t("收起工具栏", "Collapse toolbar") on:click=collapse_toolbar>
@@ -1079,6 +1144,28 @@ pub fn RemotePanel(
                     </ol>
                 </div>
                 <div class="remote-session-body">
+                <Show when=connecting>
+                    <section class="connection-card" aria-label=move || t("正在连接", "Connecting")>
+                        <div class="connection-art"><ScreenArt /></div>
+                        <h2>{move || {
+                            let name = target.get().map(|host| host.name).unwrap_or_default();
+                            localized_format!("正在连接 {}", "Connecting to {}", name)
+                        }}</h2>
+                        <p role="status">{move || status.get()}</p>
+                        <ol class="connection-steps" aria-label=move || t("连接进度", "Connection progress")>
+                            {[("对方接受", "Approval"), ("建立加密通道", "Secure channel"), ("加载画面", "First frame")].into_iter().enumerate().map(|(index, (zh, en))| view! {
+                                <li class:reached={move || usize::from(phase.get()) >= index}
+                                    aria-current=move || (usize::from(phase.get()) == index).then_some("step")>
+                                    <i></i>{move || t(zh, en)}
+                                </li>
+                            }).collect_view()}
+                        </ol>
+                        <time>{move || { let seconds = connection_seconds.get(); format!("{:02}:{:02}", seconds / 60, seconds % 60) }}</time>
+                        <div class="connection-card-actions">
+                            <button type="button" class="secondary" on:click=close>{move || t("取消", "Cancel")}</button>
+                        </div>
+                    </section>
+                </Show>
                 <Show when=move || tools_open.get() && !files_only()>
                     <section id="remote-operation-center" class="remote-operation-center" aria-label=move || t("会话工具", "Session tools")>
                         <header class="operation-center-head"><h3>{move || t("会话工具", "Session tools")}</h3><button class="text-button" type="button" on:click=move |_| {

@@ -118,18 +118,30 @@ impl DesktopApp {
                         if (zh.contains(&query) || en.to_lowercase().contains(&query))
                             && ui.selectable_label(false, self.t(zh, en)).clicked()
                         {
+                            if screen == Screen::Remote {
+                                self.show_remote_home();
+                            }
                             destination = Some(screen);
                         }
                     }
                     if let Some(devices) = &snapshot.devices.data {
                         ui.separator();
+                        let local_id = snapshot
+                            .installation
+                            .as_ref()
+                            .map(|local| local.device_id.as_str());
                         for device in devices
                             .iter()
-                            .filter(|d| !d.revoked && d.device.name.to_lowercase().contains(&query))
+                            .filter(|d| {
+                                crate::remote::is_eligible_host(d, local_id)
+                                    && (d.device.name.to_lowercase().contains(&query)
+                                        || d.device.id.to_lowercase().contains(&query))
+                            })
                             .take(8)
                         {
                             if ui.selectable_label(false, &device.device.name).clicked() {
-                                self.remote.host_device_id = Some(device.device.id.clone());
+                                self.show_remote_home();
+                                self.review_remote_device(device.device.id.clone());
                                 destination = Some(Screen::Remote);
                             }
                         }
@@ -356,6 +368,7 @@ impl DesktopApp {
                 "Remote permissions",
                 "Network",
                 "About",
+                "Workspace and administration",
             ]
         } else {
             [
@@ -365,6 +378,7 @@ impl DesktopApp {
                 "远控与权限",
                 "网络与代理",
                 "关于 NestLink",
+                "工作区与管理",
             ]
         };
         let icons = [
@@ -374,6 +388,7 @@ impl DesktopApp {
             crate::icons::Icon::Monitor,
             crate::icons::Icon::Network,
             crate::icons::Icon::Help,
+            crate::icons::Icon::Spaces,
         ];
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -403,12 +418,38 @@ impl DesktopApp {
                         2 => self.connection_page(ui, snapshot),
                         3 => self.remote_host_settings(ui, snapshot),
                         4 => self.local_network_settings(ui, snapshot),
-                        _ => {
+                        5 => {
                             ui.heading("NestLink");
                             ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).color(ui.visuals().hyperlink_color));
                             ui.label(self.t("Windows 桌面端 · 内网穿透与远程桌面", "Windows desktop · Tunnels and remote desktop"));
                             ui.hyperlink_to("GitHub / Releases", "https://github.com/ZHanry/NestLink/releases");
                             if ui.button(self.t("检查当前连接状态", "Refresh connection state")).clicked() { self.load(snapshot, Page::AccountSecurity); }
+                        }
+                        _ => {
+                            ui.strong(self.t("工作区", "Workspace"));
+                            for (screen, icon, zh, en) in [
+                                (Screen::Spaces, crate::icons::Icon::Spaces, "网络空间", "Network spaces"),
+                                (Screen::Devices, crate::icons::Icon::Devices, "设备管理", "Login devices"),
+                                (Screen::Security, crate::icons::Icon::Shield, "账号与安全", "Account and security"),
+                            ] {
+                                if widgets::nav_button(ui, icon, self.t(zh, en), false).clicked() {
+                                    self.navigate(screen, snapshot);
+                                }
+                            }
+                            if snapshot.principal.as_ref().is_some_and(|principal| principal.is_admin) {
+                                ui.separator();
+                                ui.strong(self.t("管理", "Administration"));
+                                for (screen, zh, en) in [
+                                    (Screen::Accounts, "账号管理", "Accounts"),
+                                    (Screen::Network, "网络策略与配额", "Policy and quotas"),
+                                    (Screen::Nodes, "转发节点", "Relay nodes"),
+                                    (Screen::Audit, "审计记录", "Audit log"),
+                                ] {
+                                    if ui.button(self.t(zh, en)).clicked() {
+                                        self.navigate(screen, snapshot);
+                                    }
+                                }
+                            }
                         }
                     }
                 });

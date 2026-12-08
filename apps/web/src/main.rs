@@ -9,7 +9,7 @@ use nestlink_web::{
     i18n::{self, text as t},
     localized_format,
 };
-use nestlink_web_ui::{SignInPage, SignInState};
+use nestlink_web_ui::{Glyph, Icon, SignInPage, SignInState};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -1172,22 +1172,29 @@ fn App() -> impl IntoView {
             {move || {
                 let user = workspace_user.get();
                 let is_admin = user.as_ref().is_some_and(|value| value.2);
+                let display_name = user.as_ref().map(|value| value.1.clone()).unwrap_or_default();
+                let account_initial = display_name.chars().next().unwrap_or('N').to_uppercase().to_string();
                 let group = move || section.get().navigation_group();
                 let refresh_label = move || if loading_records.get() { t("正在更新…", "Updating…") } else { t("刷新", "Refresh") };
                 view! {
                     <header class="app-topbar">
                         <Brand />
-                        <button class="text-button device-finder" type="button" on:click=move |_| find_device()
-                            aria-keyshortcuts="Control+k Meta+k"><span>{move || t("查找设备", "Find a device")}</span><kbd>"Ctrl K"</kbd></button>
+                        <button class="device-finder" type="button" on:click=move |_| find_device()
+                            aria-keyshortcuts="Control+k Meta+k"><Glyph icon=Icon::Search /><span>{move || t("搜索设备", "Search devices")}</span><kbd>"Ctrl K"</kbd></button>
                         <span class="topbar-context" title=move || display_origin.get_value()>
                             <span class="presence-dot" class:online=move || live.connected.get() aria-hidden="true"></span>
                             <span>{move || if live.connected.get() { t("已连接", "Connected") } else { t("正在连接实时更新", "Connecting live updates") }}</span>
                         </span>
                         <LanguageSelector />
-                        <div class="account-menu">
-                            <span class="user-name">{user.as_ref().map(|value| value.1.clone()).unwrap_or_default()}</span>
-                            <button class="text-button" type="button" data-action="sign-out" on:click=move |_| sign_out.run(())>{move || t("退出登录", "Sign out")}</button>
-                        </div>
+                        <details class="account-menu">
+                            <summary aria-label=move || t("账号菜单", "Account menu")>
+                                <span class="account-avatar" aria-hidden="true">{account_initial}</span>
+                                <span class="user-name">{display_name}</span><Glyph icon=Icon::Chevron />
+                            </summary>
+                            <div>
+                                <button class="text-button" type="button" data-action="sign-out" on:click=move |_| sign_out.run(())>{move || t("退出登录", "Sign out")}</button>
+                            </div>
+                        </details>
                     </header>
                     <div class="workspace" class:device-selected=move || section.get() == Section::Desktop && selected.with(Option::is_some)
                         on:keydown=move |event: leptos::ev::KeyboardEvent| {
@@ -1206,7 +1213,7 @@ fn App() -> impl IntoView {
                             </nav>
                         </aside>
                         <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1">
-                            <header class="page-head" class:has-tabs=move || group().is_some()>
+                            <header class="page-head" class:home-head=move || section.get() == Section::Desktop class:tunnels-head=move || section.get() == Section::Services class:has-tabs=move || group().is_some()>
                                 <div class="page-heading">
                                     <h1>{move || section.get().title()}</h1>
                                     <p>{move || section.get().description()}</p>
@@ -1236,10 +1243,10 @@ fn App() -> impl IntoView {
                                         <NavButton section current=Section::Audit load busy workspace_tab=true />
                                     </nav>
                                 </Show>
-                                <button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
+                                <Show when=move || section.get() != Section::Desktop><button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
                                     <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 4v5h-5 M20 9a8 8 0 1 0 .4 5" /></svg>
                                     <span>{refresh_label}</span>
-                                </button>
+                                </button></Show>
                             </header>
                             <Feedback error notice />
                             <div hidden=move || section.get() != Section::Diagnostics><setup_panel::SetupPanel api session_revision auth_failure load is_admin /></div>
@@ -1250,7 +1257,7 @@ fn App() -> impl IntoView {
                                 <spaces_panel::SpacesPanel api session_revision auth_failure is_admin active=Signal::derive(move || section.get() == Section::Spaces) />
                             </Show>
                             <Show when=move || section.get() == Section::Desktop>
-                                <DesktopWorkspace rows selected loading=loading_records remote_target />
+                                <DesktopWorkspace rows selected loading=loading_records remote_target connected=live.connected load />
                             </Show>
                             <div hidden=move || section.get() != Section::Services>
                                 <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure />
@@ -1513,7 +1520,11 @@ fn Feedback(error: RwSignal<String>, notice: RwSignal<String>) -> impl IntoView 
 }
 
 #[component]
-fn CopyText(value: String, label: Signal<&'static str>) -> impl IntoView {
+fn CopyText(
+    value: String,
+    label: Signal<&'static str>,
+    #[prop(optional)] icon: bool,
+) -> impl IntoView {
     let copied = RwSignal::new(None::<bool>);
     let copy = move |_| {
         #[cfg(target_arch = "wasm32")]
@@ -1528,8 +1539,11 @@ fn CopyText(value: String, label: Signal<&'static str>) -> impl IntoView {
         let _ = &value;
     };
     view! {
-        <button type="button" class="secondary" on:click=copy>{move || label.get()}</button>
-        <small role="status">{move || match copied.get() {
+        <button type="button" class=if icon { "reference-icon-button" } else { "secondary" }
+            aria-label=move || label.get() title=move || label.get() on:click=copy>
+            {if icon { view! { <Glyph icon=Icon::Copy /> }.into_any() } else { (move || label.get()).into_any() }}
+        </button>
+        <small class:visually-hidden=icon role="status">{move || match copied.get() {
             Some(true) => t("已复制", "Copied"),
             Some(false) => t("可选中文字手动复制。", "Select the text to copy it manually."),
             None => "",
@@ -1547,6 +1561,8 @@ fn NavButton(
 ) -> impl IntoView {
     let _ = busy;
     let label = move || match (workspace_tab, current) {
+        (false, Section::Desktop) => t("远控", "Remote desktop"),
+        (false, Section::Services) => t("穿透", "Tunnels"),
         (false, Section::Security) => t("设置", "Settings"),
         (false, Section::Requests) => t("记录", "History"),
         _ => current.title(),
@@ -2018,6 +2034,7 @@ fn TaskDialog(
     label: Signal<String>,
     on_close: Callback<()>,
     children: Children,
+    #[prop(optional)] drawer: bool,
 ) -> impl IntoView {
     let dialog = NodeRef::<leptos::html::Dialog>::new();
     Effect::new(move |_| {
@@ -2034,7 +2051,7 @@ fn TaskDialog(
         let _ = requested;
     });
     view! {
-        <dialog class="task-dialog" node_ref=dialog aria-label=move || label.get()
+        <dialog class="task-dialog" class:task-drawer=drawer node_ref=dialog aria-label=move || label.get()
             on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); on_close.run(()); }>
             <button type="button" class="dialog-close" aria-label=move || t("关闭对话框", "Close dialog") on:click=move |_| on_close.run(())>"×"</button>
             {children()}

@@ -41,6 +41,7 @@ async function logoutDuringRead(page, ready, facts) {
     const requested = sibling.waitForRequest(value => value.method() === 'GET'
       && new URL(value.url()).pathname === '/api/v3/auth/me');
     await clickText(sibling, 'Read current state'); await requested;
+    await sibling.locator('.account-menu summary').click();
     await sibling.locator('[data-action="sign-out"]').click();
     check(!arrived, 'Logout did not precede the delayed actual account read');
     check((await response).status() === 200, 'Delayed account read was not real server success');

@@ -27,7 +27,6 @@ struct Notice {
     key: NoticeKey,
     phase: Phase,
     request: Option<RemoteView>,
-    path: Option<i32>,
     peer: String,
 }
 #[derive(Clone, Copy)]
@@ -44,6 +43,7 @@ struct Event {
 
 pub(super) struct HostNoticeState {
     key: Option<NoticeKey>,
+    phase: Option<Phase>,
     sharing_since: Option<Instant>,
     sender: mpsc::SyncSender<Event>,
     events: mpsc::Receiver<Event>,
@@ -53,6 +53,7 @@ impl Default for HostNoticeState {
         let (sender, events) = mpsc::sync_channel(8);
         Self {
             key: None,
+            phase: None,
             sharing_since: None,
             sender,
             events,
@@ -91,7 +92,6 @@ fn current_notice(snapshot: &Snapshot) -> Option<Notice> {
                 BrowserHostStatus::Stopping => Phase::Stopping,
                 _ => Phase::Preparing,
             },
-            host.path,
         ))
     } else if let Some(host) = snapshot.native_session.data.as_deref()
         && (host.host_view_authorized
@@ -115,12 +115,11 @@ fn current_notice(snapshot: &Snapshot) -> Option<Notice> {
                 NativeSessionStatus::Stopping => Phase::Stopping,
                 _ => Phase::Preparing,
             },
-            host.path,
         ))
     } else {
         None
     };
-    let (key, phase, path) = active.or_else(|| {
+    let (key, phase) = active.or_else(|| {
         crate::remote::incoming_requests(snapshot)
             .next()
             .map(|request| {
@@ -131,7 +130,6 @@ fn current_notice(snapshot: &Snapshot) -> Option<Notice> {
                         browser: false,
                     },
                     Phase::Request,
-                    None,
                 )
             })
     })?;
@@ -154,7 +152,6 @@ fn current_notice(snapshot: &Snapshot) -> Option<Notice> {
         key,
         phase,
         request,
-        path,
         peer,
     })
 }
@@ -172,6 +169,7 @@ impl DesktopApp {
                 context.send_viewport_cmd_to(id, egui::ViewportCommand::Close);
             }
             self.host_notice.sharing_since = None;
+            self.host_notice.phase = None;
             return;
         };
         let fresh = self.host_notice.key.as_ref() != Some(&notice.key);
@@ -284,9 +282,12 @@ impl DesktopApp {
                 _ => {}
             }
         }
+        let compact = matches!(notice.phase, Phase::Sharing | Phase::Stopping);
+        let width = if compact { 600. } else { 368. };
+        let height = if compact { 72. } else { 320. };
         let mut builder = egui::ViewportBuilder::default()
             .with_title(self.t("NestLink 共享提示", "NestLink sharing"))
-            .with_inner_size([368., 320.])
+            .with_inner_size([width, height])
             .with_resizable(false)
             .with_decorations(false)
             .with_close_button(false)
@@ -295,17 +296,25 @@ impl DesktopApp {
             .with_window_level(egui::WindowLevel::AlwaysOnTop)
             .with_taskbar(false)
             .with_active(false);
-        if fresh {
+        if fresh || self.host_notice.phase != Some(notice.phase) {
+            self.host_notice.phase = Some(notice.phase);
+            let place = |x: f32, y: f32, w: f32, h: f32| {
+                if compact {
+                    [x + ((w - width) / 2.).max(12.), y + 12.]
+                } else {
+                    [
+                        x + (w - width - 16.).max(16.),
+                        y + (h - height - 80.).max(16.),
+                    ]
+                }
+            };
             if let Some(window) = frame.winit_window()
                 && let Some(monitor) = window.current_monitor()
             {
                 let scale = window.scale_factor();
                 let origin = monitor.position().to_logical::<f32>(scale);
                 let size = monitor.size().to_logical::<f32>(scale);
-                builder = builder.with_position([
-                    origin.x + (size.width - 384.).max(16.),
-                    origin.y + (size.height - 400.).max(16.),
-                ]);
+                builder = builder.with_position(place(origin.x, origin.y, size.width, size.height));
             } else {
                 let size = context.input(|input| {
                     input
@@ -313,8 +322,7 @@ impl DesktopApp {
                         .monitor_size
                         .unwrap_or(egui::vec2(1200., 800.))
                 });
-                builder =
-                    builder.with_position([(size.x - 384.).max(16.), (size.y - 400.).max(16.)]);
+                builder = builder.with_position(place(0., 0., size.x, size.y));
             }
         }
         let english = self.english;
@@ -359,56 +367,102 @@ fn notice_ui(
             .max_rect(context.content_rect()),
     );
     let visuals = context.global_style().visuals.clone();
+    if matches!(notice.phase, Phase::Sharing | Phase::Stopping) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(visuals.panel_fill).inner_margin(12))
+            .show_inside(&mut parent, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(18., 18.), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        4.,
+                        egui::Color32::from_rgb(229, 72, 77),
+                    );
+                    let peer = if notice.peer.is_empty() {
+                        t("远端设备", "Remote device")
+                    } else {
+                        &notice.peer
+                    };
+                    let title = if notice.phase == Phase::Stopping {
+                        t("正在结束远程控制", "Ending remote access").into()
+                    } else if english {
+                        format!("{peer} is controlling this PC")
+                    } else {
+                        format!("{peer} 正在控制此电脑")
+                    };
+                    let reserved = 235.;
+                    let title = ui.add_sized(
+                        [((ui.available_width() - reserved).max(48.)), 32.],
+                        egui::Label::new(egui::RichText::new(title).strong())
+                            .truncate()
+                            .sense(egui::Sense::drag()),
+                    );
+                    if title.drag_started() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    ui.monospace(format!(
+                        "{:02}:{:02}:{:02}",
+                        elapsed / 3600,
+                        elapsed / 60 % 60,
+                        elapsed % 60
+                    ));
+                    if ui.button(t("查看会话", "Show session")).clicked() {
+                        choice = Some(Choice::Review);
+                    }
+                    if ui
+                        .add_enabled(
+                            notice.phase == Phase::Sharing,
+                            egui::Button::new(
+                                egui::RichText::new(t("断开连接", "Disconnect"))
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(theme::color("#B42336")),
+                        )
+                        .clicked()
+                    {
+                        choice = Some(Choice::Disconnect);
+                    }
+                });
+            });
+        return choice;
+    }
     egui::Panel::top("host-notice-heading")
-        .exact_size(102.)
+        .exact_size(94.)
         .resizable(false)
         .show_separator_line(false)
         .frame(
             egui::Frame::new()
-                .fill(visuals.selection.bg_fill)
+                .fill(visuals.window_fill)
                 .inner_margin(16),
         )
         .show_inside(&mut parent, |ui| {
-            let color = visuals.selection.stroke.color;
-            ui.add_sized(
-                egui::vec2(ui.available_width(), 30.),
-                egui::Label::new(
-                    egui::RichText::new(match notice.phase {
-                        Phase::Request => t("有设备请求连接", "Incoming connection"),
-                        Phase::Preparing => t("正在准备远程连接", "Preparing remote access"),
-                        Phase::Sharing => t("本机正在共享", "This computer is being shared"),
-                        Phase::Stopping => t("正在断开连接", "Disconnecting"),
-                    })
-                    .size(19.)
-                    .strong()
-                    .color(color),
-                )
-                .truncate(),
-            );
-            let detail = if notice.phase == Phase::Sharing {
-                let path = match notice.path {
-                    Some(1) => t("直连", "Direct"),
-                    Some(2) => t("中继", "Relay"),
-                    _ => t("已连接", "Connected"),
-                };
-                format!(
-                    "{path}    {} {:02}:{:02}:{:02}",
-                    t("本次观察", "Observed"),
-                    elapsed / 3600,
-                    elapsed / 60 % 60,
-                    elapsed % 60
-                )
+            let color = visuals.text_color();
+            let peer = if notice.peer.is_empty() {
+                t("远端设备", "Remote device")
             } else {
-                t(
-                    "批准后才会共享，可随时断开",
-                    "Sharing requires approval; disconnect at any time",
-                )
-                .into()
+                &notice.peer
+            };
+            let heading = if notice.phase == Phase::Preparing {
+                t("正在准备远程连接", "Preparing remote access").to_owned()
+            } else if english {
+                format!("{peer} requests remote access")
+            } else {
+                format!("{peer} 请求远程控制")
             };
             ui.add_sized(
-                egui::vec2(ui.available_width(), 24.),
-                egui::Label::new(egui::RichText::new(detail).color(color)).truncate(),
+                egui::vec2(ui.available_width(), 30.),
+                egui::Label::new(egui::RichText::new(heading).size(19.).strong().color(color))
+                    .truncate(),
             );
+            if let Some(request) = &notice.request {
+                let device = t("设备 ID", "Device ID");
+                ui.add(
+                    egui::Label::new(format!("{device} · {}", request.controller_device_id))
+                        .truncate(),
+                )
+                .on_hover_text(&request.controller_device_id);
+            }
         });
     // Actions have their own fixed panel. Peer names, permissions, path and
     // elapsed text can never push a button outside this small host window.
@@ -471,31 +525,34 @@ fn notice_ui(
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.small(t("远端设备", "Remote device"));
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(if notice.peer.is_empty() {
-                                t("已授权的远端设备", "Authorized remote device")
-                            } else {
-                                &notice.peer
-                            })
-                            .size(19.)
-                            .strong(),
-                        )
-                        .truncate(),
-                    );
-                    let permissions = notice
-                        .request
-                        .as_ref()
-                        .map(|request| widgets::permissions(&request.permissions, english))
-                        .unwrap_or_else(|| {
-                            t(
-                                "权限以本机批准范围为准",
-                                "Access follows your local approval",
-                            )
-                            .into()
+                    if let Some(request) = &notice.request {
+                        ui.strong(t("请求的权限", "Requested access"));
+                        ui.horizontal_wrapped(|ui| {
+                            for permission in &request.permissions {
+                                let chip = egui::Frame::new()
+                                    .fill(visuals.window_fill)
+                                    .corner_radius(9.)
+                                    .inner_margin(egui::Margin::symmetric(8, 3));
+                                chip.show(ui, |ui| {
+                                    ui.small(widgets::permissions(&[*permission], english));
+                                });
+                            }
                         });
-                    ui.label(permissions);
+                        if notice.phase == Phase::Request
+                            && let Ok(now) =
+                                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                        {
+                            let ms = request
+                                .expires_at_unix_ms
+                                .saturating_sub(now.as_millis() as u64);
+                            let seconds = ms.div_ceil(1000);
+                            ui.small(if english {
+                                format!("Request expires in {seconds}s")
+                            } else {
+                                format!("请求将在 {seconds} 秒后过期")
+                            });
+                        }
+                    }
                     ui.small(match notice.phase {
                         Phase::Request => t(
                             "查看权限后批准，也可以直接拒绝。",
@@ -531,7 +588,6 @@ mod tests {
             },
             phase: Phase::Preparing,
             request: None,
-            path: None,
             peer: "HL".into(),
         };
         let mut nodes = std::collections::HashMap::new();
@@ -582,13 +638,9 @@ mod tests {
                 },
             ],
         );
-        for phase in [Phase::Sharing, Phase::Preparing] {
-            notice.phase = phase;
-            notice.peer = "很长的远端设备名称 Long remote name ".repeat(100);
-            notice.path = Some(1);
-            let (actual, _) = draw(&notice, Vec::new());
-            assert_eq!(actual, baseline, "host state moved disconnect");
-        }
+        notice.peer = "很长的远端设备名称 Long remote name ".repeat(100);
+        let (actual, _) = draw(&notice, Vec::new());
+        assert_eq!(actual, baseline, "host metadata moved disconnect");
         let (_, choice) = draw(
             &notice,
             vec![egui::Event::PointerButton {

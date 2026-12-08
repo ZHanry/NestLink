@@ -31,6 +31,7 @@ mod network_diagnostics;
 mod offline_remote;
 pub mod picker;
 mod privileged_input;
+mod reference_art;
 mod remote;
 mod remote_flow;
 mod remote_recovery;
@@ -2154,44 +2155,46 @@ impl eframe::App for DesktopApp {
                     });
                 }
             });
-        egui::Panel::bottom("operation-status")
-            .exact_size(30.)
-            .resizable(false)
-            .frame(egui::Frame::new().inner_margin(2))
-            .show_inside(parent, |ui| {
-                ui.spacing_mut().interact_size.y = 24.;
-                ui.spacing_mut().button_padding.y = 2.;
-                ui.horizontal(|ui| {
-                    ui.set_min_height(26.);
-                    ui.small(format!("v{}", env!("CARGO_PKG_VERSION")));
-                    ui.small(self.t(
-                        if self.connected {
-                            "本机服务已连接"
-                        } else {
-                            "本机服务未连接"
-                        },
-                        if self.connected {
-                            "Local service connected"
-                        } else {
-                            "Local service disconnected"
-                        },
-                    ));
-                    if snapshot.logout_confirmed == Some(false) {
+        if !self.connected || self.exiting || snapshot.logout_confirmed == Some(false) {
+            egui::Panel::bottom("operation-status")
+                .exact_size(30.)
+                .resizable(false)
+                .frame(egui::Frame::new().inner_margin(2))
+                .show_inside(parent, |ui| {
+                    ui.spacing_mut().interact_size.y = 24.;
+                    ui.spacing_mut().button_padding.y = 2.;
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(26.);
                         ui.small(self.t(
-                            "本地登录已清除，远端注销未确认。",
-                            "Local login cleared; server logout unconfirmed.",
+                            if self.connected {
+                                "本机服务已连接"
+                            } else {
+                                "本机服务未连接"
+                            },
+                            if self.connected {
+                                "Local service connected"
+                            } else {
+                                "Local service disconnected"
+                            },
                         ));
-                    }
-                    if self.exiting {
-                        ui.add(egui::Spinner::new().size(18.));
-                        ui.small(self.t("正在清理并退出…", "Stopping and cleaning up…"));
-                    }
-                    if !self.connected && ui.button(self.t("重新连接", "Reconnect")).clicked() {
-                        self.clear_private_view(&context);
-                        self.bridge = start_bridge(self.directory.clone(), &context);
-                    }
+                        if snapshot.logout_confirmed == Some(false) {
+                            ui.small(self.t(
+                                "本地登录已清除，远端注销未确认。",
+                                "Local login cleared; server logout unconfirmed.",
+                            ));
+                        }
+                        if self.exiting {
+                            ui.add(egui::Spinner::new().size(18.));
+                            ui.small(self.t("正在清理并退出…", "Stopping and cleaning up…"));
+                        }
+                        if !self.connected && ui.button(self.t("重新连接", "Reconnect")).clicked()
+                        {
+                            self.clear_private_view(&context);
+                            self.bridge = start_bridge(self.directory.clone(), &context);
+                        }
+                    });
                 });
-            });
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()

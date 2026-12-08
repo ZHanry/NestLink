@@ -20,7 +20,8 @@ const MAX_CA_BUNDLE_FILE_BYTES: usize = 192 * 1024;
 pub(crate) struct ServicePanel {
     generation: u64,
     scope_others: bool,
-    cards_view: bool,
+    list_view: bool,
+    status_filter: usize,
     host_filter: String,
     search: String,
     draft: Option<Draft>,
@@ -545,12 +546,8 @@ impl ServicePanel {
                     .add_enabled(
                         !busy,
                         egui::Button::new(
-                            egui::RichText::new(if self.scope_others {
-                                t("配置其他设备穿透", "Configure remote tunnel")
-                            } else {
-                                t("配置本机穿透", "Configure local tunnel")
-                            })
-                            .color(ui.visuals().selection.stroke.color),
+                            egui::RichText::new(t("＋ 新建隧道", "＋ New tunnel"))
+                                .color(ui.visuals().selection.stroke.color),
                         )
                         .fill(ui.visuals().selection.bg_fill),
                     )
@@ -611,6 +608,21 @@ impl ServicePanel {
             ui.add_space(8.);
         }
         ui.horizontal_wrapped(|ui| {
+            for (index, label) in [
+                t("全部", "All"),
+                t("运行中", "Running"),
+                t("需处理", "Needs attention"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if ui
+                    .selectable_label(self.status_filter == index, label)
+                    .clicked()
+                {
+                    self.status_filter = index;
+                }
+            }
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .hint_text(t("搜索穿透配置…", "Search tunnels…"))
@@ -661,16 +673,16 @@ impl ServicePanel {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .selectable_label(self.cards_view, t("卡片", "Cards"))
+                    .selectable_label(!self.list_view, t("卡片", "Cards"))
                     .clicked()
                 {
-                    self.cards_view = true;
+                    self.list_view = false;
                 }
                 if ui
-                    .selectable_label(!self.cards_view, t("列表", "List"))
+                    .selectable_label(self.list_view, t("列表", "List"))
                     .clicked()
                 {
-                    self.cards_view = false;
+                    self.list_view = true;
                 }
             });
         });
@@ -694,6 +706,12 @@ impl ServicePanel {
                         .as_ref()
                         .is_some_and(|id| id.device_id == view.definition.host_device_id);
                     local != self.scope_others
+                        && (self.status_filter == 0
+                            || (self.status_filter == 1
+                                && view.publication == ServicePublicationStatus::Published)
+                            || (self.status_filter == 2
+                                && view.publication != ServicePublicationStatus::Published
+                                && view.approval != ServiceApprovalState::Revoked))
                         && (self.host_filter.is_empty()
                             || !self.scope_others
                             || self.host_filter == view.definition.host_device_id)
@@ -706,14 +724,20 @@ impl ServicePanel {
                 .collect();
             if visible.is_empty() {
                 ui.add_space(16.);
-                egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(24).corner_radius(13)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke).show(ui, |ui| {
-                        ui.heading(t("创建第一个内网入口", "Create your first tunnel"));
-                        ui.label(t("先选择 Windows 主机、协议和访问入口，再在目标电脑上确认本机服务地址。", "Choose a Windows host, protocol and access entry, then confirm the local service address on the host."));
-                        ui.small(t("只有节点确认发布后，才显示入口已发布。", "An entry is shown as published only after the node confirms it."));
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill)
+                    .inner_margin(24)
+                    .corner_radius(13)
+                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                    .show(ui, |ui| {
+                        ui.heading(if self.status_filter == 0 && self.search.is_empty() {
+                            t("尚无穿透服务", "No tunnels yet")
+                        } else {
+                            t("没有匹配的隧道", "No matching tunnels")
+                        });
                     });
             } else {
-                if !self.cards_view {
+                if self.list_view {
                     widgets::surface(ui).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         egui::ScrollArea::horizontal()
@@ -762,83 +786,135 @@ impl ServicePanel {
                             });
                     });
                 } else {
-                    let columns = if ui.available_width() > 1000. {
-                        3
-                    } else if ui.available_width() > 620. {
-                        2
-                    } else {
-                        1
-                    };
-                    for chunk in visible.chunks(columns) {
-                        ui.columns(columns, |uis| {
-                            for (index, view) in chunk.iter().enumerate() {
-                                widgets::surface(&uis[index]).show(&mut uis[index], |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    crate::icons::badge(ui, crate::icons::Icon::Share, 44.);
-                                    ui.add_space(14.);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&view.definition.name)
-                                                .size(17.)
-                                                .strong(),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&view.definition.name);
-                                    let host = snapshot
-                                        .devices
-                                        .data
-                                        .as_deref()
-                                        .into_iter()
-                                        .flatten()
-                                        .find(|d| d.device.id == view.definition.host_device_id)
-                                        .map(|d| d.device.name.as_str())
-                                        .unwrap_or(&view.definition.host_device_id);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(host)
-                                                .small()
-                                                .color(ui.visuals().weak_text_color()),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(host);
-                                    ui.add_space(18.);
-                                    ui.label(ingress_label(&view.definition.requested_ingress));
-                                    ui.label(match view.publication {
-                                        ServicePublicationStatus::NotPublished => {
-                                            t("未发布", "Not published")
-                                        }
-                                        ServicePublicationStatus::Published => {
-                                            t("已发布", "Published")
-                                        }
-                                        ServicePublicationStatus::Stopping => {
-                                            t("正在停止", "Stopping")
-                                        }
-                                    });
-                                    ui.small(match view.approval {
-                                        ServiceApprovalState::Pending => {
-                                            t("等待本机目标批准", "Awaiting local target approval")
-                                        }
-                                        ServiceApprovalState::ApprovedTarget => {
-                                            t("目标已批准", "Target approved")
-                                        }
-                                        ServiceApprovalState::Invalidated => {
-                                            t("目标批准已失效", "Target approval invalidated")
-                                        }
-                                        ServiceApprovalState::Revoked => t("已撤销", "Revoked"),
-                                    });
-                                    ui.add_space(16.);
-                                    ui.separator();
-                                    if let Some(next) =
-                                        self.directory_actions(ui, snapshot, view, busy, english)
-                                    {
-                                        command = Some(next);
-                                    }
-                                });
+                    for view in visible {
+                        let name = &view.definition.name;
+                        let host = snapshot
+                            .devices
+                            .data
+                            .as_deref()
+                            .into_iter()
+                            .flatten()
+                            .find(|device| device.device.id == view.definition.host_device_id);
+                        let host_name = host
+                            .map(|device| device.device.name.as_str())
+                            .unwrap_or(t("设备不可用", "Device unavailable"));
+                        let (protocol, color) = match &view.definition.requested_ingress {
+                            ServiceIngress::Http { .. } => ("HTTP", "#7040C8"),
+                            ServiceIngress::Https { .. } => ("HTTPS", "#7040C8"),
+                            ServiceIngress::Tcp { .. } => ("TCP", "#235EA3"),
+                            ServiceIngress::Udp { .. } => ("UDP", "#18724F"),
+                        };
+                        let running = view.publication == ServicePublicationStatus::Published;
+                        let state = match (view.publication, view.approval) {
+                            (ServicePublicationStatus::Published, _) => t("运行中", "Running"),
+                            (ServicePublicationStatus::Stopping, _) => t("正在停止", "Stopping"),
+                            (_, ServiceApprovalState::Revoked) => t("已撤销", "Revoked"),
+                            (_, ServiceApprovalState::Pending) => {
+                                t("等待主机批准", "Awaiting host approval")
                             }
+                            _ if host.is_some_and(|device| !device.online) => {
+                                t("设备离线", "Device offline")
+                            }
+                            (_, ServiceApprovalState::Invalidated) => {
+                                t("需要重新批准", "Approval required")
+                            }
+                            _ => t("未发布", "Unpublished"),
+                        };
+                        widgets::surface(ui).inner_margin(12).show(ui, |ui| {
+                            let width = ui.available_width();
+                            ui.set_min_width(width);
+                            widgets::fixed_region(ui, &view.id, egui::vec2(width, 48.), |ui| {
+                                ui.horizontal_centered(|ui| {
+                                    let chip = egui::Frame::new()
+                                        .fill(crate::theme::color(color))
+                                        .inner_margin(egui::Margin::symmetric(8, 4))
+                                        .corner_radius(8.);
+                                    chip.show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(protocol)
+                                                .small()
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                        );
+                                    });
+                                    widgets::fixed_region(
+                                        ui,
+                                        "tunnel-identity",
+                                        egui::vec2(width * 0.23, 48.),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.y = 3.;
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(name).strong(),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(name);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(host_name).small().weak(),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(host_name);
+                                        },
+                                    );
+                                    let endpoint = if running {
+                                        ingress_label(&view.definition.requested_ingress)
+                                    } else {
+                                        t("尚未发布", "Unpublished").to_owned()
+                                    };
+                                    let response = ui.add_sized(
+                                        [(width * 0.38 - 36.).max(100.), 34.],
+                                        egui::Button::new(
+                                            egui::RichText::new(&endpoint).monospace().small(),
+                                        )
+                                        .truncate()
+                                        .sense(
+                                            if running {
+                                                egui::Sense::click()
+                                            } else {
+                                                egui::Sense::hover()
+                                            },
+                                        ),
+                                    );
+                                    if running
+                                        && response
+                                            .on_hover_text(t("复制入口", "Copy ingress"))
+                                            .clicked()
+                                    {
+                                        ui.ctx().copy_text(endpoint);
+                                    }
+                                    let status_color = if running {
+                                        if ui.visuals().dark_mode {
+                                            crate::theme::color("#3DCB80")
+                                        } else {
+                                            crate::theme::color("#167447")
+                                        }
+                                    } else {
+                                        ui.visuals().weak_text_color()
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(state).small().color(status_color),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(state);
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if let Some(next) = self.directory_actions(
+                                                ui, snapshot, view, busy, english,
+                                            ) {
+                                                command = Some(next);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
                         });
-                        ui.add_space(14.);
+                        ui.add_space(5.);
                     }
                 }
                 ui.add_space(12.);
@@ -1211,26 +1287,37 @@ impl ServicePanel {
         if let Some(draft) = &mut self.draft {
             let context = ui.ctx().clone();
             let mut close = false;
-            egui::Modal::new(egui::Id::new("service-editor")).frame(widgets::modal_frame(&context)).show(&context, |ui| {
-            ui.set_width((context.content_rect().width() - 48.).clamp(280., 620.));
-            if widgets::modal_heading(ui, t("入口配置", "Ingress configuration"), english) { close = true; return; }
+            let id = egui::Id::new("service-editor");
+            egui::Modal::new(id)
+                .area(egui::Area::new(id).kind(egui::UiKind::Modal).order(egui::Order::Foreground)
+                    .anchor(egui::Align2::RIGHT_TOP, egui::Vec2::ZERO).fade_in(false))
+                .frame(widgets::modal_frame(&context)).show(&context, |ui| {
+            ui.set_width((context.content_rect().width() - 48.).clamp(280., 408.));
+            ui.set_min_height(context.content_rect().height() - 44.);
+            let title = if draft.revision.is_some() { t("编辑隧道", "Edit tunnel") } else { t("新建隧道", "New tunnel") };
+            if widgets::modal_heading(ui, title, english) { close = true; return; }
             egui::ScrollArea::vertical().id_salt("service-editor-scroll")
                 .max_height(context.content_rect().height() * 0.6).show(ui, |ui| {
             ui.add_enabled_ui(!busy, |ui| {
             widgets::field(ui, t("服务名称", "Service name"), &mut draft.name, 128);
             ui.label(t("宿主设备", "Host device"));
             egui::ComboBox::from_id_salt("tunnel-editor-host").selected_text(snapshot.devices.data.as_deref().into_iter().flatten().find(|d|d.device.id==draft.host).map(|d|d.device.name.as_str()).unwrap_or(t("选择宿主设备", "Choose host"))).show_ui(ui,|ui|{
-                for device in snapshot.devices.data.as_deref().into_iter().flatten().filter(|d|!d.revoked){ui.selectable_value(&mut draft.host,device.device.id.clone(),&device.device.name);}
+                let selected_host = draft.host.clone();
+                for device in snapshot.devices.data.as_deref().into_iter().flatten().filter(|d| !d.revoked && (d.online || d.device.id == selected_host)){
+                    ui.selectable_value(&mut draft.host,device.device.id.clone(),&device.device.name);
+                }
             });
             widgets::field(ui, t("边缘节点 ID", "Edge node ID"), &mut draft.edge, 36);
             ui.small(t("节点 ID 由管理员提供。目标地址只在主机本机批准时选择。", "Your administrator supplies the node ID. The target address is chosen locally on the host."));
-            egui::ComboBox::from_id_salt("service-protocol")
-                .selected_text(["HTTP", "HTTPS", "TCP", "UDP"][draft.protocol])
-                .show_ui(ui, |ui| {
+            ui.label(t("类型", "Type"));
+            ui.horizontal_wrapped(|ui| {
                     for (index, label) in ["HTTP", "HTTPS", "TCP", "UDP"].iter().enumerate() {
-                        ui.selectable_value(&mut draft.protocol, index, *label);
+                        if widgets::tab(ui, index == draft.protocol, label).clicked() {
+                            if (draft.protocol < 2) != (index < 2) { draft.ingress.clear(); }
+                            draft.protocol = index;
+                        }
                     }
-                });
+            });
             widgets::field(
                 ui,
                 if draft.protocol < 2 {
@@ -1241,6 +1328,7 @@ impl ServicePanel {
                 &mut draft.ingress,
                 253,
             );
+            egui::CollapsingHeader::new(t("高级选项", "Advanced options")).show(ui, |ui| {
             ui.label(t(
                 "访问来源（CIDR，每行一项；留空拒绝所有访问）",
                 "Visitor networks (one CIDR per line; empty denies all visitors)",
@@ -1276,6 +1364,7 @@ impl ServicePanel {
                     );
                     ui.end_row();
                 });
+            });
             ui.label(t("修改配置会使原目标批准失效。保存配置后，入口仍需等待主机批准和发布就绪。", "Changing a configuration invalidates its previous target approval. Saving still requires host approval and publication readiness."));
             ui.horizontal(|ui| {
                 if ui.add_enabled(!busy && !draft.unchanged(), egui::Button::new(t("保存配置", "Save configuration"))).clicked() {

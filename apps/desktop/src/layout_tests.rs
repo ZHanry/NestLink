@@ -312,7 +312,7 @@ fn review_snapshot() -> Snapshot {
 }
 
 #[test]
-fn native_status_and_expanded_navigation_fit_supported_window_sizes() {
+fn native_primary_navigation_fits_supported_window_sizes() {
     for size in [
         egui::vec2(760., 560.),
         egui::vec2(1000., 640.),
@@ -327,15 +327,12 @@ fn native_status_and_expanded_navigation_fit_supported_window_sizes() {
                     workspace.frame(size, vec![]);
                 }
                 let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-                for label in [
-                    concat!("v", env!("CARGO_PKG_VERSION")),
-                    if english { "Audit log" } else { "审计记录" },
-                ] {
-                    let bounds = if label.starts_with('v') {
-                        workspace.label_bounds(label)
-                    } else {
-                        workspace.bounds(label)
-                    };
+                for label in if english {
+                    ["Remote workspace", "Tunnels", "Sessions", "Settings"]
+                } else {
+                    ["远程控制", "内网穿透", "会话记录", "设置"]
+                } {
+                    let bounds = workspace.bounds(label);
                     assert_eq!(bounds.len(), 1, "missing {label}");
                     assert!(
                         frame.contains_rect(bounds[0]),
@@ -363,12 +360,23 @@ fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
     for _ in 0..5 {
         workspace.frame(size, vec![]);
     }
-    let status = workspace.label_bounds(concat!("v", env!("CARGO_PKG_VERSION")));
-    assert_eq!(status.len(), 1);
     assert!(
-        egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(status[0]),
-        "status outside native frame: {status:?}"
+        workspace
+            .label_bounds(concat!("v", env!("CARGO_PKG_VERSION")))
+            .is_empty()
     );
+    workspace.click(size, "设置");
+    workspace.frame(size, vec![]);
+    workspace.click(size, "关于 NestLink");
+    workspace.frame(size, vec![]);
+    assert_eq!(
+        workspace
+            .label_bounds(concat!("v", env!("CARGO_PKG_VERSION")))
+            .len(),
+        1
+    );
+    workspace.click(size, "工作区与管理");
+    workspace.frame(size, vec![]);
     for label in ["账号管理", "网络策略与配额", "转发节点", "审计记录"] {
         assert_eq!(
             workspace.bounds(label).len(),
@@ -377,7 +385,8 @@ fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
         );
     }
     assert!(workspace.bounds("更多").is_empty());
-    workspace.click(size, "设备信息");
+    workspace.click(size, "远程控制");
+    workspace.frame(size, vec![]);
     workspace.click(size, "文件传输");
     assert!(workspace.bounds("发起连接").is_empty());
     workspace.click(size, "Test computer 2");
@@ -1676,44 +1685,22 @@ fn bounded_remote_workspace_keeps_connection_action_visible_after_section_change
         for _ in 0..5 {
             workspace.frame(size, Vec::new());
         }
-        let baseline = workspace.bounds("发起连接");
+        let baseline = workspace.bounds("连接");
         assert_eq!(baseline.len(), 1);
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         assert!(
             viewport.contains_rect(baseline[0]),
             "connect action outside viewport: {baseline:?}"
         );
-        let audio = workspace.bounds("系统声音");
-        let view_only = workspace.bounds("仅查看");
-        assert_eq!(audio.len(), 1);
-        assert_eq!(view_only.len(), 1);
-        if size.x >= 1000. {
-            assert!(
-                baseline[0].bottom() < view_only[0].top(),
-                "wide layout must keep the primary action beside the device heading"
-            );
-        } else {
-            assert!(
-                baseline[0].top() > audio[0].bottom(),
-                "compact layout must keep the primary action below the scrolling options"
-            );
-        }
-        assert!(
-            viewport.contains_rect(audio[0]),
-            "audio option outside the minimum workspace"
-        );
-        assert!(
-            audio[0].top() > view_only[0].bottom(),
-            "connection options inherited a horizontal parent layout"
-        );
         workspace.click(size, "本机访问");
+        workspace.frame(size, Vec::new());
         assert!(
-            workspace.bounds("发起连接").is_empty(),
+            workspace.bounds("连接").is_empty(),
             "host settings did not replace the device workspace"
         );
-        workspace.click(size, "远程控制");
+        workspace.click(size, "返回设备");
         workspace.frame(size, Vec::new());
-        assert_eq!(workspace.bounds("发起连接"), baseline);
+        assert_eq!(workspace.bounds("连接"), baseline);
         for revision in 1..8 {
             let mut snapshot = enrolled_snapshot();
             snapshot.revision = revision;
@@ -1733,7 +1720,7 @@ fn bounded_remote_workspace_keeps_connection_action_visible_after_section_change
             workspace.app.bridge.layout_snapshot(snapshot);
             workspace.frame(size, Vec::new());
             assert_eq!(
-                workspace.bounds("发起连接"),
+                workspace.bounds("连接"),
                 baseline,
                 "polling moved the anchored connect action"
             );
@@ -1779,7 +1766,7 @@ fn remote_workspace_controls_stay_still_between_frames() {
         for _ in 0..5 {
             workspace.frame(size, Vec::new());
         }
-        let labels = ["发起连接", "刷新"];
+        let labels = ["连接", "刷新"];
         let baseline: Vec<_> = labels.iter().map(|label| workspace.bounds(label)).collect();
         assert!(
             baseline.iter().all(|rects| !rects.is_empty()),
@@ -1841,6 +1828,10 @@ fn a_refresh_and_notification_between_press_and_release_keep_the_click() {
     for _ in 0..5 {
         workspace.frame(size, Vec::new());
     }
+    workspace.click(size, "Test computer 2");
+    for _ in 0..3 {
+        workspace.frame(size, Vec::new());
+    }
     let baseline = workspace.bounds("系统声音");
     assert_eq!(baseline.len(), 1, "audio checkbox must be accessible");
     let audio_before_press = workspace.app.remote.permissions.audio;
@@ -1896,7 +1887,7 @@ fn refreshing_an_empty_device_list_keeps_the_connection_controls_in_place() {
     for _ in 0..5 {
         workspace.frame(size, Vec::new());
     }
-    let baseline = workspace.bounds("发起连接");
+    let baseline = workspace.bounds("连接");
     assert_eq!(baseline.len(), 1);
     for frame in 0..10 {
         let mut snapshot = empty();
@@ -1906,7 +1897,7 @@ fn refreshing_an_empty_device_list_keeps_the_connection_controls_in_place() {
         workspace.app.bridge.layout_snapshot(snapshot);
         workspace.frame(size, Vec::new());
         assert_eq!(
-            workspace.bounds("发起连接"),
+            workspace.bounds("连接"),
             baseline,
             "empty list refresh moved the connection controls"
         );
@@ -1922,7 +1913,7 @@ fn incoming_requests_and_browser_host_lifecycle_do_not_push_device_controls() {
     for _ in 0..5 {
         workspace.frame(size, Vec::new());
     }
-    let labels = ["发起连接", "系统声音", "刷新"];
+    let labels = ["连接", "刷新"];
     let baseline: Vec<_> = labels.iter().map(|label| workspace.bounds(label)).collect();
     for phase in 0..12 {
         let mut snapshot = enrolled_snapshot();
@@ -2274,18 +2265,8 @@ fn selecting_devices_and_refreshing_long_names_keep_the_entry_visible_and_fixed(
         for _ in 0..5 {
             workspace.frame(size, Vec::new());
         }
-        let baseline = workspace.bounds("发起连接");
-        assert_eq!(baseline.len(), 1);
-        assert!(
-            workspace
-                .app
-                .remote
-                .entry_clip
-                .expect("actual connection action clip")
-                .intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, size))
-                .contains_rect(baseline[0]),
-            "desktop entry is clipped at {size:?}: {baseline:?}"
-        );
+        assert_eq!(workspace.bounds("连接").len(), 1);
+        assert!(workspace.bounds("发起连接").is_empty());
         let row = workspace.bounds("Test computer 2");
         assert_eq!(row.len(), 1);
         let position = row[0].center();
@@ -2315,28 +2296,21 @@ fn selecting_devices_and_refreshing_long_names_keep_the_entry_visible_and_fixed(
             Some("00000000-0000-4000-8000-000000000002"),
             "device row did not accept click at {size:?}: {row:?}"
         );
-        workspace.frame(size, vec![]);
-        let status = if size.y < 700. {
-            "windows · 在线"
-        } else {
-            "在线"
-        };
-        let output = workspace.last_output.as_ref().expect("device output");
-        let mut status_painted = false;
-        for shape in &output.shapes {
-            let egui::Shape::Text(text) = &shape.shape else {
-                continue;
-            };
-            if text.galley.text() == status {
-                let bounds = text.galley.rect.translate(text.pos.to_vec2());
-                assert!(
-                    shape.clip_rect.expand(0.5).contains_rect(bounds),
-                    "device status is clipped at {size:?}: {bounds:?}"
-                );
-                status_painted = true;
-            }
+        for _ in 0..3 {
+            workspace.frame(size, vec![]);
         }
-        assert!(status_painted, "selected device status is missing");
+        let baseline = workspace.bounds("发起连接");
+        assert_eq!(baseline.len(), 1);
+        assert!(
+            workspace
+                .app
+                .remote
+                .entry_clip
+                .expect("actual connection action clip")
+                .intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, size))
+                .contains_rect(baseline[0]),
+            "desktop entry is clipped at {size:?}: {baseline:?}"
+        );
         for phase in 0..12 {
             let mut snapshot = enrolled_snapshot();
             if phase % 3 != 0 {

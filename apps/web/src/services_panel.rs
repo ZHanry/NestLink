@@ -6,6 +6,7 @@ use nestlink_web::{
     i18n::{sdk_error, text as t},
     localized_format,
 };
+use nestlink_web_ui::{Glyph, Icon};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -310,7 +311,24 @@ pub(super) fn ServicesPanel(
     let notice = RwSignal::new(String::new());
     let page = RwSignal::new(None::<ServicePage>);
     let hosts = RwSignal::new(Vec::<TunnelHost>::new());
-    let query = RwSignal::new(String::new());
+    let filter = RwSignal::new(TunnelFilter::All);
+    let totals = Memo::new(move |_| {
+        page.with(|page| {
+            page.as_ref().map_or((0, 0, 0), |page| {
+                (
+                    page.services.len(),
+                    page.services
+                        .iter()
+                        .filter(|service| TunnelFilter::Running.matches(service))
+                        .count(),
+                    page.services
+                        .iter()
+                        .filter(|service| TunnelFilter::Attention.matches(service))
+                        .count(),
+                )
+            })
+        })
+    });
     let edges = RwSignal::new(Vec::<(String, String)>::new());
     let editor = RwSignal::new(None::<Editor>);
     let confirmation = RwSignal::new(None::<ServiceView>);
@@ -476,31 +494,28 @@ pub(super) fn ServicesPanel(
         <super::Feedback error notice />
         <div class="tunnel-workspace">
             <section class="tunnel-directory" aria-label=move || t("服务目录", "Service catalog")>
-                <div class="section-heading tunnel-heading"><div><h2>{move || t("我的穿透服务", "My tunnels")}</h2><p>{move || t("查看入口、主机授权和发布状态。", "Review ingress, host approval, and publication status.")}</p></div>
+                <header class="tunnel-heading">
+                    <div class="tunnel-heading-title">
+                        <h2>{move || t("内网穿透", "Tunnels")}</h2>
+                        <p>{move || t("安全发布内网服务，在任何地方访问。", "Publish your internal services and access them from anywhere.")}</p>
+                    </div>
+                    <div class="host-filters tunnel-filters" role="group" aria-label=move || t("隧道状态", "Tunnel status")>
+                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::All).to_string() on:click=move |_| filter.set(TunnelFilter::All)>{move || localized_format!("全部 {}", "All {}", totals.get().0)}</button>
+                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::Running).to_string() on:click=move |_| filter.set(TunnelFilter::Running)>{move || localized_format!("运行中 {}", "Running {}", totals.get().1)}</button>
+                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::Attention).to_string() on:click=move |_| filter.set(TunnelFilter::Attention)>{move || localized_format!("需处理 {}", "Needs attention {}", totals.get().2)}</button>
+                    </div>
                     <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| {
                         let draft = Editor::new();
                         baseline.set(draft.fingerprint());
                         editor.set(Some(draft));
                         confirmation.set(None);
-                    }>{move || t("新建隧道", "New tunnel")}</button>
-                </div>
-                <label class="directory-filter" for="tunnel-filter">{move || t("筛选当前页", "Filter this page")}
-                    <input id="tunnel-filter" type="search" autocomplete="off" placeholder=move || t("服务名称、主机或入口", "Service name, host or ingress") prop:value=move || query.get() on:input=move |ev| query.set(event_target_value(&ev)) />
-                </label>
+                    }><Glyph icon=Icon::Plus />{move || t("新建隧道", "New tunnel")}</button>
+                </header>
                 <div class="tunnel-records" aria-busy=move || busy.get().to_string()>
                     {move || page.get().map(|mut value| {
-                        let query = query.get().trim().to_lowercase();
+                        let current = filter.get();
                         let has_services = !value.services.is_empty();
-                        if !query.is_empty() {
-                            hosts.with(|hosts| value.services.retain(|service| {
-                                let host = &service.definition.host_device_id;
-                                service.definition.name.to_lowercase().contains(&query)
-                                    || service.id.to_lowercase().contains(&query)
-                                    || host.to_lowercase().contains(&query)
-                                    || ingress_label(&service.definition.requested_ingress).to_lowercase().contains(&query)
-                                    || hosts.iter().any(|device| &device.id == host && device.name.to_lowercase().contains(&query))
-                            }));
-                        }
+                        value.services.retain(|service| current.matches(service));
                         if value.services.is_empty() && has_services {
                             view! { <p class="empty-state">{move || t("本页没有匹配的服务。", "No matching services on this page.")}</p> }.into_any()
                         } else if value.services.is_empty() {
@@ -509,45 +524,82 @@ pub(super) fn ServicesPanel(
                         value.services.into_iter().map(|service| {
                             let edit = service.clone();
                             let revoke = service.clone();
-                            let status = approval_label(service.approval);
-                            let publication_status = publication_label(service.publication);
-                            let ingress = ingress_label(&service.definition.requested_ingress);
+                            let (protocol, style) = match &service.definition.requested_ingress {
+                                ServiceIngress::Http { .. } => ("HTTP", "http"),
+                                ServiceIngress::Https { .. } => ("HTTPS", "http"),
+                                ServiceIngress::Tcp { .. } => ("TCP", "tcp"),
+                                ServiceIngress::Udp { .. } => ("UDP", "udp"),
+                            };
                             let host = hosts.with(|hosts| hosts.iter().find(|host| host.id == service.definition.host_device_id).cloned());
                             let host_name = host.as_ref().map(|host| host.name.clone()).unwrap_or_else(|| t("设备不可用", "Device unavailable").into());
-                            let copy_address = (service.publication == ServicePublicationStatus::Published
-                                && matches!(&service.definition.requested_ingress, ServiceIngress::Http { .. } | ServiceIngress::Https { .. }))
-                                .then(|| ingress.clone());
                             let revoked = service.approval == ServiceApprovalState::Revoked;
+                            let running = service.publication == ServicePublicationStatus::Published;
+                            let stopping = service.publication == ServicePublicationStatus::Stopping;
+                            let waiting = service.approval == ServiceApprovalState::Pending;
+                            let offline = host.is_some_and(|device| !device.online);
+                            let is_web = style == "http";
+                            let ingress = ingress_label(&service.definition.requested_ingress);
+                            let endpoint = running.then_some(ingress);
+                            let label = move || {
+                                if running { t("运行中", "Running") }
+                                else if stopping { t("正在停止", "Stopping") }
+                                else if waiting { t("等待主机批准", "Waiting for host approval") }
+                                else if offline { t("设备离线", "Device offline") }
+                                else { approval_label(service.approval) }
+                            };
                             let stop_publication = StoredValue::new((service.id.clone(), service.revision));
-                            view! { <article class="tunnel-record">
-                                <header class="tunnel-record-head"><super::WorkspaceIcon kind=super::Section::Services /><h3 title=service.definition.name.clone()>{service.definition.name.clone()}</h3><span class="status-label">{publication_status}</span></header>
-                                <div class="tunnel-route">
-                                    <div>
-                                        <span>{move || t("访问地址", "Address")}</span><code>{ingress}</code>
-                                        {copy_address.map(|address| view! {
-                                            <a href=address.clone() target="_blank" rel="noopener noreferrer">{move || t("打开", "Open")}</a>
-                                            <super::CopyText value=address label=Signal::derive(move || t("复制地址", "Copy address")) />
-                                        })}
+                            view! {
+                                <article class="tunnel-record">
+                                    <span class=format!("tunnel-protocol {style}")>{protocol}</span>
+                                    <div class="tunnel-identity">
+                                        <h3 title=service.definition.name.clone()>{service.definition.name.clone()}</h3>
+                                        <p><Glyph icon=Icon::Monitor />{host_name}</p>
                                     </div>
-                                    <span class="route-connector" aria-hidden="true"></span>
-                                    <div>
-                                        <span>{move || t("运行设备", "Device")}</span><strong>{host_name}</strong>
-                                        {host.is_some_and(|device| !device.online).then(|| view! { <small>{move || t("设备离线", "Device offline")}</small> })}
+                                    <div class="tunnel-address" class:address-empty=!running>
+                                        {match endpoint {
+                                            Some(address) => {
+                                                let copy = address.clone();
+                                                let link = address.clone();
+                                                view! {
+                                                    <code title=address.clone()>{address.clone()}</code>
+                                                    {is_web.then(|| view! {
+                                                        <super::CopyText value=copy label=Signal::derive(move || t("复制地址", "Copy address")) icon=true />
+                                                        <a class="reference-icon-button" href=link target="_blank" rel="noopener noreferrer"
+                                                            aria-label=move || t("打开地址", "Open address") title=move || t("打开地址", "Open address")><Glyph icon=Icon::External /></a>
+                                                    })}
+                                                }.into_any()
+                                            }
+                                            None => view! { <span>{move || if waiting { t("主机批准后分配地址", "Address pending host approval") } else { t("尚未发布", "Unpublished") }}</span> }.into_any(),
+                                        }}
                                     </div>
-                                </div>
-                                <footer class="tunnel-record-foot"><p>{status}</p><div class="tunnel-actions">
-                                <Show when=move || service.publication != ServicePublicationStatus::NotPublished>
-                                    <button class="danger" type="button" disabled=move || busy.get() on:click=move |_| { let (id, revision) = stop_publication.get_value(); submit.run(Command::StopPublication { id, revision }); }>{move || t("停止发布", "Stop publication")}</button>
-                                </Show>
-                                <button class="secondary" type="button" disabled=move || busy.get() || revoked on:click=move |_| { baseline.set(Editor::from_view(&edit).fingerprint()); editor.set(Some(Editor::from_view(&edit))); confirmation.set(None); }>{move || t("编辑配置", "Edit configuration")}</button>
-                                <button class="danger" type="button" disabled=move || busy.get() || revoked on:click=move |_| confirmation.set(Some(revoke.clone()))>{move || t("撤销", "Revoke")}</button>
-                                </div></footer>
-                            </article> }
+                                    <span class="tunnel-pill" class:running=running class:attention=move || waiting || stopping><i></i>{label}</span>
+                                    <button class="tunnel-switch" type="button" role="switch" aria-checked=running.to_string()
+                                        disabled=move || busy.get() || !running
+                                        aria-label=move || t("停止发布", "Stop publication")
+                                        title=move || if running { t("停止发布", "Stop publication") } else { t("请在运行设备上启动", "Start on the device") }
+                                        on:click=move |_| {
+                                            let (id, revision) = stop_publication.get_value();
+                                            submit.run(Command::StopPublication { id, revision });
+                                        }><span></span></button>
+                                    <details class="tunnel-more">
+                                        <summary class="reference-icon-button" aria-label=move || t("隧道选项", "Tunnel options")><Glyph icon=Icon::More /></summary>
+                                        <div>
+                                            <button class="text-button" type="button" disabled=move || busy.get() || revoked on:click=move |_| {
+                                                let draft = Editor::from_view(&edit);
+                                                baseline.set(draft.fingerprint());
+                                                editor.set(Some(draft));
+                                                confirmation.set(None);
+                                            }>{move || t("编辑配置", "Edit configuration")}</button>
+                                            <button class="text-button" type="button" disabled=move || busy.get() || revoked on:click=move |_| confirmation.set(Some(revoke.clone()))>{move || t("撤销", "Revoke")}</button>
+                                        </div>
+                                    </details>
+                                </article>
+                            }
                         }).collect_view().into_any()
                         }
                     })}
                 </div>
-                <div class="audit-pagination">
+                <div class="audit-pagination" hidden=move || !page.with(|page| page.as_ref().is_some_and(|page| page.more || page.services.len() >= 50))>
                     <button class="secondary" type="button" disabled=move || busy.get() on:click=move |_| submit.run(Command::List(None))>{move || t("第一页", "First page")}</button>
                     <button class="secondary" type="button" disabled=move || busy.get() || !page.with(|page| page.as_ref().is_some_and(|page| page.more)) on:click=move |_| {
                         let after = page.with_untracked(|page| page.as_ref().and_then(|page| page.next_id.clone()));
@@ -569,7 +621,10 @@ pub(super) fn ServicesPanel(
                     </super::TaskDialog>
                 </Show>
             </section>
-            <exposure::ServiceExposurePanel api page session_revision auth_failure />
+            <details class="tunnel-experimental">
+                <summary>{move || t("访问和共享", "Access and sharing")}</summary>
+                <exposure::ServiceExposurePanel api page session_revision auth_failure />
+            </details>
             <details class="tunnel-experimental">
                 <summary>{move || t("实验功能", "Experimental features")}</summary>
                 <private_web::PrivateWebPanel api session_revision auth_failure active />
@@ -580,7 +635,7 @@ pub(super) fn ServicesPanel(
                 <p class="muted">{move || t("修改配置后，原目标批准会失效。", "Changing a configuration invalidates its previous target approval.")}</p></details>
                 <Show when=move || editor.with(Option::is_some)>
                     <super::TaskDialog open=Signal::derive(move || editor.with(Option::is_some))
-                        label=Signal::derive(move || t("入口配置", "Ingress configuration").to_owned()) on_close=editor_close>
+                        label=Signal::derive(move || t("入口配置", "Ingress configuration").to_owned()) on_close=editor_close drawer=true>
                     <form class="service-editor" on:submit=save>
                         <header class="dialog-head"><h2>{move || editor.with(|value| if value.as_ref().is_some_and(|value| value.revision.is_some()) { t("编辑穿透服务", "Edit tunnel") } else { t("新建穿透服务", "New tunnel") })}</h2><p>{move || t("保存后，请在主机确认内网目标。", "After saving, approve the internal target on the host.")}</p></header>
                         <div class="service-editor-body">
@@ -606,9 +661,20 @@ pub(super) fn ServicesPanel(
                             </label>
                             </section>
                             <section class="form-section"><h3>{move || t("访问入口", "Ingress and access")}</h3>
-                            <label>{move || t("协议", "Protocol")}<select prop:value=move || editor.with(|v| v.as_ref().map(|v| v.protocol.clone()).unwrap_or_default()) on:change=move |event| editor.update(|v| if let Some(v) = v { v.protocol = event_target_value(&event); })>
-                                <option value="http">"HTTP"</option><option value="https">"HTTPS"</option><option value="tcp">"TCP"</option><option value="udp">"UDP"</option>
-                            </select></label>
+                            <div class="tunnel-protocol-field">
+                                <span id="tunnel-protocol-label">{move || t("类型", "Type")}</span>
+                                <div class="home-segment" role="group" aria-labelledby="tunnel-protocol-label">
+                                    {["http", "https", "tcp", "udp"].into_iter().map(|protocol| view! {
+                                        <button type="button" aria-pressed=move || editor.with(|v| v.as_ref().is_some_and(|v| v.protocol == protocol)).to_string()
+                                            on:click=move |_| editor.update(|draft| if let Some(draft) = draft {
+                                                let was_web = matches!(draft.protocol.as_str(), "http" | "https");
+                                                let is_web = matches!(protocol, "http" | "https");
+                                                if was_web != is_web { draft.ingress.clear(); }
+                                                draft.protocol = protocol.into();
+                                            })>{protocol.to_uppercase()}</button>
+                                    }).collect_view()}
+                                </div>
+                            </div>
                             {field(editor, Field::Ingress, "入口域名或端口", "Ingress domain or port", 253)}
                             </section>
                             <details class="form-section"><summary>{move || t("高级选项", "Advanced options")}</summary>
@@ -711,13 +777,28 @@ fn approval_label(state: ServiceApprovalState) -> &'static str {
         ServiceApprovalState::Revoked => t("已撤销", "Revoked"),
     }
 }
-fn publication_label(state: ServicePublicationStatus) -> &'static str {
-    match state {
-        ServicePublicationStatus::NotPublished => t("未发布", "Not published"),
-        ServicePublicationStatus::Published => t("已发布", "Published"),
-        ServicePublicationStatus::Stopping => t("正在停止", "Stopping"),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TunnelFilter {
+    All,
+    Running,
+    Attention,
+}
+
+impl TunnelFilter {
+    fn matches(self, service: &ServiceView) -> bool {
+        match self {
+            Self::All => true,
+            Self::Running => service.publication == ServicePublicationStatus::Published,
+            Self::Attention => {
+                matches!(
+                    service.approval,
+                    ServiceApprovalState::Pending | ServiceApprovalState::Invalidated
+                ) || service.publication == ServicePublicationStatus::Stopping
+            }
+        }
     }
 }
+
 fn ingress_label(ingress: &ServiceIngress) -> String {
     match ingress {
         ServiceIngress::Http { hostname } => format!("http://{hostname}"),

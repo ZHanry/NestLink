@@ -1,0 +1,67 @@
+use leptos::prelude::*;
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Monitor,
+    Folder,
+    Link,
+    Search,
+    Shield,
+    Eye,
+    Arrow,
+    Chevron,
+    Plus,
+    Grid,
+    List,
+    More,
+    Copy,
+    External,
+}
+
+#[component]
+pub fn Glyph(icon: Icon) -> impl IntoView {
+    let markup = match icon {
+        Icon::Monitor => {
+            r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#
+        }
+        Icon::Folder => {
+            r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#
+        }
+        Icon::Link => {
+            r#"<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>"#
+        }
+        Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>"#,
+        Icon::Shield => r#"<path d="M12 3 5 6v6c0 4 3 7.5 7 9 4-1.5 7-5 7-9V6zM9 12l2 2 4-4"/>"#,
+        Icon::Eye => {
+            r#"<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#
+        }
+        Icon::Arrow => r#"<path d="M4 12h16m-6-6 6 6-6 6"/>"#,
+        Icon::Chevron => r#"<path d="m6 9 6 6 6-6"/>"#,
+        Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
+        Icon::Grid => {
+            r#"<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>"#
+        }
+        Icon::List => r#"<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>"#,
+        Icon::More => {
+            r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#
+        }
+        Icon::Copy => {
+            r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>"#
+        }
+        Icon::External => r#"<path d="M13 5h6v6m0-6-8 8M17 13v6H5V7h6"/>"#,
+    };
+    view! {
+        <svg class="reference-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
+            aria-hidden="true" focusable="false" inner_html=markup></svg>
+    }
+}
+
+#[component]
+pub fn ScreenArt(#[prop(default = 0)] palette: usize) -> impl IntoView {
+    view! {
+        <div class=format!("screen-art palette-{}", palette % 4) aria-hidden="true">
+            <span></span><span></span>
+        </div>
+    }
+}

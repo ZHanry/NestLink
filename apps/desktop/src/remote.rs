@@ -34,6 +34,9 @@ pub(crate) struct RemoteForm {
     pub(super) devices_read: u64,
     pub(super) requests_read: u64,
     search: String,
+    device_review: bool,
+    device_list: bool,
+    device_filter: usize,
     inspector_tab: usize,
     pub(super) permissions: PermissionSet,
     permission_device: Option<String>,
@@ -65,6 +68,9 @@ impl Default for RemoteForm {
             devices_read: 0,
             requests_read: 0,
             search: String::new(),
+            device_review: false,
+            device_list: false,
+            device_filter: 0,
             inspector_tab: 0,
             permissions: PermissionSet::DESKTOP,
             permission_device: None,
@@ -230,288 +236,473 @@ impl DesktopApp {
             .installation
             .as_ref()
             .map(|local| local.device_id.as_str());
-        let enrolled = snapshot.devices.data.as_deref().is_some_and(|devices| {
-            devices
-                .iter()
-                .any(|view| Some(view.device.id.as_str()) == local_id && !view.revoked)
-        });
-        widgets::surface(ui).inner_margin(0).show(ui, |ui| {
-            let width = ui.available_width();
-            let height = ui.available_height().max(200.);
-            let directory_width = (width * 0.30).clamp(202., 340.);
-            let detail_width = (width - directory_width - 1.).max(200.);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.;
-                widgets::fixed_region(
-                    ui,
-                    "remote-device-directory",
-                    egui::vec2(directory_width, height),
-                    |ui| {
-                        let bounds = ui.max_rect();
-                        ui.painter().vline(
-                            bounds.right(),
-                            bounds.y_range(),
-                            ui.visuals().widgets.noninteractive.bg_stroke,
-                        );
-                        egui::Frame::new()
-                            .inner_margin(if directory_width < 250. { 12 } else { 20 })
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x =
-                                    self.tokens.spacing.egui_item_horizontal;
-                                self.remote_device_list(ui, snapshot, local_id);
-                            });
-                    },
-                );
-                widgets::fixed_region(
-                    ui,
-                    "remote-device-inspector",
-                    egui::vec2(detail_width, height),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = self.tokens.spacing.egui_item_horizontal;
-                        self.remote_connection_options(ui, snapshot, enrolled);
-                    },
-                );
-            });
-        });
-    }
-
-    fn remote_device_list(
-        &mut self,
-        ui: &mut egui::Ui,
-        snapshot: &Snapshot,
-        local_id: Option<&str>,
-    ) {
-        let heading = ui.label(
-            egui::RichText::new(self.t("设备目录", "Your computers"))
-                .font(theme::heading_font(16.)),
-        );
-        ui.horizontal(|ui| {
-            let clear = !self.remote.search.is_empty();
-            let width = ui.available_width() - if clear { 44. } else { 0. };
-            let search = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.remote.search)
-                        .desired_width(width.max(60.))
-                        .hint_text(if self.english {
-                            "Name or device ID"
-                        } else {
-                            "名称或设备 ID"
-                        })
-                        .margin(egui::Margin {
-                            left: 30,
-                            right: 8,
-                            top: 7,
-                            bottom: 7,
-                        })
-                        .char_limit(128),
-                )
-                .labelled_by(heading.id)
-                .on_hover_text(self.t("搜索设备 (Ctrl+F)", "Find a computer (Ctrl+F)"));
-            icons::paint(
-                ui,
-                Icon::Search,
-                search.rect.left_center() + egui::vec2(15., 0.),
-                16.,
-                ui.visuals().weak_text_color(),
-            );
-            if !clear && !search.has_focus() && search.rect.width() >= 230. {
-                ui.painter().text(
-                    search.rect.right_center() - egui::vec2(10., 0.),
-                    egui::Align2::RIGHT_CENTER,
-                    "Ctrl+F",
-                    egui::FontId::proportional(11.),
-                    ui.visuals().weak_text_color(),
-                );
-            }
-            if ui.ctx().memory(|memory| memory.top_modal_layer().is_none())
-                && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F))
-            {
-                search.request_focus();
-            }
-            if clear
-                && icons::tool_button(ui, Icon::Close, self.t("清除搜索", "Clear search")).clicked()
-            {
-                self.remote.search.clear();
-                search.request_focus();
-            }
-        });
-        let query = self.remote.search.trim().to_lowercase();
-        let mut hosts: Vec<_> = snapshot
+        let devices = snapshot
             .devices
             .data
             .as_deref()
             .filter(|_| snapshot.devices.error.is_none())
-            .into_iter()
-            .flatten()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let local = devices
+            .iter()
+            .find(|device| Some(device.device.id.as_str()) == local_id && !device.revoked);
+        let mut hosts: Vec<_> = devices
+            .iter()
             .filter(|view| is_eligible_host(view, local_id))
-            .filter(|view| {
-                query.is_empty()
-                    || view.device.name.to_lowercase().contains(&query)
-                    || view.device.id.to_lowercase().contains(&query)
-            })
             .collect();
         hosts.sort_by_key(|view| !view.online);
-        let state_width = ui.available_width();
-        widgets::fixed_region(
-            ui,
-            "device-directory-state",
-            egui::vec2(state_width, 28.),
-            |ui| {
-                let (text, error) = if let Some(error) = &snapshot.devices.error {
-                    (widgets::failure(error, self.english), true)
-                } else if snapshot.devices.loading.is_some() {
-                    (self.t("正在刷新设备", "Refreshing devices").into(), false)
-                } else {
-                    (
-                        if self.english {
-                            format!(
-                                "{} {}",
-                                hosts.len(),
-                                if hosts.len() == 1 {
-                                    "computer"
-                                } else {
-                                    "computers"
-                                }
-                            )
-                        } else {
-                            format!("{} 台设备", hosts.len())
-                        },
-                        false,
-                    )
-                };
-                let color = if error {
-                    ui.visuals().error_fg_color
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&text).small().color(color)).truncate(),
-                )
-                .on_hover_text(text);
-            },
-        );
-        ui.separator();
+        let query = self.remote.search.trim().to_lowercase();
+        let target = hosts
+            .iter()
+            .copied()
+            .find(|view| view.device.id.eq_ignore_ascii_case(&query))
+            .or_else(|| {
+                hosts
+                    .iter()
+                    .copied()
+                    .find(|view| view.device.name.eq_ignore_ascii_case(&query))
+            })
+            .or_else(|| {
+                let mut matches = hosts.iter().copied().filter(|view| {
+                    !query.is_empty() && view.device.name.to_lowercase().contains(&query)
+                });
+                let only = matches.next()?;
+                matches.next().is_none().then_some(only)
+            });
+        let mut picked = None;
+        let mut change_host_settings = false;
         egui::ScrollArea::vertical()
-            .id_salt("remote-device-picker")
-            .max_height(ui.available_height())
+            .id_salt("remote-home")
             .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
-                if hosts.is_empty()
-                    && snapshot.devices.loading.is_none()
-                    && snapshot.devices.error.is_none()
-                {
-                    ui.add_space(12.);
-                    ui.strong(self.t(
-                        if query.is_empty() {
-                            "添加另一台电脑"
-                        } else {
-                            "没有匹配的设备"
-                        },
-                        if query.is_empty() {
-                            "Add another computer"
-                        } else {
-                            "No matching computers"
-                        },
-                    ));
-                    if query.is_empty() {
-                        ui.label(self.t(
-                            "在另一台 Windows 电脑登录同一服务器，然后刷新。",
-                            "Sign in to the same server on another Windows computer, then refresh.",
-                        ));
-                    }
-                }
-                for view in hosts {
-                    ui.push_id(&view.device.id, |ui| {
-                        let selected =
-                            self.remote.host_device_id.as_deref() == Some(view.device.id.as_str());
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 58.),
-                            egui::Sense::click(),
+                let width = (ui.available_width() - 16.) / 2.;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.;
+                    widgets::fixed_region(ui, "this-pc-card", egui::vec2(width, 218.), |ui| {
+                        let rect = ui.max_rect();
+                        crate::reference_art::gradient(
+                            ui.painter(),
+                            rect,
+                            14.,
+                            theme::color("#6A4BD6"),
+                            theme::color("#3B2A96"),
                         );
-                        let status = self.device_presence(view);
-                        let response = response.on_hover_text(format!(
-                            "{}\n{}\n{}\n{}",
-                            view.device.name, status, view.device.platform, view.device.id
-                        ));
-                        // Keep the action label as the exact device name for assistive technology.
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::SelectableLabel,
-                                ui.is_enabled(),
-                                selected,
-                                &view.device.name,
+                        egui::Frame::new().inner_margin(18).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 7.;
+                            ui.spacing_mut().interact_size.y = 24.;
+                            ui.visuals_mut().override_text_color = Some(egui::Color32::WHITE);
+                            ui.horizontal(|ui| {
+                                let (icon, _) = ui.allocate_exact_size(
+                                    egui::vec2(20., 20.),
+                                    egui::Sense::hover(),
+                                );
+                                icons::paint(
+                                    ui,
+                                    Icon::Monitor,
+                                    icon.center(),
+                                    16.,
+                                    egui::Color32::WHITE,
+                                );
+                                ui.label(
+                                    egui::RichText::new(self.t("这台电脑", "This PC"))
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                );
+                                if let Some(local) = local {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let state = if local.online {
+                                                self.t("在线", "Online")
+                                            } else {
+                                                self.t("离线", "Offline")
+                                            };
+                                            let badge = egui::Frame::new()
+                                                .fill(egui::Color32::from_white_alpha(36))
+                                                .corner_radius(12.)
+                                                .inner_margin(egui::Margin::symmetric(10, 4));
+                                            badge.show(ui, |ui| {
+                                                ui.small(state);
+                                            });
+                                        },
+                                    );
+                                }
+                            });
+                            let name = local
+                                .map(|view| view.device.name.clone())
+                                .unwrap_or_else(local_computer_name);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&name).font(theme::heading_font(23.)),
+                                )
+                                .truncate(),
                             )
+                            .on_hover_text(name);
+                            ui.small(self.t("设备识别码", "Device ID"));
+                            if let Some(id) = local_id {
+                                ui.horizontal(|ui| {
+                                    let id_width = (ui.available_width() - 86.).max(64.);
+                                    ui.add_sized(
+                                        [id_width, 24.],
+                                        egui::Label::new(egui::RichText::new(id).monospace())
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(id);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(self.t("复制 ID", "Copy ID"))
+                                                .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(id.to_owned());
+                                    }
+                                });
+                            }
+                            ui.add_space(9.);
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if local.is_none()
+                                    && snapshot.devices.loading.is_none()
+                                    && ui
+                                        .add(
+                                            egui::Button::new(self.t("重新登记", "Enroll"))
+                                                .frame(false),
+                                        )
+                                        .clicked()
+                                {
+                                    self.action(
+                                        snapshot,
+                                        Action::EnrollLocalDevice {
+                                            name: local_computer_name(),
+                                            platform: super::management::local_platform().into(),
+                                            capabilities: super::management::local_capabilities(),
+                                            path_mode: "direct_preferred".into(),
+                                        },
+                                    );
+                                }
+                                change_host_settings = ui
+                                    .add(
+                                        egui::Button::new(self.t("本机访问", "Host access"))
+                                            .frame(false),
+                                    )
+                                    .clicked();
+                            });
                         });
-                        let accent = ui.visuals().hyperlink_color;
-                        if selected || response.hovered() {
-                            let fill = if selected {
-                                ui.visuals().selection.bg_fill.gamma_multiply(0.12)
-                            } else {
-                                ui.visuals().faint_bg_color
-                            };
-                            ui.painter().rect_filled(rect, 8., fill);
-                        }
-                        if response.has_focus() {
-                            ui.painter().rect_stroke(
-                                rect.shrink(1.),
-                                8.,
-                                egui::Stroke::new(1.5, accent),
-                                egui::StrokeKind::Inside,
+                    });
+                    widgets::fixed_region(ui, "connect-card", egui::vec2(width, 218.), |ui| {
+                        let rect = ui.max_rect();
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, 14., ui.visuals().window_fill);
+                        painter.rect_stroke(
+                            rect,
+                            14.,
+                            ui.visuals().window_stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        egui::Frame::new().inner_margin(18).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 8.;
+                            ui.label(
+                                egui::RichText::new(self.t("远程控制设备", "Control a device"))
+                                    .font(theme::heading_font(19.)),
                             );
+                            let hint = self.t("输入设备识别码或名称", "Enter a device ID or name");
+                            let search = ui
+                                .horizontal(|ui| {
+                                    let has_query = !self.remote.search.is_empty();
+                                    let width =
+                                        ui.available_width() - if has_query { 44. } else { 0. };
+                                    let search = ui.add_sized(
+                                        [width.max(110.), 39.],
+                                        egui::TextEdit::singleline(&mut self.remote.search)
+                                            .margin(egui::Margin {
+                                                left: 34,
+                                                right: 10,
+                                                top: 8,
+                                                bottom: 8,
+                                            })
+                                            .hint_text(hint)
+                                            .char_limit(128),
+                                    );
+                                    if has_query
+                                        && icons::tool_button(
+                                            ui,
+                                            Icon::Close,
+                                            self.t("清除搜索", "Clear search"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.remote.search.clear();
+                                        search.request_focus();
+                                    }
+                                    search
+                                })
+                                .inner;
+                            icons::paint(
+                                ui,
+                                Icon::Search,
+                                search.rect.left_center() + egui::vec2(17., 0.),
+                                16.,
+                                ui.visuals().weak_text_color(),
+                            );
+                            if ui.ctx().memory(|memory| memory.top_modal_layer().is_none())
+                                && ui.input_mut(|input| {
+                                    input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
+                                })
+                            {
+                                search.request_focus();
+                            }
+                            let enter = search.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                            ui.horizontal_wrapped(|ui| {
+                                for (tab, zh, en) in [
+                                    (RemoteTab::Devices, "远程桌面", "Desktop"),
+                                    (RemoteTab::Files, "文件传输", "File transfer"),
+                                ] {
+                                    if widgets::tab(ui, self.remote.tab == tab, self.t(zh, en))
+                                        .clicked()
+                                    {
+                                        self.remote.tab = tab;
+                                        self.remote.inspector_tab = 0;
+                                    }
+                                }
+                            });
+                            if (widgets::primary_button(
+                                ui,
+                                self.t("连接", "Connect"),
+                                target.is_some(),
+                            )
+                            .clicked()
+                                || enter)
+                                && let Some(host) = target
+                            {
+                                picked = Some(host.device.id.clone());
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(self.t(
+                                        "按设备名称或识别码搜索",
+                                        "Search by device name or ID",
+                                    ))
+                                    .small()
+                                    .weak(),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
+                ui.add_space(16.);
+                let online = hosts.iter().filter(|device| device.online).count();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(self.t("我的设备", "My devices"))
+                            .font(theme::heading_font(18.)),
+                    );
+                    for (index, label) in [
+                        self.t("全部", "All").to_owned(),
+                        format!("{} {online}", self.t("在线", "Online")),
+                        format!("{} {}", self.t("离线", "Offline"), hosts.len() - online),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if ui
+                            .selectable_label(self.remote.device_filter == index, label)
+                            .clicked()
+                        {
+                            self.remote.device_filter = index;
                         }
-                        let icon_center = rect.left_center() + egui::vec2(23., 0.);
-                        ui.painter().rect_filled(
-                            egui::Rect::from_center_size(icon_center, egui::vec2(34., 34.)),
-                            7.,
-                            if selected {
-                                ui.visuals().window_fill
+                    }
+                    let view = if self.remote.device_list {
+                        self.t("卡片", "Cards")
+                    } else {
+                        self.t("列表", "List")
+                    };
+                    if ui.button(view).clicked() {
+                        self.remote.device_list = !self.remote.device_list;
+                    }
+                    if ui
+                        .add_enabled(
+                            snapshot.devices.loading.is_none(),
+                            egui::Button::new(self.t("刷新", "Refresh")),
+                        )
+                        .clicked()
+                    {
+                        self.load(snapshot, Page::Devices);
+                    }
+                });
+                if let Some(error) = &snapshot.devices.error {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        widgets::failure(error, self.english),
+                    );
+                }
+                hosts.retain(|view| {
+                    (self.remote.device_filter == 0
+                        || view.online == (self.remote.device_filter == 1))
+                        && (query.is_empty()
+                            || view.device.name.to_lowercase().contains(&query)
+                            || view.device.id.to_lowercase().contains(&query))
+                });
+                if hosts.is_empty() && !query.is_empty() {
+                    ui.small(self.t("没有匹配的设备", "No matching devices"));
+                }
+                let width = ui.available_width();
+                let columns = if self.remote.device_list {
+                    1
+                } else if width >= 880. {
+                    4
+                } else if width >= 640. {
+                    3
+                } else {
+                    2
+                };
+                let card_width = (width - 12. * (columns - 1) as f32) / columns as f32;
+                let preview = if self.remote.device_list {
+                    0.
+                } else {
+                    (card_width * 0.56).clamp(70., 155.)
+                };
+                let slots = hosts.len() + 1;
+                for row in (0..slots).step_by(columns) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.;
+                        for index in row..(row + columns).min(slots) {
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::vec2(card_width, preview + 66.),
+                                egui::Sense::click(),
+                            );
+                            let stroke = if response.hovered() || response.has_focus() {
+                                egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
                             } else {
-                                ui.visuals().faint_bg_color
-                            },
-                        );
-                        icons::paint(
-                            ui,
-                            Icon::Monitor,
-                            icon_center,
-                            18.,
-                            if selected {
-                                accent
+                                ui.visuals().window_stroke
+                            };
+                            let painter = ui.painter();
+                            painter.rect_filled(rect, 14., ui.visuals().window_fill);
+                            painter.rect_stroke(rect, 14., stroke, egui::StrokeKind::Inside);
+                            if let Some(host) = hosts.get(index) {
+                                let name = &host.device.name;
+                                let status = self.device_presence(host);
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
+                                });
+                                let response = response.on_hover_text(format!(
+                                    "{}\n{}\n{}",
+                                    name, status, host.device.id
+                                ));
+                                if preview > 0. {
+                                    let image = egui::Rect::from_min_size(
+                                        rect.min + egui::vec2(6., 6.),
+                                        egui::vec2(card_width - 12., preview),
+                                    );
+                                    let palette = host.device.id.bytes().map(usize::from).sum();
+                                    crate::reference_art::screen(
+                                        painter,
+                                        image,
+                                        palette,
+                                        host.online,
+                                    );
+                                    icons::paint(
+                                        ui,
+                                        Icon::Monitor,
+                                        image.center(),
+                                        26.,
+                                        egui::Color32::WHITE,
+                                    );
+                                }
+                                let text =
+                                    painter.with_clip_rect(rect.shrink2(egui::vec2(12., 1.)));
+                                text.text(
+                                    rect.left_bottom() + egui::vec2(12., -39.),
+                                    egui::Align2::LEFT_CENTER,
+                                    name,
+                                    theme::heading_font(15.),
+                                    ui.visuals().text_color(),
+                                );
+                                let position = rect.left_bottom() + egui::vec2(15., -19.);
+                                text.circle_filled(
+                                    position,
+                                    3.,
+                                    self.presence_color(ui, host.online),
+                                );
+                                text.text(
+                                    position + egui::vec2(9., 0.),
+                                    egui::Align2::LEFT_CENTER,
+                                    format!("{status} · {}", host.device.platform),
+                                    egui::FontId::proportional(11.),
+                                    ui.visuals().weak_text_color(),
+                                );
+                                if response.clicked() {
+                                    picked = Some(host.device.id.clone());
+                                }
                             } else {
-                                ui.visuals().weak_text_color()
-                            },
-                        );
-                        let text_rect = egui::Rect::from_min_max(
-                            rect.min + egui::vec2(50., 5.),
-                            rect.max - egui::vec2(8., 5.),
-                        );
-                        let painter = ui.painter().with_clip_rect(text_rect);
-                        painter.text(
-                            text_rect.min + egui::vec2(0., 14.),
-                            egui::Align2::LEFT_CENTER,
-                            &view.device.name,
-                            theme::heading_font(13.),
-                            ui.visuals().text_color(),
-                        );
-                        let status_color = self.presence_color(ui, view.online);
-                        painter.circle_filled(
-                            text_rect.min + egui::vec2(3., 35.),
-                            3.,
-                            status_color,
-                        );
-                        painter.text(
-                            text_rect.min + egui::vec2(11., 35.),
-                            egui::Align2::LEFT_CENTER,
-                            &status,
-                            egui::FontId::proportional(11.),
-                            ui.visuals().weak_text_color(),
-                        );
-                        if response.clicked() {
-                            self.remote.host_device_id = Some(view.device.id.clone());
+                                let add = self.t("＋ 添加设备", "＋ Add device");
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::WidgetType::Link, true, add)
+                                });
+                                painter.text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    add,
+                                    theme::heading_font(15.),
+                                    ui.visuals().hyperlink_color,
+                                );
+                                if response
+                                    .on_hover_text(self.t(
+                                        "在另一台电脑安装 NestLink 并登录",
+                                        "Install NestLink and sign in on another computer",
+                                    ))
+                                    .clicked()
+                                {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                        "https://github.com/ZHanry/NestLink/releases",
+                                    ));
+                                }
+                            }
                         }
                     });
                 }
             });
+        if change_host_settings {
+            self.remote.tab = RemoteTab::Host;
+        }
+        if let Some(id) = picked {
+            self.review_remote_device(id);
+        }
+        let connecting = self.remote.flow.as_ref().is_some_and(|flow| flow.is_busy());
+        if self.remote.device_review && self.remote.host_device_id.is_some() && !connecting {
+            let ctx = ui.ctx().clone();
+            let modal = egui::Modal::new(egui::Id::new("device-review")).show(&ctx, |ui| {
+                let title = self.t("连接选项", "Connection options");
+                let close = ui
+                    .horizontal(|ui| {
+                        ui.label(egui::RichText::new(title).font(theme::heading_font(18.)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            icons::tool_button(ui, Icon::Close, self.t("关闭", "Close")).clicked()
+                        })
+                        .inner
+                    })
+                    .inner;
+                let bounds = ctx.content_rect().size() - egui::vec2(96., 110.);
+                widgets::fixed_region(
+                    ui,
+                    "connection-review",
+                    bounds.min(egui::vec2(630., 510.)),
+                    |ui| {
+                        self.remote_connection_options(ui, snapshot, local.is_some());
+                    },
+                );
+                close
+            });
+            if modal.inner
+                || modal.should_close()
+                || self.remote.flow.as_ref().is_some_and(|flow| flow.is_busy())
+            {
+                self.remote.device_review = false;
+            }
+        }
     }
 
     fn remote_connection_options(
@@ -971,6 +1162,18 @@ impl DesktopApp {
     pub(crate) fn show_remote_requests(&mut self) {
         self.remote.tab = RemoteTab::Sessions;
     }
+    pub(crate) fn remote_requests_selected(&self) -> bool {
+        self.remote.tab == RemoteTab::Sessions
+    }
+    pub(crate) fn show_remote_home(&mut self) {
+        self.remote.tab = RemoteTab::Devices;
+        self.remote.device_review = false;
+    }
+    pub(crate) fn review_remote_device(&mut self, id: String) {
+        self.remote.host_device_id = Some(id);
+        self.remote.inspector_tab = 0;
+        self.remote.device_review = true;
+    }
     pub(crate) fn remote_host_settings(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         self.remote_password_host_panel(ui, snapshot);
         if let Some(command) =
@@ -982,218 +1185,37 @@ impl DesktopApp {
         }
     }
     pub(crate) fn remote_page(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        let short = ui.ctx().content_rect().height() < 700.;
-        let title_size = if short {
-            22.
-        } else {
-            self.tokens.typography.title
-        };
-        ui.label(
-            egui::RichText::new(self.t("远程桌面", "Remote desktop"))
-                .font(theme::heading_font(title_size)),
-        );
         reconcile_host_selection(&mut self.remote, snapshot);
-        let waiting = incoming_requests(snapshot).count();
-        let local_id = snapshot
-            .installation
-            .as_ref()
-            .map(|local| local.device_id.as_str());
-        let local = snapshot
-            .devices
-            .data
-            .as_deref()
-            .into_iter()
-            .flatten()
-            .find(|view| Some(view.device.id.as_str()) == local_id && !view.revoked);
-        let workspace_width = ui.available_width();
-        widgets::fixed_region(
-            ui,
-            "remote-workspace-tabs",
-            egui::vec2(workspace_width, 42.),
-            |ui| {
-                ui.horizontal(|ui| {
-                    for (tab, zh, en) in [
-                        (RemoteTab::Devices, "远程控制", "Remote control"),
-                        (RemoteTab::Files, "文件传输", "File transfer"),
-                    ] {
-                        if widgets::tab(ui, self.remote.tab == tab, self.t(zh, en)).clicked()
-                            && self.remote.tab != tab
-                        {
-                            self.remote.tab = tab;
-                            self.remote.inspector_tab = 0;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::tab(
-                            ui,
-                            self.remote.tab == RemoteTab::Host,
-                            self.t("本机访问", "Host access"),
-                        )
-                        .clicked()
-                        {
-                            self.remote.tab = RemoteTab::Host;
-                        }
-                        if widgets::tab(
-                            ui,
-                            self.remote.tab == RemoteTab::Sessions,
-                            self.t("会话记录", "Sessions"),
-                        )
-                        .clicked()
-                        {
-                            self.remote.tab = RemoteTab::Sessions;
-                        }
-
-                        if ui
-                            .add_enabled(
-                                snapshot.devices.loading.is_none()
-                                    && snapshot.requests.loading.is_none(),
-                                egui::Button::new(self.t("刷新", "Refresh")),
-                            )
-                            .clicked()
-                        {
-                            self.load(snapshot, Page::Devices);
-                            self.load(snapshot, Page::Requests);
-                            if let Some(id) = &self.remote.selected {
-                                self.action(
-                                    snapshot,
-                                    Action::InspectRemote {
-                                        request_id: id.clone(),
-                                    },
-                                );
-                            }
-                        }
-                    });
-                });
-            },
-        );
-        widgets::fixed_region(
-            ui,
-            "local-identity-and-inbox",
-            egui::vec2(workspace_width, if short { 58. } else { 68. }),
-            |ui| {
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(2, 4))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal_top(|ui| {
-                            let actions = if self.english { 268. } else { 228. };
-                            let has_badge = ui.ctx().content_rect().width() >= 1000.;
-                            if has_badge {
-                                icons::badge(ui, Icon::Monitor, 42.);
-                            }
-                            let identity_width = (ui.available_width() - actions - 16.).max(140.);
-                            widgets::fixed_region(
-                                ui,
-                                "local-identity",
-                                egui::vec2(identity_width, 48.),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.;
-                                    ui.spacing_mut().interact_size.y = 22.;
-                                    ui.spacing_mut().button_padding.y = 2.;
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(format!(
-                                                "{}{}",
-                                                self.t("本机 · ", "This PC · "),
-                                                local
-                                                    .map(|view| view.device.name.clone())
-                                                    .unwrap_or_else(local_computer_name)
-                                            ))
-                                            .size(16.)
-                                            .strong(),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(self.t(
-                                                    if local.is_some() {
-                                                        "已登记"
-                                                    } else {
-                                                        "尚未登记"
-                                                    },
-                                                    if local.is_some() {
-                                                        "Enrolled"
-                                                    } else {
-                                                        "Not enrolled"
-                                                    },
-                                                ))
-                                                .small()
-                                                .color(ui.visuals().weak_text_color()),
-                                            )
-                                            .truncate(),
-                                        );
-                                        if let Some(id) = local_id
-                                            && ui
-                                                .small_button(self.t("复制 ID", "Copy ID"))
-                                                .on_hover_text(id)
-                                                .clicked()
-                                        {
-                                            ui.ctx().copy_text(id.into());
-                                        }
-                                        if local.is_none()
-                                            && snapshot.devices.loading.is_none()
-                                            && ui
-                                                .small_button(self.t("重新登记", "Enroll"))
-                                                .clicked()
-                                        {
-                                            self.action(
-                                                snapshot,
-                                                Action::EnrollLocalDevice {
-                                                    name: local_computer_name(),
-                                                    platform: super::management::local_platform()
-                                                        .into(),
-                                                    capabilities:
-                                                        super::management::local_capabilities(),
-                                                    path_mode: "direct_preferred".into(),
-                                                },
-                                            );
-                                        }
-                                    });
-                                },
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                if ui
-                                    .add_sized(
-                                        egui::vec2(if self.english { 126. } else { 104. }, 40.),
-                                        egui::Button::new(self.t("本机被控", "Local sessions")),
-                                    )
-                                    .clicked()
-                                {
-                                    self.remote.browser_host_details = true;
-                                }
-                                if ui
-                                    .add_enabled(
-                                        waiting > 0,
-                                        egui::Button::new(self.t("查看并批准", "Review request"))
-                                            .min_size(egui::vec2(
-                                                if self.english { 126. } else { 114. },
-                                                40.,
-                                            )),
-                                    )
-                                    .on_hover_text(if self.english {
-                                        format!("{waiting} incoming request(s)")
-                                    } else {
-                                        format!("待批准请求：{waiting}")
-                                    })
-                                    .clicked()
-                                    && let Some(request) = incoming_requests(snapshot).next()
-                                {
-                                    self.remote.selected = Some(request.id.clone());
-                                    self.remote.approval = None;
-                                    self.action(
-                                        snapshot,
-                                        Action::InspectRemote {
-                                            request_id: request.id.clone(),
-                                        },
-                                    );
-                                }
-                            });
-                        });
-                    });
-            },
-        );
+        ui.horizontal_wrapped(|ui| {
+            if !matches!(self.remote.tab, RemoteTab::Devices | RemoteTab::Files)
+                && ui.button(self.t("返回设备", "Back to devices")).clicked()
+            {
+                self.remote.tab = RemoteTab::Devices;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(self.t("本机被控", "Local sessions")).clicked() {
+                    self.remote.browser_host_details = true;
+                }
+                let waiting = incoming_requests(snapshot).next();
+                if ui
+                    .add_enabled(
+                        waiting.is_some(),
+                        egui::Button::new(self.t("查看并批准", "Review request")),
+                    )
+                    .clicked()
+                    && let Some(request) = waiting
+                {
+                    self.remote.selected = Some(request.id.clone());
+                    self.remote.approval = None;
+                    self.action(
+                        snapshot,
+                        Action::InspectRemote {
+                            request_id: request.id.clone(),
+                        },
+                    );
+                }
+            });
+        });
         if self.remote.browser_host_details {
             let mut open = true;
             let mut close_clicked = false;
@@ -2657,7 +2679,7 @@ fn path_label(path: &str, english: bool) -> &str {
     }
 }
 
-fn is_eligible_host(device: &DeviceView, local_device_id: Option<&str>) -> bool {
+pub(crate) fn is_eligible_host(device: &DeviceView, local_device_id: Option<&str>) -> bool {
     !device.revoked
         && nestlink_protocol::valid_id(&device.device.id)
         && local_device_id != Some(device.device.id.as_str())

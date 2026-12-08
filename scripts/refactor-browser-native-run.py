@@ -331,9 +331,8 @@ def validate_workspace_ui(ui):
     require(isinstance(values, list) and len(values) == 8
             and all(isinstance(value, dict) and value.get("tag") == tag
                     for value, tag in zip(values, ["INPUT"] * 6 + ["SELECT"] * 2)), "permission-controls")
-    for field in ("initial_frame", "reopened_frame"):
-        require(geometry_complete(permissions.get(field), UI_VIEWPORTS[0], session_keys, session_hits), "permissions-" + field)
-    require(ui.get("request_hid_options_without_moving_actions") is True, "request-fixed-actions")
+    require(geometry_complete(ui.get("pending_frame"), UI_VIEWPORTS[0], ("card", "cancel"), ("cancel",)),
+            "pending-card-and-cancel")
     clicks = ui.get("trusted_clicks")
     require(isinstance(clicks, list) and bool(clicks)
             and all(isinstance(event, dict) and event.get("trusted") is True for event in clicks)

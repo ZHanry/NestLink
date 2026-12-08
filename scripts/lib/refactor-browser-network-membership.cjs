@@ -343,6 +343,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     pending.then(() => { arrived = true; });
     requested = sibling.waitForRequest(r => r.method() === 'GET' && new URL(r.url()).pathname === active.policy);
     await click(sibling, PANEL + ' button', ACTION.read); await requested;
+    await sibling.locator('.account-menu summary').click();
     await sibling.locator('[data-action="sign-out"]').click();
     check(!arrived, 'Logout must precede the delayed real policy response');
     check((await pending).status() === 200, 'Old policy response was not real server success');
