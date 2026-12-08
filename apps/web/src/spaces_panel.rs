@@ -116,6 +116,7 @@ pub(super) fn SpacesPanel(
     let details = RwSignal::new(None::<SpaceDetails>);
     let devices = RwSignal::new(Vec::<(String, String)>::new());
     let audit = RwSignal::new(None::<(String, Vec<SpaceAuditEntry>)>);
+    let audit_open = RwSignal::new(false);
     let audit_pending = RwSignal::new(None::<String>);
     let audit_problem = RwSignal::new(String::new());
     let name = RwSignal::new(String::new());
@@ -177,10 +178,13 @@ pub(super) fn SpacesPanel(
                 if !active() {
                     return Err(SdkError::Invalid);
                 }
+                if let Command::Read(id) = &command {
+                    let selected = client.space_details(id).await?;
+                    return Ok((None, Some(selected), None, None));
+                }
                 let mut issued = None;
                 let selected = match &command {
                     Command::List => None,
-                    Command::Read(id) => Some(id.clone()),
                     Command::Create => Some(
                         client
                             .create_space(SpaceCreateRequest { name: draft_name })
@@ -332,7 +336,7 @@ pub(super) fn SpacesPanel(
                     .filter(|device| !device.revoked)
                     .map(|device| (device.device.id, device.device.name))
                     .collect::<Vec<_>>();
-                Ok((listing, selected, choices, issued))
+                Ok((Some(listing), selected, Some(choices), issued))
             }
             .await;
             if !alive.load(Ordering::Acquire)
@@ -343,9 +347,22 @@ pub(super) fn SpacesPanel(
             busy.set(false);
             match result {
                 Ok((listing, selected, choices, issued)) => {
-                    spaces.set(listing);
+                    if let Some(listing) = listing {
+                        spaces.set(listing);
+                    } else if let Some(current) = &selected {
+                        spaces.update(|entries| {
+                            if let Some(entry) = entries
+                                .iter_mut()
+                                .find(|entry| entry.space_id == current.space.space_id)
+                            {
+                                *entry = current.space.clone();
+                            }
+                        });
+                    }
                     details.set(selected);
-                    devices.set(choices);
+                    if let Some(choices) = choices {
+                        devices.set(choices);
+                    }
                     if let Some(issued) = issued {
                         issued_link.set(format!(
                             "{}/#space-invite={}.{}.{}",
@@ -399,6 +416,7 @@ pub(super) fn SpacesPanel(
         details.set(None);
         devices.set(Vec::new());
         audit.set(None);
+        audit_open.set(false);
         audit_pending.set(None);
         audit_problem.set(String::new());
         name.set(String::new());
@@ -478,7 +496,7 @@ pub(super) fn SpacesPanel(
     });
     Effect::new(move |_| {
         let space = audit_available.get();
-        if active.get() && tab.get() == 1 && space.is_some() {
+        if active.get() && tab.get() == 1 && audit_open.get() && space.is_some() {
             refresh_audit.run(());
         }
     });
@@ -542,9 +560,15 @@ pub(super) fn SpacesPanel(
                         <button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| request.run(Command::Archive)>{move || t("归档空间并撤销全部设备和邀请", "Archive space and revoke all devices and invitations")}</button>
                     </Show>
                     <Show when=move || details.get().is_some_and(|details| matches!(details.space.role, SpaceRole::Owner | SpaceRole::Admin))>
+                        <button type="button" class="secondary" aria-expanded=move || audit_open.get().to_string()
+                            aria-controls="space-audit" on:click=move |_| audit_open.update(|open| *open = !*open)>
+                            {move || if audit_open.get() { t("收起空间审计", "Hide space audit") } else { t("查看空间审计", "View space audit") }}
+                        </button>
+                        <div id="space-audit" hidden=move || !audit_open.get()>
                         <button type="button" class="secondary" disabled=move || audit_pending.get().is_some() on:click=move |_| refresh_audit.run(())>{move || t("刷新空间审计", "Refresh space audit")}</button>
                         <Show when=move || !audit_problem.get().is_empty()><p role="alert">{move || audit_problem.get()}</p></Show>
                         {move || audit.get().into_iter().filter(|(id, _)| audit_available.with(|current| current.as_ref() == Some(id))).flat_map(|(_, rows)| rows).map(|entry| view! { <p>{entry.sequence} " · " {entry.action} " · " {entry.actor_account_id} " · " {entry.target_id}</p> }).collect_view()}
+                        </div>
                     </Show>
 
                         </div>

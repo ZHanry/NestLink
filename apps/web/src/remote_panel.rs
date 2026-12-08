@@ -4,7 +4,7 @@ use crate::{
     Api, RemoteTarget, SdkHandle,
     remote_access::{AccessFields, RequestedPermissions, SessionOptions},
 };
-use gloo_timers::future::TimeoutFuture;
+use gloo_timers::{callback::Timeout, future::TimeoutFuture};
 use leptos::{prelude::*, task::spawn_local};
 use nestlink_auth::Secret;
 use nestlink_protocol::api::{RemotePasswordView, RemoteRequest, RemoteView};
@@ -488,6 +488,9 @@ pub fn RemotePanel(
     let statistics = RwSignal::new(None::<MediaStatistics>);
     let quality = RwSignal::new(QualitySnapshot::default());
     let tools_open = RwSignal::new(false);
+    let toolbar_hidden = RwSignal::new(false);
+    let toolbar_timeout = StoredValue::new_local(None::<Timeout>);
+    let toolbar_pinned = RwSignal::new(false);
     let tools_toggle = NodeRef::<leptos::html::Button>::new();
     let options_open = RwSignal::new(true);
     let pending_cleanup = RwSignal::new(retained_count());
@@ -528,6 +531,9 @@ pub fn RemotePanel(
         statistics.set(None);
         quality.set(QualitySnapshot::default());
         tools_open.set(false);
+        toolbar_hidden.set(false);
+        toolbar_pinned.set(false);
+        toolbar_timeout.set_value(None);
         password_offer.set(None);
         remote_password.set(Zeroizing::new(String::new()));
         exit_remote_fullscreen();
@@ -971,10 +977,69 @@ pub fn RemotePanel(
     });
     let progress_phase =
         move || (active.get() || problem.with(|text| !text.is_empty())).then(|| phase.get());
+    let toolbar_shown = move || !toolbar_hidden.get() || !picture.get();
+    let schedule_toolbar = move || {
+        if fullscreen.get_untracked()
+            && picture.get_untracked()
+            && !tools_open.get_untracked()
+            && !toolbar_pinned.get_untracked()
+            && !toolbar_hidden.get_untracked()
+        {
+            toolbar_timeout.set_value(Some(Timeout::new(3_000, move || {
+                let _ = toolbar_hidden.try_set(true);
+            })));
+        } else {
+            toolbar_timeout.set_value(None);
+        }
+    };
+    Effect::new(move |_| {
+        if !fullscreen.get() || !picture.get() || tools_open.get() {
+            toolbar_hidden.set(false);
+        }
+        let _ = toolbar_pinned.get();
+        schedule_toolbar();
+    });
+    let show_toolbar = move || {
+        toolbar_hidden.set(false);
+        schedule_toolbar();
+    };
+    let toolbar_handle = NodeRef::<leptos::html::Button>::new();
+    let collapse_toolbar = move |_| {
+        toolbar_timeout.set_value(None);
+        toolbar_hidden.set(true);
+        request_animation_frame(move || {
+            if let Some(handle) = toolbar_handle.get() {
+                let _ = handle.focus();
+            }
+        });
+    };
     view! {
         <Show when=move || target.get().is_some()>
-            <dialog node_ref=remote_dialog id="remote-session" class="remote-session" aria-labelledby="remote-session-title" on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); reset(); target.set(None); }>
-                <header class="remote-toolbar">
+            <dialog node_ref=remote_dialog id="remote-session" class="remote-session"
+                class:remote-streaming=move || picture.get() && !files_only()
+                class:remote-tools-open=move || tools_open.get()
+                aria-label=move || target.get().map(|host| host.name).unwrap_or_else(|| t("远程会话", "Remote session").into())
+                on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); reset(); target.set(None); }>
+                <Show when=move || !toolbar_shown()>
+                    <button type="button" node_ref=toolbar_handle class="remote-toolbar-handle" title=move || t("显示会话工具", "Show session tools")
+                        aria-label=move || t("显示会话工具", "Show session tools")
+                        on:pointerenter=move |_| { if fullscreen.get_untracked() { show_toolbar(); } }
+                        on:click=move |_| show_toolbar()>
+                        <SessionGlyph path="M5 9l7 7 7-7" />
+                    </button>
+                </Show>
+                <header class="remote-toolbar" hidden=move || !toolbar_shown()
+                    on:pointermove=move |_| schedule_toolbar()
+                    on:focusin=move |_| toolbar_pinned.set(true)
+                    on:focusout=move |event: leptos::ev::FocusEvent| {
+                        let remains_in_toolbar = event.related_target()
+                            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+                            .and_then(|element| element.closest(".remote-toolbar").ok().flatten())
+                            .is_some();
+                        if !remains_in_toolbar {
+                            toolbar_pinned.set(false);
+                        }
+                    }>
                     <div class="remote-heading">
                         <div class="remote-identity">
                             <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
@@ -990,9 +1055,18 @@ pub fn RemotePanel(
                             <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=move || if fullscreen.get() { "M3 9h6V3 M21 9h-6V3 M3 15h6v6 M21 15h-6v6" } else { "M9 3H3v6 M15 3h6v6 M3 15v6h6 M21 15v6h-6" } /></svg>
                             <span class="visually-hidden">{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</span>
                         </button>
-                        <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><SessionGlyph path="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M15 9v6 M10 15v6" /><span class="visually-hidden">{move || t("操作中心", "Control center")}</span></button>
+                        <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("会话工具", "Session tools") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><SessionGlyph path="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M15 9v6 M10 15v6" /><span class="visually-hidden">{move || t("会话工具", "Session tools")}</span></button>
                         <button hidden=move || files_only() || playing.get() || phase.get() < 2 class="secondary session-tool" type="button" title=move || t("开始播放", "Start playback") on:click=play disabled=move || !active.get()><SessionGlyph path="M8 4l12 8-12 8z" /><span class="visually-hidden">{move || t("开始播放", "Start playback")}</span></button>
-                        <button class="danger session-disconnect" type="button" title=move || t("停止连接", "Stop connection") on:click=stop disabled=move || !active.get()><SessionGlyph path="M7 7h10v10H7z" />{move || t("停止连接", "Stop connection")}</button>
+                        <button hidden=move || !picture.get() class="secondary session-tool" type="button"
+                            disabled=move || tools_open.get() title=move || t("收起工具栏", "Collapse toolbar") on:click=collapse_toolbar>
+                            <SessionGlyph path="M5 15l7-7 7 7" />
+                            <span class="visually-hidden">{move || t("收起工具栏", "Collapse toolbar")}</span>
+                        </button>
+                        <button class="danger session-disconnect" type="button"
+                            on:click=stop disabled=move || !active.get()>
+                            <SessionGlyph path="M7 7h10v10H7z" />
+                            {move || if picture.get() || files_only() && data_ready.get() { t("断开", "Disconnect") } else { t("取消连接", "Cancel connection") }}
+                        </button>
                         <button class="secondary session-tool" type="button" title=move || t("关闭", "Close") on:click=close><SessionGlyph path="M6 6l12 12 M18 6 6 18" /><span class="visually-hidden">{move || t("关闭", "Close")}</span></button>
                     </div>
                 </header>
@@ -1006,8 +1080,8 @@ pub fn RemotePanel(
                 </div>
                 <div class="remote-session-body">
                 <Show when=move || tools_open.get() && !files_only()>
-                    <section id="remote-operation-center" class="remote-operation-center" aria-label=move || t("操作中心", "Control center")>
-                        <header class="operation-center-head"><h3>{move || t("操作中心", "Control center")}</h3><button class="text-button" type="button" on:click=move |_| {
+                    <section id="remote-operation-center" class="remote-operation-center" aria-label=move || t("会话工具", "Session tools")>
+                        <header class="operation-center-head"><h3>{move || t("会话工具", "Session tools")}</h3><button class="text-button" type="button" on:click=move |_| {
                             tools_open.set(false);
                             if let Some(toggle) = tools_toggle.get() { let _ = toggle.focus(); }
                         }>{move || t("收起", "Hide")}</button></header>
@@ -1076,12 +1150,7 @@ pub fn RemotePanel(
                 <Show when=move || password_offer.get().is_some() && active.get()>
                     <form class="policy-form remote-password" on:submit=submit_password>
                         <h3>{move || t("用密码授权本次访问", "Authorize this request with a password")}</h3>
-                        {move || password_offer.get().map(|offer| view! {
-                            <p>{localized_format!("主机密码配置版本 {}", "Host password revision {}", offer.password_revision)}</p>
-                            <p>{localized_format!("允许权限：{}", "Allowed permissions: {}", super::permission_summary(&offer.permissions, i18n::english()))}</p>
-                            <p>{localized_format!("允许路径：{}", "Allowed paths: {}", password_paths(&offer.paths))}</p>
-                            <p class="muted">{localized_format!("本次请求：{}", "This request: {}", offer.request_id)}</p>
-                        })}
+                        <p>{move || t("请输入远程设备的访问密码。", "Enter the remote device's access password.")}</p>
                         <label for="remote-access-password">{move || t("远控密码", "Remote access password")}</label>
                         <input id="remote-access-password" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="1024" prop:value=move || remote_password.with(|value| value.to_string()) on:input=move |event| {
                             let value = Zeroizing::new(event_target_value(&event));

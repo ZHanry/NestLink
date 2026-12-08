@@ -30,7 +30,7 @@ class UiTokenTests(unittest.TestCase):
         changed["spacing"]["web_mobile_padding"] = 31
         changed["shape"]["control"] = 11
         changed["media"]["canvas"] = "#abcdef"
-        changed["layout"]["sidebar_width"] = 240
+        changed["layout"]["web_sidebar_width"] = 80
         changed["layout"]["sidebar_width_compact"] = 190
 
         css = TOKENS.render_css(changed)
@@ -41,7 +41,7 @@ class UiTokenTests(unittest.TestCase):
         self.assertIn("--font-ui: " + changed["type"]["css_family"] + ";", css)
         self.assertIn("--mobile-padding: 31px;", css)
         self.assertIn("--radius-control: 11px;", css)
-        self.assertIn("--sidebar-width: 240px;", css)
+        self.assertIn("--sidebar-width: 80px;", css)
         self.assertIn("--sidebar-width-compact: 190px;", css)
 
     def test_platform_surfaces_consume_generated_ui_tokens(self):

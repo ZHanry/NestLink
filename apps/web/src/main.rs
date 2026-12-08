@@ -553,7 +553,10 @@ fn App() -> impl IntoView {
             let navigating = current != section.get_untracked();
             loading_records.set(false);
             #[cfg(target_arch = "wasm32")]
-            routes::update_url(current, requested != current || !navigating);
+            routes::update_url(
+                current,
+                requested != current || !navigating || spaces_panel::invitation_pending(),
+            );
             section.set(current);
             if navigating {
                 audit_cursors.update(Vec::clear);
@@ -1639,12 +1642,25 @@ async fn load_records(
             }
         }
         Section::Requests => {
-            let result: Vec<RemoteView> = sdk
-                .lock()
-                .await
-                .pending_remote()
-                .await
-                .map_err(UiError::from)?;
+            let client = sdk.lock().await;
+            let result: Vec<RemoteView> = client.pending_remote().await.map_err(UiError::from)?;
+            let names: std::collections::HashMap<_, _> = if result.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                client
+                    .devices()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|view| (view.device.id, view.device.name))
+                    .collect()
+            };
+            let device_name = |id: &str| {
+                names
+                    .get(id)
+                    .map(String::as_str)
+                    .unwrap_or_else(|| t("其他设备", "Other device"))
+            };
             PanelData {
                 rows: result
                     .into_iter()
@@ -1653,22 +1669,12 @@ async fn load_records(
                         key: request.id.clone(),
                         title: format!(
                             "{} → {}",
-                            short_id(&request.controller_device_id),
-                            short_id(&request.host_device_id)
+                            device_name(&request.controller_device_id),
+                            device_name(&request.host_device_id)
                         ),
                         detail: UiCopy::new(
-                            format!(
-                                "{} / 策略版本 {} / 连接代次 {}",
-                                permission_summary(&request.permissions, false),
-                                request.policy_revision,
-                                request.connection_generation
-                            ),
-                            format!(
-                                "{} / policy revision {} / connection generation {}",
-                                permission_summary(&request.permissions, true),
-                                request.policy_revision,
-                                request.connection_generation
-                            ),
+                            permission_summary(&request.permissions, false),
+                            permission_summary(&request.permissions, true),
                         ),
                         status: remote_status(&request.status),
                         kind: "request",
@@ -1680,8 +1686,8 @@ async fn load_records(
                     })
                     .collect(),
                 empty: UiCopy::new(
-                    "当前没有远控请求。需要设备密钥签名的批准，应在被控设备上完成。",
-                    "No remote access requests. Approval signed with the host device key must be completed on that device.",
+                    "暂无远控请求。可以从设备目录发起连接。",
+                    "No remote access requests yet. Start a connection from the device list.",
                 ),
             }
         }
@@ -1792,18 +1798,8 @@ async fn load_records(
                         key: entry.sequence.to_string(),
                         title: entry.event,
                         detail: UiCopy::new(
-                            format!(
-                                "{} / 安全代次 {} / 序号 {}",
-                                actor_summary(&entry.actor, false),
-                                entry.security_epoch,
-                                entry.sequence
-                            ),
-                            format!(
-                                "{} / security epoch {} / sequence {}",
-                                actor_summary(&entry.actor, true),
-                                entry.security_epoch,
-                                entry.sequence
-                            ),
+                            actor_summary(&entry.actor, false),
+                            actor_summary(&entry.actor, true),
                         ),
                         status: format_time(entry.created_at_unix_ms),
                         online: None,
@@ -1942,13 +1938,23 @@ fn device_presence(revoked: bool, online: bool, last_seen: Option<u64>) -> UiCop
 }
 
 fn format_time(unix_ms: u64) -> UiCopy {
-    if let Some(value) = utc_timestamp(unix_ms) {
-        UiCopy::new(value.clone(), value)
-    } else {
-        UiCopy::new("时间不可用", "Time unavailable")
+    #[cfg(target_arch = "wasm32")]
+    if unix_ms <= 253_402_300_799_999 {
+        let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(unix_ms as f64));
+        let options = js_sys::Object::new();
+        return UiCopy::new(
+            String::from(date.to_locale_string("zh-CN", options.as_ref())),
+            String::from(date.to_locale_string("en", options.as_ref())),
+        );
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(value) = utc_timestamp(unix_ms) {
+        return UiCopy::new(value.clone(), value);
+    }
+    UiCopy::new("时间不可用", "Time unavailable")
 }
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
 fn utc_timestamp(unix_ms: u64) -> Option<String> {
     // Bound the calendar to four-digit years instead of rendering raw epoch
     // counters or passing an invalid value to a browser Date constructor.

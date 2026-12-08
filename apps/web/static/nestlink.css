@@ -300,7 +300,17 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .remote-session:has(.remote-error) .remote-progress-slot { visibility: hidden; }
 .remote-error { height: 100%; margin: 0; padding: 5px 16px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; border-inline-start: 4px solid var(--danger-text); }
 .remote-error:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.remote-password { position: absolute; z-index: 5; inset: auto 20px 20px auto; width: min(480px, calc(100% - 40px)); max-height: calc(100% - 40px); overflow: auto; margin: 0; border-color: var(--line); }
+.remote-password {
+  position: absolute;
+  z-index: 5;
+  inset: 50% auto auto 50%;
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  margin: 0;
+  border-color: var(--line);
+  transform: translate(-50%, -50%);
+}
 .remote-password p { margin: 0; font-size: var(--text-small); }
 .remote-operation-center { position: absolute; z-index: 4; inset: 0 0 0 auto; width: min(440px, 92%); overflow: auto; padding: 0 20px 20px; border-left: 1px solid var(--line); background: var(--paper); box-shadow: -5px 0 24px #15121e24; }
 .operation-center-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; height: 56px; background: var(--paper); border-bottom: 1px solid var(--divider); }
@@ -399,8 +409,6 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .service-editor-body, .dialog-head, .dialog-actions { padding-inline: 20px; }
   .form-columns { grid-template-columns: minmax(0, 1fr); }
   .remote-session { --session-toolbar: 100px; --session-progress: 40px; width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
-  .remote-session:has(.remote-video.visible):not(:has(.remote-error)) { --session-progress: 0px; }
-  .remote-session:has(.remote-video.visible):not(:has(.remote-error)) .remote-progress-slot { display: none; }
   .remote-toolbar { grid-template-columns: minmax(0, 1fr); grid-template-rows: 40px auto; align-content: center; gap: 6px; padding: 6px 12px; }
   .remote-heading h2 { font-size: 15px; }
   .remote-heading p { max-height: 1.35em; }
@@ -420,7 +428,6 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .remote-wait h3 { font-size: 15px; }
   .remote-wait p { font-size: var(--text-small); }
   .remote-operation-center { padding-inline: 16px; }
-  .remote-password { inset: 10px; width: auto; max-height: calc(100% - 20px); padding: 16px; }
 }
 @media (max-width: 359px) {
   .remote-session:has(.retry-cleanup-slot button) { --session-toolbar: 142px; }
@@ -431,6 +438,119 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .content { padding-top: 18px; }
   .desktop-workspace { min-height: 300px; flex-basis: 300px; }
 }
+
+.remote-session.remote-streaming {
+  --session-toolbar: 0px;
+}
+
+.remote-streaming:not(:has(.remote-error)) {
+  --session-progress: 0px;
+}
+
+.remote-streaming .remote-progress-slot {
+  display: none;
+}
+
+.remote-streaming .remote-toolbar,
+.remote-toolbar-handle {
+  position: absolute;
+  z-index: 7;
+  inset: 10px auto auto 50%;
+  max-width: calc(100% - 20px);
+  border: 1px solid color-mix(in srgb, var(--media-foreground) 26%, transparent);
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--media-canvas) 88%, transparent);
+  color: var(--media-foreground);
+  backdrop-filter: blur(16px);
+  transform: translateX(-50%);
+}
+
+.remote-streaming .remote-toolbar {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  padding: 5px;
+}
+
+.remote-streaming:has(.remote-error) .remote-toolbar {
+  top: calc(var(--session-progress) + 8px);
+}
+
+.remote-streaming .remote-heading {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: start;
+  max-width: min(24vw, 250px);
+  padding-inline: 10px 0;
+}
+
+.remote-streaming .remote-heading h2 {
+  align-self: start;
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.remote-streaming .remote-heading p {
+  max-width: 100%;
+  color: inherit;
+}
+
+.remote-streaming .remote-identity > .workspace-icon {
+  display: none;
+}
+
+.remote-streaming .remote-actions {
+  width: auto;
+}
+
+.remote-streaming .remote-actions .secondary {
+  border-color: color-mix(in srgb, var(--media-foreground) 20%, transparent);
+  border-radius: 20px;
+  background: transparent;
+  color: var(--media-foreground);
+}
+
+.remote-streaming .remote-actions .secondary:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--media-foreground) 17%, transparent);
+}
+
+.remote-streaming .session-disconnect {
+  border-radius: 20px;
+}
+
+.remote-toolbar-handle {
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 32px;
+  border-radius: 0 0 16px 16px;
+  cursor: pointer;
+}
+
+.remote-streaming .remote-operation-center {
+  padding-top: 58px;
+}
+
+@media (width >= 1100px) {
+  .remote-streaming.remote-tools-open .remote-toolbar {
+    inset-inline-start: calc((100% - 440px) / 2);
+    max-width: calc(100% - 464px);
+  }
+}
+
+@media (width < 760px) {
+  .remote-streaming .remote-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }

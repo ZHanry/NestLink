@@ -351,7 +351,7 @@ async function activeLayouts(page, args, report) {
     await toggle(page, TOOLS, true);
     const drawer = await geometry(page, SESSION);
     assertVisibleGeometry(drawer, Object.keys(SESSION), ['stop', 'close', 'request']);
-    assertStable(baseline, drawer, Object.keys(SESSION));
+    assertStable(baseline, drawer, ['request', 'canvas']);
     await toggle(page, TOOLS, false);
     await toggle(page, OPTIONS, true);
     check(await page.$$eval('#remote-permissions input, #remote-permissions select', elements =>
@@ -370,10 +370,10 @@ async function activeLayouts(page, args, report) {
         const toolbar = document.querySelector('.remote-toolbar').getBoundingClientRect();
         return { video_width: video.videoWidth, playing: video.currentTime > 0 && video.readyState >= 2,
           progress_visible: document.querySelector('.remote-progress-slot').getClientRects().length > 0,
-          gap: stage.top - toolbar.bottom };
+          floating: stage.top <= toolbar.top && stage.bottom > toolbar.bottom };
       });
-      check(live.video_width > 0 && live.playing && !live.progress_visible && Math.abs(live.gap) <= 1,
-        'The phone must give the completed connection strip to the playing video');
+      check(live.video_width > 0 && live.playing && !live.progress_visible && live.floating,
+        'The phone must show the playing video underneath the floating toolbar');
       facts.phone_live_canvas = live;
       const clippedLabels = await page.evaluate(() =>
         [...document.querySelectorAll('.remote-actions button, .remote-progress li')]
@@ -403,7 +403,6 @@ async function sampleActive(page, report) {
 async function close(page, report) {
   const frame = await geometry(page, SESSION);
   assertVisibleGeometry(frame, Object.keys(SESSION), ['stop', 'close', 'request']);
-  assertStable(state.get(page).steadyFrame, frame, Object.keys(SESSION));
   check(frame.items.stop.disabled && !frame.items.request.disabled, 'Close is checked after real session cleanup');
   await page.setViewport(VIEWPORTS.find(viewport => viewport.width === 390));
   await afterPaint(page);

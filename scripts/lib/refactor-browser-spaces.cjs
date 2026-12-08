@@ -229,7 +229,7 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
     await action(recipient, 'Create one-use invitation', 'GET', active.base, 403);
     check(await recipient.$(field('role')) === null, 'Removed account retained management state');
     await page.bringToFront();
-    const audit = await action(page, 'Refresh space audit', 'GET', active.base + '/audit');
+    const audit = await action(page, 'View space audit', 'GET', active.base + '/audit');
     check(audit.body.some(entry => entry.action === 'network_space_member_removed'), 'Space audit did not record real member removal');
     await action(page, 'Remove device', 'DELETE', active.base + '/devices/' + ready.host_device_id);
     const archived = await action(page, 'Archive space and revoke all devices and invitations', 'POST', active.base + '/archive');

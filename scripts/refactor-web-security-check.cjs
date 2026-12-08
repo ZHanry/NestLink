@@ -351,7 +351,7 @@ async function main() {
     await waitFor(() => count('POST', /^\/api\/v3\/remote$/) === normalCount + 1, 'Manual retry did not create request');
     await waitFor(async () => (await requiredApi('GET', '/remote')).requests.length === 1, 'Manual request not pending');
     const requestId = (await requiredApi('GET', '/remote')).requests[0].id;
-    await button('Stop connection').click();
+    await button('Cancel connection').click();
     await idleRemote();
     await remoteRevoked(requestId);
   });
