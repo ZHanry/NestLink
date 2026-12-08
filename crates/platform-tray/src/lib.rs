@@ -22,6 +22,7 @@ mod windows;
 pub enum Action {
     Open,
     CopyDeviceCode(u32),
+    AllowRemoteControl { generation: u64, enabled: bool },
     Exit,
 }
 #[cfg(windows)]
@@ -29,6 +30,8 @@ pub enum Action {
 pub struct DeviceShortcut {
     pub code: u32,
     pub label: &'static str,
+    pub generation: u64,
+    pub remote_control_paused: bool,
 }
 #[cfg(windows)]
 impl DeviceShortcut {

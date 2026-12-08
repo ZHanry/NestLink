@@ -5,7 +5,8 @@ use nestlink_protocol::api::RemoteView;
 impl Actor {
     pub(super) fn start_native_inbox(&mut self) -> bool {
         if self.native.as_ref().is_none_or(|config| {
-            !config.listen_for_native_requests && config.browser_host.is_none()
+            !config.allows_remote_control()
+                || (!config.listen_for_native_requests && config.browser_host.is_none())
         }) || self.view.authentication != Authentication::SignedIn
             || self.view.principal.is_none()
             || self.boundary.is_some()
@@ -110,6 +111,7 @@ impl Actor {
         self.native_inbox_deadline =
             tokio::time::Instant::now() + Duration::from_secs(if result.is_ok() { 1 } else { 5 });
         if generation != self.view.generation
+            || self.view.remote_control_paused
             || self.view.lifecycle != Lifecycle::Running
             || self.view.authentication != Authentication::SignedIn
             || self.retire

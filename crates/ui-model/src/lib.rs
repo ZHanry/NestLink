@@ -101,6 +101,8 @@ pub struct Workspace {
     pub devices: Vec<Device>,
     #[serde(default)]
     pub share_device_thumbnail: bool,
+    #[serde(default)]
+    pub remote_control_paused: bool,
     pub viewer_available: bool,
     pub connection: Option<ConnectionView>,
     pub tunnel_setup: Option<TunnelSetup>,
@@ -282,6 +284,9 @@ pub enum DesktopAction {
         enabled: bool,
     },
     ShareDeviceThumbnail {
+        enabled: bool,
+    },
+    AllowRemoteControl {
         enabled: bool,
     },
     RegisterLocalDevice {

@@ -200,6 +200,7 @@ impl Desktop {
             },
             devices,
             share_device_thumbnail: signed_in && snapshot.share_device_thumbnail,
+            remote_control_paused: signed_in && snapshot.remote_control_paused,
             viewer_available: signed_in && self.viewer.available(),
             connection: if signed_in {
                 self.viewer.view(&snapshot)
@@ -1125,22 +1126,22 @@ async fn submit(
     generation: u64,
     action: DesktopAction,
 ) -> Result<(), Problem> {
-    if let DesktopAction::ShareDeviceThumbnail { enabled } = action {
-        return match workspace_request(
-            &state,
-            generation,
-            Command::ShareDeviceThumbnail { enabled },
-        )
-        .await?
-        {
-            Reply::DeviceThumbnailPreferenceSaved => Ok(()),
-            _ => Err(Problem::LocalPreferencesUnavailable),
-        };
+    let command = match action {
+        DesktopAction::ShareDeviceThumbnail { enabled } => {
+            Command::ShareDeviceThumbnail { enabled }
+        }
+        DesktopAction::AllowRemoteControl { enabled } => Command::AllowRemoteControl { enabled },
+        other => {
+            return state
+                .lock()
+                .map_err(|_| Problem::DaemonUnavailable)?
+                .submit(generation, other);
+        }
+    };
+    match workspace_request(&state, generation, command).await? {
+        Reply::DeviceThumbnailPreferenceSaved | Reply::RemoteControlPreferenceSaved => Ok(()),
+        _ => Err(Problem::LocalPreferencesUnavailable),
     }
-    state
-        .lock()
-        .map_err(|_| Problem::DaemonUnavailable)?
-        .submit(generation, action)
 }
 
 async fn workspace_request(
@@ -1244,7 +1245,7 @@ async fn publish_updates(
                 windows::restore(&app);
             }
         }
-        let (view, host_views, exit_result) = {
+        let (view, host_views, exit_result, remote_control) = {
             let state = app.state::<Mutex<Desktop>>();
             let Ok(mut desktop) = state.lock() else {
                 return;
@@ -1252,7 +1253,14 @@ async fn publish_updates(
             if let Some(link) = link {
                 desktop.pending_link = Some(link);
             }
-            let tray_result = windows::process_tray(&app, &tray, desktop.tray_device_code());
+            let snapshot = desktop.bridge.snapshot();
+            let tray_result = windows::process_tray(
+                &app,
+                &tray,
+                desktop.tray_device_code(),
+                snapshot.generation,
+                snapshot.remote_control_paused,
+            );
             if requested_exit || tray_result.requested_exit {
                 desktop.request_exit();
             }
@@ -1271,8 +1279,26 @@ async fn publish_updates(
             } else {
                 [None, None]
             };
-            (view, host_views, desktop.exit_result.take())
+            let remote_control = tray_result
+                .allow_remote_control
+                .map(|enabled| (snapshot.generation, enabled));
+            (view, host_views, desktop.exit_result.take(), remote_control)
         };
+        if let Some((generation, enabled)) = remote_control {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<Mutex<Desktop>>();
+                let result =
+                    workspace_request(&state, generation, Command::AllowRemoteControl { enabled })
+                        .await;
+                if !matches!(result, Ok(Reply::RemoteControlPreferenceSaved))
+                    && let Ok(mut desktop) = state.lock()
+                {
+                    desktop.problem = Some(Problem::LocalPreferencesUnavailable);
+                    windows::restore(&app);
+                }
+            });
+        }
         if exit_result == Some(true) {
             app.exit(0);
             return;

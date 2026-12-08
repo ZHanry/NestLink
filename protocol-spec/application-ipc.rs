@@ -45,6 +45,9 @@ pub enum Command {
     ShareDeviceThumbnail {
         enabled: bool,
     },
+    AllowRemoteControl {
+        enabled: bool,
+    },
     /// Changes only this device's locally persisted dialing consent.
     ConfigureNativeNetwork {
         expected_revision: u64,
@@ -252,6 +255,7 @@ pub enum Reply {
         thumbnail: Option<nestlink_protocol::api::DeviceThumbnail>,
     },
     DeviceThumbnailPreferenceSaved,
+    RemoteControlPreferenceSaved,
     NativeNetworkConfigured {
         result:
             Result<nestlink_app_core::NativeNetworkSettings, nestlink_app_core::NativeNetworkError>,

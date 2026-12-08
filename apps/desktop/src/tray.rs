@@ -35,7 +35,8 @@ impl Tray {
             .filter_map(|action| match action {
                 nestlink_platform_tray::Action::Open => Some(TrayAction::Open),
                 nestlink_platform_tray::Action::Exit => Some(TrayAction::Exit),
-                nestlink_platform_tray::Action::CopyDeviceCode(_) => None,
+                nestlink_platform_tray::Action::CopyDeviceCode(_)
+                | nestlink_platform_tray::Action::AllowRemoteControl { .. } => None,
             })
             .collect()
     }

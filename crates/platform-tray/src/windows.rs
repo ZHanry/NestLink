@@ -616,10 +616,21 @@ unsafe fn menu(window: HWND, context: &Context) {
             .chain(Some(0))
             .collect()
     });
+    let remote_label: Option<Vec<u16>> = shortcut.map(|entry| {
+        let label = if entry.remote_control_paused {
+            "允许远程控制本机"
+        } else {
+            "暂停远程控制本机"
+        };
+        label.encode_utf16().chain(Some(0)).collect()
+    });
     unsafe {
         AppendMenuW(menu, MF_STRING, 1, open.as_ptr());
         if let Some(label) = &code_label {
             AppendMenuW(menu, MF_STRING, 3, label.as_ptr());
+        }
+        if let Some(label) = &remote_label {
+            AppendMenuW(menu, MF_STRING, 4, label.as_ptr());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, 2, exit.as_ptr());
@@ -646,6 +657,14 @@ unsafe fn menu(window: HWND, context: &Context) {
             3 => {
                 if let Some(shortcut) = shortcut {
                     context.sink.send(Action::CopyDeviceCode(shortcut.code));
+                }
+            }
+            4 => {
+                if let Some(shortcut) = shortcut {
+                    context.sink.send(Action::AllowRemoteControl {
+                        generation: shortcut.generation,
+                        enabled: shortcut.remote_control_paused,
+                    });
                 }
             }
             _ => {}

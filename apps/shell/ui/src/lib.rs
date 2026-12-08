@@ -576,11 +576,14 @@ fn DeviceHome(
                             <footer>
                                 <div class="shell-password-switch-row">
                                     <button type="button" class="shell-password-switch" role="switch"
-                                        aria-label=t("允许使用临时密码连接", "Allow temporary password access")
-                                        aria-checked=move || local_device.with(|device| device.password.is_some_and(|password| password.active)).to_string()
-                                        disabled=move || local_device.with(|device| device.password.is_none())
-                                        on:click=move |_| password_editor.set(true)></button>
-                                    <span aria-hidden="true">{t("允许使用临时密码连接", "Allow temporary password access")}</span>
+                                        aria-label=t("允许远程控制本机", "Allow remote control of this PC")
+                                        aria-checked=move || model.with(|view| view.as_ref().is_some_and(|view| !view.remote_control_paused)).to_string()
+                                        disabled=move || local_device.with(|device| device.state != LocalDeviceState::Registered)
+                                        on:click=move |_| {
+                                            let paused = model.with_untracked(|view| view.as_ref().is_some_and(|view| view.remote_control_paused));
+                                            submit.run(DesktopAction::AllowRemoteControl { enabled: paused });
+                                        }></button>
+                                    <span aria-hidden="true">{t("允许远程控制本机", "Allow remote control of this PC")}</span>
                                 </div>
                                 <span class="visually-hidden" role="status">{move || if copying.get() { t("已复制识别码", "Device code copied") } else { "" }}</span>
                                 <button type="button" on:click=move |_| open_settings()>

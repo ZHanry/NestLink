@@ -1717,6 +1717,25 @@ impl CoreHandle {
         receive.await.map_err(|_| SubmitError::Stopped)?
     }
 
+    #[cfg(windows)]
+    pub async fn allow_remote_control(
+        &self,
+        expected_generation: u64,
+        enabled: bool,
+    ) -> Result<(), SubmitError> {
+        let permit = self.capacity(true)?;
+        let (reply, receive) = oneshot::channel();
+        self.controls
+            .try_send(Control::AllowRemoteControl {
+                expected_generation,
+                enabled,
+                reply,
+                _permit: permit,
+            })
+            .map_err(send_error)?;
+        receive.await.map_err(|_| SubmitError::Stopped)?
+    }
+
     /// Produce an authenticated, one-use preview from the exact selected
     /// service view. The literal target comes from native UI input and is
     /// parsed as SocketAddr before it can enter Core state.
@@ -1972,6 +1991,9 @@ impl AppCore {
                 crate::NativeNetworkSettings::default,
                 NativeSessionConfig::network_settings,
             ),
+            remote_control_paused: native
+                .as_ref()
+                .is_some_and(|config| !config.allows_remote_control()),
             installation: identity.as_ref().map(|identity| crate::InstallationView {
                 device_id: identity.device_id.clone(),
                 public_key_sha256: identity.identity.fingerprint(),
@@ -2175,6 +2197,13 @@ enum Control {
     },
     #[cfg(windows)]
     ShareDeviceThumbnail {
+        expected_generation: u64,
+        enabled: bool,
+        reply: oneshot::Sender<Result<(), SubmitError>>,
+        _permit: OwnedSemaphorePermit,
+    },
+    #[cfg(windows)]
+    AllowRemoteControl {
         expected_generation: u64,
         enabled: bool,
         reply: oneshot::Sender<Result<(), SubmitError>>,
@@ -2443,7 +2472,7 @@ impl Actor {
         let directory = self
             .native
             .as_ref()?
-            .device_thumbnail_directory
+            .local_preferences_directory
             .as_deref()?;
         crate::thumbnails::preference(directory, &self.view)
     }
@@ -2478,6 +2507,43 @@ impl Actor {
         self.thumbnails.preference = Some(preference);
         self.thumbnails.set(enabled);
         self.view.share_device_thumbnail = enabled;
+        self.publish();
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn set_remote_control(&mut self, generation: u64, enabled: bool) -> Result<(), SubmitError> {
+        if generation != self.view.generation {
+            return Err(SubmitError::StaleGeneration);
+        }
+        if self.view.authentication != Authentication::SignedIn || self.retire {
+            return Err(SubmitError::Invalid);
+        }
+        let config = self.native.as_ref().ok_or(SubmitError::Invalid)?;
+        config
+            .save_remote_control_preference(enabled)
+            .map_err(|_| SubmitError::Invalid)?;
+        self.view.remote_control_paused = !enabled;
+        if enabled {
+            self.native_inbox_deadline = tokio::time::Instant::now();
+        } else {
+            let host_key = self
+                .native_session_key
+                .as_ref()
+                .or_else(|| self.native_recovery.as_ref().map(|source| &source.key))
+                .filter(|key| key.is_host)
+                .cloned();
+            if let Some(key) = host_key {
+                self.request_native_stop(
+                    StopReason::ExplicitExit,
+                    Some((&key.request_id, key.connection_generation)),
+                );
+            }
+            if let Some(host) = &self.browser_host {
+                host.cancel.send_replace(true);
+                self.set_browser_host_stopping(NativeSessionStopReason::UserCancelled);
+            }
+        }
         self.publish();
         Ok(())
     }
@@ -3379,6 +3445,15 @@ impl Actor {
                 let result = self.set_device_thumbnail(expected_generation, enabled);
                 let _ = reply.send(result);
             }
+            #[cfg(windows)]
+            Control::AllowRemoteControl {
+                expected_generation,
+                enabled,
+                reply,
+                ..
+            } => {
+                let _ = reply.send(self.set_remote_control(expected_generation, enabled));
+            }
             Control::ConfigureNativeNetwork {
                 expected_generation,
                 expected_revision,
@@ -3846,7 +3921,8 @@ impl Actor {
                     let _ = reply.send(Err(SubmitError::Stopped));
                 }
                 #[cfg(windows)]
-                Control::ShareDeviceThumbnail { reply, .. } => {
+                Control::ShareDeviceThumbnail { reply, .. }
+                | Control::AllowRemoteControl { reply, .. } => {
                     let _ = reply.send(Err(SubmitError::Stopped));
                 }
                 Control::ConfigureNativeNetwork { reply, .. }
@@ -4419,6 +4495,7 @@ impl Actor {
         let Some(config) = self
             .native
             .as_ref()
+            .filter(|config| config.allows_remote_control())
             .and_then(|config| config.browser_host.clone())
         else {
             self.deliver(
@@ -5744,6 +5821,7 @@ impl Actor {
                     .is_some_and(|deadline| Instant::now() >= deadline);
                 let accepted = current
                     && cancelled.is_none()
+                    && !(key.is_host && self.view.remote_control_paused)
                     && !deadline_expired
                     && self.native_recovery_context_current(&established.recovery);
                 let recovery_chain_origin_generation =
@@ -6255,6 +6333,9 @@ async fn establish_native_session(
     let is_host = remote.host_device_id == identity.device_id;
     if is_controller == is_host {
         return Err(Failure::local(FailureKind::Trust));
+    }
+    if is_host && !config.allows_remote_control() {
+        return Err(Failure::local(FailureKind::NativeSessionUnavailable));
     }
     let permit = if is_controller {
         client.sdk.permit(request_id).await

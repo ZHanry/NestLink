@@ -2,7 +2,14 @@ use nestlink_protocol::media_authority::{
     FORMAT_VERSION, FrozenMediaScope, HEVC_FORMAT_VERSION, MediaAnnouncement, MediaDirection,
 };
 use nestlink_sdk::{NetworkMonitor, native::AddressPolicy};
-use std::{io, net::SocketAddr, sync::Arc};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::{
     BrowserHostConfig, NativeNetworkCommit, NativeNetworkError, NativeNetworkSettings,
@@ -45,12 +52,45 @@ pub struct NativeSessionConfig {
     pub private_service_usage_directory: Option<std::path::PathBuf>,
     pub private_service_proxy_directory: Option<std::path::PathBuf>,
     #[cfg(windows)]
-    pub device_thumbnail_directory: Option<std::path::PathBuf>,
+    pub(crate) local_preferences_directory: Option<std::path::PathBuf>,
+    allow_remote_control: Arc<AtomicBool>,
     network: Arc<NetworkMonitor>,
     pub(crate) network_settings_store: Option<Arc<dyn NativeNetworkSettingsStore>>,
 }
 
 impl NativeSessionConfig {
+    pub(crate) fn allows_remote_control(&self) -> bool {
+        self.allow_remote_control.load(Ordering::Acquire)
+    }
+
+    #[cfg(windows)]
+    pub fn with_local_preferences(mut self, directory: std::path::PathBuf) -> Self {
+        let path = directory.join("allow-remote-control.json");
+        let enabled = match nestlink_platform_security::read_private(&path, 8) {
+            Ok(bytes) => bytes.as_slice() == b"true",
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        };
+        self.allow_remote_control = Arc::new(AtomicBool::new(enabled));
+        self.local_preferences_directory = Some(directory);
+        self
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn save_remote_control_preference(&self, enabled: bool) -> io::Result<()> {
+        let directory = self
+            .local_preferences_directory
+            .as_ref()
+            .ok_or_else(|| io::Error::other("local preferences unavailable"))?;
+        let path = directory.join("allow-remote-control.json");
+        nestlink_platform_security::replace_private_metadata(
+            &path,
+            if enabled { b"true" } else { b"false" },
+        )?;
+        self.allow_remote_control.store(enabled, Ordering::Release);
+        Ok(())
+    }
+
     /// Resolve once before the initial native connection. Recovery retains this
     /// exact configuration and cannot fetch a wider scope for the old budget.
     pub(crate) async fn resolve_deployment_stun(
@@ -126,7 +166,8 @@ impl NativeSessionConfig {
             private_service_usage_directory: None,
             private_service_proxy_directory: None,
             #[cfg(windows)]
-            device_thumbnail_directory: None,
+            local_preferences_directory: None,
+            allow_remote_control: Arc::new(AtomicBool::new(true)),
             network,
             network_settings_store: None,
         }

@@ -608,6 +608,8 @@ pub struct Snapshot {
     pub devices: Section<Vec<DeviceView>>,
     #[serde(default)]
     pub share_device_thumbnail: bool,
+    #[serde(default)]
+    pub remote_control_paused: bool,
     pub services: Section<ServicePage>,
     #[serde(default)]
     pub spaces: Section<Vec<nestlink_protocol::spaces::SpaceView>>,
@@ -687,6 +689,7 @@ impl Default for Snapshot {
             security: Section::default(),
             devices: Section::default(),
             share_device_thumbnail: false,
+            remote_control_paused: false,
             services: Section::default(),
             spaces: Section::default(),
             space_context: String::new(),

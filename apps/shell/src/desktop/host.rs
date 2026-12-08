@@ -87,6 +87,9 @@ impl Host {
     }
 
     fn request_view(&self, snapshot: &Snapshot) -> Option<HostRequestView> {
+        if snapshot.remote_control_paused {
+            return None;
+        }
         let request = self.request.as_ref()?;
         if request.decided || (Instant::now() >= request.deadline && request.decision.is_none()) {
             return None;
@@ -234,6 +237,9 @@ impl Host {
                 permissions,
                 trust,
             } => {
+                if snapshot.remote_control_paused {
+                    return Err(Problem::AccessDenied);
+                }
                 let request = self
                     .request
                     .as_mut()
@@ -535,7 +541,8 @@ fn incoming_requests(snapshot: &Snapshot) -> impl Iterator<Item = &RemoteView> {
         .into_iter()
         .flatten()
         .filter(move |request| {
-            Some(request.host_device_id.as_str()) == local
+            !snapshot.remote_control_paused
+                && Some(request.host_device_id.as_str()) == local
                 && Some(request.controller_device_id.as_str()) != local
                 && request.status == "pending"
                 && request.expires_at_unix_ms > now

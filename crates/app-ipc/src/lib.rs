@@ -582,6 +582,25 @@ async fn serve_requests(
                         }
                     }
                 }
+                Command::AllowRemoteControl { enabled } => {
+                    #[cfg(windows)]
+                    {
+                        match core
+                            .allow_remote_control(request.expected_generation, enabled)
+                            .await
+                        {
+                            Ok(()) => Reply::RemoteControlPreferenceSaved,
+                            Err(error) => rejection(error),
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = enabled;
+                        Reply::Rejected {
+                            reason: Rejection::Invalid,
+                        }
+                    }
+                }
                 Command::PrivilegedInput { action } => Reply::PrivilegedInput {
                     generation: request.expected_generation,
                     result: match privileged_input.as_ref() {

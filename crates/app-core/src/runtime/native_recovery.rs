@@ -274,6 +274,9 @@ pub(super) fn authorize_native_session(
     }
     let is_controller = remote.controller_device_id == identity.device_id;
     let is_host = remote.host_device_id == identity.device_id;
+    if is_host && !config.allows_remote_control() {
+        return Err(Failure::local(FailureKind::NativeSessionUnavailable));
+    }
     let local_digest = if is_controller {
         &claims.controller_key_sha256
     } else {

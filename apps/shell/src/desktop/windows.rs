@@ -146,12 +146,15 @@ pub(super) fn available(tray: &Mutex<Option<Tray>>) -> bool {
 pub(super) struct TrayResult {
     pub(super) requested_exit: bool,
     pub(super) copy_failed: bool,
+    pub(super) allow_remote_control: Option<bool>,
 }
 
 pub(super) fn process_tray(
     app: &tauri::AppHandle,
     tray: &Mutex<Option<Tray>>,
     device_code: Option<u32>,
+    generation: u64,
+    remote_control_paused: bool,
 ) -> TrayResult {
     let actions: Vec<_> = tray
         .lock()
@@ -161,6 +164,8 @@ pub(super) fn process_tray(
                 tray.set_device_shortcut(device_code.map(|code| DeviceShortcut {
                     code,
                     label: "复制设备识别码",
+                    generation,
+                    remote_control_paused,
                 }));
                 tray.actions().collect()
             })
@@ -182,6 +187,13 @@ pub(super) fn process_tray(
                 }
             }
             Action::CopyDeviceCode(_) => (),
+            Action::AllowRemoteControl {
+                generation: clicked,
+                enabled,
+            } if clicked == generation && device_code.is_some() => {
+                result.allow_remote_control = Some(enabled);
+            }
+            Action::AllowRemoteControl { .. } => (),
         }
     }
     result
