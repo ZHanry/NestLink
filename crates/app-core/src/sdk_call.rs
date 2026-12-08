@@ -437,6 +437,20 @@ async fn execute(
             patches.push(Patch::SelectedService(value));
             patches.push(Patch::Services(read(sdk.services(None, 50), fence).await?));
         }
+        Action::StopServicePublication {
+            service_id,
+            expected_revision,
+        } => {
+            write(
+                sdk.stop_service_publication(&service_id, expected_revision),
+                effect,
+                fence,
+            )
+            .await?;
+            patches.push(Patch::SelectedService(
+                read(sdk.service(&service_id), fence).await?,
+            ));
+        }
         Action::LoadAudit {
             after_sequence,
             limit,

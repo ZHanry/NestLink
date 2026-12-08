@@ -17,12 +17,16 @@ const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_NAME: &str = "NestLink";
 
 pub(super) fn open_downloads() -> io::Result<()> {
+    open_browser("https://github.com/ZHanry/NestLink/releases")
+}
+
+pub(super) fn open_browser(url: &str) -> io::Result<()> {
     let windows = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| io::Error::other("Windows directory unavailable"))?;
     std::process::Command::new(windows.join("explorer.exe"))
-        .arg("https://github.com/ZHanry/NestLink/releases")
+        .arg(url)
         .spawn()?;
     Ok(())
 }

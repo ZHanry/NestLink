@@ -366,7 +366,6 @@
 .shell-workspace .sidebar .nav-item:only-child { margin-top: 0; }
 .shell-workspace .desktop-detail { padding: 24px; }
 .shell-workspace .desktop-detail-head { justify-content: space-between; }
-.shell-workspace .tunnel-record { grid-template-columns: 52px minmax(0, 1.16fr) minmax(0, 1.6fr) max-content 32px; }
 .shell-page-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
 .shell-page-heading h1 { margin: 0; }
 .shell-history { display: grid; gap: 10px; }
@@ -390,3 +389,114 @@
 .shell-admin-table th, .shell-admin-table td { text-align: start; padding: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .shell-admin-table th { color: var(--subtle); font-size: var(--text-small); }
 .shell-admin-table + button { margin-top: 12px; }
+.task-drawer:has(.tunnel-draft-editor) {
+    width: min(340px, 100vw);
+    border-radius: 0;
+}
+
+.tunnel-draft-editor > header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 16px 50px 12px 16px;
+    background: var(--paper);
+}
+
+.tunnel-draft-editor > header h2 {
+    margin: 0;
+    font-size: 15px;
+}
+
+.tunnel-draft-editor > .service-editor-body {
+    padding: 16px;
+}
+
+.tunnel-draft-editor > footer {
+    padding: 14px 16px;
+}
+
+.tunnel-local-address {
+    font-family: var(--font-mono);
+}
+
+.tunnel-draft-choice {
+    display: grid;
+    gap: 8px;
+}
+
+.tunnel-draft-choice .home-segment {
+    display: flex;
+}
+
+.tunnel-draft-choice .home-segment button {
+    flex: 1;
+}
+
+.tunnel-draft-choice .tunnel-access-choice {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    cursor: pointer;
+}
+
+.tunnel-access-choice:has(input:checked) {
+    border-color: var(--plum);
+    background: var(--selection);
+}
+
+.tunnel-access-choice:has(input:disabled) {
+    cursor: default;
+    color: var(--subtle);
+}
+
+.tunnel-access-choice input[type="radio"] {
+    inline-size: 16px;
+    block-size: 16px;
+    min-height: 0;
+    margin: 2px 0 0;
+    padding: 0;
+    flex: 0 0 16px;
+    accent-color: var(--plum);
+}
+
+.tunnel-access-choice :is(strong, small) {
+    display: block;
+}
+
+.tunnel-access-choice strong {
+    font-size: 13px;
+}
+
+.tunnel-access-choice small {
+    color: var(--subtle);
+    font-size: 12px;
+}
+
+.tunnel-draft-advanced > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    color: var(--subtle);
+    list-style: none;
+}
+
+.tunnel-draft-advanced > summary::-webkit-details-marker {
+    display: none;
+}
+
+.tunnel-draft-advanced > summary .reference-icon {
+    width: 14px;
+    height: 14px;
+}
+
+.tunnel-draft-advanced[open] > summary .reference-icon {
+    transform: rotate(90deg);
+}
+
+.tunnel-draft-advanced > .form-section {
+    margin-top: 12px;
+}

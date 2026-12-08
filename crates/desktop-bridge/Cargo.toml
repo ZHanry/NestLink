@@ -9,9 +9,11 @@ license.workspace = true
 test-support = []
 
 [dependencies]
+base64.workspace = true
 nestlink-app-core.workspace = true
 nestlink-app-ipc.workspace = true
 nestlink-local-ipc.workspace = true
+nestlink-platform-files.workspace = true
 nestlink-protocol.workspace = true
 tokio.workspace = true
 zeroize.workspace = true

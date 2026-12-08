@@ -31,6 +31,9 @@ pub enum Problem {
     LocalPreferencesUnavailable,
     DevicesUnavailable,
     InvalidTunnel,
+    InvalidTunnelTarget,
+    InvalidTunnelCertificate,
+    TunnelReviewExpired,
     InvalidNetwork,
     InvalidDeviceName,
     RegisterDeviceFirst,
@@ -81,6 +84,7 @@ pub struct Workspace {
     pub devices: Vec<Device>,
     pub viewer_available: bool,
     pub connection: Option<ConnectionView>,
+    pub tunnel_setup: Option<TunnelSetup>,
     pub reading_devices: bool,
     pub problem: Option<Problem>,
     pub is_admin: bool,
@@ -171,6 +175,37 @@ pub enum DesktopAction {
     SaveTunnel {
         attempt: u32,
         draft: TunnelDraft,
+    },
+    OpenTunnelSetup {
+        record: TunnelRecordKey,
+        address: Option<String>,
+    },
+    SaveTunnelForThisDevice {
+        setup: u32,
+    },
+    ChooseTunnelCertificate {
+        setup: u32,
+    },
+    PreviewTunnelTarget {
+        setup: u32,
+        target: TunnelTarget,
+    },
+    EditTunnelTarget {
+        setup: u32,
+    },
+    StartTunnel {
+        setup: u32,
+        review: u32,
+    },
+    CloseTunnelSetup {
+        setup: u32,
+    },
+    StopTunnel {
+        attempt: u32,
+        record: TunnelRecordKey,
+    },
+    OpenTunnelAddress {
+        record: TunnelRecordKey,
     },
     RevokeTunnel {
         attempt: u32,

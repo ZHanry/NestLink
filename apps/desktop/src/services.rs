@@ -1,20 +1,15 @@
 use crate::picker::Selector;
 use crate::{DesktopApp, widgets};
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
-};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use eframe::egui;
 use nestlink_app_core::{
     Action, LocalHttpsBackendConfig, LocalServiceHostPreview, LocalServiceHostStatus, Page,
     Snapshot,
 };
 use nestlink_app_ipc::wire::Command;
+use nestlink_desktop_bridge::service_certificate::read_ca_bundle;
 use nestlink_platform_files::selection::SelectionKind;
 use nestlink_protocol::api::*;
-use std::{fs::File, io::Read, path::Path};
-
-const MAX_CA_BUNDLE_FILE_BYTES: usize = 192 * 1024;
 
 #[derive(Default)]
 pub(crate) struct ServicePanel {
@@ -436,7 +431,7 @@ impl ServicePanel {
                     }
                     self.invalidate_preview();
                 }
-                Err(()) => {
+                Err(_) => {
                     if let Some(target) = &mut self.local_target {
                         target.tls_error = Some(if english {
                             "Choose a DER certificate or a PEM bundle with 1–8 certificates; each certificate must be at most 16 KiB and the file at most 192 KiB.".into()
@@ -1438,92 +1433,6 @@ fn valid_fingerprint(value: &str) -> bool {
         .is_ok_and(|digest| digest.len() == 32)
 }
 
-fn read_ca_bundle(path: &Path) -> Result<Vec<Vec<u8>>, ()> {
-    let file = File::open(path).map_err(|_| ())?;
-    if file.metadata().map_err(|_| ())?.len() > MAX_CA_BUNDLE_FILE_BYTES as u64 {
-        return Err(());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_CA_BUNDLE_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ())?;
-    if bytes.is_empty() || bytes.len() > MAX_CA_BUNDLE_FILE_BYTES {
-        return Err(());
-    }
-    parse_ca_bundle(bytes)
-}
-
-fn parse_ca_bundle(bytes: Vec<u8>) -> Result<Vec<Vec<u8>>, ()> {
-    if bytes.is_empty() || bytes.len() > MAX_CA_BUNDLE_FILE_BYTES {
-        return Err(());
-    }
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    const END: &str = "-----END CERTIFICATE-----";
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return if bytes.len() <= 16_384 {
-            Ok(vec![bytes])
-        } else {
-            Err(())
-        };
-    };
-    if text.contains("-----BEGIN ") && !text.contains(BEGIN) {
-        return Err(());
-    }
-    if !text.contains(BEGIN) {
-        return if bytes.len() <= 16_384 {
-            Ok(vec![bytes])
-        } else {
-            Err(())
-        };
-    }
-
-    let mut lines = text.lines().map(str::trim);
-    let mut certificates = Vec::new();
-    loop {
-        while lines.clone().next().is_some_and(|line| line.is_empty()) {
-            lines.next();
-        }
-        let Some(begin) = lines.next() else {
-            break;
-        };
-        if begin != BEGIN || certificates.len() == 8 {
-            return Err(());
-        }
-        let mut encoded = String::new();
-        let mut found_end = false;
-        for line in lines.by_ref() {
-            if line == END {
-                found_end = true;
-                break;
-            }
-            if line.is_empty()
-                || !line
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
-            {
-                return Err(());
-            }
-            encoded.push_str(line);
-            if encoded.len() > 22_000 {
-                return Err(());
-            }
-        }
-        if !found_end {
-            return Err(());
-        }
-        let certificate = BASE64_STANDARD.decode(encoded).map_err(|_| ())?;
-        if !(1..=16_384).contains(&certificate.len()) {
-            return Err(());
-        }
-        certificates.push(certificate);
-    }
-    if certificates.is_empty() {
-        Err(())
-    } else {
-        Ok(certificates)
-    }
-}
-
 fn ingress_label(ingress: &ServiceIngress) -> String {
     match ingress {
         ServiceIngress::Http { hostname } => format!("http://{hostname}"),
@@ -1628,33 +1537,5 @@ impl ServicePanel {
         });
 
         command
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn local_ca_reader_accepts_bounded_der_and_pem_bundles() {
-        assert_eq!(parse_ca_bundle(vec![1, 2, 3]), Ok(vec![vec![1, 2, 3]]));
-        assert_eq!(
-            parse_ca_bundle(
-                b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n\n-----BEGIN CERTIFICATE-----\nBAUG\n-----END CERTIFICATE-----\n".to_vec(),
-            ),
-            Ok(vec![vec![1, 2, 3], vec![4, 5, 6]]),
-        );
-    }
-
-    #[test]
-    fn local_ca_reader_rejects_malformed_and_unbounded_bundles() {
-        assert!(
-            parse_ca_bundle(
-                b"-----BEGIN PRIVATE KEY-----\nAQID\n-----END PRIVATE KEY-----".to_vec(),
-            )
-            .is_err()
-        );
-        assert!(parse_ca_bundle(vec![0; 16_385]).is_err());
-        assert!(parse_ca_bundle(vec![0; MAX_CA_BUNDLE_FILE_BYTES + 1]).is_err());
     }
 }

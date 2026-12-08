@@ -7,7 +7,7 @@ use crate::{
 use leptos::{html, prelude::*, task::spawn_local};
 use nestlink_ui_model::{
     Choice, DesktopAction, LoadState, PageView, TunnelDraft, TunnelProtocol, TunnelRecordKey,
-    TunnelState,
+    TunnelState, TunnelTarget,
 };
 use nestlink_web_ui::{Glyph, Icon, TunnelCard};
 
@@ -20,6 +20,27 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
     let attempt = RwSignal::new(None::<u32>);
     let confirm_close = RwSignal::new(false);
     let copied = RwSignal::new(None::<bool>);
+    let local_address = RwSignal::new(String::new());
+    let public_access = RwSignal::new(false);
+    let ingress_settings = NodeRef::<html::Details>::new();
+    let is_new =
+        move || editor.with(|draft| draft.as_ref().is_some_and(|draft| draft.record.is_none()));
+    let web_ingress = Memo::new(move |_| {
+        editor.with(|draft| draft.as_ref().is_some_and(|draft| draft.protocol.is_web()))
+    });
+    let new_local_tunnel = move || {
+        public_access.get()
+            && editor.with(|draft| {
+                draft.as_ref().is_some_and(|draft| {
+                    draft.record.is_none()
+                        && context.model.with(|model| {
+                            model.as_ref().is_some_and(|view| {
+                                view.local_id.as_deref() == Some(draft.host_id.as_str())
+                            })
+                        })
+                })
+            })
+    };
     let page = Memo::new(move |_| {
         context
             .model
@@ -55,12 +76,22 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
     let show_editor = UnsyncCallback::new(move |draft: TunnelDraft| {
         attempt.set(None);
         confirm_close.set(false);
+        local_address.set(String::new());
+        public_access.set(!draft.edge_id.is_empty());
         baseline.set(Some(draft.clone()));
         editor.set(Some(draft));
     });
     let close_editor = UnsyncCallback::new(move |()| {
         if !context.pending() {
-            if editor.get_untracked() == baseline.get_untracked() {
+            if editor.get_untracked() == baseline.get_untracked()
+                && public_access.get_untracked()
+                    == baseline.with_untracked(|draft| {
+                        draft
+                            .as_ref()
+                            .is_some_and(|draft| !draft.edge_id.is_empty())
+                    })
+                && (!new_local_tunnel() || local_address.with_untracked(String::is_empty))
+            {
                 editor.set(None);
             } else {
                 confirm_close.set(true);
@@ -78,10 +109,41 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
         });
     });
     Effect::new(move |_| {
-        if context.finished(attempt.get()) {
+        if context.finished(attempt.get()) && !context.pending() {
+            let record = if new_local_tunnel()
+                && !local_address.with_untracked(|address| address.trim().is_empty())
+            {
+                let id = editor
+                    .with_untracked(|draft| draft.as_ref().map(|draft| draft.create_id.clone()));
+                let (record, more) = directory.with(|directory| {
+                    directory.as_ref().map_or((None, false), |(_, rows, more)| {
+                        (
+                            rows.iter()
+                                .filter_map(|row| row.draft.record.as_ref())
+                                .find(|record| Some(&record.id) == id.as_ref())
+                                .cloned(),
+                            *more,
+                        )
+                    })
+                });
+                if record.is_none() && !more {
+                    return;
+                }
+                record
+            } else {
+                None
+            };
             editor.set(None);
             revoke.set(None);
             attempt.set(None);
+            if let Some(record) = record {
+                context.submit.run(DesktopAction::OpenTunnelSetup {
+                    record,
+                    address: Some(
+                        local_address.with_untracked(|address| address.trim().to_owned()),
+                    ),
+                });
+            }
         }
     });
     let save = move |event: leptos::ev::SubmitEvent| {
@@ -148,9 +210,31 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                                 let name = draft.name.clone();
                                 let key = draft.record.clone();
                                 let manageable = row.state != TunnelState::Revoked;
+                                let can_start = row.can_start;
+                                let can_stop = row.can_stop;
+                                let enabled = matches!(row.state, TunnelState::Running | TunnelState::Starting | TunnelState::Stopping);
+                                let switch_key = key.clone();
+                                let review = key.clone().filter(|_| can_start).map(|record| UnsyncCallback::new(move |()| {
+                                    context.submit.run(DesktopAction::OpenTunnelSetup { record: record.clone(), address: None });
+                                }));
+                                let open_address = key.clone().filter(|_| row.address.is_some()).map(|record| UnsyncCallback::new(move |()| {
+                                    context.submit.run(DesktopAction::OpenTunnelAddress { record: record.clone() });
+                                }));
                                 let menu = NodeRef::<html::Details>::new();
                                 view! {
-                                    <TunnelCard tunnel=row translate=t copy>
+                                    <TunnelCard tunnel=row translate=t copy review=review open_address=open_address>
+                                        <button class="tunnel-switch" role="switch" type="button" aria-checked=enabled.to_string()
+                                            aria-label=if enabled { t("停止隧道", "Stop tunnel") } else { t("启动隧道", "Start tunnel") }
+                                            disabled=move || context.pending() || (!can_start && !can_stop)
+                                            on:click=move |_| {
+                                                if let Some(record) = switch_key.clone() {
+                                                    if can_stop {
+                                                        context.submit.run(DesktopAction::StopTunnel { attempt: next_attempt(), record });
+                                                    } else if let Some(review) = review {
+                                                        review.run(());
+                                                    }
+                                                }
+                                            }><span></span></button>
                                         {manageable.then(|| view! {
                                             <details class="tunnel-more" node_ref=menu>
                                                 <summary class="reference-icon-button" aria-label=t("更多操作", "More actions")><Glyph icon=Icon::More /></summary>
@@ -182,23 +266,21 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
             </section>
         </div>
         <Modal open=Signal::derive(move || editor.with(Option::is_some)) label=t("隧道配置", "Tunnel configuration") close=close_editor drawer=true>
-            <form class="service-editor" on:submit=save>
+            <form class="service-editor tunnel-draft-editor" on:submit=save>
                 <header class="dialog-head">
+                    <Glyph icon=Icon::Link />
                     <h2>{move || if editor.with(|draft| draft.as_ref().is_some_and(|draft| draft.record.is_some())) {
                         t("编辑隧道", "Edit tunnel")
                     } else { t("新建隧道", "New tunnel") }}</h2>
-                    <p>{t("保存配置后，由运行设备批准本地目标。", "After saving the configuration, approve its local target on the host.")}</p>
                 </header>
                 <div class="service-editor-body">
                     <fieldset class="service-fields" disabled=move || context.pending() || confirm_close.get()>
-                        <section class="form-section">
-                            <h3>{t("服务与主机", "Service and host")}</h3>
-                            <label>{t("服务名称", "Service name")}
+                            <label>{t("名称", "Name")}
                                 <input id="shell-tunnel-name" required maxlength="128"
                                     prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.name.clone()).unwrap_or_default())
                                     on:input=move |event| editor.update(|draft| if let Some(draft) = draft { draft.name = event_target_value(&event); }) />
                             </label>
-                            <label>{t("运行设备", "Device")}
+                            <label>{t("运行在哪台设备", "Host device")}
                                 <select id="shell-tunnel-host" required
                                     prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.host_id.clone()).unwrap_or_default())
                                     on:change=move |event| editor.update(|draft| if let Some(draft) = draft { draft.host_id = event_target_value(&event); })>
@@ -206,35 +288,91 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                                     {move || options(hosts.get(), baseline.with(|draft| draft.as_ref().map(|draft| draft.host_id.clone())), t("当前设备", "Current device"))}
                                 </select>
                             </label>
-                            <label>{t("访问入口", "Access")}
-                                <select id="shell-tunnel-edge"
-                                    prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.edge_id.clone()).unwrap_or_default())
-                                    on:change=move |event| editor.update(|draft| if let Some(draft) = draft { draft.edge_id = event_target_value(&event); })>
-                                    <option value="">{t("私有", "Private")}</option>
-                                    {move || options(edges.get(), baseline.with(|draft| draft.as_ref().map(|draft| draft.edge_id.clone())), t("当前入口节点", "Current edge"))}
-                                </select>
-                            </label>
-                        </section>
-                        <section class="form-section">
-                            <h3>{t("入口类型", "Ingress type")}</h3>
-                            <div class="home-segment" role="group" aria-label=t("协议", "Protocol")>
-                                {[TunnelProtocol::Http, TunnelProtocol::Https, TunnelProtocol::Tcp, TunnelProtocol::Udp].into_iter().map(|protocol| view! {
-                                    <button type="button" aria-pressed=move || editor.with(|draft| draft.as_ref().is_some_and(|draft| draft.protocol == protocol)).to_string()
-                                        on:click=move |_| editor.update(|draft| if let Some(draft) = draft {
+                            <Show when=is_new>
+                                <label>{t("内网地址", "Local address")}
+                                    <input id="shell-tunnel-new-target" maxlength="64" class="tunnel-local-address"
+                                        disabled=move || !new_local_tunnel()
+                                        placeholder=move || if new_local_tunnel() { "127.0.0.1:3000" } else {
+                                            t("在运行设备上配置", "Set on the host device")
+                                        }
+                                        prop:value=move || local_address.get() on:input=move |event| local_address.set(event_target_value(&event)) />
+                                </label>
+                            </Show>
+                            <div class="tunnel-draft-choice" role="group" aria-labelledby="tunnel-draft-protocol">
+                                <div id="tunnel-draft-protocol">{t("类型", "Type")}</div>
+                                <div class="home-segment">
+                                {[TunnelProtocol::Https, TunnelProtocol::Tcp, TunnelProtocol::Udp].into_iter().map(|protocol| view! {
+                                    <button type="button" aria-pressed=move || editor.with(|draft| draft.as_ref().is_some_and(|draft|
+                                        draft.protocol == protocol || (draft.protocol.is_web() && protocol.is_web()))).to_string()
+                                        on:click=move |_| editor.update(|draft| if let Some(draft) = draft
+                                            && !(draft.protocol.is_web() && protocol.is_web()) {
                                             if draft.protocol.is_web() != protocol.is_web() { draft.ingress.clear(); }
                                             draft.protocol = protocol;
-                                        })>{protocol.label()}</button>
+                                        })>{if protocol.is_web() { t("网页 HTTP(S)", "Web HTTP(S)") } else { protocol.label() }}</button>
                                 }).collect_view()}
+                                </div>
                             </div>
-                            <label>{move || if editor.with(|draft| draft.as_ref().is_some_and(|draft| draft.protocol.is_web())) {
-                                t("入口域名", "Ingress hostname")
-                            } else { t("入口端口", "Ingress port") }}
-                                <input id="shell-tunnel-ingress" required maxlength="253"
-                                    prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.ingress.clone()).unwrap_or_default())
-                                    on:input=move |event| editor.update(|draft| if let Some(draft) = draft { draft.ingress = event_target_value(&event); }) />
-                            </label>
-                        </section>
-                        <details class="form-section"><summary>{t("高级选项", "Advanced options")}</summary>
+                            <div class="tunnel-draft-choice" role="radiogroup" aria-labelledby="tunnel-draft-access">
+                                <div id="tunnel-draft-access">{t("谁可以访问", "Who can access")}</div>
+                                <label class="tunnel-access-choice">
+                                    <input type="radio" name="tunnel-access" value="private" prop:checked=move || !public_access.get()
+                                        on:change=move |_| {
+                                            public_access.set(false);
+                                            editor.update(|draft| if let Some(draft) = draft { draft.edge_id.clear(); });
+                                        } />
+                                    <span><strong>{t("仅我自己", "Only me")}</strong><small>{t("保存为私有配置", "Save as a private configuration")}</small></span>
+                                </label>
+                                <label class="tunnel-access-choice">
+                                    <input type="radio" name="tunnel-access" value="members" disabled />
+                                    <span><strong>{t("指定成员", "Selected members")}</strong><small>{t("此处暂不支持成员授权", "Member grants are unavailable here")}</small></span>
+                                </label>
+                                <label class="tunnel-access-choice">
+                                    <input type="radio" name="tunnel-access" value="public" prop:checked=move || public_access.get()
+                                        on:change=move |_| public_access.set(true) />
+                                    <span><strong>{t("公网访问", "Public access")}</strong><small>{t("通过公网入口访问，可限制来源", "Use a public endpoint with optional source restrictions")}</small></span>
+                                </label>
+                            </div>
+                            <details class="tunnel-draft-advanced" node_ref=ingress_settings
+                                prop:open=move || public_access.get() || web_ingress.get()>
+                                <summary><Glyph icon=Icon::ChevronRight />{t("入口设置", "Ingress settings")}</summary>
+                                <div class="form-section">
+                                    <Show when=move || public_access.get()>
+                                        <label>{t("公网入口节点", "Public edge")}
+                                            <select id="shell-tunnel-edge" required
+                                                prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.edge_id.clone()).unwrap_or_default())
+                                                on:change=move |event| editor.update(|draft| if let Some(draft) = draft { draft.edge_id = event_target_value(&event); })>
+                                                <option value="">{t("选择入口节点", "Choose an edge")}</option>
+                                                {move || options(edges.get(), baseline.with(|draft| draft.as_ref().map(|draft| draft.edge_id.clone())), t("当前入口节点", "Current edge"))}
+                                            </select>
+                                        </label>
+                                    </Show>
+                                    <Show when=move || web_ingress.get()>
+                                        <label>{t("入口协议", "Ingress protocol")}
+                                            <select prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.protocol.label()).unwrap_or_default())
+                                                on:change=move |event| editor.update(|draft| if let Some(draft) = draft {
+                                                    draft.protocol = if event_target_value(&event) == "HTTP" { TunnelProtocol::Http } else { TunnelProtocol::Https };
+                                                })>
+                                                <option value="HTTP">"HTTP"</option>
+                                                <option value="HTTPS">"HTTPS"</option>
+                                            </select>
+                                        </label>
+                                    </Show>
+                                    <label>{move || if web_ingress.get() {
+                                        t("入口域名", "Ingress hostname")
+                                    } else { t("固定端口", "Fixed port") }}
+                                        <input id="shell-tunnel-ingress" required maxlength="253"
+                                            on:invalid=move |_| {
+                                                if let Some(details) = ingress_settings.get_untracked() {
+                                                    details.set_open(true);
+                                                }
+                                            }
+                                            prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.ingress.clone()).unwrap_or_default())
+                                            on:input=move |event| editor.update(|draft| if let Some(draft) = draft { draft.ingress = event_target_value(&event); }) />
+                                    </label>
+                                </div>
+                            </details>
+                        <details class="tunnel-draft-advanced"><summary><Glyph icon=Icon::ChevronRight />{t("高级：来源与流量上限", "Advanced: sources and traffic limits")}</summary>
+                            <div class="form-section">
                             <label>{t("允许访问的网络（每行一个 CIDR）", "Allowed networks (one CIDR per line)")}
                                 <textarea rows="3" maxlength="2048" placeholder="192.0.2.0/24"
                                     prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.allowed_networks.clone()).unwrap_or_default())
@@ -254,6 +392,7 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                                     read=|draft| f64::from(draft.limits.idle_seconds)
                                     set=|draft, value| draft.limits.idle_seconds = value as u16 />
                             </div>
+                            </div>
                         </details>
                     </fieldset>
                 </div>
@@ -267,8 +406,12 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                         </div>
                     }.into_any() } else { view! {
                         <div>
-                            <button class="primary" type="submit" disabled=move || context.pending() || editor.get() == baseline.get()>{t("保存配置", "Save configuration")}</button>
-                            <button class="secondary" type="button" on:click=move |_| close_editor.run(())>{t("关闭编辑", "Close editor")}</button>
+                            <button class="secondary" type="button" on:click=move |_| close_editor.run(())>{t("取消", "Cancel")}</button>
+                            <button class="primary" type="submit" disabled=move || context.pending() || editor.get() == baseline.get()>
+                                {move || if new_local_tunnel() && !local_address.with(String::is_empty) {
+                                    t("创建并审阅", "Create and review")
+                                } else { t("保存配置", "Save configuration") }}
+                            </button>
                         </div>
                     }.into_any() }}
                 </footer>
@@ -289,13 +432,194 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                 }>{t("撤销隧道", "Revoke tunnel")}</button>
             </div>
         </Modal>
+        <TunnelSetupPanel context />
+    }
+}
+
+#[component]
+fn TunnelSetupPanel(context: Context) -> impl IntoView {
+    let setup = Memo::new(move |_| {
+        context
+            .model
+            .with(|model| model.as_ref().and_then(|model| model.tunnel_setup.clone()))
+    });
+    let setup_id = Memo::new(move |_| setup.with(|setup| setup.as_ref().map(|value| value.id)));
+    let protocol = RwSignal::new(TunnelProtocol::Tcp);
+    let address = RwSignal::new(String::new());
+    let tls_name = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        if setup_id.get().is_some() {
+            protocol.set(setup.with_untracked(|setup| {
+                setup
+                    .as_ref()
+                    .map_or(TunnelProtocol::Tcp, |view| view.ingress_protocol)
+            }));
+            address.set(setup.with_untracked(|setup| {
+                setup
+                    .as_ref()
+                    .and_then(|view| view.suggested_address.clone())
+                    .unwrap_or_default()
+            }));
+            tls_name.set(String::new());
+        }
+    });
+    let close = UnsyncCallback::new(move |()| {
+        if let Some(setup) = setup.get_untracked().filter(|setup| !setup.starting) {
+            context
+                .submit
+                .run(DesktopAction::CloseTunnelSetup { setup: setup.id });
+        }
+    });
+    let preview = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if let Some(setup) = setup
+            .get_untracked()
+            .filter(|view| !view.pending && !view.save_needed && view.review.is_none())
+        {
+            let protocol = protocol.get_untracked();
+            let target = TunnelTarget {
+                protocol,
+                address: address.get_untracked().trim().into(),
+                tls_name: if protocol == TunnelProtocol::Https {
+                    tls_name.get_untracked().trim().into()
+                } else {
+                    String::new()
+                },
+            };
+            context.submit.run(DesktopAction::PreviewTunnelTarget {
+                setup: setup.id,
+                target,
+            });
+        }
+    };
+    view! {
+        <Modal open=Signal::derive(move || setup_id.get().is_some()) label=t("启动隧道", "Start tunnel") close drawer=true>
+            <form class="service-editor" on:submit=preview>
+                <header class="dialog-head">
+                    <h2>{t("启动隧道", "Start tunnel")}</h2>
+                    <p>{move || setup.with(|setup| setup.as_ref().map(|view| view.name.clone()))}</p>
+                </header>
+                <div class="service-editor-body">
+                    {move || setup.get().map(|view| {
+                        let setup_id = view.id;
+                        let ingress = format!("{} {}", view.ingress_protocol.label(), view.ingress);
+                        if let Some(review) = view.review {
+                            let networks = if view.source_networks.is_empty() {
+                                t("未允许任何来源", "No sources allowed").into()
+                            } else { view.source_networks.join(", ") };
+                            let transfer = view.limits.maximum_bytes as f64 / 1_048_576.;
+                            let rate = view.limits.bytes_per_second as f64 / 1_048_576.;
+                            view! {
+                                <section class="form-section tunnel-target-review">
+                                    <h3>{t("确认发布内容", "Review publication")}</h3>
+                                    <dl>
+                                        <dt>{t("访问入口", "Ingress")}</dt><dd>{ingress}</dd>
+                                        {view.edge_name.map(|name| view! {
+                                            <dt>{t("入口节点", "Edge node")}</dt><dd>{name}</dd>
+                                        })}
+                                        <dt>{t("内网地址", "Local address")}</dt>
+                                        <dd><code>{format!("{} {}", review.protocol.label(), review.address)}</code></dd>
+                                        {review.tls_name.map(|name| view! {
+                                            <dt>{t("HTTPS 服务器名称", "HTTPS server name")}</dt><dd>{name}</dd>
+                                            <dt>{t("本机 CA 证书", "Local CA certificate")}</dt><dd>{view.certificate.clone()}</dd>
+                                        })}
+                                        <dt>{t("允许的来源", "Allowed sources")}</dt><dd>{networks}</dd>
+                                        <dt>{t("上限", "Limits")}</dt>
+                                        <dd>{format!("{} {} · {rate:.2} MiB/s · {transfer:.2} MiB · {} {}",
+                                            view.limits.connections, t("个连接", "connections"), view.limits.idle_seconds, t("秒空闲超时", "s idle timeout"))}</dd>
+                                    </dl>
+                                </section>
+                            }.into_any()
+                        } else if view.save_needed {
+                            view! {
+                                <section class="form-section">
+                                    <h3>{t("在本机重新保存", "Save from this device")}</h3>
+                                    <p>{t("这个隧道由另一次登录保存。在本机重新保存会使旧批准失效，随后可审阅并批准新的内网目标。",
+                                        "This tunnel was saved from another sign-in. Saving here invalidates the previous approval so you can review and approve the local target.")}</p>
+                                </section>
+                            }.into_any()
+                        } else if view.starting {
+                            view! { <p role="status">{t("正在启动隧道…", "Starting the tunnel…")}</p> }.into_any()
+                        } else {
+                            view! {
+                                <fieldset class="service-fields" disabled=move || setup.with(|setup| setup.as_ref().is_some_and(|view| view.pending))>
+                                    <section class="form-section">
+                                        <h3>{t("这台设备上的服务", "Service on this device")}</h3>
+                                        <label>{t("内网地址", "Local address")}
+                                            <input id="shell-tunnel-target" type="text" placeholder="127.0.0.1:3000" maxlength="64" required
+                                                autocomplete="off" spellcheck="false" prop:value=move || address.get()
+                                                on:input=move |event| address.set(event_target_value(&event)) />
+                                        </label>
+                                        {view.ingress_protocol.is_web().then(|| view! {
+                                            <label>{t("本地服务协议", "Local service protocol")}
+                                                <select prop:value=move || protocol.get().label() on:change=move |event| {
+                                                    protocol.set(if event_target_value(&event) == "HTTPS" { TunnelProtocol::Https } else { TunnelProtocol::Http });
+                                                }>
+                                                    <option value="HTTP">"HTTP"</option>
+                                                    <option value="HTTPS">"HTTPS"</option>
+                                                </select>
+                                            </label>
+                                        })}
+                                        <Show when=move || protocol.get() == TunnelProtocol::Https>
+                                            <label>{t("HTTPS 服务器名称", "HTTPS server name")}
+                                                <input id="shell-tunnel-tls-name" required maxlength="253" prop:value=move || tls_name.get()
+                                                    on:input=move |event| tls_name.set(event_target_value(&event)) />
+                                            </label>
+                                            <button type="button" class="secondary"
+                                                on:click=move |_| context.submit.run(DesktopAction::ChooseTunnelCertificate { setup: setup_id })>
+                                                {t("选择本机 CA 证书…", "Choose a local CA certificate…")}
+                                            </button>
+                                            <p class="muted">{move || setup.with(|setup| setup.as_ref().and_then(|view| view.certificate.clone()))}</p>
+                                        </Show>
+                                    </section>
+                                </fieldset>
+                            }.into_any()
+                        }
+                    })}
+                </div>
+                <footer class="dialog-actions">
+                    <p class="form-error" role="status">{move || setup.with(|setup| setup.as_ref().and_then(|view| view.problem))
+                        .or_else(|| context.problem.get()).map(message)}</p>
+                    {move || setup.get().map(|view| {
+                        let id = view.id;
+                        if let Some(review) = view.review {
+                            view! { <div>
+                                <button class="secondary" type="button" on:click=move |_| context.submit.run(DesktopAction::EditTunnelTarget { setup: id })>
+                                    {t("返回编辑", "Back to edit")}
+                                </button>
+                                <button class="primary" type="button" on:click=move |_| context.submit.run(DesktopAction::StartTunnel { setup: id, review: review.id })>
+                                    {t("批准并启动", "Approve and start")}
+                                </button>
+                            </div> }.into_any()
+                        } else if view.save_needed {
+                            view! { <div>
+                                <button class="secondary" type="button" on:click=move |_| close.run(())>{t("取消", "Cancel")}</button>
+                                <button class="primary" type="button" disabled=view.pending on:click=move |_| {
+                                    context.submit.run(DesktopAction::SaveTunnelForThisDevice { setup: id });
+                                }>{t("在本机重新保存", "Save from this device")}</button>
+                            </div> }.into_any()
+                        } else {
+                            view! { <div>
+                                <button class="secondary" type="button" disabled=view.starting on:click=move |_| close.run(())>{t("取消", "Cancel")}</button>
+                                <button class="primary" type="submit" disabled=view.pending>
+                                    {if view.pending { t("请稍候…", "Please wait…") } else { t("审阅内网目标", "Review local target") }}
+                                </button>
+                            </div> }.into_any()
+                        }
+                    })}
+                </footer>
+            </form>
+        </Modal>
     }
 }
 
 fn needs_attention(state: TunnelState) -> bool {
     matches!(
         state,
-        TunnelState::PendingApproval | TunnelState::ApprovalExpired | TunnelState::HostOffline
+        TunnelState::PendingApproval
+            | TunnelState::ApprovalExpired
+            | TunnelState::HostOffline
+            | TunnelState::Failed
     )
 }
 

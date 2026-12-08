@@ -1,4 +1,7 @@
-use nestlink_app_core::{Action, NativeNetworkSettings, Page, Section, Snapshot};
+use super::publication;
+use nestlink_app_core::{
+    Action, LocalServiceHostStatus, NativeNetworkSettings, Page, Section, Snapshot,
+};
 use nestlink_protocol::{
     NodeRole,
     api::{
@@ -125,7 +128,16 @@ pub(super) fn page_view(snapshot: &Snapshot, page: WorkspacePage) -> PageView {
                 .data
                 .iter()
                 .flat_map(|page| &page.services)
-                .map(|service| tunnel(snapshot, service))
+                .map(|service| {
+                    let latest = snapshot
+                        .selected_service
+                        .data
+                        .as_deref()
+                        .filter(|selected| {
+                            selected.id == service.id && selected.revision >= service.revision
+                        });
+                    tunnel(snapshot, latest.unwrap_or(service))
+                })
                 .collect(),
             hosts: eligible_hosts(snapshot),
             edges: edges(snapshot),
@@ -284,6 +296,16 @@ fn edges(snapshot: &Snapshot) -> Vec<Choice> {
         .collect()
 }
 
+pub(super) fn edge_name(snapshot: &Snapshot, edge: &str) -> Option<String> {
+    snapshot
+        .nodes
+        .data
+        .as_deref()?
+        .iter()
+        .find(|node| node.node.id == edge)
+        .map(|node| node.node.name.clone())
+}
+
 fn actor(snapshot: &Snapshot, actor: &AuditActor) -> Option<String> {
     let account = |id: &str| {
         snapshot
@@ -318,36 +340,34 @@ fn actor(snapshot: &Snapshot, actor: &AuditActor) -> Option<String> {
 
 fn tunnel(snapshot: &Snapshot, service: &ServiceView) -> Tunnel {
     let definition = &service.definition;
-    let (protocol, ingress, public_address) = match &definition.requested_ingress {
-        ServiceIngress::Http { hostname } => (
-            TunnelProtocol::Http,
-            hostname.clone(),
-            format!("http://{hostname}"),
-        ),
-        ServiceIngress::Https { hostname } => (
-            TunnelProtocol::Https,
-            hostname.clone(),
-            format!("https://{hostname}"),
-        ),
-        ServiceIngress::Tcp { port } => {
-            (TunnelProtocol::Tcp, port.to_string(), format!("TCP {port}"))
-        }
-        ServiceIngress::Udp { port } => {
-            (TunnelProtocol::Udp, port.to_string(), format!("UDP {port}"))
-        }
-    };
+    let (protocol, ingress) = publication::ingress(&definition.requested_ingress);
+    let local = snapshot
+        .local_service_host
+        .as_ref()
+        .filter(|host| host.service_id == service.id);
     let online = snapshot.devices.data.as_deref().and_then(|devices| {
         devices
             .iter()
             .find(|item| item.device.id == definition.host_device_id)
             .map(|item| item.online)
     });
-    let state = match (service.publication, service.approval) {
-        (_, ServiceApprovalState::Revoked) => TunnelState::Revoked,
-        (ServicePublicationStatus::Published, _) => TunnelState::Running,
-        (ServicePublicationStatus::Stopping, _) => TunnelState::Stopping,
-        (_, ServiceApprovalState::Pending) => TunnelState::PendingApproval,
-        (_, ServiceApprovalState::Invalidated) => TunnelState::ApprovalExpired,
+    let state = match (
+        local.map(|host| host.status),
+        service.publication,
+        service.approval,
+    ) {
+        (_, _, ServiceApprovalState::Revoked) => TunnelState::Revoked,
+        (Some(LocalServiceHostStatus::Starting), _, _) => TunnelState::Starting,
+        (Some(LocalServiceHostStatus::Stopping), _, _) => TunnelState::Stopping,
+        (Some(LocalServiceHostStatus::Stopped), ServicePublicationStatus::Published, _) => {
+            TunnelState::Stopping
+        }
+        (Some(LocalServiceHostStatus::Failed), _, _) => TunnelState::Failed,
+        (_, ServicePublicationStatus::Published, _) => TunnelState::Running,
+        (_, ServicePublicationStatus::Stopping, _) => TunnelState::Stopping,
+        (Some(LocalServiceHostStatus::Running), _, _) => TunnelState::Starting,
+        (_, _, ServiceApprovalState::Pending) => TunnelState::PendingApproval,
+        (_, _, ServiceApprovalState::Invalidated) => TunnelState::ApprovalExpired,
         _ if online == Some(false) => TunnelState::HostOffline,
         _ => TunnelState::Unpublished,
     };
@@ -369,32 +389,64 @@ fn tunnel(snapshot: &Snapshot, service: &ServiceView) -> Tunnel {
                 .map(|network| format!("{}/{}", network.address, network.prefix))
                 .collect::<Vec<_>>()
                 .join("\n"),
-            limits: TunnelLimits {
-                connections: definition.limits.maximum_connections,
-                bytes_per_second: definition.limits.bytes_per_second,
-                maximum_bytes: definition.limits.maximum_bytes,
-                idle_seconds: definition.limits.idle_timeout_seconds,
-            },
+            limits: tunnel_limits(definition.limits),
         },
         host_name: device_name(snapshot, &definition.host_device_id).unwrap_or_default(),
-        address: (state == TunnelState::Running).then_some(public_address),
+        address: (state == TunnelState::Running)
+            .then(|| web_address(service))
+            .flatten(),
+        local_address: local.map(|host| host.address.clone()),
+        can_start: publication::can_start(snapshot, service) && !publication::occupied(snapshot),
+        can_stop: can_stop_tunnel(snapshot, service),
         state,
     }
 }
 
-fn find_service<'a>(snapshot: &'a Snapshot, id: &str) -> Option<&'a ServiceView> {
+pub(super) fn tunnel_limits(limits: ServiceLimits) -> TunnelLimits {
+    TunnelLimits {
+        connections: limits.maximum_connections,
+        bytes_per_second: limits.bytes_per_second,
+        maximum_bytes: limits.maximum_bytes,
+        idle_seconds: limits.idle_timeout_seconds,
+    }
+}
+
+pub(super) fn can_stop_tunnel(snapshot: &Snapshot, service: &ServiceView) -> bool {
+    snapshot.local_service_host.as_ref().is_some_and(|host| {
+        host.service_id == service.id
+            && (matches!(
+                host.status,
+                LocalServiceHostStatus::Starting | LocalServiceHostStatus::Running
+            ) || (host.status == LocalServiceHostStatus::Stopped
+                && service.publication == ServicePublicationStatus::Published))
+    })
+}
+
+pub(super) fn local_tunnel_stopped(snapshot: &Snapshot, id: &str) -> bool {
     snapshot
-        .selected_service
+        .local_service_host
+        .as_ref()
+        .is_some_and(|host| host.service_id == id && host.status == LocalServiceHostStatus::Stopped)
+}
+
+pub(super) fn web_address(service: &ServiceView) -> Option<String> {
+    let (protocol, hostname) = match &service.definition.requested_ingress {
+        ServiceIngress::Http { hostname } => ("http", hostname),
+        ServiceIngress::Https { hostname } => ("https", hostname),
+        _ => return None,
+    };
+    (service.publication == ServicePublicationStatus::Published
+        && nestlink_protocol::service_plane::publication::service_dns(hostname))
+    .then(|| format!("{protocol}://{hostname}"))
+}
+
+pub(super) fn find_service<'a>(snapshot: &'a Snapshot, id: &str) -> Option<&'a ServiceView> {
+    snapshot
+        .services
         .data
-        .as_deref()
-        .into_iter()
-        .chain(
-            snapshot
-                .services
-                .data
-                .iter()
-                .flat_map(|page| &page.services),
-        )
+        .iter()
+        .flat_map(|page| &page.services)
+        .chain(snapshot.selected_service.data.as_deref())
         .filter(|service| service.id == id)
         .max_by_key(|service| service.revision)
 }

@@ -101,6 +101,33 @@
   font-size: 12px;
 }
 .tunnel-identity .reference-icon { width: 14px; height: 14px; }
+.tunnel-identity p > :is(span, code) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tunnel-review {
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.tunnel-target-review dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px 12px;
+  margin: 0;
+}
+
+.tunnel-target-review dt {
+  color: var(--subtle);
+}
+
+.tunnel-target-review dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 
 .tunnel-address {
   display: flex;

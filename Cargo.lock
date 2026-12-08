@@ -3836,9 +3836,11 @@ dependencies = [
 name = "nestlink-desktop-bridge"
 version = "1.0.0-rc.2"
 dependencies = [
+ "base64 0.22.1",
  "nestlink-app-core",
  "nestlink-app-ipc",
  "nestlink-local-ipc",
+ "nestlink-platform-files",
  "nestlink-protocol",
  "tokio",
  "zeroize",

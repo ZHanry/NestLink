@@ -1,5 +1,7 @@
 //! A bounded client bridge for native windows connected to the local daemon.
 pub mod connection;
+pub mod picker;
+pub mod service_certificate;
 use nestlink_app_core::{
     LocalServiceHostPreview, NativeDisplayRequest, NativeDisplayState, NativeInputAction,
     NativeInputBinding, NativeInputLayout, NativeSessionBinding, OperationId, Snapshot,

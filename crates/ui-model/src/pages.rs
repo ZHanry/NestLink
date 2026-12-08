@@ -115,8 +115,10 @@ impl TunnelProtocol {
 pub enum TunnelState {
     PendingApproval,
     Unpublished,
+    Starting,
     Running,
     Stopping,
+    Failed,
     ApprovalExpired,
     HostOffline,
     Revoked,
@@ -128,6 +130,43 @@ pub struct Tunnel {
     pub host_name: String,
     pub address: Option<String>,
     pub state: TunnelState,
+    pub local_address: Option<String>,
+    pub can_start: bool,
+    pub can_stop: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TunnelTarget {
+    pub protocol: TunnelProtocol,
+    pub address: String,
+    pub tls_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelSetup {
+    pub id: u32,
+    pub name: String,
+    pub ingress_protocol: TunnelProtocol,
+    pub ingress: String,
+    pub suggested_address: Option<String>,
+    pub edge_name: Option<String>,
+    pub source_networks: Vec<String>,
+    pub limits: TunnelLimits,
+    pub certificate: Option<String>,
+    pub pending: bool,
+    pub starting: bool,
+    pub save_needed: bool,
+    pub review: Option<TunnelTargetReview>,
+    pub problem: Option<crate::Problem>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelTargetReview {
+    pub id: u32,
+    pub address: String,
+    pub protocol: TunnelProtocol,
+    pub tls_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

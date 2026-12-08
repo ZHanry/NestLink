@@ -113,6 +113,10 @@ pub enum Action {
         service_id: String,
         expected_revision: u64,
     },
+    StopServicePublication {
+        service_id: String,
+        expected_revision: u64,
+    },
     LoadAudit {
         after_sequence: u64,
         limit: u16,
@@ -287,7 +291,9 @@ impl Action {
             Self::LoadServiceEdgeNamespace { .. } => OperationKind::LoadServiceEdgeNamespace,
             Self::SetServiceEdgeNamespace { .. } => OperationKind::SetServiceEdgeNamespace,
             Self::CreateService { .. } => OperationKind::CreateService,
-            Self::UpdateService { .. } => OperationKind::UpdateService,
+            Self::UpdateService { .. } | Self::StopServicePublication { .. } => {
+                OperationKind::UpdateService
+            }
             Self::RevokeService { .. } => OperationKind::RevokeService,
             Self::EnrollLocalDevice { .. } => OperationKind::EnrollDevice,
             Self::RevokeDevice { .. } => OperationKind::RevokeDevice,
@@ -413,6 +419,10 @@ impl Action {
                     && update.definition.validate().is_ok()
             }
             Self::RevokeService {
+                service_id,
+                expected_revision,
+            }
+            | Self::StopServicePublication {
                 service_id,
                 expected_revision,
             } => {
@@ -568,7 +578,8 @@ impl Action {
             Self::InspectService { .. }
             | Self::CreateService { .. }
             | Self::UpdateService { .. }
-            | Self::RevokeService { .. } => SectionKey::SelectedService,
+            | Self::RevokeService { .. }
+            | Self::StopServicePublication { .. } => SectionKey::SelectedService,
             Self::LoadAudit { .. } | Self::LoadRecentAudit { .. } => SectionKey::Audit,
             Self::LoadTurnEndpoints { .. } => SectionKey::TurnEndpoints,
             Self::LoadNodeUsage { .. } => SectionKey::NodeUsage,

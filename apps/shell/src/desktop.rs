@@ -1,6 +1,7 @@
 mod host;
 mod host_windows;
 mod pages;
+mod publication;
 mod viewer;
 mod windows;
 
@@ -9,12 +10,12 @@ use nestlink_app_core::{
     Action, ApprovedServer, Authentication, OperationStatus, Page, RemoteEffect, Snapshot,
 };
 use nestlink_app_ipc::wire::{Command, ExitResult};
-use nestlink_desktop_bridge::{Bridge, Notice};
+use nestlink_desktop_bridge::{Bridge, Notice, picker};
 use nestlink_local_ipc::maintenance::{self, DesktopInstance, DesktopLease, InstallationStartup};
 use nestlink_protocol::{api::RemotePasswordSettings, permissions::PermissionSet};
 use nestlink_ui_model::{
     Activity, ActivityState, DesktopAction, Device, HostAction, HostNotice, LocalDeviceState,
-    Problem, SessionStatus, WindowControl, Workspace, WorkspacePage,
+    Problem, SessionStatus, TunnelRecordKey, WindowControl, Workspace, WorkspacePage,
 };
 use std::{
     io,
@@ -37,6 +38,8 @@ struct Args {
     /// Open in the notification area at Windows sign-in.
     #[arg(long)]
     background: bool,
+    #[arg(long, hide = true, value_parser = ["file", "folder"])]
+    native_file_selector: Option<String>,
 }
 
 struct Desktop {
@@ -44,6 +47,7 @@ struct Desktop {
     bridge: Bridge,
     disconnected: bool,
     pending: Option<u64>,
+    pending_tunnel_stop: Option<(u64, TunnelRecordKey)>,
     seen_devices: Option<(u64, u64)>,
     loaded_password_for: Option<u64>,
     problem: Option<Problem>,
@@ -51,9 +55,11 @@ struct Desktop {
     activity: Option<(WorkspacePage, Activity)>,
     requests_changed: Option<(u64, u64)>,
     next_requests_poll: Instant,
+    next_tunnels_poll: Instant,
     autostart: Autostart,
     viewer: viewer::Viewer,
     host: host::Host,
+    publication: publication::Publication,
     exiting: Option<u64>,
     exit_result: Option<bool>,
 }
@@ -68,6 +74,7 @@ impl Desktop {
             bridge,
             disconnected: false,
             pending: None,
+            pending_tunnel_stop: None,
             seen_devices: None,
             loaded_password_for: None,
             problem: None,
@@ -75,7 +82,9 @@ impl Desktop {
             activity: None,
             requests_changed: None,
             next_requests_poll: Instant::now(),
+            next_tunnels_poll: Instant::now(),
             host: host::Host::default(),
+            publication: publication::Publication::default(),
             exiting: None,
             exit_result: None,
         }
@@ -181,6 +190,11 @@ impl Desktop {
             } else {
                 None
             },
+            tunnel_setup: if signed_in && self.page == WorkspacePage::Tunnels {
+                self.publication.view(&snapshot)
+            } else {
+                None
+            },
             reading_devices: signed_in && snapshot.devices.loading.is_some(),
             problem,
             is_admin: account.is_some_and(|account| account.is_admin),
@@ -235,6 +249,8 @@ impl Desktop {
             return Err(Problem::Busy);
         }
         let mut attempt = None;
+        let mut stop_tunnel = None;
+        let on_tunnels = status == SessionStatus::SignedIn && self.page == WorkspacePage::Tunnels;
         let command = match action {
             DesktopAction::OpenDownloads if status == SessionStatus::SignedIn => {
                 windows::open_downloads().map_err(|_| Problem::OperationFailed)?;
@@ -327,6 +343,67 @@ impl Desktop {
                 Command::Submit {
                     action: pages::save_tunnel(&snapshot, draft)?,
                 }
+            }
+            DesktopAction::OpenTunnelSetup { record, address } if on_tunnels => {
+                self.publication.open(&snapshot, record, address)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::SaveTunnelForThisDevice { setup } if on_tunnels => {
+                self.publication
+                    .save_for_this_device(&self.bridge, &snapshot, setup)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::ChooseTunnelCertificate { setup } if on_tunnels => {
+                self.publication.choose_certificate(&snapshot, setup)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::PreviewTunnelTarget { setup, target } if on_tunnels => {
+                self.publication
+                    .preview(&self.bridge, &snapshot, setup, target)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::EditTunnelTarget { setup } if on_tunnels => {
+                self.publication.edit(&snapshot, setup)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::StartTunnel { setup, review } if on_tunnels => {
+                self.publication
+                    .start(&self.bridge, &snapshot, setup, review)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::CloseTunnelSetup { setup } if on_tunnels => {
+                self.publication.close(&snapshot, setup)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::StopTunnel {
+                attempt: token,
+                record,
+            } if on_tunnels => {
+                let service = pages::check_tunnel(&snapshot, &record)?;
+                if !pages::can_stop_tunnel(&snapshot, service) {
+                    return Err(Problem::StaleView);
+                }
+                attempt = Some(token);
+                if pages::local_tunnel_stopped(&snapshot, &record.id) {
+                    stop_edge_publication(record)
+                } else {
+                    stop_tunnel = Some(record);
+                    Command::StopLocalServiceHost
+                }
+            }
+            DesktopAction::OpenTunnelAddress { record } if on_tunnels => {
+                let service = pages::check_tunnel(&snapshot, &record)?;
+                let url = pages::web_address(service).ok_or(Problem::StaleView)?;
+                windows::open_browser(&url).map_err(|_| Problem::OperationFailed)?;
+                self.problem = None;
+                return Ok(());
             }
             DesktopAction::RevokeTunnel {
                 attempt: token,
@@ -470,6 +547,7 @@ impl Desktop {
                 .submit_tracked(snapshot.generation, command)
                 .ok_or(Problem::DaemonUnavailable)?,
         );
+        self.pending_tunnel_stop = stop_tunnel.map(|record| (snapshot.generation, record));
         self.problem = None;
         self.activity = attempt.map(|attempt| {
             (
@@ -491,6 +569,11 @@ impl Desktop {
             {
                 return Err(Problem::Busy);
             }
+        }
+        if page != WorkspacePage::Tunnels {
+            self.publication.clear();
+        } else {
+            self.next_tunnels_poll = Instant::now() + Duration::from_secs(3);
         }
         self.page = page;
         if page == WorkspacePage::History {
@@ -516,10 +599,12 @@ impl Desktop {
                         self.exit_result = Some(false);
                     }
                     self.pending = None;
+                    self.pending_tunnel_stop = None;
                     self.seen_devices = None;
                     self.loaded_password_for = None;
                     self.requests_changed = None;
                     self.activity = None;
+                    self.publication.clear();
                     self.page = WorkspacePage::Devices;
                     self.problem = Some(Problem::DaemonUnavailable);
                 }
@@ -529,6 +614,7 @@ impl Desktop {
                     ..
                 } if self.pending == Some(id) => {
                     self.pending = None;
+                    self.pending_tunnel_stop = None;
                     let succeeded = result.status == OperationStatus::Succeeded
                         || result.remote_effect == RemoteEffect::Committed;
                     if succeeded && result.kind == nestlink_app_core::OperationKind::EnrollDevice {
@@ -560,6 +646,7 @@ impl Desktop {
                     ..
                 } if self.pending == Some(id) => {
                     self.pending = None;
+                    self.pending_tunnel_stop = None;
                     set_activity(&mut self.activity, false);
                     self.problem = Some(Problem::OperationFailed);
                 }
@@ -568,6 +655,10 @@ impl Desktop {
                     result,
                     ..
                 } => {
+                    if let Some(result) = self.publication.completed(id, &result) {
+                        self.problem = result.err();
+                        self.next_tunnels_poll = Instant::now();
+                    }
                     self.viewer.completed(id, &result);
                     self.host.completed(id, &result, &observed);
                 }
@@ -575,8 +666,34 @@ impl Desktop {
                     submission_id: Some(id),
                     ..
                 } => {
+                    self.publication.rejected(id);
                     self.viewer.rejected(id);
                     self.host.rejected(id);
+                }
+                Notice::LocalServiceHostPreview {
+                    submission_id,
+                    preview,
+                } => {
+                    self.publication.prepared(submission_id, preview);
+                }
+                Notice::LocalServiceHostStopped {
+                    submission_id,
+                    accepted,
+                } if self.pending == Some(submission_id) => {
+                    self.pending = None;
+                    self.next_tunnels_poll = Instant::now();
+                    if let Some((generation, record)) = self.pending_tunnel_stop.take()
+                        && accepted
+                        && generation == observed.generation
+                    {
+                        self.pending = self
+                            .bridge
+                            .submit_tracked(generation, stop_edge_publication(record));
+                    }
+                    if self.pending.is_none() {
+                        set_activity(&mut self.activity, false);
+                        self.problem = Some(Problem::OperationFailed);
+                    }
                 }
                 Notice::Exited(result) if self.exiting.take().is_some() => {
                     let complete = result == ExitResult::Complete;
@@ -611,6 +728,7 @@ impl Desktop {
         if self.state(&snapshot) != SessionStatus::SignedIn {
             self.viewer.clear();
             self.host.clear();
+            self.publication.clear();
             self.seen_devices = None;
             self.loaded_password_for = None;
             self.requests_changed = None;
@@ -620,6 +738,29 @@ impl Desktop {
         }
         self.viewer.update(&self.bridge, &snapshot, &self.directory);
         self.host.update(&self.bridge, &snapshot);
+        self.publication.update(&self.bridge, &snapshot);
+        if self.page == WorkspacePage::Tunnels
+            && !self.publication.is_open()
+            && snapshot.selected_service.loading.is_none()
+            && self.pending.is_none()
+            && Instant::now() >= self.next_tunnels_poll
+            && let Some(host) = &snapshot.local_service_host
+            && (publication::occupied(&snapshot)
+                || pages::find_service(&snapshot, &host.service_id).is_some_and(|service| {
+                    service.publication
+                        != nestlink_protocol::api::ServicePublicationStatus::NotPublished
+                }))
+            && self.bridge.submit(
+                snapshot.generation,
+                Command::Submit {
+                    action: Action::InspectService {
+                        service_id: host.service_id.clone(),
+                    },
+                },
+            )
+        {
+            self.next_tunnels_poll = Instant::now() + Duration::from_secs(3);
+        }
         let requests = (
             snapshot.generation,
             snapshot.management_updates.requests_changed,
@@ -685,6 +826,15 @@ impl Desktop {
             self.problem = Some(Problem::OperationFailed);
             self.exit_result = Some(false);
         }
+    }
+}
+
+fn stop_edge_publication(record: TunnelRecordKey) -> Command {
+    Command::Submit {
+        action: Action::StopServicePublication {
+            service_id: record.id,
+            expected_revision: record.revision,
+        },
     }
 }
 
@@ -884,6 +1034,7 @@ async fn publish_updates(
 
 fn installation(
     path: &Path,
+    activate: bool,
 ) -> Result<(PathBuf, DesktopLease, Option<DesktopInstance>), Box<dyn std::error::Error>> {
     if !path.is_absolute() {
         return Err(io::Error::other("state-dir must be absolute").into());
@@ -892,7 +1043,11 @@ fn installation(
     let directory = startup.state_directory(path)?;
     let lease = DesktopLease::acquire(&directory)?;
     drop(startup);
-    let instance = DesktopInstance::acquire_or_activate(&directory)?;
+    let instance = if activate {
+        DesktopInstance::acquire_or_activate(&directory)?
+    } else {
+        None
+    };
     Ok((directory, lease, instance))
 }
 
@@ -902,7 +1057,11 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => path,
         None => nestlink_desktop_bridge::default_state_directory()?,
     };
-    let (directory, _lease, instance) = installation(&path)?;
+    let (directory, _lease, instance) = installation(&path, args.native_file_selector.is_none())?;
+    picker::configure_maintenance_directory(&directory)?;
+    if let Some(kind) = args.native_file_selector {
+        std::process::exit(picker::run_selector(&kind));
+    }
     let Some(_instance) = instance else {
         return Ok(());
     };

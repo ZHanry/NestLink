@@ -60,6 +60,18 @@ fn message(problem: Problem) -> &'static str {
             "请检查运行设备、入口和访问范围。",
             "Check the host, ingress, and access settings.",
         ),
+        Problem::InvalidTunnelTarget => t(
+            "请输入有效的内网 IP 地址和端口，并检查本地协议。",
+            "Enter a valid local IP address and port, and check the local protocol.",
+        ),
+        Problem::InvalidTunnelCertificate => t(
+            "请选择有效的本机 CA 证书。",
+            "Choose a valid local CA certificate.",
+        ),
+        Problem::TunnelReviewExpired => t(
+            "批准内容已更新或过期，请重新审阅。",
+            "The review changed or expired. Review the target again.",
+        ),
         Problem::InvalidNetwork => t(
             "请输入规范的私有网段或网关。",
             "Enter canonical private subnets and a valid private gateway.",
