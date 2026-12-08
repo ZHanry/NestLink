@@ -3,8 +3,8 @@ mod tunnels;
 use super::{DeviceHome, message, native, set_language, t};
 use leptos::{html, prelude::*};
 use nestlink_ui_model::{
-    ActivityState, ConnectionStage, DesktopAction, LoadState, LocalDeviceState, LocalNetwork,
-    PageView, Problem, Workspace, WorkspacePage,
+    ActivityState, ConnectionPasswordStatus, ConnectionStage, DesktopAction, LoadState,
+    LocalDeviceState, LocalNetwork, PageView, Problem, Workspace, WorkspacePage,
 };
 use nestlink_web_ui::{Glyph, Icon, ScreenArt};
 use std::cell::Cell;
@@ -122,6 +122,23 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
             .with(|view| view.as_ref().and_then(|view| view.connection.clone()))
     });
     let stage = move || connection.with(|view| view.as_ref().map(|view| view.stage));
+    let password_status =
+        move || connection.with(|view| view.as_ref().and_then(|view| view.password));
+    let password_open = RwSignal::new(false);
+    let password_input = NodeRef::<html::Input>::new();
+    Effect::new(move |_| {
+        if stage() != Some(ConnectionStage::Approval) {
+            password_open.set(false);
+        }
+    });
+    Effect::new(move |_| {
+        if password_open.get()
+            && password_status() == Some(ConnectionPasswordStatus::Available)
+            && let Some(input) = password_input.get()
+        {
+            let _ = input.focus();
+        }
+    });
     let failed = move || {
         matches!(
             stage(),
@@ -134,7 +151,7 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
         )
     };
     let may_close = move || {
-        !context.busy.get()
+        !context.pending()
             && (failed()
                 || stage() == Some(ConnectionStage::Finished)
                 || connection.with(|view| view.as_ref().is_some_and(|view| view.can_cancel)))
@@ -190,7 +207,38 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                         format!("{:02}:{:02}", seconds / 60, seconds % 60)
                     }}</div>
                 </Show>
-                <p class="form-error" role="status">{move || context.problem.get().map(message)}</p>
+                <Show when=move || password_open.get() && password_status().is_some()>
+                    <div id="connection-password" class="shell-connection-password">
+                        <Show when=move || password_status() == Some(ConnectionPasswordStatus::Available)>
+                            <form class="device-search" on:submit=move |event: leptos::ev::SubmitEvent| {
+                                event.prevent_default();
+                                if context.pending() { return; }
+                                if let Some(input) = password_input.get_untracked() {
+                                    let password = Zeroizing::new(input.value());
+                                    input.set_value("");
+                                    context.submit.run(DesktopAction::UseConnectionPassword { attempt: next_attempt(), password });
+                                }
+                            }>
+                                <Glyph icon=Icon::Lock />
+                                <input type="password" node_ref=password_input minlength="12" maxlength="256"
+                                    required autocomplete="off" spellcheck="false"
+                                    disabled=move || context.pending()
+                                    placeholder=t("输入对方的临时密码", "Enter the other device’s temporary password")
+                                    aria-label=t("对方的临时密码", "Other device’s temporary password") />
+                                <button type="submit" class="primary" disabled=move || context.pending()>{t("验证", "Verify")}</button>
+                            </form>
+                        </Show>
+                        <p role="status">{move || match password_status() {
+                            Some(ConnectionPasswordStatus::Checking) => t("正在查看密码是否可用…", "Checking password availability…"),
+                            Some(ConnectionPasswordStatus::Unavailable) if context.pending() => t("正在查看密码是否可用…", "Checking password availability…"),
+                            Some(ConnectionPasswordStatus::Unavailable) => t("对方当前没有适用于本次连接的临时密码。", "The other device has no temporary password for this connection."),
+                            _ => "",
+                        }}</p>
+                    </div>
+                </Show>
+                {move || context.problem.get().map(|problem| view! {
+                    <p class="form-error" role="status">{message(problem)}</p>
+                })}
                 <div class="shell-connection-actions">
                     <button class="secondary" type="button" disabled=move || !may_close()
                         on:click=move |_| close.run(())>
@@ -198,6 +246,21 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                             t("关闭", "Close")
                         } else { t("取消", "Cancel") }}
                     </button>
+                    <Show when=move || password_status().is_some()>
+                        <button type="button" class="text-button" disabled=move || context.pending()
+                            aria-controls="connection-password" aria-expanded=move || password_open.get().to_string()
+                            on:click=move |_| {
+                                if password_open.get_untracked() {
+                                    password_open.set(false);
+                                } else {
+                                    password_open.set(true);
+                                    context.submit.run(DesktopAction::LoadConnectionPassword { attempt: next_attempt() });
+                                }
+                            }>
+                            {move || if password_open.get() { t("等待对方接受", "Wait for approval") }
+                                else { t("改用密码连接", "Connect with a password") }}
+                        </button>
+                    </Show>
                 </div>
             </div>
         </Modal>

@@ -176,7 +176,11 @@ impl Desktop {
             },
             devices,
             viewer_available: signed_in && self.viewer.available(),
-            connection: if signed_in { self.viewer.view() } else { None },
+            connection: if signed_in {
+                self.viewer.view(&snapshot)
+            } else {
+                None
+            },
             reading_devices: signed_in && snapshot.devices.loading.is_some(),
             problem,
             is_admin: account.is_some_and(|account| account.is_admin),
@@ -248,6 +252,27 @@ impl Desktop {
                 self.viewer.dismiss(&self.bridge, &snapshot)?;
                 self.problem = None;
                 return Ok(());
+            }
+            DesktopAction::LoadConnectionPassword { attempt: token }
+                if status == SessionStatus::SignedIn =>
+            {
+                attempt = Some(token);
+                Command::Submit {
+                    action: self.viewer.load_password(&snapshot)?,
+                }
+            }
+            DesktopAction::UseConnectionPassword {
+                attempt: token,
+                mut password,
+            } if status == SessionStatus::SignedIn => {
+                if !(12..=1024).contains(&password.len()) {
+                    return Err(Problem::ConnectionPasswordRejected);
+                }
+                let password = nestlink_auth::Secret::from_text(std::mem::take(&mut *password));
+                attempt = Some(token);
+                Command::Submit {
+                    action: self.viewer.use_password(&snapshot, password)?,
+                }
             }
             DesktopAction::ChooseServer { origin }
                 if status == SessionStatus::ChooseServer
@@ -511,7 +536,15 @@ impl Desktop {
                     }
                     set_activity(&mut self.activity, succeeded);
                     if !succeeded {
-                        self.problem = Some(Problem::OperationFailed);
+                        self.problem = Some(
+                            if result.kind
+                                == nestlink_app_core::OperationKind::AuthorizeRemotePassword
+                            {
+                                Problem::ConnectionPasswordRejected
+                            } else {
+                                Problem::OperationFailed
+                            },
+                        );
                     }
                 }
                 Notice::Rejected {

@@ -1,11 +1,17 @@
 use super::pages;
-use nestlink_app_core::{NativeSessionStatus, OperationResult, RemoteAccess, Snapshot};
+use nestlink_app_core::{Action, NativeSessionStatus, OperationResult, RemoteAccess, Snapshot};
 use nestlink_desktop_bridge::{
     Bridge,
     connection::{ConnectionError, ConnectionFlow, ConnectionOptions, ReadySession, Stage},
 };
-use nestlink_protocol::{files::FILE_SESSION_CAPABILITY, permissions::PermissionSet};
-use nestlink_ui_model::{ConnectionStage, ConnectionView, LocalDeviceState, Problem};
+use nestlink_protocol::{
+    api::{RemotePasswordView, RemoteView},
+    files::FILE_SESSION_CAPABILITY,
+    permissions::PermissionSet,
+};
+use nestlink_ui_model::{
+    ConnectionPasswordStatus, ConnectionStage, ConnectionView, LocalDeviceState, Problem,
+};
 use std::{
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -52,7 +58,7 @@ impl Viewer {
         self.executable.is_some()
     }
 
-    pub(super) fn view(&self) -> Option<ConnectionView> {
+    pub(super) fn view(&self, snapshot: &Snapshot) -> Option<ConnectionView> {
         let connection = self.active.as_ref()?;
         let stage = if let Some(terminal) = connection.terminal {
             terminal
@@ -92,7 +98,55 @@ impl Viewer {
             can_cancel: connection.process.is_none()
                 && connection.flow.is_busy()
                 && connection.flow.request_id().is_some(),
+            password: self.pending_request(snapshot).map(|request| {
+                if snapshot.remote_password_offer.loading.is_some() {
+                    ConnectionPasswordStatus::Checking
+                } else if password_offer(snapshot, request).is_some() {
+                    ConnectionPasswordStatus::Available
+                } else {
+                    ConnectionPasswordStatus::Unavailable
+                }
+            }),
             stage,
+        })
+    }
+
+    fn pending_request<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a RemoteView> {
+        let connection = self.active.as_ref()?;
+        if connection.terminal.is_some()
+            || connection.flow.stage() != Stage::Approval
+            || connection.generation != snapshot.generation
+        {
+            return None;
+        }
+        let id = connection.flow.request_id()?;
+        let local = snapshot.installation.as_ref()?;
+        snapshot.selected_request.data.as_deref().filter(|request| {
+            request.id == id
+                && request.controller_device_id == local.device_id
+                && request.status == "pending"
+                && request.expires_at_unix_ms > pages::now_ms()
+        })
+    }
+
+    pub(super) fn load_password(&self, snapshot: &Snapshot) -> Result<Action, Problem> {
+        let request = self.pending_request(snapshot).ok_or(Problem::StaleView)?;
+        Ok(Action::LoadRemotePasswordOffer {
+            request_id: request.id.clone(),
+        })
+    }
+
+    pub(super) fn use_password(
+        &self,
+        snapshot: &Snapshot,
+        password: nestlink_auth::Secret,
+    ) -> Result<Action, Problem> {
+        let request = self.pending_request(snapshot).ok_or(Problem::StaleView)?;
+        let offer = password_offer(snapshot, request).ok_or(Problem::StaleView)?;
+        Ok(Action::AuthorizeRemotePassword {
+            request_id: request.id.clone(),
+            expected_revision: offer.revision,
+            password,
         })
     }
 
@@ -277,6 +331,31 @@ impl Viewer {
     }
 }
 
+fn password_offer<'a>(
+    snapshot: &'a Snapshot,
+    request: &RemoteView,
+) -> Option<&'a RemotePasswordView> {
+    if snapshot.remote_password_offer.loading.is_some()
+        || snapshot.remote_password_offer.error.is_some()
+    {
+        return None;
+    }
+    let offer = snapshot.remote_password_offer.data.as_deref()?;
+    let settings = &offer.settings;
+    (offer.request_id == request.id
+        && settings.active
+        && settings.expires_at_unix_ms > pages::now_ms()
+        && request
+            .permissions
+            .iter()
+            .all(|permission| settings.permissions.contains(permission))
+        && request
+            .paths
+            .iter()
+            .any(|path| settings.paths.contains(path)))
+    .then_some(settings)
+}
+
 fn launch(
     executable: &Path,
     state: &Path,
@@ -318,4 +397,51 @@ fn launch(
         attached: false,
         deadline: Instant::now() + Duration::from_secs(12),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nestlink_app_core::RemotePasswordOffer;
+    use std::sync::Arc;
+
+    #[test]
+    fn password_offer_must_cover_the_current_request() {
+        let expires = pages::now_ms() + 60_000;
+        let mut request = RemoteView {
+            id: "current".into(),
+            controller_device_id: "this-device".into(),
+            host_device_id: "other-device".into(),
+            permissions: PermissionSet::DESKTOP.wire(),
+            paths: vec![1, 2],
+            nonce: String::new(),
+            policy_revision: 1,
+            expires_at_unix_ms: expires,
+            status: "pending".into(),
+            lease_sequence: 0,
+            connection_generation: 1,
+            trust_revision: None,
+            password_revision: None,
+        };
+        let mut snapshot = Snapshot::default();
+        snapshot.remote_password_offer.data = Some(Arc::new(RemotePasswordOffer {
+            request_id: "current".into(),
+            settings: RemotePasswordView {
+                revision: 4,
+                permissions: request.permissions.clone(),
+                paths: vec![2],
+                expires_at_unix_ms: expires,
+                active: true,
+            },
+        }));
+        assert_eq!(
+            password_offer(&snapshot, &request).map(|offer| offer.revision),
+            Some(4)
+        );
+        request.paths = vec![1];
+        assert!(password_offer(&snapshot, &request).is_none());
+        request.paths = vec![2];
+        request.id = "another".into();
+        assert!(password_offer(&snapshot, &request).is_none());
+    }
 }

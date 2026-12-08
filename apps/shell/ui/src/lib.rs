@@ -73,6 +73,10 @@ fn message(problem: Problem) -> &'static str {
             t("所选设备暂不可用。", "The selected device is unavailable.")
         }
         Problem::ViewerUnavailable => t("无法打开远控视窗。", "The remote viewer is unavailable."),
+        Problem::ConnectionPasswordRejected => t(
+            "密码未获接受。请确认密码仍然有效后重试。",
+            "The password was rejected. Check that it is still valid and try again.",
+        ),
         Problem::AccessDenied => t(
             "此账号没有操作权限。",
             "This account does not have access to that action.",

@@ -348,7 +348,20 @@
 .shell-connection-actions {
   display: flex;
   justify-content: center;
+  gap: 10px;
   margin-top: 20px;
+}
+
+.shell-connection-password {
+  margin-top: 16px;
+}
+
+.shell-connection-password form {
+  gap: 8px;
+}
+
+.shell-connection-password button {
+  flex: none;
 }
 .shell-workspace .sidebar .nav-item:only-child { margin-top: 0; }
 .shell-workspace .desktop-detail { padding: 24px; }

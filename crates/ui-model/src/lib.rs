@@ -36,6 +36,7 @@ pub enum Problem {
     RegisterDeviceFirst,
     DeviceUnavailable,
     ViewerUnavailable,
+    ConnectionPasswordRejected,
     AccessDenied,
     OperationFailed,
 }
@@ -95,6 +96,15 @@ pub struct ConnectionView {
     pub files: bool,
     pub stage: ConnectionStage,
     pub can_cancel: bool,
+    pub password: Option<ConnectionPasswordStatus>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionPasswordStatus {
+    Checking,
+    Available,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -198,6 +208,17 @@ pub enum DesktopAction {
     ConnectDevice {
         device_id: String,
         files: bool,
+    },
+    LoadConnectionPassword {
+        attempt: u32,
+    },
+    UseConnectionPassword {
+        attempt: u32,
+        #[serde(
+            serialize_with = "serialize_password",
+            deserialize_with = "deserialize_password"
+        )]
+        password: Zeroizing<String>,
     },
     DismissConnection,
 }
