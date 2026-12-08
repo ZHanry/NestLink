@@ -1,0 +1,138 @@
+name: Build stable NestLink release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  minirtc:
+    uses: ./.github/workflows/minirtc-windows.yml
+    with:
+      package_only: true
+
+  native:
+    needs: minirtc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x64
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            artifact: linux-x64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: linux-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.96.0"
+      - if: runner.os == 'Windows'
+        id: msys
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
+        with:
+          msystem: MSYS
+          install: make perl diffutils gawk sed grep coreutils nasm
+          cache: false
+      - if: runner.os == 'Windows'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: nestlink-minirtc-windows-x64
+          path: ${{ runner.temp }}/minirtc
+      - name: Build Windows release installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          NESTLINK_CODEC_PREFIX: ${{ runner.temp }}/native-codecs/${{ matrix.target }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/nestlink-target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $scratch = $env:RUNNER_TEMP
+          $target = '${{ matrix.target }}'
+          $msysBin = '${{ steps.msys.outputs.msys2-location }}/usr/bin'
+          choco upgrade innosetup --version=6.7.3 --yes --no-progress --allow-downgrade
+          python -B scripts/refactor-native-codecs.py build --target $target --cache-dir "$scratch/codec-sources" --work-dir "$scratch/native-codecs" --msys-bin $msysBin --nasm "$msysBin/nasm.exe" --jobs 4
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked --version 0.2.129 wasm-bindgen-cli
+          pwsh -NoProfile -File apps/shell/build-ui.ps1 -Profile release
+          cargo build --locked --release --target $target --manifest-path apps/shell/Cargo.toml -p nestlink-shell
+          cargo build --locked --release --target $target -p nestlink-desktop -p nestlink-daemon -p nestlink-viewer
+          $compiler = @(Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'; Join-Path $env:ProgramFiles 'Inno Setup 6/ISCC.exe') |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (!$compiler) { throw 'Inno Setup 6 compiler is missing.' }
+          & ./packaging/windows/Build-Installer.ps1 -BinDirectory "$env:CARGO_TARGET_DIR/$target/release" -MiniRtcDirectory "$scratch/minirtc" -Compiler $compiler -OutputDirectory "$scratch/release"
+      - name: Build Linux server and headless network runtime
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGE_PLATFORM: ${{ matrix.artifact }}
+          NESTLINK_CODEC_PREFIX: ${{ runner.temp }}/native-codecs/${{ matrix.target }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/nestlink-target
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential cmake ninja-build nasm perl pkg-config libpipewire-0.3-dev libasound2-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libudev-dev
+          python3 -B scripts/refactor-native-codecs.py build --target "$TARGET" --cache-dir "$RUNNER_TEMP/codec-sources" --work-dir "$RUNNER_TEMP/native-codecs" --jobs 4
+          cargo build --locked --release --target "$TARGET" -p nestlink-server -p nestlink-daemon
+          cargo test --locked --release --target "$TARGET" -p nestlink-server --lib signed_thumbnails_are_private
+          version=$(cat VERSION)
+          printf '%s' "$version" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+$'
+          mkdir -p "$RUNNER_TEMP/release" "$RUNNER_TEMP/package"
+          cp "$CARGO_TARGET_DIR/$TARGET/release/"{nestlink-server,nestlink-daemon} "$RUNNER_TEMP/package/"
+          cp LICENSE "$RUNNER_TEMP/package/"
+          cp -R packaging/notices "$RUNNER_TEMP/package/"
+          tar -C "$RUNNER_TEMP/package" -czf "$RUNNER_TEMP/release/NestLink-$version-$PACKAGE_PLATFORM.tar.gz" .
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nestlink-release-${{ matrix.artifact }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TRUNK_TOOLS_WASM_BINDGEN: "0.2.129"
+      TRUNK_TOOLS_WASM_OPT: "version_133"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.96.0"
+      - name: Build the static client and verify release metadata
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/nestlink-target
+        run: |
+          version=$(cat VERSION)
+          printf '%s' "$version" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+$'
+          cargo run --locked -p xtask -- contract
+          rustup target add wasm32-unknown-unknown
+          cargo install trunk --version 0.21.14 --locked
+          cargo install wasm-bindgen-cli --version 0.2.129 --locked
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/binaryen.tar.gz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+          printf '%s  %s\n' 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489 "$RUNNER_TEMP/binaryen.tar.gz" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP" binaryen-version_133/bin/wasm-opt
+          export PATH="$RUNNER_TEMP/binaryen-version_133/bin:$PATH"
+          (cd apps/web && trunk build --release --locked --skip-version-check --dist "$RUNNER_TEMP/web")
+          test -s "$RUNNER_TEMP/web/index.html"
+          tar -C "$RUNNER_TEMP/web" -czf "$RUNNER_TEMP/NestLink-$version-web.tar.gz" .
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nestlink-release-web-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/NestLink-*-web.tar.gz
+          if-no-files-found: error

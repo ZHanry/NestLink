@@ -550,3 +550,30 @@
 .tunnel-draft-advanced > .form-section {
     margin-top: 12px;
 }
+.shell-command-palette {
+  width: min(500px, calc(100% - 48px));
+}
+
+.shell-palette-search,
+.shell-palette-results button,
+.palette-tunnel-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shell-palette-search input {
+  flex: 1;
+}
+
+.shell-palette-results {
+  display: grid;
+  max-height: min(360px, 46vh);
+  margin-top: 12px;
+  overflow: auto;
+}
+
+.shell-palette-results button {
+  justify-content: flex-start;
+  min-height: 36px;
+}

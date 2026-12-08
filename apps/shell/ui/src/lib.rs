@@ -1,5 +1,6 @@
 mod host;
 mod native;
+mod palette;
 mod panels;
 
 use leptos::{html, mount::mount_to_body, prelude::*, task::spawn_local};
@@ -117,7 +118,9 @@ fn App() -> impl IntoView {
     let changing_server = RwSignal::new(false);
     let address = RwSignal::new(String::new());
     let language = RwSignal::new(false);
-    let search_request = RwSignal::new(0u32);
+    let search_request = RwSignal::new(None::<String>);
+    let tunnel_query = RwSignal::new(String::new());
+    let search_open = RwSignal::new(false);
     let sequence = Rc::new(Cell::new(0u64));
     let refresh = UnsyncCallback::new(move |()| {
         let current = sequence.get() + 1;
@@ -208,6 +211,10 @@ fn App() -> impl IntoView {
             sign_in.password.update(|password| {
                 let _ = Zeroizing::new(std::mem::take(password));
             });
+        } else {
+            search_open.set(false);
+            search_request.set(None);
+            tunnel_query.set(String::new());
         }
     });
     let submit_sign_in = UnsyncCallback::new(move |event: leptos::ev::SubmitEvent| {
@@ -241,19 +248,6 @@ fn App() -> impl IntoView {
                 .unwrap_or_default()
         })
     };
-    let find_device = move || {
-        if status() == SessionStatus::SignedIn {
-            if model.with_untracked(|view| {
-                view.as_ref()
-                    .is_some_and(|view| view.page.page() != WorkspacePage::Devices)
-            }) {
-                submit.run(DesktopAction::OpenPage {
-                    page: WorkspacePage::Devices,
-                });
-            }
-            search_request.update(|request| *request = request.wrapping_add(1));
-        }
-    };
     let keyboard = window_event_listener(leptos::ev::keydown, move |event| {
         if event.ctrl_key()
             && !event.alt_key()
@@ -261,7 +255,7 @@ fn App() -> impl IntoView {
             && session_status.get_untracked() == SessionStatus::SignedIn
         {
             event.prevent_default();
-            find_device();
+            search_open.update(|open| *open = !*open);
         }
     });
     on_cleanup(move || keyboard.remove());
@@ -280,9 +274,10 @@ fn App() -> impl IntoView {
                 if event.button() == 0 { window_control(WindowControl::Drag); }
             }><img src="icon.svg" class="brand-mark" alt="" />"NestLink"</span>
             <Show when=move || status() == SessionStatus::SignedIn>
-                <button type="button" class="shell-search" on:click=move |_| find_device()>
+                <button type="button" class="shell-search" aria-keyshortcuts="Control+k"
+                    on:click=move |_| search_open.set(true)>
                     <Glyph icon=Icon::Search />
-                    <span>{move || { language.track(); t("搜索设备", "Search devices") }}</span>
+                    <span>{move || { language.track(); t("搜索设备、隧道或操作", "Search devices, tunnels or actions") }}</span>
                     <kbd>"Ctrl K"</kbd>
                 </button>
             </Show>
@@ -331,7 +326,8 @@ fn App() -> impl IntoView {
             language.track();
             match status() {
                 SessionStatus::SignedIn => view! {
-                    <panels::ShellWorkspace model submit language busy search_request problem=Signal::derive(problem) />
+                    <panels::ShellWorkspace model submit language busy search_request tunnel_query problem=Signal::derive(problem) />
+                    <palette::CommandPalette model submit open=search_open search_request tunnel_query />
                 }.into_any(),
                 SessionStatus::SignInRequired | SessionStatus::SigningIn if !changing_server.get() => view! {
                     <SignInPage state=sign_in translate=t submit=submit_sign_in retry=edit_server desktop=true>
@@ -382,7 +378,7 @@ fn DeviceHome(
     model: RwSignal<Option<Workspace>>,
     submit: UnsyncCallback<DesktopAction>,
     language: RwSignal<bool>,
-    search_request: RwSignal<u32>,
+    search_request: RwSignal<Option<String>>,
     password_editor: RwSignal<bool>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
@@ -398,11 +394,26 @@ fn DeviceHome(
     let directory_search = NodeRef::<html::Input>::new();
     Effect::new(move |_| {
         let request = search_request.get();
-        if request != 0
+        if let Some(id) = request
             && let Some(input) = search.get()
         {
+            if let Some(device) = model.with_untracked(|view| {
+                view.as_ref()?
+                    .devices
+                    .iter()
+                    .find(|device| device.id == id)
+                    .cloned()
+            }) {
+                query.set(
+                    device
+                        .connection_code
+                        .map(format_device_code)
+                        .unwrap_or(device.name),
+                );
+                selected.set(Some(id));
+            }
             let _ = input.focus();
-            search_request.set(0);
+            search_request.set(None);
         }
     });
     Effect::new(move |_| {

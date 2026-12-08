@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-nestlink-desktop = { version = "=1.0.0-rc.2", path = "../desktop" }
+nestlink-desktop = { version = "=1.0.0", path = "../desktop" }
 nestlink-local-ipc.workspace = true
 nestlink-protocol.workspace = true
 clap.workspace = true

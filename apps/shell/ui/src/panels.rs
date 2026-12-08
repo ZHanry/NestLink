@@ -62,7 +62,8 @@ pub(super) fn ShellWorkspace(
     submit: UnsyncCallback<DesktopAction>,
     language: RwSignal<bool>,
     busy: RwSignal<bool>,
-    search_request: RwSignal<u32>,
+    search_request: RwSignal<Option<String>>,
+    tunnel_query: RwSignal<String>,
     problem: Signal<Option<Problem>>,
 ) -> impl IntoView {
     let context = Context {
@@ -102,7 +103,7 @@ pub(super) fn ShellWorkspace(
             <main class="content" id="workspace-main">
                 {move || match current.get() {
                     WorkspacePage::Devices => view! { <DeviceHome model submit language search_request password_editor /> }.into_any(),
-                    WorkspacePage::Tunnels => view! { <tunnels::Tunnels context /> }.into_any(),
+                    WorkspacePage::Tunnels => view! { <tunnels::Tunnels context search=tunnel_query /> }.into_any(),
                     WorkspacePage::History => view! { <History context /> }.into_any(),
                     WorkspacePage::Settings => view! { <Settings context password_editor /> }.into_any(),
                     WorkspacePage::Administration => view! { <Administration context /> }.into_any(),

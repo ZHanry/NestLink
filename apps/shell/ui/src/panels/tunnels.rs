@@ -15,7 +15,7 @@ use nestlink_ui_model::{
 use nestlink_web_ui::{Glyph, Icon, TunnelCard};
 
 #[component]
-pub(super) fn Tunnels(context: Context) -> impl IntoView {
+pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoView {
     let filter = RwSignal::new(0u8);
     let editor = RwSignal::new(None::<TunnelDraft>);
     let baseline = RwSignal::new(None::<TunnelDraft>);
@@ -191,22 +191,37 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                             });
                         }><Glyph icon=Icon::Plus />{t("新建隧道", "New tunnel")}</button>
                 </header>
+                <Show when=move || search.with(|query| !query.is_empty())>
+                    <div class="palette-tunnel-filter">
+                        <span>{move || format!("{} · {}", t("筛选隧道", "Filter tunnels"), search.get())}</span>
+                        <button class="text-button" type="button" on:click=move |_| search.set(String::new())>
+                            {t("清除", "Clear")}
+                        </button>
+                    </div>
+                </Show>
                 {move || copied.get().map(|copied| view! { <p class="muted" role="status">{if copied {
                     t("已复制入口地址。", "Ingress address copied.")
                 } else { t("无法访问剪贴板。", "Couldn't access the clipboard.") }}</p> })}
                 <div class="tunnel-records">
                     {move || if let Some((state, mut rows, more)) = directory.get() {
                         let selection = filter.get();
-                        rows.retain(|row| match selection {
-                            1 => row.state == TunnelState::Running,
-                            2 => needs_attention(row.state),
-                            _ => true,
+                        let term = search.get().to_lowercase();
+                        rows.retain(|row| {
+                            let status_matches = match selection {
+                                1 => row.state == TunnelState::Running,
+                                2 => needs_attention(row.state),
+                                _ => true,
+                            };
+                            status_matches && (term.is_empty()
+                                || row.draft.name.to_lowercase().contains(&term)
+                                || row.host_name.to_lowercase().contains(&term)
+                                || row.address.as_ref().is_some_and(|address| address.to_lowercase().contains(&term)))
                         });
                         view! {
                             {load_notice(state).map(|notice| view! { <p role="status" class="muted">{notice}</p> })}
                             {if rows.is_empty() && state == LoadState::Ready {
                                 view! { <div class="empty-state"><Glyph icon=Icon::Link />
-                                    <h2>{if selection == 0 { t("尚无穿透服务", "No tunnels yet") } else { t("没有匹配的隧道", "No matching tunnels") }}</h2>
+                                    <h2>{if selection == 0 && term.is_empty() { t("尚无穿透服务", "No tunnels yet") } else { t("没有匹配的隧道", "No matching tunnels") }}</h2>
                                     {if selection != 0 { view! { <button class="secondary" type="button" on:click=move |_| filter.set(0)>{t("查看全部", "View all")}</button> }.into_any() }
                                     else { ().into_any() }}
                                 </div> }.into_any()

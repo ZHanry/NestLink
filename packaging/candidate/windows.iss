@@ -15,7 +15,16 @@
 #ifndef Privileged
   #error Explicit candidate installer role is required
 #endif
-#if Privileged == "1"
+#ifndef Stable
+  #define Stable "0"
+#endif
+#if Stable == "1" && Privileged == "1"
+  #error The signed privileged package uses its own installer
+#endif
+#if Stable == "1"
+  #define ShortcutName "NestLink"
+  #define LegacyMessage "LegacyStableShortcut"
+#elif Privileged == "1"
   #define ShortcutName "NestLink RC (optional components)"
   #define LegacyMessage "LegacyPrivilegedShortcut"
 #else
@@ -30,12 +39,21 @@ DefaultDirName={commonpf64}\NestLink-RC-Privileged
 PrivilegesRequired=admin
 #else
 AppId={{4FA00357-4E53-495E-AB25-F5A18C15CA01}
+#if Stable == "1"
+AppName=NestLink
+DefaultDirName={localappdata}\Programs\NestLink
+#else
 AppName=NestLink RC
 DefaultDirName={localappdata}\Programs\NestLink-RC
+#endif
 PrivilegesRequired=lowest
 #endif
 AppVersion={#Version}
+#if Stable == "1"
+VersionInfoVersion=1.0.0.0
+#else
 VersionInfoVersion=1.0.0.2
+#endif
 UninstallDisplayIcon={app}\nestlink.ico
 AppPublisher=NestLink
 ArchitecturesAllowed=x64compatible
@@ -85,10 +103,14 @@ chinesesimp.DesktopShortcut=创建桌面快捷方式
 english.DesktopShortcut=Create a desktop shortcut
 chinesesimp.LegacyShortcut=NestLink RC（旧版界面）
 english.LegacyShortcut=NestLink RC (legacy interface)
+chinesesimp.LegacyStableShortcut=NestLink（旧版界面）
+english.LegacyStableShortcut=NestLink (legacy interface)
 chinesesimp.LegacyPrivilegedShortcut=NestLink RC（可选组件・旧版界面）
 english.LegacyPrivilegedShortcut=NestLink RC (optional components, legacy interface)
 chinesesimp.WebView2SetupFailed=无法安装 Microsoft Edge WebView2 运行时。请检查网络连接，然后重新运行安装程序。
 english.WebView2SetupFailed=The Microsoft Edge WebView2 Runtime could not be installed. Check the network connection and rerun Setup.
+chinesesimp.ShutdownFailed=无法安全关闭当前 NestLink。请从系统托盘退出 NestLink 后重试。
+english.ShutdownFailed=NestLink could not finish shutting down. Exit NestLink from the notification area and try again.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"; Flags: unchecked
@@ -101,9 +123,22 @@ Name: "{autodesktop}\{#ShortcutName}"; Filename: "{app}\nestlink-shell.exe"; Par
 
 #if Privileged != "1"
 [Registry]
+#if Stable == "1"
+Root: HKCU; Subkey: "Software\Classes\nestlink"; ValueType: string; ValueData: "URL:NestLink"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\nestlink"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\nestlink\shell\open\command"; ValueType: string; ValueData: """{app}\nestlink-shell.exe"" --state-dir ""{localappdata}\NestLink-RC"" ""%1"""
+#endif
 Root: HKCU; Subkey: "Software\Classes\nestlink-rc"; ValueType: string; ValueData: "URL:NestLink RC"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\nestlink-rc"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\nestlink-rc\shell\open\command"; ValueType: string; ValueData: """{app}\nestlink-shell.exe"" --state-dir ""{localappdata}\NestLink-RC"" ""%1"""
+#endif
+
+#if Stable == "1"
+[InstallDelete]
+Type: files; Name: "{autoprograms}\NestLink RC.lnk"
+Type: files; Name: "{autoprograms}\NestLink RC (legacy interface).lnk"
+Type: files; Name: "{autoprograms}\NestLink RC（旧版界面）.lnk"
+Type: files; Name: "{autodesktop}\NestLink RC.lnk"
 #endif
 
 ; Explicit local-user launch only; never starts a system service or broker.
@@ -125,11 +160,39 @@ begin
   Result := WebView2InstalledAt(HKLM32) or WebView2InstalledAt(HKCU32);
 end;
 
+#if Stable == "1"
+function StopInstalledNestLink: Boolean;
+var
+  Daemon, State: String;
+  ExitCode: Integer;
+begin
+  Daemon := ExpandConstant('{app}\nestlink-daemon.exe');
+  State := ExpandConstant('{localappdata}\NestLink-RC');
+  Result := True;
+  if FileExists(Daemon) and DirExists(State) then
+    Result := Exec(Daemon, 'shutdown --state-dir "' + State + '" --timeout-seconds 30',
+      ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := StopInstalledNestLink;
+  if not Result then
+    MsgBox(CustomMessage('ShutdownFailed'), mbError, MB_OK);
+end;
+#endif
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ExitCode: Integer;
 begin
   Result := '';
+#if Stable == "1"
+  if not StopInstalledNestLink then begin
+    Result := CustomMessage('ShutdownFailed');
+    Exit;
+  end;
+#endif
   if WebView2Installed then Exit;
   ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
   if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'),
