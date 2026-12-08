@@ -1841,6 +1841,7 @@ fn a_refresh_and_notification_between_press_and_release_keep_the_click() {
     }
     let baseline = workspace.bounds("系统声音");
     assert_eq!(baseline.len(), 1, "audio checkbox must be accessible");
+    let audio_before_press = workspace.app.remote.permissions[2];
     let position = baseline[0].center();
     assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(position));
     workspace.frame(
@@ -1873,8 +1874,8 @@ fn a_refresh_and_notification_between_press_and_release_keep_the_click() {
             modifiers: Default::default(),
         }],
     );
-    assert!(
-        workspace.app.remote.permissions[2],
+    assert_ne!(
+        workspace.app.remote.permissions[2], audio_before_press,
         "refresh or notification swallowed the click"
     );
 }
