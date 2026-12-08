@@ -3,7 +3,7 @@ use nestlink_app_core::{
     Action, LocalHttpsBackendConfig, LocalServiceHostPreview, LocalServiceHostStatus,
     OperationResult, OperationStatus, PublicOutput, Snapshot,
 };
-use nestlink_app_ipc::wire::Command;
+use nestlink_app_ipc::wire::{Command, Rejection};
 use nestlink_desktop_bridge::{Bridge, picker::Selector, service_certificate::read_ca_bundle};
 use nestlink_platform_files::selection::SelectionKind;
 use nestlink_protocol::{
@@ -40,12 +40,17 @@ enum Phase {
     Target,
     Saving(u64),
     Inspecting(u64, TunnelTarget),
-    Inspected(TunnelTarget, Instant),
+    Inspected {
+        target: TunnelTarget,
+        deadline: Instant,
+        retry_at: Instant,
+    },
     Previewing {
         job: u64,
         target: TunnelTarget,
         digest: String,
         requested: Instant,
+        deadline: Instant,
     },
     Review {
         id: u32,
@@ -54,6 +59,34 @@ enum Phase {
         expires: Instant,
     },
     Starting(u64),
+}
+
+impl Phase {
+    fn preview_retry(&self, job: u64, reason: Rejection, now: Instant) -> Option<Self> {
+        let Self::Previewing {
+            job: awaited,
+            target,
+            deadline,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if job != *awaited
+            || now >= *deadline
+            || !matches!(reason, Rejection::Capacity | Rejection::StaleGeneration)
+        {
+            return None;
+        }
+        // A concurrent daemon snapshot or background job may make the
+        // preview stale. A retry still checks the inspected definition,
+        // login and original generation.
+        Some(Self::Inspected {
+            target: target.clone(),
+            deadline: *deadline,
+            retry_at: now + Duration::from_millis(200),
+        })
+    }
 }
 
 impl Publication {
@@ -101,7 +134,7 @@ impl Publication {
                     setup.phase,
                     Phase::Saving(_)
                         | Phase::Inspecting(..)
-                        | Phase::Inspected(..)
+                        | Phase::Inspected { .. }
                         | Phase::Previewing { .. }
                         | Phase::Starting(_)
                 ),
@@ -324,8 +357,17 @@ impl Publication {
             }
         }
         match &setup.phase {
-            Phase::Inspected(target, deadline) => {
-                if let Some(selected) = selected_service(snapshot, &setup.record) {
+            Phase::Inspected {
+                target,
+                deadline,
+                retry_at,
+            } => {
+                let now = Instant::now();
+                if now >= *deadline {
+                    setup.fail(Problem::StaleView);
+                } else if now >= *retry_at
+                    && let Some(selected) = selected_service(snapshot, &setup.record)
+                {
                     let backend_tls = (target.protocol == TunnelProtocol::Https)
                         .then(|| {
                             setup
@@ -357,12 +399,11 @@ impl Publication {
                                 target: target.clone(),
                                 digest,
                                 requested: Instant::now(),
+                                deadline: *deadline,
                             }
                         }
                         Err(problem) => setup.fail(problem),
                     }
-                } else if Instant::now() >= *deadline {
-                    setup.fail(Problem::StaleView);
                 }
             }
             Phase::Review {
@@ -386,6 +427,7 @@ impl Publication {
             target,
             digest,
             requested,
+            ..
         } = &setup.phase
         else {
             return;
@@ -440,7 +482,12 @@ impl Publication {
             }
             Phase::Inspecting(id, target) if id == job => {
                 if success {
-                    setup.phase = Phase::Inspected(target, Instant::now() + Duration::from_secs(8));
+                    let now = Instant::now();
+                    setup.phase = Phase::Inspected {
+                        target,
+                        deadline: now + Duration::from_secs(8),
+                        retry_at: now,
+                    };
                 } else {
                     setup.fail(Problem::OperationFailed);
                 }
@@ -458,9 +505,11 @@ impl Publication {
         None
     }
 
-    pub(super) fn rejected(&mut self, job: u64) {
-        if let Some(setup) = &mut self.setup
-            && matches!(setup.phase, Phase::Saving(id) | Phase::Inspecting(id, _) | Phase::Previewing { job: id, .. } | Phase::Starting(id) if id == job)
+    pub(super) fn rejected(&mut self, job: u64, reason: Rejection) {
+        let Some(setup) = &mut self.setup else { return };
+        if let Some(retry) = setup.phase.preview_retry(job, reason, Instant::now()) {
+            setup.phase = retry;
+        } else if matches!(setup.phase, Phase::Saving(id) | Phase::Inspecting(id, _) | Phase::Previewing { job: id, .. } | Phase::Starting(id) if id == job)
         {
             setup.fail(Problem::OperationFailed);
         }
@@ -542,5 +591,40 @@ pub(super) fn ingress(ingress: &ServiceIngress) -> (TunnelProtocol, String) {
         ServiceIngress::Https { hostname } => (TunnelProtocol::Https, hostname.clone()),
         ServiceIngress::Tcp { port } => (TunnelProtocol::Tcp, port.to_string()),
         ServiceIngress::Udp { port } => (TunnelProtocol::Udp, port.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_preview_rejection_retries_only_the_original_target_with_a_fixed_deadline() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(8);
+        let original = TunnelTarget {
+            protocol: TunnelProtocol::Tcp,
+            address: "127.0.0.1:5000".into(),
+            tls_name: String::new(),
+        };
+        let phase = Phase::Previewing {
+            job: 12,
+            target: original.clone(),
+            digest: String::new(),
+            requested: now,
+            deadline,
+        };
+        let retry = phase.preview_retry(12, Rejection::StaleGeneration, now);
+        assert!(
+            matches!(retry, Some(Phase::Inspected { target, deadline: expires, retry_at })
+            if target == original && expires == deadline && retry_at > now)
+        );
+        assert!(phase.preview_retry(13, Rejection::Capacity, now).is_none());
+        assert!(phase.preview_retry(12, Rejection::Invalid, now).is_none());
+        assert!(
+            phase
+                .preview_retry(12, Rejection::Capacity, deadline)
+                .is_none()
+        );
     }
 }

@@ -736,9 +736,9 @@ impl Desktop {
                 }
                 Notice::Rejected {
                     submission_id: Some(id),
-                    ..
+                    reason,
                 } => {
-                    self.publication.rejected(id);
+                    self.publication.rejected(id, reason);
                     self.viewer.rejected(id);
                     self.host.rejected(id);
                 }
