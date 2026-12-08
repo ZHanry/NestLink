@@ -408,7 +408,17 @@ pub struct LocalServiceHostPreview {
     /// its server name and trust-binding digest are echoed for review.
     pub backend_tls_server_name: Option<String>,
     pub backend_tls_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<LocalPrivateServiceHostChoice>,
     pub lifetime_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalPrivateServiceHostChoice {
+    pub space_id: String,
+    pub listen_ip: std::net::IpAddr,
+    pub grant_own_account: bool,
 }
 
 /// User-selected trust for an HTTPS backend. These DER roots only travel over
@@ -432,6 +442,7 @@ pub struct LocalServiceHostRequest {
     pub protocol: String,
     pub address: String,
     pub backend_tls: Option<LocalHttpsBackendConfig>,
+    pub private: Option<LocalPrivateServiceHostChoice>,
 }
 
 /// Identifies one browser-host proof session independently of UI/action

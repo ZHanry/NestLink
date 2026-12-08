@@ -626,6 +626,7 @@ async fn serve(args: Args) -> Result<(), Box<dyn std::error::Error + Send + Sync
     // owner already proved this is our private directory and holds singleton
     // admission; the quota keeps its own stable OS lock across ledger replaces.
     let quota_directory = state_dir.canonicalize()?;
+    let private_service_usage_directory = quota_directory.join("private-service-usage");
     let write_quota = Arc::new(
         tokio::task::spawn_blocking(move || {
             nestlink_platform_files::upload::WriteQuota::open_private_ledger(
@@ -729,6 +730,7 @@ async fn serve(args: Args) -> Result<(), Box<dyn std::error::Error + Send + Sync
     let login_store = Arc::new(session_store::SessionStore::new(state_dir.clone()));
     let recovered = login_store.restore().await;
     native.management_login_store = Some(login_store);
+    native.private_service_usage_directory = Some(private_service_usage_directory);
     if recovered.is_some() {
         native.listen_for_native_requests = false;
     }

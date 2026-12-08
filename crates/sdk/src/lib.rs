@@ -85,7 +85,7 @@ pub struct DeploymentTrust {
 struct LoginState {
     principal: Principal,
     access: Secret,
-    refresh: Secret,
+    refresh: Option<Secret>,
     generation: u64,
     refresh_expires: u64,
 }
@@ -296,7 +296,11 @@ impl Sdk {
     }
     /// Secret-bearing recovery data for the daemon's OS-protected store only.
     pub fn export_login(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, SdkError> {
-        let Some(login) = &self.login else {
+        let Some((login, refresh)) = self
+            .login
+            .as_ref()
+            .and_then(|login| login.refresh.as_ref().map(|refresh| (login, refresh)))
+        else {
             return Ok(None);
         };
         Ok(Some(zeroize::Zeroizing::new(serde_json::to_vec(
@@ -304,7 +308,7 @@ impl Sdk {
                 "origin": self.management_origin(), "deployment_id": self.trust.deployment_id,
                 "permit_issuer": self.trust.permit_issuer,
                 "login": LoginResponse { principal: login.principal.clone(), access_token: login.access.expose().into(),
-                    refresh_token: login.refresh.expose().into(), generation: login.generation, refresh_expires: login.refresh_expires }
+                    refresh_token: refresh.expose().into(), generation: login.generation, refresh_expires: login.refresh_expires }
             }),
         )?)))
     }
@@ -435,7 +439,7 @@ impl Sdk {
         self.login = Some(LoginState {
             principal: response.principal,
             access: Secret::from_text(response.access_token),
-            refresh: Secret::from_text(response.refresh_token),
+            refresh: Some(Secret::from_text(response.refresh_token)),
             generation: response.generation,
             refresh_expires: response.refresh_expires,
         });
@@ -469,7 +473,14 @@ impl Sdk {
         let old_account = login.principal.account_id.clone();
         let generation = login.generation;
         let body = Refresh {
-            refresh_token: Some(login.refresh.expose().into()),
+            refresh_token: Some(
+                login
+                    .refresh
+                    .as_ref()
+                    .ok_or(SdkError::SignIn)?
+                    .expose()
+                    .into(),
+            ),
             generation,
         };
         let result = self

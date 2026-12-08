@@ -136,6 +136,8 @@ pub enum Command {
         /// Explicit, local-only HTTPS backend trust. Never sourced from the
         /// server and never echoed back in the preview response.
         backend_tls: Option<LocalHttpsBackendConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private: Option<nestlink_app_core::LocalPrivateServiceHostChoice>,
     },
     /// Consumes a preview nonce after the UI has shown the exact service,
     /// revision, protocol, address and (for HTTPS) the local trust identity.

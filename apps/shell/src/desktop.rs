@@ -363,11 +363,16 @@ impl Desktop {
                     action: pages::save_tunnel(&snapshot, draft)?,
                 }
             }
-            DesktopAction::OpenTunnelSetup { record, address } if on_tunnels => {
+            DesktopAction::OpenTunnelSetup {
+                record,
+                address,
+                selected_members,
+            } if on_tunnels => {
                 if self.private_access.is_some() {
                     return Err(Problem::Busy);
                 }
-                self.publication.open(&snapshot, record, address)?;
+                self.publication
+                    .open(&snapshot, record, address, selected_members)?;
                 self.problem = None;
                 return Ok(());
             }
@@ -461,7 +466,9 @@ impl Desktop {
                 if pages::local_tunnel_stopped(&snapshot, &record.id) {
                     stop_edge_publication(record)
                 } else {
-                    stop_tunnel = Some(record);
+                    if !service.definition.edge_node_id.is_empty() {
+                        stop_tunnel = Some(record);
+                    }
                     Command::StopLocalServiceHost
                 }
             }
@@ -754,17 +761,20 @@ impl Desktop {
                 } if self.pending == Some(submission_id) => {
                     self.pending = None;
                     self.next_tunnels_poll = Instant::now();
-                    if let Some((generation, record)) = self.pending_tunnel_stop.take()
-                        && accepted
-                        && generation == observed.generation
-                    {
-                        self.pending = self
-                            .bridge
-                            .submit_tracked(generation, stop_edge_publication(record));
-                    }
+                    let succeeded =
+                        if let Some((generation, record)) = self.pending_tunnel_stop.take() {
+                            if accepted && generation == observed.generation {
+                                self.pending = self
+                                    .bridge
+                                    .submit_tracked(generation, stop_edge_publication(record));
+                            }
+                            self.pending.is_some()
+                        } else {
+                            accepted
+                        };
                     if self.pending.is_none() {
-                        set_activity(&mut self.activity, false);
-                        self.problem = Some(Problem::OperationFailed);
+                        set_activity(&mut self.activity, succeeded);
+                        self.problem = (!succeeded).then_some(Problem::OperationFailed);
                     }
                 }
                 Notice::Exited(result) if self.exiting.take().is_some() => {

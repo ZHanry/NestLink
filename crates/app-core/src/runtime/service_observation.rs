@@ -78,8 +78,10 @@ impl Actor {
         {
             return Err(SubmitError::Invalid);
         }
-        let mut observation = owner
-            .runtime
+        let ServiceHostRuntime::Public(runtime) = &owner.runtime else {
+            return Err(SubmitError::Invalid);
+        };
+        let mut observation = runtime
             .lease_observation(request)
             .map_err(|_| SubmitError::Stopped)?;
         if observation.sample_finished_unix_ms / 1000 >= owner.binding.auth_expires

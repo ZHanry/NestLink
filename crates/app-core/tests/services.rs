@@ -4,7 +4,8 @@ use nestlink_app_core::*;
 use nestlink_auth::random_id;
 use nestlink_identity::nodes::NodeIdentity;
 use nestlink_protocol::{NodeRole, api::*};
-use nestlink_sdk::DeviceIdentity;
+use nestlink_sdk::{DeploymentTrust, DeviceIdentity, NetworkMonitor, Sdk};
+use std::sync::Arc;
 use std::time::Duration;
 use support::*;
 
@@ -69,6 +70,7 @@ fn local_host_request(handle: &CoreHandle, runtime_id: &str) -> Result<LocalServ
         protocol: "tcp".into(),
         address: "127.0.0.1:28080".into(),
         backend_tls: None,
+        private: None,
     })
 }
 
@@ -140,6 +142,203 @@ async fn host_preview_is_local_one_use_and_cannot_outlive_its_reviewed_revision(
         core.shutdown(Duration::from_secs(5)).await,
         ShutdownState::Complete
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_host_serves_the_reviewed_target_and_withdraws_on_stop() -> Result {
+    use nestlink_protocol::{
+        services::private::{
+            PrivateServiceAccessRequest, PrivateServiceAvailability, PrivateServiceSubject,
+        },
+        spaces::{SpaceCreateRequest, SpaceDeviceJoin},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let server = Server::start(None).await?;
+    let directory = std::env::temp_dir().join(format!("nestlink-private-{}", random_id()));
+    nestlink_platform_security::new_private_directory(&directory)?;
+    let mut native = NativeSessionConfig::new(Arc::new(NetworkMonitor::start()?));
+    native.private_service_usage_directory = Some(directory.join("usage"));
+    let host = DeviceIdentity::generate();
+    let host_id = host.device_id.clone();
+    let mut core = AppCore::with_identity_and_native_session(Limits::default(), host, native)?;
+    let handle = connect(&core, &server).await?;
+    success(handle.submit(Action::EnrollLocalDevice {
+        name: "Private host".into(),
+        platform: "linux-x11".into(),
+        capabilities: vec!["host".into(), "vp8".into()],
+        path_mode: "direct_only".into(),
+    })?)
+    .await?;
+
+    let mut sdk = Sdk::connect(
+        &server.config.origin,
+        DeploymentTrust {
+            deployment_id: server.config.deployment_id.clone(),
+            permit_issuer: server.config.permit_issuer,
+        },
+        true,
+    )
+    .await?;
+    sdk.login("admin".into(), password(), None).await?;
+    let consumer = DeviceIdentity::generate();
+    sdk.enroll(
+        &consumer,
+        "Private visitor".into(),
+        "linux-x11".into(),
+        vec!["host".into(), "vp8".into()],
+        "direct_only".into(),
+    )
+    .await?;
+    let mut space = sdk
+        .create_space(SpaceCreateRequest {
+            name: "Local test space".into(),
+        })
+        .await?;
+    for installation_id in [host_id.clone(), consumer.device_id.clone()] {
+        space = sdk
+            .join_space_device(
+                &space.space_id,
+                SpaceDeviceJoin {
+                    expected_revision: space.revision,
+                    expected_membership_epoch: 0,
+                    installation_id,
+                },
+            )
+            .await?;
+    }
+
+    let backend = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let backend_address = backend.local_addr()?;
+    let id = random_id();
+    success(handle.submit(Action::CreateService {
+        create: ServiceCreate {
+            id: id.clone(),
+            definition: ServiceDefinition {
+                name: "Private loopback tunnel".into(),
+                host_device_id: host_id,
+                edge_node_id: String::new(),
+                requested_ingress: ServiceIngress::Tcp {
+                    port: backend_address.port(),
+                },
+                allowed_sources: vec![],
+                limits: ServiceLimits {
+                    maximum_connections: 4,
+                    bytes_per_second: 65_536,
+                    maximum_bytes: 131_072,
+                    idle_timeout_seconds: 30,
+                },
+            },
+        },
+    })?)
+    .await?;
+    let runtime = random_id();
+    let mut request = local_host_request(&handle, &runtime)?;
+    request.address = backend_address.to_string();
+    request.private = Some(LocalPrivateServiceHostChoice {
+        space_id: space.space_id,
+        listen_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+        grant_own_account: true,
+    });
+    let choice = request.private.clone();
+    let generation = request.expected_generation;
+    let preview = handle.preview_local_service_host(request).await?;
+    assert_eq!(preview.private, choice);
+    assert_eq!(preview.address, backend_address.to_string());
+    success(handle.start_local_service_host_for_generation(
+        runtime.clone(),
+        generation,
+        preview.nonce,
+    )?)
+    .await?;
+    let policy = sdk.private_service_policy(&id).await?;
+    assert_eq!(policy.exposure.public_maximum_bytes, 0);
+    assert_eq!(policy.rules.len(), 1);
+    assert_eq!(
+        policy.rules[0].subject,
+        PrivateServiceSubject::Account {
+            account_id: sdk
+                .principal()
+                .ok_or("expected signed-in principal")?
+                .account_id
+                .clone(),
+        }
+    );
+    let page = sdk.private_services(&consumer.device_id, None, 10).await?;
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(
+        page.entries[0].availability,
+        PrivateServiceAvailability::Ready
+    );
+
+    let lease = sdk
+        .request_private_service(
+            &id,
+            PrivateServiceAccessRequest {
+                request_id: random_id(),
+                consumer_device_id: consumer.device_id.clone(),
+                expected_service_revision: policy.exposure.service_revision,
+                expected_exposure_revision: policy.exposure.revision,
+                maximum_bytes: 32_768,
+                route: Default::default(),
+            },
+        )
+        .await?;
+    let mut connection = sdk.connect_private_service(&consumer, lease).await?;
+    let exchange = async {
+        let (mut stream, _) = backend.accept().await?;
+        let mut bytes = [0; 5];
+        stream.read_exact(&mut bytes).await?;
+        assert_eq!(&bytes, b"hello");
+        stream.write_all(b"world").await?;
+        stream.shutdown().await
+    };
+    let request = async {
+        let stream = connection.stream()?;
+        stream.write_all(b"hello").await?;
+        stream.shutdown().await?;
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, b"world");
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    let (served, received) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(exchange, request)
+    })
+    .await?;
+    served?;
+    received?;
+    connection.close().await?;
+    assert!(handle.stop_local_service_host(runtime, generation).await?);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = handle.snapshot();
+            if snapshot
+                .local_service_host
+                .as_ref()
+                .is_some_and(|host| host.status == LocalServiceHostStatus::Stopped)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    let page = sdk.private_services(&consumer.device_id, None, 10).await?;
+    assert_eq!(
+        page.entries[0].availability,
+        PrivateServiceAvailability::Offline
+    );
+    assert_eq!(
+        page.entries[0].service.publication,
+        ServicePublicationStatus::NotPublished
+    );
+    assert_eq!(
+        core.shutdown(Duration::from_secs(5)).await,
+        ShutdownState::Complete
+    );
+    std::fs::remove_dir_all(directory)?;
     Ok(())
 }
 

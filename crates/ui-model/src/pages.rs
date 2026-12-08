@@ -141,6 +141,22 @@ pub struct TunnelTarget {
     pub protocol: TunnelProtocol,
     pub address: String,
     pub tls_name: String,
+    pub private: Option<TunnelPrivateTarget>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TunnelPrivateTarget {
+    pub space_id: String,
+    pub listen_ip: String,
+    pub selected_members: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelPrivateOptions {
+    pub spaces: Vec<Choice>,
+    pub addresses: Vec<Choice>,
+    pub selected_members: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -150,6 +166,7 @@ pub struct TunnelSetup {
     pub ingress_protocol: TunnelProtocol,
     pub ingress: String,
     pub suggested_address: Option<String>,
+    pub private: Option<TunnelPrivateOptions>,
     pub edge_name: Option<String>,
     pub source_networks: Vec<String>,
     pub limits: TunnelLimits,
@@ -167,6 +184,14 @@ pub struct TunnelTargetReview {
     pub address: String,
     pub protocol: TunnelProtocol,
     pub tls_name: Option<String>,
+    pub private: Option<TunnelPrivateReview>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelPrivateReview {
+    pub space_name: String,
+    pub listen_ip: String,
+    pub selected_members: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

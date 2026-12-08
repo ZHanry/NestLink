@@ -197,6 +197,8 @@ pub enum DesktopAction {
     OpenTunnelSetup {
         record: TunnelRecordKey,
         address: Option<String>,
+        #[serde(default)]
+        selected_members: bool,
     },
     SaveTunnelForThisDevice {
         setup: u32,

@@ -394,7 +394,11 @@
     border-radius: 0;
 }
 
-.tunnel-draft-editor > header {
+.task-drawer::backdrop {
+    background: transparent;
+}
+
+.tunnel-draft-editor > .dialog-head {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -402,7 +406,7 @@
     background: var(--paper);
 }
 
-.tunnel-draft-editor > header h2 {
+.tunnel-draft-editor > .dialog-head h2 {
     margin: 0;
     font-size: 15px;
 }
@@ -411,8 +415,16 @@
     padding: 16px;
 }
 
-.tunnel-draft-editor > footer {
+.tunnel-draft-editor > .dialog-actions {
     padding: 14px 16px;
+}
+
+:is(.tunnel-draft-editor, .tunnel-setup-editor) > .dialog-actions {
+    grid-template-rows: auto;
+}
+
+:is(.tunnel-draft-editor, .tunnel-setup-editor) > .dialog-actions > .form-error:empty {
+    position: absolute;
 }
 
 .tunnel-local-address {

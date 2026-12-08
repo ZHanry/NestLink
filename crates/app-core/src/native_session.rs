@@ -42,6 +42,7 @@ pub struct NativeSessionConfig {
         nestlink_protocol::internal_software_media_candidate::InternalSoftwareMediaCandidate,
     >,
     pub management_login_store: Option<Arc<dyn ManagementLoginStore>>,
+    pub private_service_usage_directory: Option<std::path::PathBuf>,
     network: Arc<NetworkMonitor>,
     pub(crate) network_settings_store: Option<Arc<dyn NativeNetworkSettingsStore>>,
 }
@@ -119,6 +120,7 @@ impl NativeSessionConfig {
             gpu_hevc_encoder: nestlink_media_codec::HevcEncoderBackend::SystemMf,
             internal_software_media_candidate: None,
             management_login_store: None,
+            private_service_usage_directory: None,
             network,
             network_settings_store: None,
         }

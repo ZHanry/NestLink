@@ -1155,6 +1155,7 @@ impl ServicePanel {
                                 protocol: target.protocol.clone(),
                                 address: target.address.clone(),
                                 backend_tls,
+                                private: None,
                             });
                         }
                         Err(()) => {

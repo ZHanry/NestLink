@@ -36,8 +36,8 @@ mod service_host;
 mod service_observation;
 mod session_refresh;
 use service_host::{
-    PREVIEW_LIFETIME, PREVIEW_LIFETIME_MS, PendingServiceHostPreview, SERVICE_HOST_CLEANUP_POLL,
-    ServiceHostBinding, ServiceHostContext, ServiceHostOwner, ServiceHostTarget,
+    PREVIEW_LIFETIME, PREVIEW_LIFETIME_MS, PendingServiceHostPreview, ServiceHostBinding,
+    ServiceHostContext, ServiceHostOwner, ServiceHostRuntime, ServiceHostTarget,
     approved_service_matches, binding_for, https_backend_sha256,
     local_service_host_cleanup_unconfirmed, parse_local_choice, principal_matches_sdk,
     service_is_hostable, snapshot_context_matches_binding, snapshot_matches_binding,
@@ -70,9 +70,7 @@ use nestlink_remote::{
 };
 pub use nestlink_sdk::download_queue::{NativeDownloadQueueLimits, NativeDownloadQueueStatus};
 use nestlink_sdk::network::{LegacyConnection, LegacyEndpoint};
-use nestlink_sdk::services::{
-    HttpsBackendTls, LocalServiceRuntime, LocalServiceTargetConsent, ServiceHostWait,
-};
+use nestlink_sdk::services::{HttpsBackendTls, LocalServiceTargetConsent, ServiceHostWait};
 use nestlink_sdk::{
     DeploymentTrust, DeviceIdentity, PathSet, Sdk, StopReason,
     download_queue::{
@@ -2219,7 +2217,7 @@ enum Job {
         client: Box<Client>,
         binding: Box<ServiceHostBinding>,
         approved: Option<nestlink_protocol::api::ServiceView>,
-        result: Result<LocalServiceRuntime, Failure>,
+        result: Result<ServiceHostRuntime, Failure>,
     },
 }
 struct EstablishedNativeSession {
@@ -2712,6 +2710,7 @@ impl Actor {
             protocol,
             address,
             backend_tls,
+            private,
         } = request;
         if self.active.is_some()
             || self.service_host_owner.is_some()
@@ -2767,6 +2766,21 @@ impl Actor {
         {
             return Err(SubmitError::StaleGeneration);
         }
+        if service.definition.edge_node_id.is_empty() != private.is_some()
+            || private.as_ref().is_some_and(|choice| {
+                !nestlink_protocol::valid_id(&choice.space_id)
+                    || !service_host::private_address_valid(choice.listen_ip)
+                    || !crate::LocalPrivateServiceHostChoice::local_listen_addresses()
+                        .iter()
+                        .any(|(ip, _)| *ip == choice.listen_ip)
+                    || self
+                        .native
+                        .as_ref()
+                        .is_none_or(|config| config.private_service_usage_directory.is_none())
+            })
+        {
+            return Err(SubmitError::Invalid);
+        }
         let mut consent =
             LocalServiceTargetConsent::from_local_choice(&service, &protocol, address)
                 .map_err(|_| SubmitError::Invalid)?;
@@ -2809,6 +2823,7 @@ impl Actor {
             address: address.to_string(),
             backend_tls_server_name,
             backend_tls_sha256: backend_tls_digest,
+            private,
             lifetime_ms: PREVIEW_LIFETIME_MS,
         };
         self.service_host_preview = Some(PendingServiceHostPreview {
@@ -2922,7 +2937,7 @@ impl Actor {
             );
             return;
         };
-        let binding = preview.binding;
+        let binding = preview.binding.clone();
         let service_name = preview.public.service.definition.name.clone();
         self.view.local_service_host = Some(crate::LocalServiceHostView {
             service_id: binding.service_id.clone(),
@@ -2950,7 +2965,10 @@ impl Actor {
             closing: self.shared.closing.clone(),
             cancelled: cancellation.clone(),
         };
-        let consent = preview.consent;
+        let usage_directory = self
+            .native
+            .as_ref()
+            .and_then(|config| config.private_service_usage_directory.clone());
         let Client { sdk, server } = client;
         let operation_binding = binding.clone();
         self.active = Some(Active {
@@ -2965,32 +2983,15 @@ impl Actor {
             native_connection_generation: None,
             service_host_runtime_id: Some(binding.runtime_id.clone()),
             future: Box::pin(async move {
-                let (approved, result) = match fence.check() {
-                    Err(failure) => (None, Err(failure)),
-                    Ok(()) => match sdk
-                        .approve_service_target(&identity, &consent, PREVIEW_LIFETIME_MS)
-                        .await
-                    {
-                        Ok(approved) if approved_service_matches(&operation_binding, &approved) => {
-                            let approved_for_job = approved.clone();
-                            if let Err(failure) = fence.check() {
-                                (Some(approved_for_job), Err(failure))
-                            } else {
-                                let result = sdk
-                                    .start_service_host_cancellable(
-                                        identity,
-                                        consent,
-                                        service_host_start_cancelled,
-                                    )
-                                    .await
-                                    .map_err(Failure::from);
-                                (Some(approved_for_job), result)
-                            }
-                        }
-                        Ok(_) => (None, Err(Failure::local(FailureKind::Trust))),
-                        Err(error) => (None, Err(Failure::from(error))),
-                    },
-                };
+                let (approved, result) = service_host::start(
+                    &sdk,
+                    identity,
+                    preview,
+                    usage_directory,
+                    fence,
+                    service_host_start_cancelled,
+                )
+                .await;
                 Job::LocalServiceHostStarted {
                     client: Box::new(Client { sdk, server }),
                     binding: Box::new(operation_binding),
@@ -5313,7 +5314,7 @@ impl Actor {
         client: Client,
         binding: ServiceHostBinding,
         approved: Option<nestlink_protocol::api::ServiceView>,
-        result: Result<LocalServiceRuntime, Failure>,
+        result: Result<ServiceHostRuntime, Failure>,
     ) {
         self.service_host_start_cancel = None;
         let Some(envelope) = active.envelope.take() else {
@@ -6630,10 +6631,8 @@ async fn next_browser_host_event(
 }
 async fn next_service_host_cleanup(owner: &mut Option<ServiceHostOwner>) -> ServiceHostWait {
     match owner {
-        Some(owner) if owner.cleanup_requested || owner.runtime.cleanup_pending() => {
-            owner.runtime.wait_stopped(SERVICE_HOST_CLEANUP_POLL).await
-        }
-        Some(_) | None => std::future::pending().await,
+        Some(owner) => owner.runtime.next_cleanup(owner.cleanup_requested).await,
+        None => std::future::pending().await,
     }
 }
 async fn next_native_session(

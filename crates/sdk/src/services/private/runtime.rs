@@ -75,6 +75,19 @@ impl PrivateServiceHost {
     /// connection worker and the real UDP socket/poller completion receipt.
     pub async fn wait_stopped(&mut self) -> Result<(), SdkError> {
         self.stop();
+        let deadline = self
+            .cleanup_deadline
+            .lock()
+            .map_err(|_| SdkError::Trust)?
+            .ok_or(SdkError::Trust)?;
+        tokio::time::timeout_at(deadline, self.wait_finished())
+            .await
+            .map_err(|_| SdkError::Timeout)?
+    }
+
+    /// Wait for the worker's cleanup receipt without initiating shutdown.
+    /// Dropping the wait leaves the worker and its handle owned by this host.
+    pub async fn wait_finished(&mut self) -> Result<(), SdkError> {
         let Some(task) = self.task.as_mut() else {
             return if self.failed {
                 Err(SdkError::Trust)
@@ -82,15 +95,7 @@ impl PrivateServiceHost {
                 Ok(())
             };
         };
-        let deadline = self
-            .cleanup_deadline
-            .lock()
-            .map_err(|_| SdkError::Trust)?
-            .ok_or(SdkError::Trust)?;
-        let result = match tokio::time::timeout_at(deadline, &mut *task).await {
-            Err(_) => return Err(SdkError::Timeout),
-            Ok(result) => result.map_err(|_| SdkError::Trust).and_then(|r| r),
-        };
+        let result = task.await.map_err(|_| SdkError::Trust).and_then(|r| r);
         self.task.take();
         self.failed = result.is_err();
         result
@@ -278,6 +283,36 @@ impl Drop for PrivateServiceConnection {
 }
 
 impl Sdk {
+    /// A daemon-owned host continues using the original sign-in while the
+    /// management actor keeps exclusive ownership of the refresh credential.
+    pub async fn start_private_service_host_for_current_login(
+        &self,
+        host: Arc<DeviceIdentity>,
+        consent: LocalServiceTargetConsent,
+        config: PrivateServiceHostConfig,
+    ) -> Result<PrivateServiceHost, SdkError> {
+        let login = self.login.as_ref().ok_or(SdkError::SignIn)?;
+        let worker = Arc::new(Self {
+            client: self.client.clone(),
+            origin: self.origin.clone(),
+            trust: crate::DeploymentTrust {
+                deployment_id: self.trust.deployment_id.clone(),
+                permit_issuer: self.trust.permit_issuer,
+            },
+            health: self.health.clone(),
+            login: Some(crate::LoginState {
+                principal: login.principal.clone(),
+                access: nestlink_auth::Secret::from_text(login.access.expose().to_owned()),
+                refresh: None,
+                generation: login.generation,
+                refresh_expires: login.refresh_expires,
+            }),
+        });
+        worker
+            .start_private_service_host(host, consent, config)
+            .await
+    }
+
     pub async fn start_private_service_host(
         self: &Arc<Self>,
         host: Arc<DeviceIdentity>,

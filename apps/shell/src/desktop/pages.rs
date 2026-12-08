@@ -99,9 +99,9 @@ pub(super) fn page_reads(snapshot: &Snapshot, page: WorkspacePage) -> Vec<Action
     match page {
         WorkspacePage::Devices => vec![load(Page::Devices)],
         WorkspacePage::Tunnels if is_admin(snapshot) => {
-            vec![load(Page::Services), load(Page::Nodes)]
+            vec![load(Page::Services), load(Page::Spaces), load(Page::Nodes)]
         }
-        WorkspacePage::Tunnels => vec![load(Page::Services)],
+        WorkspacePage::Tunnels => vec![load(Page::Services), load(Page::Spaces)],
         WorkspacePage::History => vec![load(Page::Requests)],
         WorkspacePage::Settings => std::iter::once(load(Page::AccountSecurity))
             .chain(load_local_password(snapshot))
@@ -365,6 +365,9 @@ fn tunnel(snapshot: &Snapshot, service: &ServiceView) -> Tunnel {
         (Some(LocalServiceHostStatus::Failed), _, _) => TunnelState::Failed,
         (_, ServicePublicationStatus::Published, _) => TunnelState::Running,
         (_, ServicePublicationStatus::Stopping, _) => TunnelState::Stopping,
+        (Some(LocalServiceHostStatus::Running), _, _) if definition.edge_node_id.is_empty() => {
+            TunnelState::Running
+        }
         (Some(LocalServiceHostStatus::Running), _, _) => TunnelState::Starting,
         (_, _, ServiceApprovalState::Pending) => TunnelState::PendingApproval,
         (_, _, ServiceApprovalState::Invalidated) => TunnelState::ApprovalExpired,

@@ -1,7 +1,7 @@
 use super::pages;
 use nestlink_app_core::{
-    Action, LocalHttpsBackendConfig, LocalServiceHostPreview, LocalServiceHostStatus,
-    OperationResult, OperationStatus, PublicOutput, Snapshot,
+    Action, LocalHttpsBackendConfig, LocalPrivateServiceHostChoice, LocalServiceHostPreview,
+    LocalServiceHostStatus, OperationResult, OperationStatus, PublicOutput, Snapshot,
 };
 use nestlink_app_ipc::wire::{Command, Rejection};
 use nestlink_desktop_bridge::{Bridge, picker::Selector, service_certificate::read_ca_bundle};
@@ -13,7 +13,8 @@ use nestlink_protocol::{
     service_plane::publication::service_socket,
 };
 use nestlink_ui_model::{
-    Problem, TunnelProtocol, TunnelRecordKey, TunnelSetup, TunnelTarget, TunnelTargetReview,
+    Choice, Problem, TunnelPrivateOptions, TunnelPrivateReview, TunnelPrivateTarget,
+    TunnelProtocol, TunnelRecordKey, TunnelSetup, TunnelTarget, TunnelTargetReview,
 };
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,8 @@ struct Setup {
     record: TunnelRecordKey,
     definition: ServiceDefinition,
     suggested_address: Option<String>,
+    private_addresses: Option<Vec<Choice>>,
+    selected_members: bool,
     save_needed: bool,
     phase: Phase,
     selector: Option<Selector>,
@@ -100,6 +103,24 @@ impl Publication {
             .as_ref()
             .filter(|setup| setup.generation == snapshot.generation)?;
         let (ingress_protocol, ingress) = ingress(&setup.definition.requested_ingress);
+        let private = setup
+            .private_addresses
+            .as_ref()
+            .map(|addresses| TunnelPrivateOptions {
+                spaces: snapshot
+                    .spaces
+                    .data
+                    .iter()
+                    .flat_map(|spaces| spaces.iter())
+                    .filter(|space| !space.archived)
+                    .map(|space| Choice {
+                        id: space.space_id.clone(),
+                        name: space.name.clone(),
+                    })
+                    .collect(),
+                addresses: addresses.clone(),
+                selected_members: setup.selected_members,
+            });
         let review = match &setup.phase {
             Phase::Review {
                 id,
@@ -111,6 +132,18 @@ impl Publication {
                 address: preview.address.clone(),
                 protocol: *protocol,
                 tls_name: preview.backend_tls_server_name.clone(),
+                private: preview.private.as_ref().and_then(|choice| {
+                    let space = private
+                        .as_ref()?
+                        .spaces
+                        .iter()
+                        .find(|space| space.id == choice.space_id)?;
+                    Some(TunnelPrivateReview {
+                        space_name: space.name.clone(),
+                        listen_ip: choice.listen_ip.to_string(),
+                        selected_members: !choice.grant_own_account,
+                    })
+                }),
             }),
             _ => None,
         };
@@ -120,6 +153,7 @@ impl Publication {
             ingress_protocol,
             ingress,
             suggested_address: setup.suggested_address.clone(),
+            private,
             edge_name: pages::edge_name(snapshot, &setup.definition.edge_node_id),
             source_networks: setup
                 .definition
@@ -150,6 +184,7 @@ impl Publication {
         snapshot: &Snapshot,
         record: TunnelRecordKey,
         address: Option<String>,
+        selected_members: bool,
     ) -> Result<(), Problem> {
         if self.setup.is_some() || occupied(snapshot) {
             return Err(Problem::Busy);
@@ -158,13 +193,30 @@ impl Publication {
         if !can_start(snapshot, service) {
             return Err(Problem::InvalidTunnel);
         }
+        let suggested_address = address.filter(|value| value.len() <= 64).or_else(|| {
+            snapshot
+                .local_service_host
+                .as_ref()
+                .filter(|host| host.service_id == service.id)
+                .map(|host| host.address.clone())
+        });
         self.next_id = self.next_id.wrapping_add(1);
         self.setup = Some(Setup {
             id: self.next_id,
             generation: snapshot.generation,
             record,
             definition: service.definition.clone(),
-            suggested_address: address.filter(|value| value.len() <= 64),
+            suggested_address,
+            private_addresses: service.definition.edge_node_id.is_empty().then(|| {
+                LocalPrivateServiceHostChoice::local_listen_addresses()
+                    .into_iter()
+                    .map(|(ip, name)| Choice {
+                        id: ip.to_string(),
+                        name,
+                    })
+                    .collect()
+            }),
+            selected_members,
             save_needed: !same_login(snapshot, service),
             phase: Phase::Target,
             selector: None,
@@ -245,6 +297,17 @@ impl Publication {
         if !valid_target(&setup.definition.requested_ingress, &target) {
             return Err(Problem::InvalidTunnelTarget);
         }
+        match (&target.private, &setup.private_addresses) {
+            (None, None) => (),
+            (Some(choice), Some(addresses))
+                if addresses.iter().any(|addr| addr.id == choice.listen_ip)
+                    && snapshot.spaces.data.as_ref().is_some_and(|spaces| {
+                        spaces
+                            .iter()
+                            .any(|space| !space.archived && space.space_id == choice.space_id)
+                    }) => {}
+            _ => return Err(Problem::InvalidTunnelTarget),
+        }
         if target.protocol == TunnelProtocol::Https && setup.certificate.is_none() {
             return Err(Problem::InvalidTunnelCertificate);
         }
@@ -295,6 +358,7 @@ impl Publication {
                 service.definition_sha256 == preview.service.definition_sha256
                     && service.management_session_id == preview.service.management_session_id
             })
+            || !review_space_available(snapshot, preview)
         {
             return Err(Problem::TunnelReviewExpired);
         }
@@ -391,6 +455,7 @@ impl Publication {
                             protocol: target.protocol.label().to_ascii_lowercase(),
                             address: target.address.clone(),
                             backend_tls,
+                            private: target.private.as_ref().and_then(private_choice),
                         },
                     ) {
                         Ok(job) => {
@@ -409,6 +474,7 @@ impl Publication {
             Phase::Review {
                 preview, expires, ..
             } if Instant::now() >= *expires
+                || !review_space_available(snapshot, preview)
                 || !selected_service(snapshot, &setup.record).is_some_and(|service| {
                     service.definition_sha256 == preview.service.definition_sha256
                         && service.management_session_id == preview.service.management_session_id
@@ -447,6 +513,7 @@ impl Publication {
             || preview.address != target.address
             || preview.backend_tls_server_name.as_deref() != tls
             || preview.backend_tls_sha256.is_some() != tls.is_some()
+            || preview.private != target.private.as_ref().and_then(private_choice)
             || Instant::now() >= expires
         {
             setup.fail(Problem::TunnelReviewExpired);
@@ -563,9 +630,26 @@ fn valid_target(ingress_kind: &ServiceIngress, target: &TunnelTarget) -> bool {
         }
 }
 
+fn private_choice(target: &TunnelPrivateTarget) -> Option<LocalPrivateServiceHostChoice> {
+    Some(LocalPrivateServiceHostChoice {
+        space_id: target.space_id.clone(),
+        listen_ip: target.listen_ip.parse().ok()?,
+        grant_own_account: !target.selected_members,
+    })
+}
+
+fn review_space_available(snapshot: &Snapshot, preview: &LocalServiceHostPreview) -> bool {
+    preview.private.as_ref().is_none_or(|choice| {
+        snapshot.spaces.data.as_ref().is_some_and(|spaces| {
+            spaces
+                .iter()
+                .any(|space| !space.archived && space.space_id == choice.space_id)
+        })
+    })
+}
+
 pub(super) fn can_start(snapshot: &Snapshot, service: &ServiceView) -> bool {
-    !service.definition.edge_node_id.is_empty()
-        && service.publication == ServicePublicationStatus::NotPublished
+    service.publication == ServicePublicationStatus::NotPublished
         && snapshot
             .installation
             .as_ref()
@@ -606,6 +690,7 @@ mod tests {
             protocol: TunnelProtocol::Tcp,
             address: "127.0.0.1:5000".into(),
             tls_name: String::new(),
+            private: None,
         };
         let phase = Phase::Previewing {
             job: 12,

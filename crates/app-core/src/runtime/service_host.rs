@@ -1,10 +1,26 @@
-use crate::{Authentication, LocalHttpsBackendConfig, LocalServiceHostPreview, Snapshot};
+use crate::{
+    Authentication, Failure, FailureKind, LocalHttpsBackendConfig, LocalPrivateServiceHostChoice,
+    LocalServiceHostPreview, Snapshot,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nestlink_protocol::{
     api::{ServiceApprovalState, ServiceIngress, ServiceView},
+    services::{SERVICE_APPROVAL_LIFETIME_MS, private::*},
     valid_id,
 };
-use std::{net::SocketAddr, time::Duration};
+use nestlink_sdk::{
+    DeviceIdentity, Sdk,
+    services::{
+        LocalServiceRuntime, PrivateServiceHost, PrivateServiceHostConfig, ServiceHostStopReport,
+        ServiceHostWait,
+    },
+};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::time::Instant;
 
 pub(super) const PREVIEW_LIFETIME: Duration = Duration::from_secs(45);
@@ -45,8 +61,184 @@ pub(super) struct PendingServiceHostPreview {
 pub(super) struct ServiceHostOwner {
     pub binding: ServiceHostBinding,
     pub approved_view: Option<ServiceView>,
-    pub runtime: nestlink_sdk::services::LocalServiceRuntime,
+    pub runtime: ServiceHostRuntime,
     pub cleanup_requested: bool,
+}
+
+pub(super) enum ServiceHostRuntime {
+    Public(LocalServiceRuntime),
+    Private(PrivateServiceHost),
+}
+
+impl ServiceHostRuntime {
+    pub(super) fn stop(&self) {
+        match self {
+            Self::Public(runtime) => runtime.stop(),
+            Self::Private(runtime) => runtime.stop(),
+        }
+    }
+
+    pub(super) async fn next_cleanup(&mut self, requested: bool) -> ServiceHostWait {
+        match self {
+            Self::Public(runtime) if requested || runtime.cleanup_pending() => {
+                runtime.wait_stopped(SERVICE_HOST_CLEANUP_POLL).await
+            }
+            Self::Private(runtime) => {
+                let result = if requested && !runtime.is_finished() {
+                    runtime.wait_stopped().await
+                } else {
+                    runtime.wait_finished().await
+                };
+                match result {
+                    Err(nestlink_sdk::SdkError::Timeout) if !runtime.is_finished() => {
+                        tokio::time::sleep(SERVICE_HOST_CLEANUP_POLL / 2).await;
+                        ServiceHostWait::CleanupPending { failed: true }
+                    }
+                    result => ServiceHostWait::Stopped(ServiceHostStopReport {
+                        failed: result.is_err(),
+                    }),
+                }
+            }
+            Self::Public(_) => std::future::pending().await,
+        }
+    }
+}
+
+pub(super) fn private_address_valid(ip: IpAddr) -> bool {
+    !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !matches!(ip, IpAddr::V4(ip) if ip.is_broadcast() || ip.is_link_local())
+        && !matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local() || ip.to_ipv4_mapped().is_some())
+}
+
+impl LocalPrivateServiceHostChoice {
+    pub fn local_listen_addresses() -> Vec<(IpAddr, String)> {
+        use nestlink_platform_network::path::NetworkPathManager;
+        let mut addresses = Vec::new();
+        for interface in NetworkPathManager::interfaces().unwrap_or_default() {
+            if interface.up {
+                for ip in interface.addresses {
+                    if private_address_valid(ip)
+                        && !addresses.iter().any(|(address, _)| *address == ip)
+                    {
+                        addresses.push((ip, interface.name.clone()));
+                    }
+                }
+            }
+        }
+        let loopback = std::net::Ipv4Addr::LOCALHOST.into();
+        if !addresses.iter().any(|(address, _)| *address == loopback) {
+            addresses.push((loopback, String::new()));
+        }
+        addresses
+    }
+}
+
+pub(super) async fn start(
+    sdk: &Sdk,
+    identity: Arc<DeviceIdentity>,
+    preview: PendingServiceHostPreview,
+    usage_directory: Option<PathBuf>,
+    fence: super::sdk_call::DispatchFence,
+    cancelled: tokio::sync::watch::Receiver<bool>,
+) -> (Option<ServiceView>, Result<ServiceHostRuntime, Failure>) {
+    let private = preview.public.private.as_ref();
+    let mut approved = None;
+    let result = async {
+        fence.check()?;
+        let lifetime = if private.is_some() {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| Failure::local(FailureKind::Trust))?
+                .as_millis() as u64;
+            preview
+                .binding
+                .auth_expires
+                .saturating_mul(1000)
+                .saturating_sub(now)
+                .min(SERVICE_APPROVAL_LIFETIME_MS)
+        } else {
+            PREVIEW_LIFETIME_MS
+        };
+        let previous = if let Some(choice) = private {
+            let space = sdk.space_details(&choice.space_id).await?;
+            if space.space.archived
+                || !space.devices.iter().any(|device| {
+                    device.active
+                        && device.installation_id == identity.device_id
+                        && device.account_id == preview.binding.account_id
+                })
+            {
+                return Err(Failure::local(FailureKind::Invalid));
+            }
+            fence.check()?;
+            sdk.service_exposure(&preview.binding.service_id).await?
+        } else {
+            None
+        };
+        fence.check()?;
+        let view = sdk
+            .approve_service_target(&identity, &preview.consent, lifetime)
+            .await?;
+        if !approved_service_matches(&preview.binding, &view) {
+            return Err(Failure::local(FailureKind::Trust));
+        }
+        approved = Some(view.clone());
+        fence.check()?;
+        if let Some(choice) = private {
+            let usage_directory =
+                usage_directory.ok_or_else(|| Failure::local(FailureKind::Invalid))?;
+            let exposure = sdk
+                .set_service_exposure(
+                    &view.id,
+                    ServiceExposureUpdate {
+                        expected_revision: previous.map_or(0, |previous| previous.revision),
+                        expected_service_revision: view.revision,
+                        space_id: choice.space_id.clone(),
+                        mode: ServiceAccessMode::Private,
+                        private_maximum_bytes: view.definition.limits.maximum_bytes,
+                        public_maximum_bytes: 0,
+                    },
+                )
+                .await?;
+            if choice.grant_own_account {
+                fence.check()?;
+                sdk.grant_private_service(
+                    &view.id,
+                    PrivateServiceAclUpdate {
+                        expected_exposure_revision: exposure.revision,
+                        subject: PrivateServiceSubject::Account {
+                            account_id: preview.binding.account_id,
+                        },
+                        expires_at_unix_ms: view
+                            .approval_expires_at_unix_ms
+                            .ok_or_else(|| Failure::local(FailureKind::Trust))?,
+                    },
+                )
+                .await?;
+            }
+            fence.check()?;
+            let runtime = sdk
+                .start_private_service_host_for_current_login(
+                    identity,
+                    preview.consent,
+                    PrivateServiceHostConfig {
+                        listen: SocketAddr::new(choice.listen_ip, 0),
+                        advertised_ip: choice.listen_ip,
+                        usage_directory,
+                    },
+                )
+                .await?;
+            Ok(ServiceHostRuntime::Private(runtime))
+        } else {
+            let runtime = sdk
+                .start_service_host_cancellable(identity, preview.consent, cancelled)
+                .await?;
+            Ok(ServiceHostRuntime::Public(runtime))
+        }
+    }
+    .await;
+    (approved, result)
 }
 
 pub(super) fn parse_local_choice(

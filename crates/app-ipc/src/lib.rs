@@ -674,6 +674,7 @@ async fn serve_requests(
                     protocol,
                     address,
                     backend_tls,
+                    private,
                 } => match core
                     .preview_local_service_host(nestlink_app_core::LocalServiceHostRequest {
                         runtime_id: connection.runtime_id().to_owned(),
@@ -685,6 +686,7 @@ async fn serve_requests(
                         protocol,
                         address,
                         backend_tls,
+                        private,
                     })
                     .await
                 {
