@@ -2,6 +2,7 @@ mod deep_link;
 mod host;
 mod host_windows;
 mod pages;
+mod private_access;
 mod publication;
 mod viewer;
 mod windows;
@@ -65,6 +66,7 @@ struct Desktop {
     pending_link: Option<deep_link::Pending>,
     host: host::Host,
     publication: publication::Publication,
+    private_access: Option<private_access::PrivateAccess>,
     exiting: Option<u64>,
     exit_result: Option<bool>,
 }
@@ -91,6 +93,7 @@ impl Desktop {
             next_tunnels_poll: Instant::now(),
             host: host::Host::default(),
             publication: publication::Publication::default(),
+            private_access: None,
             exiting: None,
             exit_result: None,
         }
@@ -201,6 +204,13 @@ impl Desktop {
             } else {
                 None
             },
+            tunnel_access: if signed_in && self.page == WorkspacePage::Tunnels {
+                self.private_access.as_ref().and_then(|access| {
+                    access.view(&snapshot, self.pending.is_some(), self.problem.is_some())
+                })
+            } else {
+                None
+            },
             reading_devices: signed_in && snapshot.devices.loading.is_some(),
             problem,
             is_admin: account.is_some_and(|account| account.is_admin),
@@ -258,6 +268,7 @@ impl Desktop {
         }
         let mut attempt = None;
         let mut stop_tunnel = None;
+        let mut next_access = None;
         let on_tunnels = status == SessionStatus::SignedIn && self.page == WorkspacePage::Tunnels;
         let command = match action {
             DesktopAction::OpenDownloads if status == SessionStatus::SignedIn => {
@@ -353,9 +364,57 @@ impl Desktop {
                 }
             }
             DesktopAction::OpenTunnelSetup { record, address } if on_tunnels => {
+                if self.private_access.is_some() {
+                    return Err(Problem::Busy);
+                }
                 self.publication.open(&snapshot, record, address)?;
                 self.problem = None;
                 return Ok(());
+            }
+            DesktopAction::OpenTunnelAccess { record } if on_tunnels => {
+                if self.publication.is_open() {
+                    return Err(Problem::Busy);
+                }
+                let access = private_access::PrivateAccess::open(&snapshot, record)?;
+                let command = access.read();
+                next_access = Some(access);
+                command
+            }
+            DesktopAction::CloseTunnelAccess if on_tunnels => {
+                self.private_access = None;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::LoadTunnelRecipients { first } if on_tunnels => {
+                let page = self
+                    .private_access
+                    .as_ref()
+                    .ok_or(Problem::StaleView)?
+                    .page(&snapshot, first)?;
+                let command = page.read();
+                next_access = Some(page);
+                command
+            }
+            DesktopAction::GrantTunnelAccess {
+                attempt: token,
+                recipient,
+                hours,
+            } if on_tunnels => {
+                attempt = Some(token);
+                self.private_access
+                    .as_ref()
+                    .ok_or(Problem::StaleView)?
+                    .grant(&snapshot, recipient, hours)?
+            }
+            DesktopAction::RevokeTunnelAccess {
+                attempt: token,
+                grant_id,
+            } if on_tunnels => {
+                attempt = Some(token);
+                self.private_access
+                    .as_ref()
+                    .ok_or(Problem::StaleView)?
+                    .revoke(&snapshot, grant_id)?
             }
             DesktopAction::SaveTunnelForThisDevice { setup } if on_tunnels => {
                 self.publication
@@ -556,6 +615,9 @@ impl Desktop {
                 .ok_or(Problem::DaemonUnavailable)?,
         );
         self.pending_tunnel_stop = stop_tunnel.map(|record| (snapshot.generation, record));
+        if next_access.is_some() {
+            self.private_access = next_access;
+        }
         self.problem = None;
         self.activity = attempt.map(|attempt| {
             (
@@ -580,6 +642,7 @@ impl Desktop {
         }
         if page != WorkspacePage::Tunnels {
             self.publication.clear();
+            self.private_access = None;
         } else {
             self.next_tunnels_poll = Instant::now() + Duration::from_secs(3);
         }
@@ -613,6 +676,7 @@ impl Desktop {
                     self.requests_changed = None;
                     self.activity = None;
                     self.publication.clear();
+                    self.private_access = None;
                     self.page = WorkspacePage::Devices;
                     self.problem = Some(Problem::DaemonUnavailable);
                 }
@@ -744,6 +808,7 @@ impl Desktop {
             self.viewer.clear();
             self.host.clear();
             self.publication.clear();
+            self.private_access = None;
             self.seen_devices = None;
             self.loaded_password_for = None;
             self.requests_changed = None;
@@ -837,7 +902,7 @@ impl Desktop {
         snapshot: &Snapshot,
         target: &deep_link::Target,
     ) -> Result<(), Problem> {
-        if self.publication.is_open() {
+        if self.publication.is_open() || self.private_access.is_some() {
             return Err(Problem::Busy);
         }
         let device_id = target.resolve(snapshot)?;

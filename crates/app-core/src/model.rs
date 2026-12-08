@@ -608,6 +608,8 @@ pub struct Snapshot {
     pub native_space_preview: Section<crate::NativeSpacePreview>,
     pub selected_service: Section<ServiceView>,
     #[serde(default)]
+    pub private_service_access: Section<crate::PrivateServiceAccessView>,
+    #[serde(default)]
     pub service_edge_namespace: Section<ServiceEdgeNamespaceView>,
     pub requests: Section<Vec<RemoteView>>,
     #[serde(default)]
@@ -670,6 +672,7 @@ impl Default for Snapshot {
             space_services: Section::default(),
             native_space_preview: Section::default(),
             selected_service: Section::default(),
+            private_service_access: Section::default(),
             service_edge_namespace: Section::default(),
             requests: Section::default(),
             management_updates: ManagementUpdates::default(),
@@ -717,6 +720,7 @@ impl Snapshot {
         self.space_services = Section::default();
         self.native_space_preview = Section::default();
         self.selected_service = Section::default();
+        self.private_service_access = Section::default();
         self.service_edge_namespace = Section::default();
         self.requests = Section::default();
         self.selected_request = Section::default();

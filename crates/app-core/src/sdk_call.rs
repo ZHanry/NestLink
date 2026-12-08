@@ -14,6 +14,7 @@ use std::{
     },
 };
 mod native_space;
+mod private_service_access;
 mod spaces;
 pub(crate) use native_space::{ApprovedNativeSpace, PendingNativeSpace};
 
@@ -62,6 +63,7 @@ pub(crate) enum Patch {
         value: crate::SpaceServicePage,
     },
     SelectedService(ServiceView),
+    PrivateServiceAccess(crate::PrivateServiceAccessView),
     ServiceEdgeNamespace(ServiceEdgeNamespaceView),
     Requests(Vec<RemoteView>),
     SelectedRequest(RemoteView),
@@ -104,6 +106,7 @@ impl Patch {
             }
             Self::SpaceDetails { .. } | Self::SpaceAudit { .. } | Self::SpaceServices { .. } => {}
             Self::SelectedService(value) => view.selected_service.replace(value),
+            Self::PrivateServiceAccess(value) => view.private_service_access.replace(value),
             Self::ServiceEdgeNamespace(value) => view.service_edge_namespace.replace(value),
             Self::Requests(value) => view.requests.replace(value),
             Self::SelectedRequest(value) => {
@@ -404,6 +407,16 @@ async fn execute(
             patches.push(Patch::SelectedService(
                 read(sdk.service(&service_id), fence).await?,
             ));
+        }
+        Action::PrivateServiceAccess {
+            service_id,
+            after,
+            access,
+        } => {
+            let view =
+                private_service_access::execute(sdk, service_id, after, access, effect, fence)
+                    .await?;
+            patches.push(Patch::PrivateServiceAccess(view));
         }
         Action::CreateService { create } => {
             let value = write(sdk.create_service(&create), effect, fence).await?;

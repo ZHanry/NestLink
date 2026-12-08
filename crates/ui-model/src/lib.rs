@@ -85,6 +85,8 @@ pub struct Workspace {
     pub viewer_available: bool,
     pub connection: Option<ConnectionView>,
     pub tunnel_setup: Option<TunnelSetup>,
+    #[serde(default)]
+    pub tunnel_access: Option<TunnelAccessView>,
     pub reading_devices: bool,
     pub problem: Option<Problem>,
     pub is_admin: bool,
@@ -168,6 +170,22 @@ pub enum DesktopAction {
     SignOut,
     RefreshDevices,
     OpenDownloads,
+    OpenTunnelAccess {
+        record: TunnelRecordKey,
+    },
+    CloseTunnelAccess,
+    LoadTunnelRecipients {
+        first: bool,
+    },
+    GrantTunnelAccess {
+        attempt: u32,
+        recipient: Option<TunnelRecipientKey>,
+        hours: u8,
+    },
+    RevokeTunnelAccess {
+        attempt: u32,
+        grant_id: String,
+    },
     Reconnect,
     OpenPage {
         page: WorkspacePage,

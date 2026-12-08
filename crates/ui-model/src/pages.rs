@@ -170,6 +170,47 @@ pub struct TunnelTargetReview {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelAccessView {
+    pub service_name: String,
+    pub loading: bool,
+    pub unavailable: bool,
+    pub details: Option<TunnelAccessDetails>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelAccessDetails {
+    pub space_name: String,
+    pub can_grant_own_account: bool,
+    pub recipients: Vec<TunnelRecipient>,
+    pub grants: Vec<TunnelGrant>,
+    pub paged: bool,
+    pub more_recipients: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum TunnelRecipientKey {
+    Account(String),
+    Device(String),
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelRecipient {
+    pub key: TunnelRecipientKey,
+    pub name: Option<String>,
+    pub already_granted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelGrant {
+    pub id: String,
+    pub name: Option<String>,
+    pub own_account: bool,
+    pub device: bool,
+    pub expires_at_unix_ms: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TunnelDraft {
     pub record: Option<TunnelRecordKey>,

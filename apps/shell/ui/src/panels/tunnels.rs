@@ -1,3 +1,5 @@
+mod private_access;
+
 use super::{Context, Modal, load_notice, next_attempt};
 use crate::{
     message,
@@ -214,6 +216,7 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                                 let can_stop = row.can_stop;
                                 let enabled = matches!(row.state, TunnelState::Running | TunnelState::Starting | TunnelState::Stopping);
                                 let switch_key = key.clone();
+                                let access_key = key.clone();
                                 let review = key.clone().filter(|_| can_start).map(|record| UnsyncCallback::new(move |()| {
                                     context.submit.run(DesktopAction::OpenTunnelSetup { record: record.clone(), address: None });
                                 }));
@@ -243,6 +246,12 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                                                         if let Some(menu) = menu.get_untracked() { menu.set_open(false); }
                                                         show_editor.run(draft.clone());
                                                     }>{t("编辑", "Edit")}</button>
+                                                    <button class="text-button" type="button" on:click=move |_| {
+                                                        if let Some(menu) = menu.get_untracked() { menu.set_open(false); }
+                                                        if let Some(record) = access_key.clone() {
+                                                            context.submit.run(DesktopAction::OpenTunnelAccess { record });
+                                                        }
+                                                    }>{t("访问授权", "Manage access")}</button>
                                                     <button class="text-button" type="button" on:click=move |_| {
                                                         if let Some(menu) = menu.get_untracked() { menu.set_open(false); }
                                                         if let Some(key) = key.clone() {
@@ -433,6 +442,7 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
             </div>
         </Modal>
         <TunnelSetupPanel context />
+        <private_access::TunnelAccessPanel context />
     }
 }
 
