@@ -1,7 +1,8 @@
 use super::pages;
 use nestlink_app_core::{
-    Action, LocalHttpsBackendConfig, LocalPrivateServiceHostChoice, LocalServiceHostPreview,
-    LocalServiceHostStatus, OperationResult, OperationStatus, PublicOutput, Snapshot,
+    Action, FailureKind, LocalHttpsBackendConfig, LocalPrivateServiceHostChoice,
+    LocalServiceHostPreview, LocalServiceHostStatus, OperationResult, OperationStatus,
+    PublicOutput, RemoteEffect, Snapshot,
 };
 use nestlink_app_ipc::wire::{Command, Rejection};
 use nestlink_desktop_bridge::{Bridge, picker::Selector, service_certificate::read_ca_bundle};
@@ -61,7 +62,25 @@ enum Phase {
         protocol: TunnelProtocol,
         expires: Instant,
     },
-    Starting(u64),
+    Starting(ConfirmedStart),
+}
+
+struct ConfirmedStart {
+    job: Option<u64>,
+    nonce: String,
+    deadline: Instant,
+    retry_at: Instant,
+}
+
+impl ConfirmedStart {
+    fn retry(&mut self, now: Instant) -> bool {
+        if now >= self.deadline {
+            return false;
+        }
+        self.job = None;
+        self.retry_at = now + Duration::from_millis(200);
+        true
+    }
 }
 
 impl Phase {
@@ -370,7 +389,13 @@ impl Publication {
             },
         )?;
         setup.problem = None;
-        setup.phase = Phase::Starting(job);
+        let now = Instant::now();
+        setup.phase = Phase::Starting(ConfirmedStart {
+            job: Some(job),
+            nonce: preview.nonce.clone(),
+            deadline: (*expires).min(now + Duration::from_secs(3)),
+            retry_at: now,
+        });
         Ok(())
     }
 
@@ -419,6 +444,29 @@ impl Publication {
                     setup.problem = Some(Problem::InvalidTunnelCertificate);
                 }
             }
+        }
+        if let Phase::Starting(start) = &mut setup.phase
+            && start.job.is_none()
+        {
+            let now = Instant::now();
+            if now >= start.deadline
+                || occupied(snapshot)
+                || selected_service(snapshot, &setup.record).is_none()
+            {
+                setup.fail(Problem::TunnelReviewExpired);
+            } else if now >= start.retry_at {
+                match submit(
+                    bridge,
+                    snapshot,
+                    Command::StartLocalServiceHost {
+                        preview_nonce: start.nonce.clone(),
+                    },
+                ) {
+                    Ok(job) => start.job = Some(job),
+                    Err(problem) => setup.fail(problem),
+                }
+            }
+            return;
         }
         match &setup.phase {
             Phase::Inspected {
@@ -559,7 +607,20 @@ impl Publication {
                     setup.fail(Problem::OperationFailed);
                 }
             }
-            Phase::Starting(id) if id == job => {
+            Phase::Starting(mut start) if start.job == Some(job) => {
+                // Capacity here means the actor returned before consuming the
+                // one-use nonce or dispatching any approval request.
+                if result.status == OperationStatus::Failed
+                    && result.remote_effect == RemoteEffect::None
+                    && result
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| failure.kind == FailureKind::Capacity)
+                    && start.retry(Instant::now())
+                {
+                    setup.phase = Phase::Starting(start);
+                    return None;
+                }
                 self.clear();
                 return Some(if success {
                     Ok(())
@@ -574,9 +635,17 @@ impl Publication {
 
     pub(super) fn rejected(&mut self, job: u64, reason: Rejection) {
         let Some(setup) = &mut self.setup else { return };
+        if let Phase::Starting(start) = &mut setup.phase
+            && start.job == Some(job)
+        {
+            if reason != Rejection::Capacity || !start.retry(Instant::now()) {
+                setup.fail(Problem::OperationFailed);
+            }
+            return;
+        }
         if let Some(retry) = setup.phase.preview_retry(job, reason, Instant::now()) {
             setup.phase = retry;
-        } else if matches!(setup.phase, Phase::Saving(id) | Phase::Inspecting(id, _) | Phase::Previewing { job: id, .. } | Phase::Starting(id) if id == job)
+        } else if matches!(setup.phase, Phase::Saving(id) | Phase::Inspecting(id, _) | Phase::Previewing { job: id, .. } if id == job)
         {
             setup.fail(Problem::OperationFailed);
         }
@@ -681,6 +750,24 @@ pub(super) fn ingress(ingress: &ServiceIngress) -> (TunnelProtocol, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_retry_keeps_the_confirmed_nonce_and_original_deadline() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(3);
+        let mut start = ConfirmedStart {
+            job: Some(12),
+            nonce: "original review".into(),
+            deadline,
+            retry_at: now,
+        };
+        assert!(start.retry(now));
+        assert!(start.retry_at > now);
+        assert_eq!(start.job, None);
+        assert_eq!(start.nonce, "original review");
+        assert_eq!(start.deadline, deadline);
+        assert!(!start.retry(deadline));
+    }
 
     #[test]
     fn transient_preview_rejection_retries_only_the_original_target_with_a_fixed_deadline() {

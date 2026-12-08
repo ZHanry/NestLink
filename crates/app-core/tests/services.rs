@@ -155,7 +155,8 @@ async fn private_host_serves_the_reviewed_target_and_withdraws_on_stop() -> Resu
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let server = Server::start(None).await?;
+    let gate = Gate::new("/api/v3/devices", "GET");
+    let server = Server::start(Some(gate.clone())).await?;
     let directory = std::env::temp_dir().join(format!("nestlink-private-{}", random_id()));
     nestlink_platform_security::new_private_directory(&directory)?;
     let mut native = NativeSessionConfig::new(Arc::new(NetworkMonitor::start()?));
@@ -246,6 +247,27 @@ async fn private_host_serves_the_reviewed_target_and_withdraws_on_stop() -> Resu
     let preview = handle.preview_local_service_host(request).await?;
     assert_eq!(preview.private, choice);
     assert_eq!(preview.address, backend_address.to_string());
+    gate.arm();
+    let read = handle.submit(Action::Load {
+        page: Page::Devices,
+    })?;
+    gate.entered().await?;
+    let busy = done(handle.start_local_service_host_for_generation(
+        runtime.clone(),
+        generation,
+        preview.nonce.clone(),
+    )?)
+    .await?;
+    assert_eq!(busy.result.status, OperationStatus::Failed);
+    assert_eq!(busy.result.remote_effect, RemoteEffect::None);
+    assert_eq!(
+        busy.result.failure.map(|failure| failure.kind),
+        Some(FailureKind::Capacity)
+    );
+    let unapproved = sdk.service(&id).await?;
+    assert_eq!(unapproved.approval, ServiceApprovalState::Pending);
+    gate.unblock();
+    success(read).await?;
     success(handle.start_local_service_host_for_generation(
         runtime.clone(),
         generation,
