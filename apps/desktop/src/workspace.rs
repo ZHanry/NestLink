@@ -31,12 +31,13 @@ pub(crate) struct Preferences {
     pub english: bool,
     pub compact: bool,
     pub reduced_motion: bool,
+    pub remote_permissions: std::collections::BTreeMap<String, [bool; 7]>,
 }
 
 impl WorkspaceState {
     pub(crate) fn read(directory: &std::path::Path) -> Self {
         let preferences =
-            nestlink_platform_security::read_private(&directory.join("appearance.json"), 4096)
+            nestlink_platform_security::read_private(&directory.join("appearance.json"), 32768)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default();
@@ -63,8 +64,8 @@ impl DesktopApp {
         if result.is_err() {
             self.set_message(
                 self.t(
-                    "外观已应用，但本机偏好保存失败。",
-                    "Appearance applied; local preferences could not be saved.",
+                    "无法保存本机偏好。",
+                    "Local preferences could not be saved.",
                 )
                 .into(),
                 MessageTone::Warning,

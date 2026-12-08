@@ -32,6 +32,7 @@ pub(crate) struct RemoteForm {
     search: String,
     inspector_tab: usize,
     pub(super) permissions: [bool; 7],
+    permission_device: Option<String>,
     file_directions: [bool; 2],
     pub(super) path: String,
     pub(super) relay_node: String,
@@ -58,7 +59,8 @@ impl Default for RemoteForm {
             next_inbox_poll: std::time::Instant::now(),
             search: String::new(),
             inspector_tab: 0,
-            permissions: [true, false, false, false, false, false, false],
+            permissions: Self::DESKTOP_PERMISSIONS,
+            permission_device: None,
             file_directions: [true, false],
             path: "direct_preferred".into(),
             relay_node: String::new(),
@@ -78,6 +80,9 @@ impl Default for RemoteForm {
     }
 }
 impl RemoteForm {
+    const DESKTOP_PERMISSIONS: [bool; 7] = [true, true, true, false, false, true, true];
+    const VIEW_ONLY_PERMISSIONS: [bool; 7] = [true, false, false, false, false, false, false];
+
     pub(super) fn request_permissions(&self, host: Option<&DeviceView>) -> Option<Vec<i32>> {
         if self.tab != RemoteTab::Files {
             return Some(selected(&self.permissions));
@@ -140,6 +145,43 @@ struct ApprovalDraft {
     paths: Vec<i32>,
 }
 impl DesktopApp {
+    pub(super) fn load_remote_permissions(&mut self) {
+        if self.remote.permission_device != self.remote.host_device_id {
+            self.remote
+                .permission_device
+                .clone_from(&self.remote.host_device_id);
+            self.remote.permissions = self
+                .remote
+                .host_device_id
+                .as_ref()
+                .and_then(|id| {
+                    self.workspace
+                        .preferences
+                        .remote_permissions
+                        .get(id)
+                        .copied()
+                })
+                .filter(|stored| stored[0])
+                .unwrap_or(RemoteForm::DESKTOP_PERMISSIONS);
+        }
+    }
+
+    pub(super) fn remember_remote_permissions(&mut self, device_id: String) {
+        if self.remote.tab == RemoteTab::Files || !nestlink_protocol::valid_id(&device_id) {
+            return;
+        }
+        let permissions = self.remote.permissions;
+        let remembered = &mut self.workspace.preferences.remote_permissions;
+        if remembered.get(&device_id) == Some(&permissions) {
+            return;
+        }
+        if !remembered.contains_key(&device_id) && remembered.len() >= 256 {
+            remembered.pop_first();
+        }
+        remembered.insert(device_id, permissions);
+        self.save_appearance();
+    }
+
     pub(crate) fn advance_local_enrollment(&mut self, snapshot: &Snapshot) {
         if !self.connected
             || self.exiting
@@ -461,6 +503,7 @@ impl DesktopApp {
         snapshot: &Snapshot,
         enrolled: bool,
     ) {
+        self.load_remote_permissions();
         let selected = snapshot
             .devices
             .data
@@ -703,7 +746,9 @@ impl DesktopApp {
                         } else if spacious && self.remote.inspector_tab == 0 {
                             ui.label(egui::RichText::new(self.t("会话权限", "Session access")).font(theme::heading_font(17.)));
                             ui.columns(2, |columns| {
-                                if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, !self.remote.permissions[1]).clicked() { self.remote.permissions[1] = false; }
+                                if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, self.remote.permissions == RemoteForm::VIEW_ONLY_PERMISSIONS).clicked() {
+                                    self.remote.permissions = RemoteForm::VIEW_ONLY_PERMISSIONS;
+                                }
                                 if widgets::capability_option(&mut columns[1], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions[1]).clicked() { self.remote.permissions[1] = !self.remote.permissions[1]; }
                                 if widgets::capability_option(&mut columns[0], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions[2]).clicked() { self.remote.permissions[2] = !self.remote.permissions[2]; }
                                 if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6]).clicked() { self.remote.inspector_tab = 2; }
@@ -714,12 +759,12 @@ impl DesktopApp {
                         ui.horizontal(|ui| {
                             if ui
                                 .selectable_label(
-                                    !self.remote.permissions[1],
+                                    self.remote.permissions == RemoteForm::VIEW_ONLY_PERMISSIONS,
                                     self.t("仅查看", "View only"),
                                 )
                                 .clicked()
                             {
-                                self.remote.permissions[1] = false;
+                                self.remote.permissions = RemoteForm::VIEW_ONLY_PERMISSIONS;
                             }
                             if ui
                                 .selectable_label(
@@ -2710,6 +2755,24 @@ pub(super) fn remote_paths(paths: &[i32], english: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_defaults_request_control_audio_and_clipboard_without_files() {
+        assert_eq!(
+            RemoteForm::default().request_permissions(None),
+            Some(
+                [
+                    Permission::View,
+                    Permission::Input,
+                    Permission::Audio,
+                    Permission::ClipboardRead,
+                    Permission::ClipboardWrite
+                ]
+                .map(|permission| permission as i32)
+                .to_vec()
+            )
+        );
+    }
     use nestlink_app_core::{Failure, FailureKind, RemotePasswordOffer};
     use nestlink_protocol::api::{DeviceDescriptor, RemotePasswordView};
     use std::sync::Arc;

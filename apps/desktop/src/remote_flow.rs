@@ -66,6 +66,7 @@ impl DesktopApp {
         let Some(host_device_id) = self.remote.host_device_id.clone() else {
             return;
         };
+        self.load_remote_permissions();
         let host = snapshot
             .devices
             .data
@@ -83,7 +84,7 @@ impl DesktopApp {
                 snapshot.generation,
                 Command::Submit {
                     action: Action::RequestRemote {
-                        host_device_id,
+                        host_device_id: host_device_id.clone(),
                         permissions,
                         path_mode: self.remote.path.clone(),
                         access: if self.remote.trusted {
@@ -97,6 +98,9 @@ impl DesktopApp {
         } else {
             None
         };
+        if submission.is_some() {
+            self.remember_remote_permissions(host_device_id);
+        }
         self.remote.flow = Some(ConnectionFlow {
             stage: if submission.is_some() {
                 Stage::Requesting
