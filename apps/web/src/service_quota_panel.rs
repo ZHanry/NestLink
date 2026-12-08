@@ -87,9 +87,9 @@ pub(super) fn ServiceQuotaPanel(
     refresh: RwSignal<u64>,
     active: Signal<bool>,
     auth_failure: Callback<SdkHandle>,
-    error: RwSignal<String>,
-    notice: RwSignal<String>,
 ) -> impl IntoView {
+    let error = RwSignal::new(String::new());
+    let notice = RwSignal::new(String::new());
     let scope = RwSignal::new("account".to_owned());
     let scope_key = RwSignal::new(String::new());
     let limit_bytes = RwSignal::new(String::new());
@@ -285,6 +285,7 @@ pub(super) fn ServiceQuotaPanel(
     };
 
     view! {
+        <super::Feedback error notice />
         <div class="content-grid">
             <section class="list-pane" aria-label=move || t("服务配额", "Service quotas")>
                 <form class="policy-form" on:submit=move |event| { event.prevent_default(); load_selected(); }>

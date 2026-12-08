@@ -1243,9 +1243,9 @@ fn App() -> impl IntoView {
                             </header>
                             <Feedback error notice />
                             <div hidden=move || section.get() != Section::Diagnostics><setup_panel::SetupPanel api session_revision auth_failure load is_admin /></div>
-                            <Show when=move || section.get() == Section::Devices>
-                                <login_devices_panel::LoginDevicesPanel api session_revision refresh=load_revision auth_failure sign_out error notice />
-                            </Show>
+                            <div hidden=move || section.get() != Section::Devices>
+                                <login_devices_panel::LoginDevicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Devices) auth_failure sign_out />
+                            </div>
                             <Show when=move || section.get() == Section::Spaces>
                                 <spaces_panel::SpacesPanel api session_revision auth_failure is_admin active=Signal::derive(move || section.get() == Section::Spaces) />
                             </Show>
@@ -1256,11 +1256,11 @@ fn App() -> impl IntoView {
                                 <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure />
                             </div>
                             <div hidden=move || section.get() != Section::Quotas>
-                                <service_quota_panel::ServiceQuotaPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Quotas) auth_failure error notice />
+                                <service_quota_panel::ServiceQuotaPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Quotas) auth_failure />
                             </div>
-                            <Show when=move || section.get() == Section::Security>
-                                <account_security_panel::AccountSecurityPanel api session_revision refresh=load_revision auth_failure password_changed error notice />
-                            </Show>
+                            <div hidden=move || section.get() != Section::Security>
+                                <account_security_panel::AccountSecurityPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Security) auth_failure password_changed />
+                            </div>
                             <Show when=move || !matches!(section.get(), Section::Desktop | Section::Services | Section::Quotas | Section::Security | Section::Spaces | Section::Devices | Section::Diagnostics)>
                             <div class="content-grid" class:policy-workspace=move || section.get() == Section::Network>
                                 <section class="list-pane" aria-label=move || t("当前列表", "Current list")>

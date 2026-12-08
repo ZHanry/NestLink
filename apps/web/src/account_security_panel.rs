@@ -65,11 +65,12 @@ pub(super) fn AccountSecurityPanel(
     api: Api,
     session_revision: RwSignal<u64>,
     refresh: RwSignal<u64>,
+    active: Signal<bool>,
     auth_failure: Callback<SdkHandle>,
     password_changed: Callback<()>,
-    error: RwSignal<String>,
-    notice: RwSignal<String>,
 ) -> impl IntoView {
+    let error = RwSignal::new(String::new());
+    let notice = RwSignal::new(String::new());
     let status = RwSignal::new(None::<u64>);
     let password = RwSignal::new(Zeroizing::new(String::new()));
     let replacement = RwSignal::new(Zeroizing::new(String::new()));
@@ -137,6 +138,9 @@ pub(super) fn AccountSecurityPanel(
             match result {
                 Ok(Outcome::Status(value)) => {
                     status.set(Some(value.principal.access_expires));
+                    if writes {
+                        notice.set(t("登录期限已更新。", "Your sign-in was refreshed.").into());
+                    }
                 }
                 Ok(Outcome::PasswordChanged) => unreachable!(),
                 Err(problem) => {
@@ -155,6 +159,12 @@ pub(super) fn AccountSecurityPanel(
     });
     let loaded_refresh = StoredValue::new(None::<u64>);
     Effect::new(move |_| {
+        if !active.get() {
+            for field in [password, replacement, confirmation] {
+                field.set(Zeroizing::new(String::new()));
+            }
+            return;
+        }
         let requested = refresh.get();
         if !busy.get() && loaded_refresh.get_value() != Some(requested) {
             loaded_refresh.set_value(Some(requested));
@@ -163,6 +173,7 @@ pub(super) fn AccountSecurityPanel(
     });
 
     view! {
+        <super::Feedback error notice />
         <div class="content-grid">
             <section class="list-pane" aria-label=move || t("账号与安全", "Account and security")>
                 <div class="section-heading"><div>

@@ -348,6 +348,13 @@ async function activeLayouts(page, args, report) {
     const baseline = await geometry(page, SESSION);
     assertVisibleGeometry(baseline, Object.keys(SESSION), ['stop', 'close', 'request']);
     check(!baseline.items.stop.disabled && baseline.items.request.disabled, 'The layout check requires an active real session');
+    if (viewport === VIEWPORTS[0]) {
+      await namedClick(page, '.remote-actions button[title="Collapse toolbar"]', ['Collapse toolbar']);
+      await page.waitForSelector('.remote-toolbar-handle', { visible: true, timeout: 2000 });
+      check(await page.$eval('#remote-view-video', video => !video.paused), 'Collapsing tools must keep playback running');
+      await page.locator('.remote-toolbar-handle').click();
+      await page.waitForSelector('.remote-toolbar', { visible: true, timeout: 2000 });
+    }
     await toggle(page, TOOLS, true);
     const drawer = await geometry(page, SESSION);
     assertVisibleGeometry(drawer, Object.keys(SESSION), ['stop', 'close', 'request']);

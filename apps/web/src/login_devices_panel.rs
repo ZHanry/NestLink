@@ -14,11 +14,12 @@ pub(super) fn LoginDevicesPanel(
     api: Api,
     session_revision: RwSignal<u64>,
     refresh: RwSignal<u64>,
+    active: Signal<bool>,
     auth_failure: Callback<SdkHandle>,
     sign_out: Callback<()>,
-    error: RwSignal<String>,
-    notice: RwSignal<String>,
 ) -> impl IntoView {
+    let error = RwSignal::new(String::new());
+    let notice = RwSignal::new(String::new());
     let sessions = RwSignal::new(Vec::<LoginSessionView>::new());
     let available = RwSignal::new(false);
     let loaded = RwSignal::new(false);
@@ -100,6 +101,10 @@ pub(super) fn LoginDevicesPanel(
     });
     let requested_refresh = StoredValue::new(None::<u64>);
     Effect::new(move |_| {
+        if !active.get() {
+            pending.set(None);
+            return;
+        }
         let revision = refresh.get();
         if requested_refresh.get_value() != Some(revision) && !busy.get() {
             requested_refresh.set_value(Some(revision));
@@ -107,6 +112,7 @@ pub(super) fn LoginDevicesPanel(
         }
     });
     view! {
+        <super::Feedback error notice />
         <section class="login-devices" aria-label=move || t("账号登录设备", "Account login devices") aria-busy=move || busy.get().to_string()>
             <div class="account-summary"><super::WorkspaceIcon kind=super::Section::Devices />
                 <div><h2>{move || t("我的登录设备", "My signed-in devices")}</h2><p>{move || t("查看当前账号的 Windows 与浏览器登录，按需退出其他设备。", "Review this account's Windows and browser sign-ins, and sign out other devices.")}</p></div>

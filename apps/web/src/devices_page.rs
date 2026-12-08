@@ -163,7 +163,7 @@ pub(super) fn DesktopWorkspace(
                         <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if loading.get() { t("正在读取设备", "Loading devices") } else if counts.get().0 > 0 { t("没有匹配的设备", "No matching devices") } else { t("还没有远程设备", "No remote devices yet") }}</h3>
                             <Show when=move || !loading.get() && counts.get().0 == 0>
                                 <p>{move || t("在要控制的电脑上安装 NestLink 并登录。", "Install NestLink and sign in on the PC you want to control.")}</p>
-                                <a href="https://github.com/ZHanry/NestLink/releases/latest" target="_blank" rel="noopener noreferrer">
+                                <a href="https://github.com/ZHanry/NestLink/releases" target="_blank" rel="noopener noreferrer">
                                     {move || t("下载 Windows 客户端", "Download NestLink for Windows")}
                                 </a>
                             </Show>
