@@ -2,8 +2,9 @@ use nestlink_app_core::{Action, NativeNetworkSettings, Page, Section, Snapshot};
 use nestlink_protocol::{
     NodeRole,
     api::{
-        AuditActor, ServiceApprovalState, ServiceCreate, ServiceDefinition, ServiceIngress,
-        ServiceLimits, ServicePublicationStatus, ServiceSourceNetwork, ServiceUpdate, ServiceView,
+        AuditActor, RemotePasswordView, ServiceApprovalState, ServiceCreate, ServiceDefinition,
+        ServiceIngress, ServiceLimits, ServicePublicationStatus, ServiceSourceNetwork,
+        ServiceUpdate, ServiceView,
     },
     files::file_session_permission,
 };
@@ -12,7 +13,7 @@ use nestlink_ui_model::{
     Problem, Relay, Tunnel, TunnelDraft, TunnelLimits, TunnelProtocol, TunnelRecordKey,
     TunnelState, WorkspacePage,
 };
-use nestlink_ui_model::{LocalDevice, LocalDeviceState};
+use nestlink_ui_model::{LocalDevice, LocalDeviceState, LocalPassword};
 
 pub(super) fn is_admin(snapshot: &Snapshot) -> bool {
     snapshot
@@ -31,6 +32,14 @@ pub(super) fn local_device(snapshot: &Snapshot) -> LocalDevice {
         {
             return LocalDevice {
                 name: device.device.name.clone(),
+                online: device.online && !device.revoked,
+                password: (!device.revoked)
+                    .then(|| password_for(snapshot, &installation.device_id))
+                    .flatten()
+                    .map(|settings| LocalPassword {
+                        active: settings.active && settings.expires_at_unix_ms > now_ms(),
+                        expires_at_unix_ms: settings.expires_at_unix_ms,
+                    }),
                 state: if device.revoked {
                     LocalDeviceState::Revoked
                 } else {
@@ -42,10 +51,44 @@ pub(super) fn local_device(snapshot: &Snapshot) -> LocalDevice {
             return LocalDevice {
                 name: std::env::var("COMPUTERNAME").unwrap_or_default(),
                 state: LocalDeviceState::Unregistered,
+                ..LocalDevice::default()
             };
         }
     }
     LocalDevice::default()
+}
+
+pub(super) fn password_for<'a>(
+    snapshot: &'a Snapshot,
+    host: &str,
+) -> Option<&'a RemotePasswordView> {
+    snapshot
+        .remote_password
+        .data
+        .as_deref()
+        .filter(|saved| saved.host_device_id == host)
+        .map(|saved| &saved.settings)
+}
+
+pub(super) fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| elapsed.as_millis().try_into().ok())
+        .unwrap_or(0)
+}
+
+pub(super) fn load_local_password(snapshot: &Snapshot) -> Option<Action> {
+    let installation = snapshot.installation.as_ref()?;
+    let enrolled = snapshot.devices.data.as_ref()?.iter().any(|view| {
+        !view.revoked
+            && view.device.id == installation.device_id
+            && view.device.capabilities.iter().any(|value| value == "host")
+    });
+    enrolled.then(|| Action::LoadRemotePassword {
+        host_device_id: installation.device_id.clone(),
+    })
 }
 
 pub(super) fn page_reads(snapshot: &Snapshot, page: WorkspacePage) -> Vec<Action> {
@@ -57,7 +100,9 @@ pub(super) fn page_reads(snapshot: &Snapshot, page: WorkspacePage) -> Vec<Action
         }
         WorkspacePage::Tunnels => vec![load(Page::Services)],
         WorkspacePage::History => vec![load(Page::Requests)],
-        WorkspacePage::Settings => vec![load(Page::AccountSecurity)],
+        WorkspacePage::Settings => std::iter::once(load(Page::AccountSecurity))
+            .chain(load_local_password(snapshot))
+            .collect(),
         WorkspacePage::Administration if is_admin(snapshot) => vec![
             load(Page::Accounts),
             load(Page::Nodes),

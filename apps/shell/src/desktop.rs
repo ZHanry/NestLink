@@ -11,6 +11,7 @@ use nestlink_app_core::{
 use nestlink_app_ipc::wire::{Command, ExitResult};
 use nestlink_desktop_bridge::{Bridge, Notice};
 use nestlink_local_ipc::maintenance::{self, DesktopInstance, DesktopLease, InstallationStartup};
+use nestlink_protocol::{api::RemotePasswordSettings, permissions::PermissionSet};
 use nestlink_ui_model::{
     Activity, ActivityState, DesktopAction, Device, HostAction, HostNotice, LocalDeviceState,
     Problem, SessionStatus, WindowControl, Workspace, WorkspacePage,
@@ -44,6 +45,7 @@ struct Desktop {
     disconnected: bool,
     pending: Option<u64>,
     seen_devices: Option<(u64, u64)>,
+    loaded_password_for: Option<u64>,
     problem: Option<Problem>,
     page: WorkspacePage,
     activity: Option<(WorkspacePage, Activity)>,
@@ -67,6 +69,7 @@ impl Desktop {
             disconnected: false,
             pending: None,
             seen_devices: None,
+            loaded_password_for: None,
             problem: None,
             page: WorkspacePage::Devices,
             activity: None,
@@ -229,6 +232,10 @@ impl Desktop {
         }
         let mut attempt = None;
         let command = match action {
+            DesktopAction::OpenDownloads if status == SessionStatus::SignedIn => {
+                windows::open_downloads().map_err(|_| Problem::OperationFailed)?;
+                return Ok(());
+            }
             DesktopAction::ConnectDevice { device_id, files }
                 if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
             {
@@ -374,6 +381,42 @@ impl Desktop {
                 self.problem = None;
                 return Ok(());
             }
+            DesktopAction::ConfigureLocalPassword {
+                attempt: token,
+                days,
+                mut password,
+            } if status == SessionStatus::SignedIn
+                && matches!(self.page, WorkspacePage::Devices | WorkspacePage::Settings) =>
+            {
+                let expected_revision = local_password_revision(&snapshot)?;
+                let now = pages::now_ms();
+                if !matches!(days, 1 | 7) || !(12..=1024).contains(&password.len()) || now == 0 {
+                    return Err(Problem::OperationFailed);
+                }
+                attempt = Some(token);
+                Command::Submit {
+                    action: Action::ConfigureRemotePassword {
+                        settings: RemotePasswordSettings {
+                            expected_revision,
+                            permissions: PermissionSet::DESKTOP.wire(),
+                            paths: vec![1, 2],
+                            expires_at_unix_ms: now + u64::from(days) * 86_400_000,
+                        },
+                        password: nestlink_auth::Secret::from_text(std::mem::take(&mut *password)),
+                    },
+                }
+            }
+            DesktopAction::RevokeLocalPassword { attempt: token }
+                if status == SessionStatus::SignedIn
+                    && matches!(self.page, WorkspacePage::Devices | WorkspacePage::Settings) =>
+            {
+                attempt = Some(token);
+                Command::Submit {
+                    action: Action::RevokeRemotePassword {
+                        expected_revision: local_password_revision(&snapshot)?,
+                    },
+                }
+            }
             DesktopAction::RegisterLocalDevice {
                 attempt: token,
                 name,
@@ -449,6 +492,7 @@ impl Desktop {
                     }
                     self.pending = None;
                     self.seen_devices = None;
+                    self.loaded_password_for = None;
                     self.requests_changed = None;
                     self.activity = None;
                     self.page = WorkspacePage::Devices;
@@ -535,6 +579,7 @@ impl Desktop {
             self.viewer.clear();
             self.host.clear();
             self.seen_devices = None;
+            self.loaded_password_for = None;
             self.requests_changed = None;
             self.activity = None;
             self.page = WorkspacePage::Devices;
@@ -580,6 +625,15 @@ impl Desktop {
         {
             self.seen_devices = Some(stamp);
         }
+        if self.loaded_password_for != Some(snapshot.generation)
+            && snapshot.remote_password.loading.is_none()
+            && let Some(action) = pages::load_local_password(&snapshot)
+            && self
+                .bridge
+                .submit(snapshot.generation, Command::Submit { action })
+        {
+            self.loaded_password_for = Some(snapshot.generation);
+        }
     }
 
     fn request_exit(&mut self) {
@@ -599,6 +653,19 @@ impl Desktop {
             self.exit_result = Some(false);
         }
     }
+}
+
+fn local_password_revision(snapshot: &Snapshot) -> Result<u64, Problem> {
+    if snapshot.remote_password.loading.is_some() || snapshot.remote_password.error.is_some() {
+        return Err(Problem::StaleView);
+    }
+    let Some(Action::LoadRemotePassword { host_device_id }) = pages::load_local_password(snapshot)
+    else {
+        return Err(Problem::RegisterDeviceFirst);
+    };
+    pages::password_for(snapshot, &host_device_id)
+        .map(|settings| settings.revision)
+        .ok_or(Problem::StaleView)
 }
 
 #[tauri::command]

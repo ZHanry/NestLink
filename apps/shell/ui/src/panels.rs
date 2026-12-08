@@ -1,6 +1,6 @@
 mod tunnels;
 
-use super::{DeviceHome, message, native, t};
+use super::{DeviceHome, message, native, set_language, t};
 use leptos::{html, prelude::*};
 use nestlink_ui_model::{
     ActivityState, ConnectionStage, DesktopAction, LoadState, LocalDeviceState, LocalNetwork,
@@ -8,6 +8,7 @@ use nestlink_ui_model::{
 };
 use nestlink_web_ui::{Glyph, Icon, ScreenArt};
 use std::cell::Cell;
+use zeroize::Zeroizing;
 
 thread_local! { static ATTEMPT: Cell<u32> = const { Cell::new(0) }; }
 
@@ -78,14 +79,15 @@ pub(super) fn ShellWorkspace(
                 .map_or(WorkspacePage::Devices, |model| model.page.page())
         })
     });
+    let password_editor = RwSignal::new(false);
     view! {
         <div class="workspace shell-workspace">
             <aside class="sidebar"><nav aria-label=t("主导航", "Main navigation")>
                 {[
                     (WorkspacePage::Devices, Icon::Monitor, "远控", "Remote"),
                     (WorkspacePage::Tunnels, Icon::Link, "穿透", "Tunnels"),
-                    (WorkspacePage::History, Icon::List, "记录", "History"),
-                    (WorkspacePage::Settings, Icon::Shield, "设置", "Settings"),
+                    (WorkspacePage::History, Icon::History, "记录", "History"),
+                    (WorkspacePage::Settings, Icon::Settings, "设置", "Settings"),
                 ].into_iter().map(|(page, icon, zh, en)| {
                     let selected = move || current.get() == page || (page == WorkspacePage::Settings && current.get() == WorkspacePage::Administration);
                     view! {
@@ -99,14 +101,15 @@ pub(super) fn ShellWorkspace(
             </nav></aside>
             <main class="content" id="workspace-main">
                 {move || match current.get() {
-                    WorkspacePage::Devices => view! { <DeviceHome model submit language search_request /> }.into_any(),
+                    WorkspacePage::Devices => view! { <DeviceHome model submit language search_request password_editor /> }.into_any(),
                     WorkspacePage::Tunnels => view! { <tunnels::Tunnels context /> }.into_any(),
                     WorkspacePage::History => view! { <History context /> }.into_any(),
-                    WorkspacePage::Settings => view! { <Settings context /> }.into_any(),
+                    WorkspacePage::Settings => view! { <Settings context password_editor /> }.into_any(),
                     WorkspacePage::Administration => view! { <Administration context /> }.into_any(),
                 }}
             </main>
             <ConnectionProgress context />
+            <LocalPasswordEditor context open=password_editor />
         </div>
     }
 }
@@ -142,22 +145,24 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
         }
     });
     let progress = move || match stage() {
-        Some(ConnectionStage::Requesting) => 0,
-        Some(ConnectionStage::Approval) => 1,
-        Some(ConnectionStage::Connecting | ConnectionStage::OpeningViewer) => 2,
+        Some(ConnectionStage::Requesting | ConnectionStage::Approval) => 0,
+        Some(ConnectionStage::Connecting) => 1,
+        Some(ConnectionStage::OpeningViewer) => 2,
         _ => 3,
     };
     view! {
         <Modal open=Signal::derive(move || stage().is_some_and(|stage| stage != ConnectionStage::InViewer))
-            label=t("远程连接", "Remote connection") close>
+            label=t("远程连接", "Remote connection") close show_close=false>
             <div class="shell-connection">
-                <h2>{move || connection.with(|view| {
-                    view.as_ref().map(|view| view.device_name.clone()).unwrap_or_default()
-                })}</h2>
+                <div class="shell-connection-art"><ScreenArt /></div>
+                <h2>{move || connection.with(|view| view.as_ref().map(|view| {
+                    if failed() || stage() == Some(ConnectionStage::Finished) { view.device_name.clone() }
+                    else { format!("{} {}", t("正在连接", "Connecting to"), view.device_name) }
+                }))}</h2>
                 <p role="status">{move || match stage() {
                     Some(ConnectionStage::Requesting) => t("正在申请访问…", "Requesting access…"),
-                    Some(ConnectionStage::Approval) => t("等待对方批准。批准后自动继续。", "Waiting for the host. The connection continues after approval."),
-                    Some(ConnectionStage::Connecting) => t("正在连接设备…", "Connecting to the device…"),
+                    Some(ConnectionStage::Approval) => t("等待对方接受请求…", "Waiting for the other device to accept…"),
+                    Some(ConnectionStage::Connecting) => t("正在建立加密通道…", "Establishing an encrypted connection…"),
                     Some(ConnectionStage::OpeningViewer) => t("正在打开远控视窗…", "Opening the remote viewer…"),
                     Some(ConnectionStage::Finished) => t("会话已结束。", "The session has ended."),
                     Some(ConnectionStage::AccessEnded) => t("对方拒绝了访问，或请求已过期。", "Access was denied or the request expired."),
@@ -168,22 +173,30 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                 }}</p>
                 <Show when=move || !failed() && stage() != Some(ConnectionStage::Finished)>
                     <ol class="connection-steps">
-                        {["申请访问", "对方批准", "建立连接"].into_iter().zip(["Request access", "Host approval", "Connect"])
+                        {["对方接受", "建立加密通道", "加载画面"].into_iter().zip(["Host approval", "Encrypted connection", "Load desktop"])
                             .enumerate().map(move |(step, (zh, en))| view! {
-                                <li class:reached={move || progress() >= step}
+                                <li class:reached={move || progress() > step}
                                     aria-current=move || (progress() == step).then_some("step")>
-                                    <span class="presence-dot" aria-hidden="true"></span>{t(zh, en)}
+                                    <span aria-hidden="true"></span>{move || {
+                                        if step == 2 && connection.with(|view| view.as_ref().is_some_and(|view| view.files)) {
+                                            t("打开文件传输", "Open file transfer")
+                                        } else { t(zh, en) }
+                                    }}
                                 </li>
                             }).collect_view()}
                     </ol>
+                    <div class="connection-timer" aria-label=t("等待时间", "Elapsed time")>{move || {
+                        let seconds = connection.with(|view| view.as_ref().map_or(0, |view| view.elapsed_seconds));
+                        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+                    }}</div>
                 </Show>
                 <p class="form-error" role="status">{move || context.problem.get().map(message)}</p>
-                <div class="confirmation-actions">
+                <div class="shell-connection-actions">
                     <button class="secondary" type="button" disabled=move || !may_close()
                         on:click=move |_| close.run(())>
                         {move || if failed() || stage() == Some(ConnectionStage::Finished) {
                             t("关闭", "Close")
-                        } else { t("取消连接", "Cancel connection") }}
+                        } else { t("取消", "Cancel") }}
                     </button>
                 </div>
             </div>
@@ -197,6 +210,7 @@ fn Modal(
     label: &'static str,
     close: UnsyncCallback<()>,
     #[prop(optional)] drawer: bool,
+    #[prop(default = true)] show_close: bool,
     children: Children,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
@@ -213,7 +227,9 @@ fn Modal(
     view! {
         <dialog class="task-dialog" class:task-drawer=drawer node_ref=dialog aria-label=label
             on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); close.run(()); }>
-            <button class="dialog-close" type="button" aria-label=t("关闭", "Close") on:click=move |_| close.run(())>"×"</button>
+            {show_close.then(|| view! {
+                <button class="dialog-close" type="button" aria-label=t("关闭", "Close") on:click=move |_| close.run(())>"×"</button>
+            })}
             {children()}
         </dialog>
     }
@@ -277,7 +293,7 @@ fn History(context: Context) -> impl IntoView {
 }
 
 #[component]
-fn Settings(context: Context) -> impl IntoView {
+fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView {
     let selection = RwSignal::new(None::<(String, String)>);
     let attempt = RwSignal::new(None::<u32>);
     Effect::new(move |_| {
@@ -302,6 +318,7 @@ fn Settings(context: Context) -> impl IntoView {
                 <a href="#shell-local-device">{t("本机", "This PC")}</a>
                 <a href="#shell-network">{t("本机网络", "Local network")}</a>
                 <a href="#shell-startup">{t("启动", "Startup")}</a>
+                <a href="#shell-language">{t("语言", "Language")}</a>
                 <Show when=move || context.model.with(|model| model.as_ref().is_some_and(|model| model.is_admin))>
                     <button type="button" class="text-button" on:click=move |_| context.go(WorkspacePage::Administration)>{t("管理", "Administration")}</button>
                 </Show>
@@ -341,7 +358,34 @@ fn Settings(context: Context) -> impl IntoView {
                     } else { None })}
                 </section>
                 <LocalDeviceSettings context />
+                <section id="shell-remote-password" class="detail-pane shell-surface">
+                    <h2>{t("临时密码", "Temporary password")}</h2>
+                    <div class="shell-setting-row">
+                        <p class="muted">{move || {
+                            context.model.with(|model| match model.as_ref().and_then(|view| view.local_device.password) {
+                                Some(password) if password.active => format!("{} {}", t("有效期至", "Expires"), local_time(context, password.expires_at_unix_ms)),
+                                Some(_) => t("未设置", "Not set").into(),
+                                None => t("设备登记后可设置", "Available after device registration").into(),
+                            })
+                        }}</p>
+                        <button type="button" class="secondary" on:click=move |_| password_editor.set(true)
+                            disabled=move || context.pending() || context.model.with(|model| model.as_ref().is_none_or(|view| view.local_device.password.is_none()))>
+                            {t("管理临时密码", "Manage temporary password")}
+                        </button>
+                    </div>
+                </section>
                 <LocalNetworkSettings context />
+                <section id="shell-language" class="detail-pane shell-surface">
+                    <h2>{t("语言", "Language")}</h2>
+                    <div class="language-selector" role="group" aria-label=t("界面语言", "Display language")>
+                        <button type="button" class="text-button" lang="zh-CN"
+                            aria-pressed=move || (!context.language.get()).to_string()
+                            on:click=move |_| set_language(context.language, false)>"简体中文"</button>
+                        <button type="button" class="text-button" lang="en"
+                            aria-pressed=move || context.language.get().to_string()
+                            on:click=move |_| set_language(context.language, true)>"English"</button>
+                    </div>
+                </section>
                 <section id="shell-startup" class="detail-pane shell-surface">
                     <h2>{t("启动", "Startup")}</h2>
                     <div class="shell-setting-row">
@@ -384,6 +428,106 @@ fn Settings(context: Context) -> impl IntoView {
                     }
                 }>{t("退出设备", "Sign out device")}</button>
             </div>
+        </Modal>
+    }
+}
+
+#[component]
+fn LocalPasswordEditor(context: Context, open: RwSignal<bool>) -> impl IntoView {
+    let field = NodeRef::<html::Input>::new();
+    let days = RwSignal::new(1u8);
+    let attempt = RwSignal::new(None::<u32>);
+    let showing = RwSignal::new(false);
+    let active = move || {
+        context.model.with(|model| {
+            model
+                .as_ref()
+                .and_then(|view| view.local_device.password)
+                .is_some_and(|password| password.active)
+        })
+    };
+    let confirming = RwSignal::new(false);
+    let reset = move || {
+        if let Some(input) = field.get_untracked() {
+            input.set_value("");
+        }
+        showing.set(false);
+        confirming.set(false);
+        days.set(1);
+        attempt.set(None);
+        open.set(false);
+    };
+    let close = UnsyncCallback::new(move |()| {
+        if !context.pending() {
+            reset();
+        }
+    });
+    Effect::new(move |_| {
+        if context.finished(attempt.get()) {
+            reset();
+        }
+    });
+    view! {
+        <Modal open=open.into() label=t("临时密码", "Temporary password") close>
+            <form class="shell-password-editor" on:submit=move |event: leptos::ev::SubmitEvent| {
+                event.prevent_default();
+                if context.pending() || confirming.get_untracked() { return; }
+                let Some(input) = field.get_untracked() else { return };
+                let password = Zeroizing::new(input.value());
+                if !(12..=1024).contains(&password.len()) { return; }
+                let token = next_attempt();
+                attempt.set(Some(token));
+                input.set_value("");
+                showing.set(false);
+                context.submit.run(DesktopAction::ConfigureLocalPassword { attempt: token, days: days.get_untracked(), password });
+            }>
+                <h2>{t("临时密码", "Temporary password")}</h2>
+                <p class="muted">{move || if confirming.get() {
+                    t("撤销密码会结束通过该密码获得的会话。", "Revoking the password ends the sessions it authorized.")
+                } else if active() {
+                    t("更换后，旧密码及其会话会立即失效。", "Changing the password invalidates the old password and its sessions.")
+                } else {
+                    t("使用密码可访问画面、键鼠、剪贴板和声音。", "The password grants screen, keyboard, mouse, clipboard, and audio access.")
+                }}</p>
+                <fieldset class="form-stack" hidden=move || confirming.get() disabled=move || context.pending() || confirming.get()>
+                    <label for="shell-host-password">{t("新密码（至少 12 个字符）", "New password (at least 12 characters)")}</label>
+                    <div class="shell-password-input">
+                        <input id="shell-host-password" node_ref=field type=move || if showing.get() { "text" } else { "password" }
+                            minlength="12" maxlength="256" required autocomplete="new-password" spellcheck="false" />
+                        <button class="reference-icon-button" type="button" aria-pressed=move || showing.get().to_string()
+                            aria-label=t("显示输入的密码", "Show the entered password") on:click=move |_| showing.update(|shown| *shown = !*shown)>
+                            <Glyph icon=Icon::Eye />
+                        </button>
+                    </div>
+                    <label for="shell-password-expiry">{t("有效期", "Expires after")}</label>
+                    <select id="shell-password-expiry" prop:value=move || days.get().to_string()
+                        on:change=move |event| days.set(if event_target_value(&event) == "7" { 7 } else { 1 })>
+                        <option value="1">{t("1 天", "1 day")}</option>
+                        <option value="7">{t("7 天", "7 days")}</option>
+                    </select>
+                </fieldset>
+                <div class="dialog-actions">
+                    <button class="secondary" type="button" disabled=move || context.pending() on:click=move |_| {
+                        if confirming.get_untracked() { confirming.set(false); } else { close.run(()); }
+                    }>{t("取消", "Cancel")}</button>
+                    <Show when=move || !confirming.get()>
+                        <button class="primary" type="submit" disabled=move || context.pending()>
+                            {move || if active() { t("更换密码", "Change password") } else { t("设置密码", "Set password") }}
+                        </button>
+                    </Show>
+                    <Show when=move || active()>
+                        <button class="danger" type="button" disabled=move || context.pending() on:click=move |_| {
+                            if !confirming.get_untracked() {
+                                confirming.set(true);
+                                return;
+                            }
+                            let token = next_attempt();
+                            attempt.set(Some(token));
+                            context.submit.run(DesktopAction::RevokeLocalPassword { attempt: token });
+                        }>{move || if confirming.get() { t("确认撤销", "Confirm revoke") } else { t("撤销密码", "Revoke password") }}</button>
+                    </Show>
+                </div>
+            </form>
         </Modal>
     }
 }

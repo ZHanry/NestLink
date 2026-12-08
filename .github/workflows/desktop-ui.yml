@@ -120,6 +120,24 @@ jobs:
           python scripts/refactor-windows-normal-user.py cargo test --locked --manifest-path $shellManifest -p nestlink-shell
       - name: Compile production Windows desktop and server
         run: python scripts/refactor-windows-normal-user.py cargo check --locked -p nestlink-desktop -p nestlink-viewer -p nestlink-server
+      - name: Package the portable WebView2 preview
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CARGO_TARGET_DIR = Join-Path $env:TEMP 'nestlink-webview-preview-build'
+          python scripts/refactor-windows-normal-user.py pwsh -NoProfile -File apps/shell/build-ui.ps1 -Profile debug
+          python scripts/refactor-windows-normal-user.py cargo build --locked --manifest-path apps/shell/Cargo.toml -p nestlink-shell
+          python scripts/refactor-windows-normal-user.py cargo build --locked -p nestlink-viewer -p nestlink-daemon
+          python scripts/refactor-windows-normal-user.py pwsh -NoProfile -File packaging/windows/Build-WebView2Preview.ps1 -BinDirectory "$env:CARGO_TARGET_DIR/debug" -OutputFile "$env:TEMP/NestLink-Windows-WebView2-preview-x64.zip"
+      - name: Retain the portable WebView2 preview
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nestlink-windows-webview2-preview-${{ github.sha }}
+          path: ${{ env.TEMP }}/NestLink-Windows-WebView2-preview-x64.zip
+          if-no-files-found: error
       - name: Run Windows fonts, geometry, interaction and login regressions
         id: windows_ui_tests
         run: python scripts/refactor-windows-normal-user.py cargo test --locked -p nestlink-desktop --lib -p nestlink-storage --test control -- --test-threads=1

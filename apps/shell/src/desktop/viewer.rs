@@ -23,6 +23,8 @@ struct Connection {
     runtime: String,
     generation: u64,
     name: String,
+    started: Instant,
+    files: bool,
     flow: ConnectionFlow,
     process: Option<ViewerProcess>,
     terminal: Option<ConnectionStage>,
@@ -75,6 +77,18 @@ impl Viewer {
         };
         Some(ConnectionView {
             device_name: connection.name.clone(),
+            elapsed_seconds: if matches!(
+                stage,
+                ConnectionStage::Requesting
+                    | ConnectionStage::Approval
+                    | ConnectionStage::Connecting
+                    | ConnectionStage::OpeningViewer
+            ) {
+                connection.started.elapsed().as_secs()
+            } else {
+                0
+            },
+            files: connection.files,
             can_cancel: connection.process.is_none()
                 && connection.flow.is_busy()
                 && connection.flow.request_id().is_some(),
@@ -164,6 +178,8 @@ impl Viewer {
             runtime,
             generation: snapshot.generation,
             name: host.device.name.clone(),
+            started: Instant::now(),
+            files,
             flow,
             process: None,
             terminal: None,

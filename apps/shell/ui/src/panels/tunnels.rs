@@ -7,7 +7,7 @@ use crate::{
 use leptos::{html, prelude::*, task::spawn_local};
 use nestlink_ui_model::{
     Choice, DesktopAction, LoadState, PageView, TunnelDraft, TunnelProtocol, TunnelRecordKey,
-    TunnelState, WorkspacePage,
+    TunnelState,
 };
 use nestlink_web_ui::{Glyph, Icon, TunnelCard};
 
@@ -38,6 +38,19 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
             state, rows, more, ..
         }) => Some((state, rows, more)),
         _ => None,
+    });
+    let counts = Memo::new(move |_| {
+        directory.with(|view| {
+            view.as_ref().map_or([0; 3], |(_, rows, _)| {
+                [
+                    rows.len(),
+                    rows.iter()
+                        .filter(|row| row.state == TunnelState::Running)
+                        .count(),
+                    rows.iter().filter(|row| needs_attention(row.state)).count(),
+                ]
+            })
+        })
     });
     let show_editor = UnsyncCallback::new(move |draft: TunnelDraft| {
         attempt.set(None);
@@ -90,15 +103,16 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
             <section class="tunnel-directory">
                 <header class="tunnel-heading">
                     <div class="tunnel-heading-title"><h1>{t("内网穿透", "Tunnels")}</h1>
-                        <p>{t("管理设备提供的内网入口。", "Manage access to services on your devices.")}</p></div>
+                        <p>{t("把家里或公司里的服务安全地发布出去，在任何地方访问。", "Publish services from home or work securely and access them from anywhere.")}</p></div>
                     <div class="host-filters" role="group" aria-label=t("状态筛选", "Status filter")>
                         {[(0, "全部", "All"), (1, "运行中", "Running"), (2, "需处理", "Needs attention")]
                             .into_iter().map(|(id, zh, en)| view! {
                                 <button type="button" aria-pressed=move || (filter.get() == id).to_string()
-                                    on:click=move |_| filter.set(id)>{t(zh, en)}</button>
+                                    on:click=move |_| filter.set(id)>
+                                    {move || format!("{} {}", t(zh, en), counts.get()[usize::from(id)])}
+                                </button>
                             }).collect_view()}
                     </div>
-                    <button class="secondary" type="button" on:click=move |_| context.go(WorkspacePage::Tunnels)>{t("刷新", "Refresh")}</button>
                     <button class="primary" type="button" disabled=move || context.pending()
                         on:click=move |_| {
                             let choices = hosts.get_untracked();
@@ -117,7 +131,7 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
                         let selection = filter.get();
                         rows.retain(|row| match selection {
                             1 => row.state == TunnelState::Running,
-                            2 => !matches!(row.state, TunnelState::Running | TunnelState::Revoked),
+                            2 => needs_attention(row.state),
                             _ => true,
                         });
                         view! {
@@ -276,6 +290,13 @@ pub(super) fn Tunnels(context: Context) -> impl IntoView {
             </div>
         </Modal>
     }
+}
+
+fn needs_attention(state: TunnelState) -> bool {
+    matches!(
+        state,
+        TunnelState::PendingApproval | TunnelState::ApprovalExpired | TunnelState::HostOffline
+    )
 }
 
 fn options(

@@ -16,6 +16,17 @@ use winreg::{
 const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_NAME: &str = "NestLink";
 
+pub(super) fn open_downloads() -> io::Result<()> {
+    let windows = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("Windows directory unavailable"))?;
+    std::process::Command::new(windows.join("explorer.exe"))
+        .arg("https://github.com/ZHanry/NestLink/releases")
+        .spawn()?;
+    Ok(())
+}
+
 pub(super) struct Autostart {
     directory: PathBuf,
     value: Option<bool>,

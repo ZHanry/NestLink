@@ -50,6 +50,25 @@ pub struct Device {
     pub last_seen_unix_ms: Option<u64>,
 }
 
+/// A short alias for looking up a device in the current account's directory.
+/// Requests still use the full device ID. Callers must reject ambiguous aliases.
+pub fn device_code(id: &str) -> Option<u32> {
+    if id.len() != 36 || id.as_bytes().get(23) != Some(&b'-') {
+        return None;
+    }
+    let tail = u64::from_str_radix(id.get(24..)?, 16).ok()?;
+    Some(100_000_000 + (tail % 900_000_000) as u32)
+}
+
+pub fn format_device_code(code: u32) -> String {
+    format!(
+        "{:03} {:03} {:03}",
+        code / 1_000_000,
+        code / 1_000 % 1_000,
+        code % 1_000
+    )
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Workspace {
     pub generation: u64,
@@ -72,6 +91,8 @@ pub struct Workspace {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ConnectionView {
     pub device_name: String,
+    pub elapsed_seconds: u64,
+    pub files: bool,
     pub stage: ConnectionStage,
     pub can_cancel: bool,
 }
@@ -95,6 +116,14 @@ pub enum ConnectionStage {
 pub struct LocalDevice {
     pub name: String,
     pub state: LocalDeviceState,
+    pub online: bool,
+    pub password: Option<LocalPassword>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct LocalPassword {
+    pub active: bool,
+    pub expires_at_unix_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -124,6 +153,7 @@ pub enum DesktopAction {
     },
     SignOut,
     RefreshDevices,
+    OpenDownloads,
     Reconnect,
     OpenPage {
         page: WorkspacePage,
@@ -152,6 +182,18 @@ pub enum DesktopAction {
     RegisterLocalDevice {
         attempt: u32,
         name: String,
+    },
+    ConfigureLocalPassword {
+        attempt: u32,
+        days: u8,
+        #[serde(
+            serialize_with = "serialize_password",
+            deserialize_with = "deserialize_password"
+        )]
+        password: Zeroizing<String>,
+    },
+    RevokeLocalPassword {
+        attempt: u32,
     },
     ConnectDevice {
         device_id: String,

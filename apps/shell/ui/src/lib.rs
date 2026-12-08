@@ -6,7 +6,7 @@ use leptos::{html, mount::mount_to_body, prelude::*, task::spawn_local};
 use native::NativeBackend;
 use nestlink_ui_model::{
     DesktopAction, Device, LocalDeviceState, Problem, SessionStatus, WindowControl, Workspace,
-    WorkspacePage,
+    WorkspacePage, device_code, format_device_code,
 };
 use nestlink_web_ui::{DeviceCard, Glyph, Icon, SignInPage, SignInState, WorkspaceBackend};
 use std::{cell::Cell, rc::Rc};
@@ -17,6 +17,11 @@ thread_local! { static ENGLISH: Cell<bool> = const { Cell::new(false) }; }
 
 fn t(chinese: &'static str, english: &'static str) -> &'static str {
     if ENGLISH.get() { english } else { chinese }
+}
+
+fn set_language(language: RwSignal<bool>, english: bool) {
+    ENGLISH.set(english);
+    language.set(english);
 }
 
 fn message(problem: Problem) -> &'static str {
@@ -211,10 +216,7 @@ fn App() -> impl IntoView {
         });
         changing_server.set(true);
     });
-    let language_button = move |english| {
-        ENGLISH.set(english);
-        language.set(english);
-    };
+    let language_button = move |english| set_language(language, english);
     let account = move || {
         model.with(|value| {
             value
@@ -257,7 +259,7 @@ fn App() -> impl IntoView {
         });
     };
     view! {
-        <header class="app-topbar shell-topbar">
+        <header class="shell-topbar">
             <span class="brand" on:pointerdown=move |event| {
                 if event.button() == 0 { window_control(WindowControl::Drag); }
             }><img src="icon.svg" class="brand-mark" alt="" />"NestLink"</span>
@@ -276,12 +278,14 @@ fn App() -> impl IntoView {
                     {move || { language.track(); t("已连接", "Connected") }}
                 </span>
             </Show>
-            <div class="language-selector">
-                <button type="button" class="text-button" lang="zh-CN" aria-pressed=move || (!language.get()).to_string()
-                    on:click=move |_| language_button(false)>"简体中文"</button>
-                <button type="button" class="text-button" lang="en" aria-pressed=move || language.get().to_string()
-                    on:click=move |_| language_button(true)>"English"</button>
-            </div>
+            <Show when=move || status() != SessionStatus::SignedIn>
+                <div class="language-selector">
+                    <button type="button" class="text-button" lang="zh-CN" aria-pressed=move || (!language.get()).to_string()
+                        on:click=move |_| language_button(false)>"简体中文"</button>
+                    <button type="button" class="text-button" lang="en" aria-pressed=move || language.get().to_string()
+                        on:click=move |_| language_button(true)>"English"</button>
+                </div>
+            </Show>
             <Show when=move || status() == SessionStatus::SignedIn>
                 <details class="account-menu">
                     <summary>
@@ -363,14 +367,18 @@ fn DeviceHome(
     submit: UnsyncCallback<DesktopAction>,
     language: RwSignal<bool>,
     search_request: RwSignal<u32>,
+    password_editor: RwSignal<bool>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
+    let directory_query = RwSignal::new(String::new());
+    let filtering = RwSignal::new(false);
     let online = RwSignal::new(None::<bool>);
     let selected = RwSignal::new(None::<String>);
     let copying = RwSignal::new(false);
     let list = RwSignal::new(false);
     let files = RwSignal::new(false);
     let search = NodeRef::<html::Input>::new();
+    let directory_search = NodeRef::<html::Input>::new();
     Effect::new(move |_| {
         let request = search_request.get();
         if request != 0
@@ -378,6 +386,13 @@ fn DeviceHome(
         {
             let _ = input.focus();
             search_request.set(0);
+        }
+    });
+    Effect::new(move |_| {
+        if filtering.get()
+            && let Some(input) = directory_search.get()
+        {
+            let _ = input.focus();
         }
     });
     let devices = Memo::new(move |_| {
@@ -389,7 +404,8 @@ fn DeviceHome(
         })
     });
     let found = Memo::new(move |_| {
-        let query = query.get().trim().to_lowercase();
+        let query = directory_query.get().trim().to_lowercase();
+        let short_code = parse_device_code(&query);
         let online = online.get();
         devices.with(|devices| {
             devices
@@ -397,7 +413,7 @@ fn DeviceHome(
                 .filter(|device| {
                     online.is_none_or(|filter| filter == device.online)
                         && (device.name.to_lowercase().contains(&query)
-                            || device.id.to_lowercase().contains(&query))
+                            || short_code.is_some_and(|code| device_code(&device.id) == Some(code)))
                 })
                 .map(|device| device.id.clone())
                 .collect::<Vec<_>>()
@@ -413,6 +429,27 @@ fn DeviceHome(
                 .unwrap_or_default()
         })
     });
+    let code = Memo::new(move |_| {
+        if local_device.with(|value| value.state != LocalDeviceState::Registered) {
+            return None;
+        }
+        let code = device_code(&local_id()?)?;
+        devices
+            .with(|devices| {
+                devices
+                    .iter()
+                    .all(|device| device_code(&device.id) != Some(code))
+            })
+            .then(|| format_device_code(code))
+    });
+    let counts = Memo::new(move |_| {
+        devices.with(|rows| (rows.len(), rows.iter().filter(|row| row.online).count()))
+    });
+    let open_settings = move || {
+        submit.run(DesktopAction::OpenPage {
+            page: WorkspacePage::Settings,
+        })
+    };
     let viewer_ready = move || {
         model.with(|view| {
             view.as_ref()
@@ -434,11 +471,23 @@ fn DeviceHome(
             {
                 return Some(device.clone());
             }
-            let mut matches = rows
+            let short_code = parse_device_code(&term);
+            if let Some(code) = short_code {
+                return only_device(
+                    rows.iter()
+                        .filter(|device| device_code(&device.id) == Some(code)),
+                );
+            }
+            let mut exact = rows
                 .iter()
-                .filter(|device| device.name.to_lowercase().contains(&term));
-            let device = matches.next()?;
-            matches.next().is_none().then(|| device.clone())
+                .filter(|device| device.name.to_lowercase() == term);
+            if let Some(device) = exact.next() {
+                return exact.next().is_none().then(|| device.clone());
+            }
+            only_device(
+                rows.iter()
+                    .filter(|device| device.name.to_lowercase().contains(&term)),
+            )
         })
     });
     let connect = move |device: &Device, files: bool| {
@@ -462,24 +511,62 @@ fn DeviceHome(
     view! {
                 <div class="desktop-workspace">
                     <div class="home-hero">
-                        <article class="home-identity">
-                            <header><span><Glyph icon=Icon::Monitor />{t("当前设备", "This device")}</span></header>
-                            <h2>{move || local_device.with(|device| {
-                                if device.name.is_empty() { t("这台电脑", "This PC").into() } else { device.name.clone() }
-                            })}</h2>
-                            <div class="identity-stats"><div><span>{t("设备识别码", "Device ID")}</span>
-                                <code>{move || local_id().unwrap_or_else(|| "—".into())}</code>
-                            </div></div>
+                        <article class="home-identity shell-identity">
+                            <header>
+                                <strong>{move || local_device.with(|device| {
+                                    if device.name.is_empty() { t("本机", "This PC").into() }
+                                    else { format!("{} · {}", t("本机", "This PC"), device.name) }
+                                })}</strong>
+                                <span class="shell-identity-os">"Windows"</span>
+                                <span class="identity-badge"><i class:online=move || local_device.with(|device| device.online)></i>
+                                    {move || local_device.with(|device| match device.state {
+                                        LocalDeviceState::Registered if device.online => t("在线", "Online"),
+                                        LocalDeviceState::Registered => t("离线", "Offline"),
+                                        LocalDeviceState::Revoked => t("设备已撤销", "Device revoked"),
+                                        _ => t("待登记", "Registration needed"),
+                                    })}
+                                </span>
+                            </header>
+                            <div class="identity-stats">
+                                <div><span>{t("设备识别码", "Device code")}</span>
+                                    <div class="shell-identity-code">
+                                        <strong>{move || code.get().unwrap_or_else(|| "—".into())}</strong>
+                                        <button type="button" class="reference-icon-button" disabled=move || code.with(Option::is_none)
+                                            aria-label=t("复制识别码", "Copy device code") title=t("复制识别码", "Copy device code")
+                                            on:click=move |_| if let Some(value) = code.get_untracked() {
+                                                spawn_local(async move { copying.set(NativeBackend::copy(value).await.is_ok()); });
+                                            }>
+                                            <Glyph icon=Icon::Copy />
+                                        </button>
+                                    </div>
+                                </div>
+                                <div><span>{t("临时密码", "Temporary password")}</span>
+                                    <div class="shell-identity-code">
+                                        <strong>{move || if local_device.with(|device| device.password.is_some_and(|password| password.active)) {
+                                            "••••••"
+                                        } else { "—" }}</strong>
+                                        <button type="button" class="reference-icon-button"
+                                            disabled=move || local_device.with(|device| device.password.is_none())
+                                            aria-label=t("管理临时密码", "Manage temporary password")
+                                            title=t("管理临时密码", "Manage temporary password")
+                                            on:click=move |_| password_editor.set(true)><Glyph icon=Icon::Lock /></button>
+                                    </div>
+                                </div>
+                            </div>
                             <footer>
-                                <button type="button" disabled=move || local_id().is_none() on:click=move |_| {
-                                    if let Some(id) = local_id() {
-                                        spawn_local(async move { copying.set(NativeBackend::copy(id).await.is_ok()); });
-                                    }
-                                }><Glyph icon=Icon::Copy />{move || if copying.get() { t("已复制", "Copied") } else { t("复制识别码", "Copy device ID") }}</button>
-                                <button type="button" on:click=move |_| submit.run(DesktopAction::OpenPage { page: WorkspacePage::Settings })>
+                                <div class="shell-password-switch-row">
+                                    <button type="button" class="shell-password-switch" role="switch"
+                                        aria-label=t("允许使用临时密码连接", "Allow temporary password access")
+                                        aria-checked=move || local_device.with(|device| device.password.is_some_and(|password| password.active)).to_string()
+                                        disabled=move || local_device.with(|device| device.password.is_none())
+                                        on:click=move |_| password_editor.set(true)></button>
+                                    <span aria-hidden="true">{t("允许使用临时密码连接", "Allow temporary password access")}</span>
+                                </div>
+                                <span class="visually-hidden" role="status">{move || if copying.get() { t("已复制识别码", "Device code copied") } else { "" }}</span>
+                                <button type="button" on:click=move |_| open_settings()>
                                     {move || if local_device.with(|device| device.state == LocalDeviceState::Unregistered) {
                                         t("登记这台设备", "Register this device")
-                                    } else { t("设备设置", "Device settings") }}
+                                    } else { t("安全设置", "Security settings") }}<Glyph icon=Icon::ChevronRight />
                                 </button>
                             </footer>
                         </article>
@@ -493,16 +580,23 @@ fn DeviceHome(
                             <label class="device-search">
                                 <Glyph icon=Icon::Monitor />
                                 <span class="visually-hidden">{t("设备名称或识别码", "Device name or ID")}</span>
-                                <input type="search" node_ref=search placeholder=t("输入设备名称或识别码", "Enter a device name or ID")
+                                <input type="search" node_ref=search placeholder=t("输入设备识别码或名称", "Enter a device code or name")
+                                    list="shell-device-suggestions" autocomplete="off"
                                     on:input=move |event| query.set(event_target_value(&event)) prop:value=move || query.get() />
                             </label>
+                            <datalist id="shell-device-suggestions">
+                                {move || devices.with(|rows| rows.iter()
+                                    .filter(|row| row.online && (!files.get() || row.file_access))
+                                    .map(|row| view! { <option value=row.name.clone()></option> })
+                                    .collect_view())}
+                            </datalist>
                             <div class="home-segment" role="group" aria-label=t("会话类型", "Session type")>
                                 <button type="button" aria-pressed=move || (!files.get()).to_string()
                                     on:click=move |_| files.set(false)><Glyph icon=Icon::Monitor />{t("远程桌面", "Remote desktop")}</button>
                                 <button type="button" aria-pressed=move || files.get().to_string()
                                     on:click=move |_| files.set(true)><Glyph icon=Icon::Folder />{t("文件传输", "File transfer")}</button>
                             </div>
-                            <button type="submit" class="primary"
+                            <button type="submit" class="primary connect-submit"
                                 disabled=move || !connection_ready() || !destination.with(|device| {
                                     device.as_ref().is_some_and(|device| device.online && (!files.get() || device.file_access))
                                 })>
@@ -518,7 +612,7 @@ fn DeviceHome(
                                     } else if files.get() && destination.with(|device| device.as_ref().is_some_and(|device| !device.file_access)) {
                                         t("所选设备暂不支持文件传输。", "The selected device does not support file transfer.")
                                     } else {
-                                        t("从账号设备中选择。对方批准后开始连接。", "Choose an account device. The connection starts after the host approves.")
+                                        t("选择同账号的设备，等待对方接受请求。", "Choose a device on this account and wait for it to accept.")
                                     }
                                 }}
                             </p>
@@ -527,20 +621,47 @@ fn DeviceHome(
                     <section class="desktop-directory">
                         <header class="directory-head">
                             <h2>{t("我的设备", "My devices")}</h2>
+                            <span class="directory-count">{move || counts.get().0}</span>
                             <div class="host-filters" role="group" aria-label=t("设备状态", "Device status")>
                                 {[(None, "全部", "All"), (Some(true), "在线", "Online"), (Some(false), "离线", "Offline")].into_iter()
                                     .map(|(value, zh, en)| view! {
                                         <button type="button" aria-pressed=move || (online.get() == value).to_string()
-                                            on:click=move |_| online.set(value)>{t(zh, en)}</button>
+                                            on:click=move |_| online.set(value)>
+                                            {move || {
+                                                let (total, connected) = counts.get();
+                                                match value {
+                                                    None => t(zh, en).into(),
+                                                    Some(true) => format!("{} {connected}", t(zh, en)),
+                                                    Some(false) => format!("{} {}", t(zh, en), total - connected),
+                                                }
+                                            }}
+                                        </button>
                                     }).collect_view()}
                             </div>
                             <div class="directory-controls">
-                                <button type="button" class="secondary" disabled=move || model.with(|value| value.as_ref().is_none_or(|state| state.reading_devices))
-                                    on:click=move |_| submit.run(DesktopAction::RefreshDevices)>{t("刷新设备", "Refresh devices")}</button>
-                                <button type="button" class="secondary" on:click=move |_| list.update(|value| *value = !*value)>
-                                    {move || if list.get() { t("卡片", "Cards") } else { t("列表", "List") }}
-                                </button>
+                                <button type="button" class="reference-icon-button"
+                                    aria-expanded=move || filtering.get().to_string() aria-controls="shell-directory-search"
+                                    aria-label=t("搜索设备", "Search devices") title=t("搜索设备", "Search devices")
+                                    on:click=move |_| {
+                                        filtering.update(|value| *value = !*value);
+                                        if !filtering.get_untracked() { directory_query.set(String::new()); }
+                                    }><Glyph icon=Icon::Search /></button>
+                                <div class="home-segment" role="group" aria-label=t("显示方式", "View layout")>
+                                    <button type="button" aria-pressed=move || (!list.get()).to_string()
+                                        aria-label=t("卡片", "Cards") on:click=move |_| list.set(false)><Glyph icon=Icon::Grid /></button>
+                                    <button type="button" aria-pressed=move || list.get().to_string()
+                                        aria-label=t("列表", "List") on:click=move |_| list.set(true)><Glyph icon=Icon::List /></button>
+                                </div>
                             </div>
+                            <Show when=move || filtering.get()>
+                                <input id="shell-directory-search" node_ref=directory_search type="search"
+                                    aria-label=t("筛选设备", "Filter devices") placeholder=t("筛选设备名称或识别码", "Filter by device name or code")
+                                    prop:value=move || directory_query.get() on:input=move |event| directory_query.set(event_target_value(&event))
+                                    on:keydown=move |event| if event.key() == "Escape" {
+                                        filtering.set(false);
+                                        directory_query.set(String::new());
+                                    } />
+                            </Show>
                         </header>
                         <div class="host-grid" class:list-mode=move || list.get()>
                             <Show when=move || found.with(Vec::is_empty)>
@@ -572,20 +693,48 @@ fn DeviceHome(
                                         connect=Callback::new(move |files| if let Some(device) = card.get_untracked() { connect(&device, files); }) />
                                 }
                             } />
+                            <button type="button" class="add-host" on:click=move |_| submit.run(DesktopAction::OpenDownloads)>
+                                <span><Glyph icon=Icon::Plus /></span>
+                                <strong>{t("添加设备", "Add device")}</strong>
+                                <small>{t("在另一台电脑安装 NestLink", "Install NestLink on another computer")}<br/>
+                                    {t("并登录同一账号", "and sign in to the same account")}</small>
+                            </button>
                         </div>
                     </section>
                     <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected_device().is_none()
                         aria-label=t("设备详情", "Device details")>
-                        {move || selected_device().map(|device| view! {
-                            <header class="desktop-detail-head"><h2>{device.name}</h2>
-                                <button type="button" class="text-button" on:click=move |_| selected.set(None)>{t("关闭", "Close")}</button>
-                            </header>
-                            <p>{device.platform}</p>
-                            <code>{device.id}</code>
+                        {move || selected_device().map(|device| {
+                            let status = device_status(&device);
+                            let code = device_code(&device.id).filter(|code| {
+                                devices.with(|rows| only_device(rows.iter().filter(|row| device_code(&row.id) == Some(*code))).is_some())
+                            });
+                            view! {
+                                <header class="desktop-detail-head"><h2>{device.name}</h2>
+                                    <button type="button" class="text-button" on:click=move |_| selected.set(None)>{t("关闭", "Close")}</button>
+                                </header>
+                                <p>{status}</p>
+                                {code.map(|value| view! { <code>{format_device_code(value)}</code> })}
+                            }
                         })}
                     </section>
                 </div>
     }
+}
+
+fn only_device<'a>(mut matches: impl Iterator<Item = &'a Device>) -> Option<Device> {
+    let device = matches.next()?;
+    matches.next().is_none().then(|| device.clone())
+}
+
+fn parse_device_code(input: &str) -> Option<u32> {
+    let digits: String = input
+        .chars()
+        .filter(|value| !value.is_ascii_whitespace())
+        .collect();
+    if digits.len() != 9 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 fn device_status(device: &Device) -> String {
@@ -604,7 +753,13 @@ fn device_status(device: &Device) -> String {
             60..1440 => format!("{} {}", minutes / 60, t("小时前在线", "h ago")),
             _ => format!("{} {}", minutes / 1440, t("天前在线", "d ago")),
         };
-        return format!("{status} · {seen}");
+        return seen;
     }
-    format!("{status} · {}", device.platform)
+    let platform = match device.platform.as_str() {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "macOS",
+        platform => platform,
+    };
+    format!("{status} · {platform}")
 }

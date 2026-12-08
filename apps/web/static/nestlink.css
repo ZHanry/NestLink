@@ -73,7 +73,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .sidebar nav {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   height: 100%;
   overflow-y: auto;
 }
@@ -81,8 +81,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .sidebar .nav-item {
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
-  min-height: 54px;
+  gap: 4px;
+  min-height: 53px;
   padding: 8px 2px 6px;
   color: var(--subtle);
   font-size: 11px;
@@ -100,9 +100,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   color: var(--plum-ink);
 }
 
-.sidebar .nav-item .workspace-icon {
-  width: 21px;
-  height: 21px;
+.sidebar .nav-item :is(.workspace-icon, .reference-icon) {
+  width: 22px;
+  height: 22px;
 }
 
 .sidebar .nav-item:last-child {
@@ -113,7 +113,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .nav-item.active { color: var(--plum-ink); background: var(--selection); font-weight: 650; }
 .user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .user-role { color: var(--subtle); font-size: 11px; }
-.content { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 26px clamp(20px, 3vw, 42px) 0; overflow: auto; }
+.content { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 24px 28px; overflow: auto; }
 .page-head { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 20px; min-height: 78px; padding-bottom: 20px; }
 .page-head > div { min-width: 0; }
 .page-head h1 { margin-bottom: 6px; }
@@ -177,7 +177,17 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .tunnel-guide .muted { font-size: var(--text-small); }
 
 /* Reserved validation slot and independently scrolling editor. */
-.task-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 24px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-window); overflow: auto; box-shadow: 0 18px 64px #15121e40; }
+.task-dialog {
+  width: min(var(--task-dialog-width, 640px), calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: var(--task-dialog-padding, 24px);
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--task-dialog-radius, var(--radius-window));
+  overflow: auto;
+  box-shadow: 0 18px 64px #15121e40;
+}
 .task-dialog::backdrop, .remote-session::backdrop { background: #19162296; }
 .task-dialog > .policy-form { margin: 0; padding: 0; border: 0; }
 .dialog-head { padding: 22px 26px; border-bottom: 1px solid var(--divider); background: color-mix(in srgb, var(--canvas) 60%, var(--paper)); }
