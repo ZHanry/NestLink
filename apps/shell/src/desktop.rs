@@ -1,3 +1,4 @@
+mod deep_link;
 mod host;
 mod host_windows;
 mod pages;
@@ -40,6 +41,9 @@ struct Args {
     background: bool,
     #[arg(long, hide = true, value_parser = ["file", "folder"])]
     native_file_selector: Option<String>,
+    /// Open a NestLink connection link for a device in the signed-in directory.
+    #[arg(value_parser = deep_link::Target::parse, conflicts_with = "native_file_selector")]
+    connection_link: Option<deep_link::Target>,
 }
 
 struct Desktop {
@@ -58,6 +62,7 @@ struct Desktop {
     next_tunnels_poll: Instant,
     autostart: Autostart,
     viewer: viewer::Viewer,
+    pending_link: Option<deep_link::Pending>,
     host: host::Host,
     publication: publication::Publication,
     exiting: Option<u64>,
@@ -70,6 +75,7 @@ impl Desktop {
         Self {
             autostart: Autostart::read(directory.clone()),
             viewer: viewer::Viewer::new(),
+            pending_link: None,
             directory,
             bridge,
             disconnected: false,
@@ -226,7 +232,9 @@ impl Desktop {
             return Err(Problem::StaleView);
         }
         if matches!(&action, DesktopAction::Reconnect) && status == SessionStatus::Unavailable {
+            let pending_link = self.pending_link.take();
             *self = Self::new(self.directory.clone());
+            self.pending_link = pending_link;
             return Ok(());
         }
         if matches!(
@@ -722,6 +730,13 @@ impl Desktop {
             }
         }
         let snapshot = self.bridge.snapshot();
+        if self
+            .pending_link
+            .as_ref()
+            .is_some_and(deep_link::Pending::expired)
+        {
+            self.pending_link = None;
+        }
         if self.exiting.is_some() || self.exit_result == Some(true) {
             return;
         }
@@ -807,6 +822,40 @@ impl Desktop {
                 .submit(snapshot.generation, Command::Submit { action })
         {
             self.loaded_password_for = Some(snapshot.generation);
+        }
+        if self.pending.is_none()
+            && snapshot.devices.loading.is_none()
+            && (snapshot.devices.data.is_some() || snapshot.devices.error.is_some())
+            && let Some(link) = self.pending_link.take()
+        {
+            self.problem = self.connect_link(&snapshot, &link.target).err();
+        }
+    }
+
+    fn connect_link(
+        &mut self,
+        snapshot: &Snapshot,
+        target: &deep_link::Target,
+    ) -> Result<(), Problem> {
+        if self.publication.is_open() {
+            return Err(Problem::Busy);
+        }
+        let device_id = target.resolve(snapshot)?;
+        self.viewer
+            .connect(&self.bridge, snapshot, &device_id, false)?;
+        self.page = WorkspacePage::Devices;
+        Ok(())
+    }
+
+    fn tray_device_code(&self) -> Option<u32> {
+        let snapshot = self.bridge.snapshot();
+        if self.state(&snapshot) == SessionStatus::SignedIn
+            && self.exiting.is_none()
+            && pages::local_device(&snapshot).state == LocalDeviceState::Registered
+        {
+            nestlink_ui_model::device_code(&snapshot.installation.as_ref()?.device_id)
+        } else {
+            None
         }
     }
 
@@ -982,17 +1031,36 @@ async fn publish_updates(
     let mut maintenance_ticks = 0;
     loop {
         ticks.tick().await;
-        let requested_exit =
-            windows::process_tray(&app, &tray) | close_requested.swap(false, Ordering::AcqRel);
+        let requested_exit = close_requested.swap(false, Ordering::AcqRel);
+        maintenance_ticks += 1;
+        let mut link = None;
+        if maintenance_ticks == 5 {
+            maintenance_ticks = 0;
+            if maintenance::requested(&directory).unwrap_or(true) {
+                app.exit(0);
+                return;
+            }
+            link = deep_link::Pending::take(&directory);
+            if DesktopInstance::take_activation(&directory) || link.is_some() {
+                windows::restore(&app);
+            }
+        }
         let (view, host_views, exit_result) = {
             let state = app.state::<Mutex<Desktop>>();
             let Ok(mut desktop) = state.lock() else {
                 return;
             };
-            if requested_exit {
+            if let Some(link) = link {
+                desktop.pending_link = Some(link);
+            }
+            let tray_result = windows::process_tray(&app, &tray, desktop.tray_device_code());
+            if requested_exit || tray_result.requested_exit {
                 desktop.request_exit();
             }
             desktop.update();
+            if tray_result.copy_failed {
+                desktop.problem = Some(Problem::OperationFailed);
+            }
             let view = desktop.view();
             let host_views = if view.status == SessionStatus::SignedIn {
                 desktop.host.views(&desktop.bridge.snapshot())
@@ -1018,17 +1086,6 @@ async fn publish_updates(
             let _ = app.emit_to("main", "snapshot-changed", ());
             last = Some(view);
         }
-        maintenance_ticks += 1;
-        if maintenance_ticks == 5 {
-            maintenance_ticks = 0;
-            if maintenance::requested(&directory).unwrap_or(true) {
-                app.exit(0);
-                return;
-            }
-            if DesktopInstance::take_activation(&directory) {
-                windows::restore(&app);
-            }
-        }
     }
 }
 
@@ -1052,7 +1109,7 @@ fn installation(
 }
 
 pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
+    let mut args = Args::parse();
     let path = match args.state_dir {
         Some(path) => path,
         None => nestlink_desktop_bridge::default_state_directory()?,
@@ -1063,10 +1120,18 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(picker::run_selector(&kind));
     }
     let Some(_instance) = instance else {
+        if let Some(link) = args.connection_link {
+            link.post(&directory)?;
+        }
         return Ok(());
     };
+    let mut desktop = Desktop::new(directory.clone());
+    if let Some(link) = args.connection_link.take() {
+        desktop.pending_link = Some(deep_link::Pending::new(link));
+        args.background = false;
+    }
     tauri::Builder::default()
-        .manage(Mutex::new(Desktop::new(directory.clone())))
+        .manage(Mutex::new(desktop))
         .setup(move |app| {
             let window = app
                 .config()

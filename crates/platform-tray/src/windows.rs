@@ -7,14 +7,19 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+        CloseHandle, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, RECT,
+        SetLastError, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
     },
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
         DeleteObject,
     },
-    System::LibraryLoader::GetModuleHandleW,
-    System::Threading::{CreateEventW, INFINITE, SetEvent},
+    System::{
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        LibraryLoader::GetModuleHandleW,
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+        Threading::{CreateEventW, INFINITE, SetEvent},
+    },
     UI::{
         Shell::{
             NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_ADD,
@@ -130,6 +135,49 @@ impl Worker {
             }
         }
     }
+    pub fn copy_code(&self, shortcut: DeviceShortcut) -> io::Result<()> {
+        let window = self.window.load(Ordering::Acquire) as HWND;
+        if window.is_null() {
+            return Err(io::Error::other("the tray window is closed"));
+        }
+        let units: Vec<u16> = shortcut
+            .display_code()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: use movable memory as required by CF_UNICODETEXT and lock it before writing.
+        let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(units.as_slice())) };
+        if memory.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut memory = ClipboardMemory(memory);
+        let pointer = unsafe { GlobalLock(memory.0) }.cast::<u16>();
+        if pointer.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: source and destination are distinct and the allocation holds every UTF-16 unit.
+        unsafe {
+            std::ptr::copy_nonoverlapping(units.as_ptr(), pointer, units.len());
+            SetLastError(0);
+        }
+        if unsafe { GlobalUnlock(memory.0) == 0 && GetLastError() != 0 } {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the tray owns a live HWND and the clipboard lock is kept on this calling thread.
+        if unsafe { OpenClipboard(window) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _clipboard = ClipboardLock;
+        const CF_UNICODETEXT: u32 = 13;
+        if unsafe { EmptyClipboard() } == 0
+            || unsafe { SetClipboardData(CF_UNICODETEXT, memory.0) }.is_null()
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // Windows owns the HGLOBAL after SetClipboardData succeeds.
+        memory.0 = std::ptr::null_mut();
+        Ok(())
+    }
     pub fn stop(&mut self) {
         // The manual-reset event remains alive while either owner references it.
         // No recycled HWND or thread ID can receive a stop intended for us.
@@ -146,6 +194,22 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+struct ClipboardLock;
+impl Drop for ClipboardLock {
+    fn drop(&mut self) {
+        // SAFETY: successful OpenClipboard was called on this thread.
+        unsafe { CloseClipboard() };
+    }
+}
+struct ClipboardMemory(HGLOBAL);
+impl Drop for ClipboardMemory {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: unused movable memory still belongs to this scope.
+            unsafe { GlobalFree(self.0) };
+        }
     }
 }
 struct NativeIcon(HICON);
@@ -540,8 +604,23 @@ unsafe fn menu(window: HWND, context: &Context) {
     }
     let open: Vec<u16> = context.labels.open.encode_utf16().chain(Some(0)).collect();
     let exit: Vec<u16> = context.labels.exit.encode_utf16().chain(Some(0)).collect();
+    let shortcut = context
+        .sink
+        .device_shortcut
+        .lock()
+        .ok()
+        .and_then(|entry| *entry);
+    let code_label: Option<Vec<u16>> = shortcut.map(|entry| {
+        format!("{}  {}", entry.label, entry.display_code())
+            .encode_utf16()
+            .chain(Some(0))
+            .collect()
+    });
     unsafe {
         AppendMenuW(menu, MF_STRING, 1, open.as_ptr());
+        if let Some(label) = &code_label {
+            AppendMenuW(menu, MF_STRING, 3, label.as_ptr());
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, 2, exit.as_ptr());
     }
@@ -564,6 +643,11 @@ unsafe fn menu(window: HWND, context: &Context) {
         match chosen {
             1 => context.sink.send(Action::Open),
             2 => context.sink.send(Action::Exit),
+            3 => {
+                if let Some(shortcut) = shortcut {
+                    context.sink.send(Action::CopyDeviceCode(shortcut.code));
+                }
+            }
             _ => {}
         }
         unsafe {

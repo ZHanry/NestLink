@@ -32,9 +32,10 @@ impl Tray {
     pub fn actions(&self) -> Vec<TrayAction> {
         self.inner
             .actions()
-            .map(|action| match action {
-                nestlink_platform_tray::Action::Open => TrayAction::Open,
-                nestlink_platform_tray::Action::Exit => TrayAction::Exit,
+            .filter_map(|action| match action {
+                nestlink_platform_tray::Action::Open => Some(TrayAction::Open),
+                nestlink_platform_tray::Action::Exit => Some(TrayAction::Exit),
+                nestlink_platform_tray::Action::CopyDeviceCode(_) => None,
             })
             .collect()
     }

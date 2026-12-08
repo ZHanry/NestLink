@@ -1,5 +1,7 @@
 //! A normal-user, bounded tray entry. Its availability never grants remote
 //! authority. The UI must remain visible whenever the OS host is unavailable.
+#[cfg(windows)]
+use std::sync::Mutex;
 use std::{
     io,
     sync::{
@@ -19,7 +21,26 @@ mod windows;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Open,
+    CopyDeviceCode(u32),
     Exit,
+}
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub struct DeviceShortcut {
+    pub code: u32,
+    pub label: &'static str,
+}
+#[cfg(windows)]
+impl DeviceShortcut {
+    fn display_code(self) -> String {
+        let code = self.code;
+        format!(
+            "{:03} {:03} {:03}",
+            code / 1_000_000,
+            code / 1_000 % 1_000,
+            code % 1_000
+        )
+    }
 }
 pub struct Icon {
     pub width: u32,
@@ -62,6 +83,8 @@ impl Labels {
 struct Sink {
     actions: SyncSender<Action>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    #[cfg(windows)]
+    device_shortcut: Arc<Mutex<Option<DeviceShortcut>>>,
 }
 impl Sink {
     fn send(&self, action: Action) {
@@ -74,6 +97,8 @@ impl Sink {
 pub struct Tray {
     available: Arc<AtomicBool>,
     actions: Receiver<Action>,
+    #[cfg(windows)]
+    device_shortcut: Arc<Mutex<Option<DeviceShortcut>>>,
     #[cfg(windows)]
     worker: windows::Worker,
     #[cfg(target_os = "linux")]
@@ -88,7 +113,14 @@ impl Tray {
         icon.validate()?;
         labels.validate()?;
         let (actions, incoming) = std::sync::mpsc::sync_channel(8);
-        let sink = Sink { actions, wake };
+        #[cfg(windows)]
+        let device_shortcut = Arc::new(Mutex::new(None));
+        let sink = Sink {
+            actions,
+            wake,
+            #[cfg(windows)]
+            device_shortcut: device_shortcut.clone(),
+        };
         let available = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let worker = windows::Worker::start(icon, labels, sink, available.clone())?;
@@ -103,6 +135,8 @@ impl Tray {
         Ok(Self {
             available,
             actions: incoming,
+            #[cfg(windows)]
+            device_shortcut,
             worker,
         })
     }
@@ -115,6 +149,30 @@ impl Tray {
     }
     pub fn actions(&self) -> impl Iterator<Item = Action> + '_ {
         self.actions.try_iter()
+    }
+
+    #[cfg(windows)]
+    pub fn set_device_shortcut(&self, value: Option<DeviceShortcut>) {
+        if let Ok(mut entry) = self.device_shortcut.lock() {
+            *entry = value.filter(|item| {
+                (100_000_000..=999_999_999).contains(&item.code)
+                    && !item.label.is_empty()
+                    && item.label.len() <= 128
+                    && !item.label.contains('\0')
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn copy_device_shortcut(&self, code: u32) -> io::Result<()> {
+        let entry = self
+            .device_shortcut
+            .lock()
+            .ok()
+            .and_then(|entry| *entry)
+            .filter(|entry| entry.code == code)
+            .ok_or_else(|| io::Error::other("the tray device code changed"))?;
+        self.worker.copy_code(entry)
     }
 
     /// Ask Windows to announce a new request without including account details.

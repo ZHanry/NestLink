@@ -1,4 +1,4 @@
-use nestlink_platform_tray::{Action, Icon, Labels, Tray};
+use nestlink_platform_tray::{Action, DeviceShortcut, Icon, Labels, Tray};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -142,20 +142,49 @@ pub(super) fn available(tray: &Mutex<Option<Tray>>) -> bool {
         .is_ok_and(|tray| tray.as_ref().is_some_and(Tray::available))
 }
 
-pub(super) fn process_tray(app: &tauri::AppHandle, tray: &Mutex<Option<Tray>>) -> bool {
+#[derive(Default)]
+pub(super) struct TrayResult {
+    pub(super) requested_exit: bool,
+    pub(super) copy_failed: bool,
+}
+
+pub(super) fn process_tray(
+    app: &tauri::AppHandle,
+    tray: &Mutex<Option<Tray>>,
+    device_code: Option<u32>,
+) -> TrayResult {
     let actions: Vec<_> = tray
         .lock()
         .ok()
-        .and_then(|tray| tray.as_ref().map(|tray| tray.actions().collect()))
+        .and_then(|tray| {
+            tray.as_ref().map(|tray| {
+                tray.set_device_shortcut(device_code.map(|code| DeviceShortcut {
+                    code,
+                    label: "复制设备识别码",
+                }));
+                tray.actions().collect()
+            })
+        })
         .unwrap_or_default();
-    let mut exit = false;
+    let mut result = TrayResult::default();
     for action in actions {
         match action {
             Action::Open => restore(app),
-            Action::Exit => exit = true,
+            Action::Exit => result.requested_exit = true,
+            Action::CopyDeviceCode(code) if device_code == Some(code) => {
+                let copied = tray.lock().is_ok_and(|tray| {
+                    tray.as_ref()
+                        .is_some_and(|tray| tray.copy_device_shortcut(code).is_ok())
+                });
+                if !copied {
+                    result.copy_failed = true;
+                    restore(app);
+                }
+            }
+            Action::CopyDeviceCode(_) => (),
         }
     }
-    exit
+    result
 }
 
 #[cfg(test)]
