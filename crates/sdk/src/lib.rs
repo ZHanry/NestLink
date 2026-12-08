@@ -890,13 +890,29 @@ impl Sdk {
         Ok(())
     }
     pub async fn audit_page(&self, after_sequence: u64, limit: u16) -> Result<AuditPage, SdkError> {
+        self.audit_page_ordered(after_sequence, limit, false).await
+    }
+    pub async fn recent_audit_page(&self, cursor: u64, limit: u16) -> Result<AuditPage, SdkError> {
+        self.audit_page_ordered(cursor, limit, true).await
+    }
+    async fn audit_page_ordered(
+        &self,
+        after_sequence: u64,
+        limit: u16,
+        newest_first: bool,
+    ) -> Result<AuditPage, SdkError> {
         if limit == 0 || limit > 100 || after_sequence > i64::MAX as u64 {
             return Err(SdkError::Invalid);
         }
+        let order = if newest_first {
+            "&newest_first=true"
+        } else {
+            ""
+        };
         self.required(
             Method::GET,
             &format!(
-                "/audit?security_epoch={}&after_sequence={after_sequence}&limit={limit}",
+                "/audit?security_epoch={}&after_sequence={after_sequence}&limit={limit}{order}",
                 self.health.security_epoch
             ),
             None::<&()>,

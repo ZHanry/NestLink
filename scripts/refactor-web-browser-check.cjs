@@ -541,11 +541,11 @@ async function productionSmoke(browser, productionUrl) {
     const page = await context.newPage();
     const response = await page.goto(productionUrl.href, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     check(response && response.ok(), 'Production URL did not return a successful response');
-    await page.waitForSelector('#trust-title', { state: 'visible', timeout: timeoutMs });
-    check((await page.locator('#deployment').count()) === 1, 'Production trust form is missing deployment input');
-    check((await page.locator('#issuer').count()) === 1, 'Production trust form is missing issuer input');
+    await page.waitForSelector('#signin-title', { state: 'visible', timeout: timeoutMs });
+    check(await page.locator('#username').isVisible() && await page.locator('#password').isVisible(), 'Production sign-in fields are missing');
+    check((await page.locator('#trust-title, #deployment, #issuer').count()) === 0, 'Production entry exposes obsolete trust fields');
     check(await page.evaluate(() => window.nestlinkBrowserVerification === undefined), 'Production page exposed the test-only API');
-    return { status: 'passed', title: await page.title(), trust_screen: true, verification_api_absent: true };
+    return { status: 'passed', title: await page.title(), sign_in_screen: true, verification_api_absent: true };
   } finally {
     await context.close();
   }

@@ -62,8 +62,6 @@ async function signIn(page, ready, facts) {
   await page.goto(ready.origin, { waitUntil: 'networkidle0' });
   facts.stage = 'concurrent_language';
   await page.locator('.language-selector button[lang="en"]').click();
-  facts.stage = 'concurrent_trust';
-  await page.locator('.entry-panel button.primary').click();
   facts.stage = 'concurrent_signin_fields';
   await page.waitForSelector('#username', { visible: true });
   await page.locator('#username').fill(ready.username);
@@ -159,7 +157,6 @@ async function run(page, ready, report) {
   } catch (error) {
     if (sibling) {
       facts.concurrent_failure_state = await sibling.evaluate(() => ({
-        trust_present: !!document.querySelector('#trust-title'),
         signin_present: !!document.querySelector('#signin-title'),
         workspace_present: !!document.querySelector('.workspace'),
         username_present: !!document.querySelector('#username'),

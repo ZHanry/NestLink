@@ -2,7 +2,8 @@ use leptos::prelude::*;
 use nestlink_protocol::Permission;
 use nestlink_web::i18n::text as t;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct RequestedPermissions {
     pub(super) files_only: bool,
     pub(super) audio: bool,
@@ -11,6 +12,20 @@ pub(super) struct RequestedPermissions {
     pub(super) file_write: bool,
     pub(super) clipboard_read: bool,
     pub(super) clipboard_write: bool,
+}
+
+impl Default for RequestedPermissions {
+    fn default() -> Self {
+        Self {
+            files_only: false,
+            audio: true,
+            input: true,
+            file_read: false,
+            file_write: false,
+            clipboard_read: true,
+            clipboard_write: true,
+        }
+    }
 }
 
 impl RequestedPermissions {
@@ -38,6 +53,48 @@ impl RequestedPermissions {
     pub(super) fn valid(self) -> bool {
         !self.files_only || self.file_read || self.file_write
     }
+
+    pub(super) fn for_device(device_id: &str, files_only: bool) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(saved) = web_sys::window()
+            .and_then(|window| window.local_storage().ok().flatten())
+            .and_then(|storage| {
+                storage
+                    .get_item(&Self::storage_key(device_id, files_only))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|value| serde_json::from_str::<Self>(&value).ok())
+            .filter(|value| value.files_only == files_only && value.valid())
+        {
+            return saved;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = device_id;
+        Self {
+            files_only,
+            file_read: files_only,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn remember(self, device_id: &str) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(storage) =
+            web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+            && let Ok(value) = serde_json::to_string(&self)
+        {
+            let _ = storage.set_item(&Self::storage_key(device_id, self.files_only), &value);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = device_id;
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn storage_key(device_id: &str, files_only: bool) -> String {
+        let mode = if files_only { "files" } else { "desktop" };
+        format!("nestlink.requested-permissions.{mode}.{device_id}")
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -53,6 +110,15 @@ impl Default for SessionOptions {
             permissions: RequestedPermissions::default(),
             path_mode: "direct_preferred".into(),
             access_method: "local_approval".into(),
+        }
+    }
+}
+
+impl SessionOptions {
+    pub(super) fn for_device(device_id: &str) -> Self {
+        Self {
+            permissions: RequestedPermissions::for_device(device_id, false),
+            ..Self::default()
         }
     }
 }
@@ -82,6 +148,8 @@ pub(super) fn AccessFields(
 ) -> impl IntoView {
     let files_only = move || options.with(|draft| draft.permissions.files_only);
     view! {
+        <details class="connection-facts session-options" open=files_only>
+        <summary>{move || t("会话选项", "Session options")}</summary>
         <fieldset class="access-fields" disabled=move || disabled.get()>
             <legend class="access-group-title">{move || t("会话权限", "Session permissions")}</legend>
             <label class="access-option" hidden=files_only><AccessIcon kind=Permission::Audio /><span>{move || t("系统声音", "System audio")}</span><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.audio) on:change=move |ev| options.update(|v| v.permissions.audio = event_target_checked(&ev)) /></label>
@@ -109,6 +177,7 @@ pub(super) fn AccessFields(
                 </div>
             </details>
         </fieldset>
+        </details>
     }
 }
 
@@ -138,5 +207,20 @@ mod tests {
         access.file_read = false;
         assert_eq!(access.scope(), [Permission::FileWrite as i32]);
         assert!(access.valid());
+    }
+
+    #[test]
+    fn desktop_defaults_request_control_audio_and_clipboard_without_files() {
+        assert_eq!(
+            RequestedPermissions::default().scope(),
+            [
+                Permission::View,
+                Permission::Audio,
+                Permission::Input,
+                Permission::ClipboardRead,
+                Permission::ClipboardWrite
+            ]
+            .map(|permission| permission as i32)
+        );
     }
 }

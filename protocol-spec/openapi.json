@@ -310,6 +310,7 @@
         "properties": {
           "after_sequence": {
             "default": 0,
+            "description": "Sequence of the last record on the previous page, or zero for the first page.",
             "format": "uint64",
             "maximum": 9223372036854775807,
             "minimum": 0,
@@ -321,6 +322,11 @@
             "maximum": 100,
             "minimum": 1,
             "type": "integer"
+          },
+          "newest_first": {
+            "default": false,
+            "description": "Return the latest records first and continue toward older records.",
+            "type": "boolean"
           },
           "security_epoch": {
             "format": "uint64",
@@ -9552,6 +9558,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "description": "Sequence of the last record on the previous page, or zero for the first page.",
               "format": "uint64",
               "maximum": 9223372036854775807,
               "minimum": 0,
@@ -9568,6 +9575,16 @@
               "maximum": 100,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "newest_first",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Return the latest records first and continue toward older records.",
+              "type": "boolean"
             }
           },
           {

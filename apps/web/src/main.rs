@@ -38,8 +38,6 @@ struct RemoteTarget {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
-    Restoring,
-    Trust,
     SignIn,
     Workspace,
 }
@@ -256,8 +254,6 @@ impl From<String> for UiCopy {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AuditPageInfo {
     next_sequence: u64,
-    high_watermark: u64,
-    pruned_through: u64,
     history_pruned: bool,
     more: bool,
 }
@@ -324,7 +320,7 @@ fn App() -> impl IntoView {
         .unwrap_or_default();
     #[cfg(not(target_arch = "wasm32"))]
     let origin = String::new();
-    let screen = RwSignal::new(Screen::Restoring);
+    let screen = RwSignal::new(Screen::SignIn);
     let section = RwSignal::new(Section::Desktop);
     let nav_open = RwSignal::new(false);
     let nav_toggle = NodeRef::<leptos::html::Button>::new();
@@ -380,6 +376,7 @@ fn App() -> impl IntoView {
         })
     });
     let audit_page = RwSignal::new(None::<AuditPageInfo>);
+    let audit_cursors = RwSignal::new(Vec::<u64>::new());
     let empty_text = RwSignal::new(UiCopy::new(
         "尚无设备。设备注册由已批准的 NestLink 客户端发起。",
         "No devices yet. Register devices from an approved NestLink client.",
@@ -391,6 +388,8 @@ fn App() -> impl IntoView {
     let peer_path = RwSignal::new("direct_only".to_owned());
     let ingress = RwSignal::new("disabled".to_owned());
     let busy = RwSignal::new(false);
+    let loading_records = RwSignal::new(false);
+    let server_ready = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let notice = RwSignal::new(String::new());
 
@@ -421,6 +420,9 @@ fn App() -> impl IntoView {
         record_query.set(String::new());
         rows.set(Vec::new());
         audit_page.set(None);
+        audit_cursors.update(Vec::clear);
+        loading_records.set(false);
+        busy.set(false);
         empty_text.set(UiCopy::new(
             "尚无设备。设备注册由已批准的 NestLink 客户端发起。",
             "No devices yet. Register devices from an approved NestLink client.",
@@ -434,6 +436,7 @@ fn App() -> impl IntoView {
         ingress.set("disabled".to_owned());
         username.set(String::new());
         password.set(String::new());
+        remember_login.set(false);
 
         account_name.set(String::new());
         account_password.set(String::new());
@@ -445,6 +448,15 @@ fn App() -> impl IntoView {
 
     let auth_failure = Callback::new({
         move |sdk: SdkHandle| {
+            if screen.get_untracked() != Screen::Workspace {
+                return;
+            }
+            #[cfg(target_arch = "wasm32")]
+            principal.with_untracked(|user| {
+                if let Some(user) = user {
+                    forget_browser_session(&user.session_id);
+                }
+            });
             clear_workspace.run(());
             screen.set(Screen::SignIn);
             error.set(
@@ -471,6 +483,12 @@ fn App() -> impl IntoView {
     });
 
     let password_changed = Callback::new(move |()| {
+        #[cfg(target_arch = "wasm32")]
+        principal.with_untracked(|user| {
+            if let Some(user) = user {
+                forget_browser_session(&user.session_id);
+            }
+        });
         clear_workspace.run(());
         screen.set(Screen::SignIn);
         error.set(String::new());
@@ -549,7 +567,7 @@ fn App() -> impl IntoView {
             };
             let current = Section::from_key(&key);
             let navigating = current != section.get_untracked();
-            busy.set(false);
+            loading_records.set(false);
             section.set(current);
             #[cfg(target_arch = "wasm32")]
             if let Some(storage) =
@@ -558,6 +576,7 @@ fn App() -> impl IntoView {
                 let _ = storage.set_item("nestlink.management-section", current.key());
             }
             if navigating {
+                audit_cursors.update(Vec::clear);
                 record_query.set(String::new());
                 pending_revoke.set(None);
                 selected.set(None);
@@ -582,7 +601,7 @@ fn App() -> impl IntoView {
                 audit_page.set(None);
                 return;
             }
-            busy.set(true);
+            loading_records.set(true);
             let auth_sdk = sdk.clone();
             spawn_local(async move {
                 let result = load_records(sdk, current, 0).await;
@@ -602,6 +621,7 @@ fn App() -> impl IntoView {
                         }
                         rows.set(data.rows);
                         empty_text.set(data.empty);
+                        audit_cursors.update(Vec::clear);
                         audit_page.set(audit);
                         if let Some((revision, value)) = policy {
                             policy_revision.set(revision);
@@ -619,20 +639,27 @@ fn App() -> impl IntoView {
                     }
                     Err(problem) => error.set(problem.message),
                 }
-                busy.set(false);
+                loading_records.set(false);
             });
         }
     });
 
     let load_more_auth_failure = auth_failure;
     let load_more_clear_workspace = clear_workspace;
-    let load_more_audit = Callback::new(move |_| {
-        if busy.get_untracked() || section.get_untracked() != Section::Audit {
+    let turn_audit_page = Callback::new(move |older: bool| {
+        if loading_records.get_untracked() || section.get_untracked() != Section::Audit {
             return;
         }
-        let Some(page) = audit_page.get_untracked().filter(|page| page.more) else {
+        let mut cursors = audit_cursors.get_untracked();
+        if older {
+            let Some(page) = audit_page.get_untracked().filter(|page| page.more) else {
+                return;
+            };
+            cursors.push(page.next_sequence);
+        } else if cursors.pop().is_none() {
             return;
         };
+        let cursor = cursors.last().copied().unwrap_or_default();
         let Some(sdk) = api.get_value() else {
             load_more_clear_workspace.run(());
             screen.set(Screen::SignIn);
@@ -648,12 +675,12 @@ fn App() -> impl IntoView {
         let revision = load_revision.get_untracked().saturating_add(1);
         load_revision.set(revision);
         let session = session_revision.get_untracked();
-        busy.set(true);
+        loading_records.set(true);
         error.set(String::new());
         let auth_sdk = sdk.clone();
         let auth_failure = load_more_auth_failure;
         spawn_local(async move {
-            let result = load_records(sdk, Section::Audit, page.next_sequence).await;
+            let result = load_records(sdk, Section::Audit, cursor).await;
             if load_revision.get_untracked() != revision
                 || session_revision.get_untracked() != session
                 || screen.get_untracked() != Screen::Workspace
@@ -663,82 +690,29 @@ fn App() -> impl IntoView {
             }
             match result {
                 Ok((data, _, next_page)) => {
-                    rows.update(|items| {
-                        items.extend(data.rows);
-                        if items.len() > 500 {
-                            items.drain(..items.len() - 500);
-                        }
-                    });
-                    let next_page = next_page.map(|mut next| {
-                        next.history_pruned |= page.history_pruned;
-                        next.pruned_through = next.pruned_through.max(page.pruned_through);
-                        next
-                    });
+                    selected.set(None);
+                    rows.set(data.rows);
+                    empty_text.set(data.empty);
+                    audit_cursors.set(cursors);
                     audit_page.set(next_page);
-                    if let Some(page) = next_page.filter(|page| page.history_pruned) {
-                        notice.set(localized_format!("更早的部分审计记录已按保留策略清理（序号至 {}）。", "Earlier audit records were removed under the retention policy (through sequence {}).",
-                            page.pruned_through
-                        ));
-                    }
                 }
                 Err(problem) if problem.requires_sign_in => {
                     auth_failure.run(auth_sdk);
                     return;
                 }
                 Err(problem) => error.set(nestlink_web::localized_detail!(
-                    "读取更早审计记录失败：{}",
-                    "Could not load earlier audit records: {}",
+                    "读取审计记录失败：{}",
+                    "Could not load audit records: {}",
                     problem.message
                 )),
             }
-            busy.set(false);
+            loading_records.set(false);
         });
     });
 
-    #[cfg(target_arch = "wasm32")]
-    {
-        let restore_origin = origin.clone();
-        spawn_local(async move {
-            let saved = browser_session_selector(None);
-            if let Some(saved) = saved {
-                match Sdk::connect_origin(&restore_origin, false).await {
-                    Ok(mut sdk) => match sdk.restore_browser_session(saved).await {
-                        Ok(()) => {
-                            principal.set(sdk.principal().cloned());
-                            api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
-                            screen.set(Screen::Workspace);
-                            let page = web_sys::window()
-                                .and_then(|window| window.session_storage().ok().flatten())
-                                .and_then(|storage| {
-                                    storage
-                                        .get_item("nestlink.management-section")
-                                        .ok()
-                                        .flatten()
-                                })
-                                .map(|key| Section::from_key(&key))
-                                .unwrap_or(Section::Desktop);
-                            let page = if spaces_panel::invitation_pending() {
-                                Section::Spaces
-                            } else {
-                                page
-                            };
-                            load.run(page.key().to_owned());
-                            return;
-                        }
-                        Err(problem) => error.set(i18n::sdk_error(&problem).into()),
-                    },
-                    Err(problem) => error.set(i18n::sdk_error(&problem).into()),
-                }
-            }
-            screen.set(Screen::Trust);
-        });
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    screen.set(Screen::Trust);
     let verify_origin = origin.clone();
     let display_origin = StoredValue::new_local(origin);
-    let verify_server = UnsyncCallback::new(move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let verify_server = UnsyncCallback::new(move |()| {
         if busy.get_untracked() {
             return;
         }
@@ -748,26 +722,38 @@ fn App() -> impl IntoView {
         session_revision.set(session);
         load_revision.set(load_revision.get_untracked().saturating_add(1));
         api.set_value(None);
+        server_ready.set(false);
         busy.set(true);
         let server_origin = verify_origin.clone();
         spawn_local(async move {
             match Sdk::connect_origin(&server_origin, false).await {
                 Ok(mut sdk) => {
                     #[cfg(target_arch = "wasm32")]
-                    if let Some(saved) = browser_session_selector(None) {
-                        match sdk.restore_browser_session(saved).await {
+                    if let Some(saved) = selected_browser_session() {
+                        let restored = sdk.restore_browser_session(saved.clone()).await;
+                        if session_revision.get_untracked() != session {
+                            return;
+                        }
+                        match restored {
                             Ok(()) => {
-                                if session_revision.get_untracked() != session {
-                                    return;
-                                }
                                 principal.set(sdk.principal().cloned());
                                 api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
+                                server_ready.set(true);
                                 screen.set(Screen::Workspace);
                                 busy.set(false);
                                 let page = if spaces_panel::invitation_pending() {
                                     Section::Spaces
                                 } else {
-                                    Section::Desktop
+                                    web_sys::window()
+                                        .and_then(|window| window.session_storage().ok().flatten())
+                                        .and_then(|storage| {
+                                            storage
+                                                .get_item("nestlink.management-section")
+                                                .ok()
+                                                .flatten()
+                                        })
+                                        .map(|key| Section::from_key(&key))
+                                        .unwrap_or(Section::Desktop)
                                 };
                                 load.run(page.key().to_owned());
                                 return;
@@ -776,7 +762,7 @@ fn App() -> impl IntoView {
                                 if matches!(problem, SdkError::SignIn)
                                     || matches!(&problem, SdkError::Api(status, _) if status.as_u16() == 401) =>
                             {
-                                browser_session_selector(Some(None));
+                                forget_browser_session(&saved);
                             }
                             Err(problem) => {
                                 error.set(i18n::sdk_error(&problem).into());
@@ -791,18 +777,19 @@ fn App() -> impl IntoView {
                         return;
                     }
                     api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
-                    screen.set(Screen::SignIn);
-                    notice.set(t("服务器已连接。", "Connected to server.").into());
+                    server_ready.set(true);
                 }
                 Err(problem) => error.set(i18n::sdk_error(&problem).to_string()),
             }
             busy.set(false);
         });
     });
+    #[cfg(target_arch = "wasm32")]
+    verify_server.run(());
 
     let sign_in = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        if busy.get_untracked() {
+        if busy.get_untracked() || !server_ready.get_untracked() {
             return;
         }
         error.set(String::new());
@@ -860,19 +847,7 @@ fn App() -> impl IntoView {
             match result {
                 Ok(user) => {
                     #[cfg(target_arch = "wasm32")]
-                    {
-                        browser_session_selector(Some(Some(user.session_id.clone())));
-                        if let Some(storage) = web_sys::window()
-                            .and_then(|window| window.local_storage().ok().flatten())
-                        {
-                            if remember_login.get_untracked() {
-                                let _ = storage
-                                    .set_item("nestlink.remembered-session", &user.session_id);
-                            } else {
-                                let _ = storage.remove_item("nestlink.remembered-session");
-                            }
-                        }
-                    }
+                    save_browser_session(&user.session_id, remember_login.get_untracked());
                     principal.set(Some(user));
                     screen.set(Screen::Workspace);
                     busy.set(false);
@@ -896,15 +871,20 @@ fn App() -> impl IntoView {
     };
 
     let sign_out = Callback::new(move |(): ()| {
-        #[cfg(target_arch = "wasm32")]
-        browser_session_selector(Some(None));
-        if busy.get_untracked() {
+        if screen.get_untracked() != Screen::Workspace {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        principal.with_untracked(|user| {
+            if let Some(user) = user {
+                forget_browser_session(&user.session_id);
+            }
+        });
         clear_workspace.run(());
-        screen.set(Screen::Trust);
+        screen.set(Screen::SignIn);
         busy.set(true);
         error.set(String::new());
+        notice.set(String::new());
         if let Some(sdk) = api.get_value() {
             spawn_local(async move {
                 if let Err(problem) = sdk.lock().await.logout().await {
@@ -915,46 +895,12 @@ fn App() -> impl IntoView {
                         problem
                     ));
                 }
-                api.set_value(None);
                 busy.set(false);
             });
         } else {
             busy.set(false);
         }
     });
-
-    let change_server = {
-        move |_| {
-            if busy.get_untracked() {
-                return;
-            }
-            busy.set(true);
-            error.set(String::new());
-            notice.set(String::new());
-            let finish = move |logout_problem: Option<String>| {
-                api.set_value(None);
-                clear_workspace.run(());
-
-                screen.set(Screen::Trust);
-                if let Some(problem) = logout_problem {
-                    error.set(nestlink_web::localized_detail!("切换服务器前未能确认旧会话已撤销：{}", "Could not confirm revocation of the old session before changing servers: {}", problem));
-                }
-                busy.set(false);
-            };
-            if let Some(sdk) = api.get_value() {
-                spawn_local(async move {
-                    let result = sdk.lock().await.logout().await;
-                    finish(
-                        result
-                            .err()
-                            .map(|problem| i18n::sdk_error(&problem).to_owned()),
-                    );
-                });
-            } else {
-                finish(None);
-            }
-        }
-    };
 
     let revoke_auth_failure = auth_failure;
     let revoke_clear_workspace = clear_workspace;
@@ -982,8 +928,9 @@ fn App() -> impl IntoView {
         error.set(String::new());
         let item_kind = item.kind;
         let item_id = item.id;
-        let current_key = section.get_untracked().key().to_owned();
+        let destination = section.get_untracked();
         let auth_sdk = sdk.clone();
+        let session = session_revision.get_untracked();
         spawn_local(async move {
             let result = match item_kind {
                 "device" => sdk.lock().await.revoke_device(&item_id).await,
@@ -994,7 +941,13 @@ fn App() -> impl IntoView {
                     return;
                 }
             };
+            if session_revision.get_untracked() != session {
+                return;
+            }
+            busy.set(false);
+            let still_visible = section.get_untracked() == destination;
             match result {
+                Ok(()) if !still_visible => return,
                 Ok(()) => notice.set(
                     t(
                         "撤销已提交并获服务端确认。",
@@ -1008,6 +961,9 @@ fn App() -> impl IntoView {
                         revoke_auth_failure.run(auth_sdk);
                         return;
                     }
+                    if !still_visible {
+                        return;
+                    }
                     error.set(nestlink_web::localized_detail!(
                         "撤销未完成：{}",
                         "Revocation did not complete: {}",
@@ -1015,8 +971,7 @@ fn App() -> impl IntoView {
                     ));
                 }
             }
-            busy.set(false);
-            load.run(current_key);
+            load.run(destination.key().to_owned());
         });
     };
 
@@ -1024,7 +979,7 @@ fn App() -> impl IntoView {
     let policy_clear_workspace = clear_workspace;
     let save_policy = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        if busy.get_untracked() {
+        if busy.get_untracked() || loading_records.get_untracked() {
             return;
         }
         let Some(sdk) = api.get_value() else {
@@ -1059,13 +1014,20 @@ fn App() -> impl IntoView {
             return;
         }
         let auth_sdk = sdk.clone();
+        let session = session_revision.get_untracked();
         spawn_local(async move {
-            match sdk.lock().await.set_policy(update).await {
-                Ok(revision) => {
-                    notice.set(localized_format!("策略已保存为版本 {revision}。节点仍按各自的应用版本显示状态。", "Policy revision {revision} was saved. Each node still reports the revision it has applied."
-                    ));
-                    busy.set(false);
-                    load.run(Section::Network.key().to_owned());
+            let result = sdk.lock().await.set_policy(update).await;
+            if session_revision.get_untracked() != session {
+                return;
+            }
+            busy.set(false);
+            let still_visible = section.get_untracked() == Section::Network;
+            match result {
+                Ok(_) => {
+                    if still_visible {
+                        notice.set(t("策略已保存。", "Policy saved.").into());
+                        load.run(Section::Network.key().to_owned());
+                    }
                 }
                 Err(problem) => {
                     let problem = UiError::from(problem);
@@ -1073,12 +1035,13 @@ fn App() -> impl IntoView {
                         policy_auth_failure.run(auth_sdk);
                         return;
                     }
-                    error.set(nestlink_web::localized_detail!(
-                        "策略未保存：{}",
-                        "Policy was not saved: {}",
-                        problem.message
-                    ));
-                    busy.set(false);
+                    if still_visible {
+                        error.set(nestlink_web::localized_detail!(
+                            "策略未保存：{}",
+                            "Policy was not saved: {}",
+                            problem.message
+                        ));
+                    }
                 }
             }
         });
@@ -1110,19 +1073,26 @@ fn App() -> impl IntoView {
         busy.set(true);
         error.set(String::new());
         let auth_sdk = sdk.clone();
+        let session = session_revision.get_untracked();
         spawn_local(async move {
-            match sdk
+            let result = sdk
                 .lock()
                 .await
                 .create_account(name, nestlink_auth::Secret::from_text(pass))
-                .await
-            {
+                .await;
+            if session_revision.get_untracked() != session {
+                return;
+            }
+            busy.set(false);
+            let still_visible = section.get_untracked() == Section::Accounts;
+            match result {
                 Ok(_) => {
                     account_name.set(String::new());
                     account_create_open.set(false);
-                    notice.set(t("账号已创建。", "Account created.").into());
-                    busy.set(false);
-                    load.run(Section::Accounts.key().to_owned());
+                    if still_visible {
+                        notice.set(t("账号已创建。", "Account created.").into());
+                        load.run(Section::Accounts.key().to_owned());
+                    }
                 }
                 Err(problem) => {
                     let problem = UiError::from(problem);
@@ -1135,7 +1105,6 @@ fn App() -> impl IntoView {
                         "Account was not created: {}",
                         problem.message
                     ));
-                    busy.set(false);
                 }
             }
         });
@@ -1152,25 +1121,6 @@ fn App() -> impl IntoView {
             </Show>
             <LanguageSelector />
         </header>
-        <Show when=move || screen.get() == Screen::Restoring>
-            <main class="entry-shell"><EntryBrand /><section class="entry-panel" role="status"><h1>{move || t("正在恢复登录…", "Restoring your session…")}</h1></section></main>
-        </Show>
-        <Show when=move || screen.get() == Screen::Trust>
-            <main class="entry-shell">
-                <EntryBrand />
-                <section class="entry-panel" aria-labelledby="trust-title">
-                    <h1 id="trust-title">{move || t("连接服务器", "Connect to your server")}</h1>
-                    <form on:submit=move |event| verify_server.run(event) class="form-stack">
-                        <div class="entry-server"><span>{move || t("服务器地址", "Server address")}</span><code>{move || display_origin.get_value()}</code></div>
-                        <button class="primary" type="submit" disabled=move || busy.get()>
-                            {move || if busy.get() { t("正在验证…", "Verifying…") } else { t("连接并继续", "Connect and continue") }}
-                        </button>
-                    </form>
-                </section>
-                <Feedback error notice />
-            </main>
-        </Show>
-
         <Show when=move || screen.get() == Screen::SignIn>
             <main class="entry-shell">
                 <EntryBrand />
@@ -1178,7 +1128,11 @@ fn App() -> impl IntoView {
                     <h1 id="signin-title">{move || t("账号登录", "Sign in")}</h1>
                     <div class="entry-server">
                         <span>{move || t("当前服务器", "Current server")}</span><code>{move || display_origin.get_value()}</code>
-                        <button class="text-button" type="button" disabled=move || busy.get() on:click=change_server>{move || t("更换服务器", "Change server")}</button>
+                        <Show when=move || !server_ready.get()>
+                            <button class="text-button" type="button" disabled=move || busy.get() on:click=move |_| verify_server.run(())>
+                                {move || if busy.get() { t("正在验证…", "Verifying…") } else { t("重试", "Retry") }}
+                            </button>
+                        </Show>
                     </div>
                     <form on:submit=sign_in class="form-stack">
                         <div class="entry-field"><label for="username">{move || t("账号", "Account")}</label>
@@ -1187,12 +1141,12 @@ fn App() -> impl IntoView {
                             <input id="password" required maxlength="1024" disabled=move || busy.get() type="password" autocomplete="current-password" prop:value=move || password.get() on:input=move |event| password.set(event_target_value(&event)) /></div>
 
                         <label class="checkbox-row"><input type="checkbox" prop:checked=move || remember_login.get() on:change=move |event| remember_login.set(event_target_checked(&event)) />{move || t("在此浏览器保持登录", "Keep me signed in on this browser")}</label>
-                        <button class="primary" type="submit" disabled=move || busy.get()>
-                            {move || if busy.get() { t("正在登录…", "Signing in…") } else { t("登录", "Sign in") }}
+                        <button class="primary" type="submit" disabled=move || busy.get() || !server_ready.get()>
+                            {move || if busy.get() && server_ready.get() { t("请稍候…", "Please wait…") } else { t("登录", "Sign in") }}
                         </button>
                     </form>
+                    <Feedback error notice />
                 </section>
-                <Feedback error notice />
             </main>
         </Show>
 
@@ -1201,7 +1155,7 @@ fn App() -> impl IntoView {
                 let user = workspace_user.get();
                 let is_admin = user.as_ref().is_some_and(|value| value.2);
                 let group = move || section.get().navigation_group();
-                let refresh_label = move || if busy.get() { t("正在更新…", "Updating…") } else { t("刷新", "Refresh") };
+                let refresh_label = move || if loading_records.get() { t("正在更新…", "Updating…") } else { t("刷新", "Refresh") };
                 view! {
                     <div class="workspace" class:device-selected=move || section.get() == Section::Desktop && selected.with(Option::is_some)
                         on:keydown=move |event: leptos::ev::KeyboardEvent| {
@@ -1240,7 +1194,7 @@ fn App() -> impl IntoView {
                                 <div class="sidebar-account"><WorkspaceIcon kind=Section::Accounts /><div><span class="user-name">{user.as_ref().map(|v| v.1.clone()).unwrap_or_default()}</span>
                                     <span class="user-role">{move || if is_admin { t("管理员", "Administrator") } else { t("普通账号", "Standard account") }}</span></div></div>
                                 <button class="text-button" type="button" data-section="security" title=move || Section::Security.title() aria-label=move || Section::Security.title() aria-current=move || (section.get() == Section::Security).then_some("page") disabled=move || busy.get() on:click=move |_| load.run(Section::Security.key().to_owned())><WorkspaceIcon kind=Section::Security /><span>{move || Section::Security.title()}</span></button>
-                                <button class="text-button" type="button" on:click=move |_| sign_out.run(()) disabled=move || busy.get()>{move || t("退出登录", "Sign out")}</button>
+                                <button class="text-button" type="button" on:click=move |_| sign_out.run(())>{move || t("退出登录", "Sign out")}</button>
                             </div>
                         </aside>
                         <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1" inert=move || nav_open.get()>
@@ -1259,7 +1213,7 @@ fn App() -> impl IntoView {
                                 <Show when=move || group() == Some(Section::Network)>
                                     <nav class="workspace-tabs" aria-label=move || t("策略与配额页面", "Policy and quota pages")><NavButton section current=Section::Network load busy workspace_tab=true /><NavButton section current=Section::Quotas load busy workspace_tab=true /></nav>
                                 </Show>
-                                <button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || busy.get()>
+                                <button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
                                     <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 4v5h-5 M20 9a8 8 0 1 0 .4 5" /></svg>
                                     <span>{refresh_label}</span>
                                 </button>
@@ -1270,10 +1224,10 @@ fn App() -> impl IntoView {
                                 <login_devices_panel::LoginDevicesPanel api session_revision refresh=load_revision auth_failure sign_out error notice />
                             </Show>
                             <Show when=move || section.get() == Section::Spaces>
-                                <spaces_panel::SpacesPanel api session_revision auth_failure is_admin />
+                                <spaces_panel::SpacesPanel api session_revision auth_failure is_admin active=Signal::derive(move || section.get() == Section::Spaces) />
                             </Show>
                             <Show when=move || section.get() == Section::Desktop>
-                                <DesktopWorkspace rows selected busy remote_target />
+                                <DesktopWorkspace rows selected loading=loading_records remote_target />
                             </Show>
                             <div hidden=move || section.get() != Section::Services>
                                 <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure error notice />
@@ -1291,7 +1245,7 @@ fn App() -> impl IntoView {
                                         <form class="policy-form" on:submit=save_policy>
                                             <div class="section-heading">
                                                 <div><h2>{move || t("转发策略", "Forwarding policy")}</h2><p>{move || t("版本 ", "Revision ")} {move || policy_revision.get()}</p></div>
-                                                <button class="secondary" type="submit" disabled=move || busy.get()>{move || t("保存策略", "Save policy")}</button>
+                                                <button class="secondary" type="submit" disabled=move || busy.get() || loading_records.get()>{move || t("保存策略", "Save policy")}</button>
                                             </div>
                                             <label for="forwarding">{move || t("服务器转发", "Server forwarding")}</label>
                                             <select id="forwarding" disabled=move || busy.get() prop:value=move || forwarding.get() on:change=move |event| forwarding.set(event_target_value(&event))>
@@ -1363,17 +1317,15 @@ fn App() -> impl IntoView {
                                     </div>
                                     {move || (section.get() == Section::Audit).then(|| view! {
                                         <div class="audit-pagination" aria-live="polite">
-                                            {move || audit_page.get().map(|page| {
-                                                let status = if page.history_pruned {
-                                                    localized_format!("保留策略已清理到序号 {}；当前最新序号 {}。", "Retention removed records through sequence {}; the latest sequence is {}.", page.pruned_through, page.high_watermark)
-                                                } else {
-                                                    localized_format!("当前最新审计序号 {}。", "Latest audit sequence: {}.", page.high_watermark)
-                                                };
-                                                view! { <p class="muted">{status}</p> }
-                                            })}
+                                            <Show when=move || audit_page.get().is_some_and(|page| page.history_pruned)>
+                                                <p class="muted">{move || t("更早的部分审计记录已按保留策略清理。", "Earlier audit records were removed under the retention policy.")}</p>
+                                            </Show>
+                                            <button class="secondary" type="button" on:click=move |_| turn_audit_page.run(false) disabled=move || loading_records.get() || audit_cursors.with(Vec::is_empty)>
+                                                {move || t("较新记录", "Newer records")}
+                                            </button>
                                             {move || audit_page.get().is_some_and(|page| page.more).then(|| view! {
-                                                <button class="secondary" type="button" on:click=move |_| load_more_audit.run(()) disabled=move || busy.get()>
-                                                    {move || if busy.get() { t("正在读取…", "Loading…") } else { t("加载更早记录", "Load earlier records") }}
+                                                <button class="secondary" type="button" on:click=move |_| turn_audit_page.run(true) disabled=move || loading_records.get()>
+                                                    {move || t("较早记录", "Older records")}
                                                 </button>
                                             })}
                                         </div>
@@ -1401,10 +1353,10 @@ fn App() -> impl IntoView {
                                             {item.connectable.then(|| {
                                                 let id = item.id.clone();
                                                 let name = item.title.clone();
-                                                let options = RwSignal::new(SessionOptions::default());
+                                                let options = RwSignal::new(SessionOptions::for_device(&id));
                                                 view! {
-                                                    <details class="connection-facts"><summary>{move || t("访问权限与连接方式", "Session access and route")}</summary><AccessFields options disabled=Signal::derive(move || busy.get()) /></details>
-                                                    <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| remote_target.set(Some(RemoteTarget {id: id.clone(), name: name.clone(), options: options.get_untracked()}))>{move || t("请求连接", "Request connection")}</button>
+                                                    <AccessFields options disabled=Signal::derive(move || busy.get()) />
+                                                    <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| open_remote_target(remote_target, &id, &name, options.get_untracked())>{move || t("请求连接", "Request connection")}</button>
                                                 }
                                             })}
                                             {revocable.then(|| view! {
@@ -1548,7 +1500,7 @@ fn focus_device_pane(previous: Option<&'static str>, destination: String) {
 fn DesktopWorkspace(
     rows: RwSignal<Vec<Record>>,
     selected: RwSignal<Option<Record>>,
-    busy: RwSignal<bool>,
+    loading: RwSignal<bool>,
     remote_target: RwSignal<Option<RemoteTarget>>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
@@ -1608,10 +1560,10 @@ fn DesktopWorkspace(
                         </button>
                     </form>
                 </header>
-                <div class="device-records records" aria-busy=move || busy.get().to_string()>
+                <div class="device-records records" aria-busy=move || loading.get().to_string()>
                     <Show when=move || hosts.with(Vec::is_empty)>
-                        <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if busy.get() { t("正在读取设备", "Loading devices") } else if !query.get().is_empty() { t("没有匹配的设备", "No matching devices") } else { t("还没有被控主机", "No remote hosts yet") }}</h3>
-                            <Show when=move || !busy.get()><p>{move || if !query.get().is_empty() { t("试试其他名称或设备 ID。", "Try another name or device ID.") } else { t("在 Windows 客户端登录并登记主机后，设备会显示在这里。", "Sign in and enroll the host in the Windows client to see it here.") }}</p></Show>
+                        <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if loading.get() { t("正在读取设备", "Loading devices") } else if !query.get().is_empty() { t("没有匹配的设备", "No matching devices") } else { t("还没有被控主机", "No remote hosts yet") }}</h3>
+                            <Show when=move || !loading.get()><p>{move || if !query.get().is_empty() { t("试试其他名称或设备 ID。", "Try another name or device ID.") } else { t("在 Windows 客户端登录并登记主机后，设备会显示在这里。", "Sign in and enroll the host in the Windows client to see it here.") }}</p></Show>
                         </div>
                     </Show>
                     <For each=move || hosts.get() key=|item| item.clone() children=move |item| {
@@ -1634,25 +1586,19 @@ fn DesktopWorkspace(
                 {move || if let Some(item) = selected.get() {
                     let id = item.id.clone();
                     let name = item.title.clone();
-                    let options = RwSignal::new(SessionOptions::default());
+                    let options = RwSignal::new(SessionOptions::for_device(&id));
                     let file_session = item.file_session;
                     let files_only = move || options.with(|v| v.permissions.files_only);
+                    let mode_device = id.clone();
                     let set_mode = move |files_only| {
                         options.update(|draft| {
                             if draft.permissions.files_only != files_only {
-                                draft.permissions = remote_access::RequestedPermissions {
-                                    files_only,
-                                    file_read: files_only,
-                                    ..Default::default()
-                                };
+                                draft.permissions = remote_access::RequestedPermissions::for_device(&mode_device, files_only);
                             }
                         });
                     };
-                    let launch = move |_| remote_target.set(Some(RemoteTarget {
-                        id: id.clone(),
-                        name: name.clone(),
-                        options: options.get_untracked(),
-                    }));
+                    let launch = move |_| open_remote_target(remote_target, &id, &name, options.get_untracked());
+                    let desktop_mode = set_mode.clone();
                     let status = item.status.clone();
                     let detail = item.detail.clone();
                     let row_id = format!("host-row-{}", item.key);
@@ -1671,11 +1617,11 @@ fn DesktopWorkspace(
                         </header>
                         <div class="desktop-detail-body">
                             <div class="session-mode" role="group" aria-label=move || t("会话类型", "Session type")>
-                                <button type="button" aria-pressed=move || (!files_only()).to_string() on:click=move |_| set_mode(false)><WorkspaceIcon kind=Section::Desktop /><span>{move || t("远程桌面", "Remote desktop")}</span></button>
+                                <button type="button" aria-pressed=move || (!files_only()).to_string() on:click=move |_| desktop_mode(false)><WorkspaceIcon kind=Section::Desktop /><span>{move || t("远程桌面", "Remote desktop")}</span></button>
                                 <button type="button" disabled=!file_session aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)><svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 6h7l2 2h9v11H3z" /></svg><span>{move || t("仅传文件", "Files only")}</span></button>
                             </div>
                             <Show when=move || !file_session><p class="connection-note">{move || t("此主机暂不支持仅传文件", "File-only sessions unavailable on this host")}</p></Show>
-                            <AccessFields options disabled=Signal::derive(move || busy.get()) />
+                            <AccessFields options disabled=Signal::derive(move || loading.get()) />
                             <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{item.id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd></dl></details>
                         </div>
                         <footer class="desktop-detail-actions"><span class="request-summary" aria-live="polite">{move || options.with(|draft| {
@@ -1684,7 +1630,7 @@ fn DesktopWorkspace(
                             } else {
                                 t("请选择下载或上传。", "Choose download or upload access.").into()
                             }
-                        })}</span><button class="primary" type="button" disabled=move || busy.get() || !options.with(|draft| draft.permissions.valid()) on:click=launch>{move || t("请求连接", "Request connection")}</button></footer>
+                        })}</span><button class="primary" type="button" disabled=move || loading.get() || !options.with(|draft| draft.permissions.valid()) on:click=launch>{move || t("请求连接", "Request connection")}</button></footer>
                     }.into_any()
                 } else {
                     ().into_any()
@@ -1692,6 +1638,20 @@ fn DesktopWorkspace(
             </section>
         </div>
     }
+}
+
+fn open_remote_target(
+    remote_target: RwSignal<Option<RemoteTarget>>,
+    id: &str,
+    name: &str,
+    options: SessionOptions,
+) {
+    options.permissions.remember(id);
+    remote_target.set(Some(RemoteTarget {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        options,
+    }));
 }
 
 #[component]
@@ -1945,13 +1905,11 @@ async fn load_records(
             let result = sdk
                 .lock()
                 .await
-                .audit_page(audit_after_sequence, 50)
+                .recent_audit_page(audit_after_sequence, 50)
                 .await
                 .map_err(UiError::from)?;
             audit_page = Some(AuditPageInfo {
                 next_sequence: result.next_sequence,
-                high_watermark: result.high_watermark,
-                pruned_through: result.pruned_through,
                 history_pruned: result.history_pruned,
                 more: result.more,
             });
@@ -2176,23 +2134,12 @@ fn TaskDialog(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn browser_session_selector(update: Option<Option<String>>) -> Option<String> {
+fn selected_browser_session() -> Option<String> {
     let window = web_sys::window()?;
-    let storage = window.session_storage().ok()??;
-    if let Some(value) = update {
-        if let Some(value) = value {
-            let _ = storage.set_item("nestlink.management-session", &value);
-        } else {
-            let _ = storage.remove_item("nestlink.management-session");
-            if let Ok(Some(local)) = window.local_storage() {
-                let _ = local.remove_item("nestlink.remembered-session");
-            }
-        }
-    }
+    let storage = window.session_storage().ok().flatten();
     let selected = storage
-        .get_item("nestlink.management-session")
-        .ok()
-        .flatten()
+        .as_ref()
+        .and_then(|tab| tab.get_item("nestlink.management-session").ok().flatten())
         .or_else(|| {
             window
                 .local_storage()
@@ -2201,8 +2148,38 @@ fn browser_session_selector(update: Option<Option<String>>) -> Option<String> {
                 .and_then(|local| local.get_item("nestlink.remembered-session").ok().flatten())
         })
         .filter(|id| nestlink_protocol::valid_id(id));
-    if let Some(selected) = &selected {
-        let _ = storage.set_item("nestlink.management-session", selected);
+    if let (Some(selected), Some(tab)) = (&selected, storage) {
+        let _ = tab.set_item("nestlink.management-session", selected);
     }
     selected
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_browser_session(id: &str, remember: bool) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    if let Ok(Some(tab)) = window.session_storage() {
+        let _ = tab.set_item("nestlink.management-session", id);
+    }
+    if remember && let Ok(Some(local)) = window.local_storage() {
+        let _ = local.set_item("nestlink.remembered-session", id);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn forget_browser_session(id: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    for (storage, key) in [
+        (window.session_storage(), "nestlink.management-session"),
+        (window.local_storage(), "nestlink.remembered-session"),
+    ] {
+        if let Ok(Some(storage)) = storage
+            && storage.get_item(key).ok().flatten().as_deref() == Some(id)
+        {
+            let _ = storage.remove_item(key);
+        }
+    }
 }

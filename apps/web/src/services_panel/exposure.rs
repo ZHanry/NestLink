@@ -97,20 +97,6 @@ pub(super) fn ServiceExposurePanel(
     let alive = Arc::new(AtomicBool::new(true));
     let cleanup = alive.clone();
     on_cleanup(move || cleanup.store(false, Ordering::Release));
-    Effect::new(move |_| {
-        let _ = (selected.get(), session_revision.get(), page.get());
-        generation.update(|g| *g = g.wrapping_add(1));
-        policy.set(None);
-        loaded.set(false);
-        busy.set(false);
-        space.set(String::new());
-        private_bytes.set("0".into());
-        public_bytes.set(String::new());
-        exposure_mode.set("public".into());
-        subject_id.set(String::new());
-        problem.set(String::new());
-        message.set(String::new());
-    });
     let request = Callback::new(move |action: Action| {
         if busy.get_untracked() {
             return;
@@ -270,6 +256,38 @@ pub(super) fn ServiceExposurePanel(
             }
         });
     });
+    let approved = Memo::new(move |_| {
+        let id = selected.get();
+        page.with(|page| {
+            page.as_ref()
+                .and_then(|page| {
+                    page.services.iter().find(|service| {
+                        service.id == id
+                            && service.approval == ServiceApprovalState::ApprovedTarget
+                            && service.target_sha256.is_some()
+                    })
+                })
+                .map(|service| service.id.clone())
+        })
+    });
+    Effect::new(move |_| {
+        let _ = session_revision.get();
+        let ready = approved.get().is_some();
+        generation.update(|g| *g = g.wrapping_add(1));
+        policy.set(None);
+        loaded.set(false);
+        busy.set(false);
+        space.set(String::new());
+        private_bytes.set("0".into());
+        public_bytes.set(String::new());
+        exposure_mode.set("public".into());
+        subject_id.set(String::new());
+        problem.set(String::new());
+        message.set(String::new());
+        if ready {
+            request.run(Action::Read);
+        }
+    });
     view! {
         <section class="policy-form form-stack" aria-label=move||t("服务访问范围与消费者", "Service exposure and consumers") aria-busy=move||busy.get().to_string()>
             <h2>{move||t("服务访问范围与消费者", "Service exposure and consumers")}</h2>
@@ -279,7 +297,8 @@ pub(super) fn ServiceExposurePanel(
                 <For each=move||page.get().map(|p|p.services.into_iter().filter(|s|s.approval==ServiceApprovalState::ApprovedTarget&&s.target_sha256.is_some()).collect::<Vec<_>>()).unwrap_or_default()
                     key=|s|s.id.clone() children=move|s|view!{<option value=s.id>{s.definition.name}</option>} />
             </select></label>
-            <button class="secondary" type="button" disabled=move||busy.get()||selected.get().is_empty() on:click=move|_|request.run(Action::Read)>{move||t("读取访问设置", "Read access settings")}</button>
+            <button class="text-button" type="button" disabled=move||busy.get()||!approved.with(Option::is_some) on:click=move|_|request.run(Action::Read)>{move||t("刷新访问设置", "Refresh access settings")}</button>
+            <Show when=move || busy.get() && !loaded.get()><p class="muted" role="status">{move || t("正在加载访问设置…", "Loading access settings…")}</p></Show>
             <Show when=move||!problem.get().is_empty()><p role="alert">{move||problem.get()}</p></Show><p role="status">{move||message.get()}</p>
             <Show when=move||loaded.get()>
                 <label>{move||t("空间编号", "Space ID")}<input maxlength="36" disabled=move||busy.get() prop:value=move||space.get() on:input=move|e|space.set(event_target_value(&e)) /></label>

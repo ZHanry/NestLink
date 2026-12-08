@@ -82,7 +82,6 @@ async function read(page, name) {
 async function signIn(page, ready, username, link) {
   await page.goto(link || ready.origin, { waitUntil: 'networkidle0' });
   await page.locator('.language-selector button[lang="en"]').click();
-  await page.locator('.entry-panel button.primary').click();
   await page.waitForSelector('#username', { visible: true });
   await page.locator('#username').fill(username);
   await page.locator('#password').fill(ready.password);
@@ -148,7 +147,7 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
     facts.stage = 'wireguard_client_management_lifecycle';
     await wireguardUi.run(page, created.space_id, report);
     await security(page);
-    await action(page, 'Read my spaces', 'GET', '/api/v3/network/spaces');
+    await action(page, 'Refresh spaces', 'GET', '/api/v3/network/spaces');
     await read(page, name);
 
     facts.stage = 'one_use_guest_invitation';
@@ -196,7 +195,7 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
     const member = await action(page, 'Save role or transfer ownership', 'PUT', active.base + '/people/' + account);
     check((await requestJson(member.response)).role === 'member', 'Member role choice was lost');
     await recipient.bringToFront();
-    await action(recipient, 'Read my spaces', 'GET', '/api/v3/network/spaces'); await read(recipient, name);
+    await action(recipient, 'Refresh spaces', 'GET', '/api/v3/network/spaces'); await read(recipient, name);
     check(await recipient.$(field('role')) === null, 'Ordinary member received role management controls');
     await page.bringToFront(); await page.select(field('role'), 'admin');
     await action(page, 'Save role or transfer ownership', 'PUT', active.base + '/people/' + account);
@@ -229,7 +228,7 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
     await action(recipient, 'Create one-use invitation', 'GET', active.base, 403);
     check(await recipient.$(field('role')) === null, 'Removed account retained management state');
     await page.bringToFront();
-    const audit = await action(page, 'Read latest 100 space audit entries', 'GET', active.base + '/audit');
+    const audit = await action(page, 'Refresh space audit', 'GET', active.base + '/audit');
     check(audit.body.some(entry => entry.action === 'network_space_member_removed'), 'Space audit did not record real member removal');
     await action(page, 'Remove device', 'DELETE', active.base + '/devices/' + ready.host_device_id);
     const archived = await action(page, 'Archive space and revoke all devices and invitations', 'POST', active.base + '/archive');

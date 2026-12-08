@@ -6,6 +6,7 @@ fn query(s: &Store, after: u64, limit: u16) -> Result<AuditQuery> {
         security_epoch: s.security_epoch()?,
         after_sequence: after,
         limit,
+        newest_first: false,
     })
 }
 pub(super) fn mutate(s: &Store, sql: &str) -> Result<Store> {
@@ -64,7 +65,8 @@ fn audit_visibility_uses_live_database_role_and_session_not_supplied_admin_flag(
             AuditQuery {
                 security_epoch: epoch,
                 after_sequence: 0,
-                limit: 100
+                limit: 100,
+                newest_first: false,
             },
             1002
         ),
@@ -73,6 +75,40 @@ fn audit_visibility_uses_live_database_role_and_session_not_supplied_admin_flag(
     let current = query(&s, 0, 100)?;
     s.logout(&refreshed)?;
     assert!(s.query_audit(&refreshed, current, 1002).is_err());
+    Ok(())
+}
+
+#[test]
+fn newest_audit_pages_visit_history_in_order_without_losing_the_latest_events() -> Result {
+    let (mut store, _, _, admin, _) = fixture()?;
+    let (mut revision, policy) = store.policy()?;
+    for _ in 0..525 {
+        revision = store.apply_policy(revision, policy)?;
+    }
+    let mut query = query(&store, 0, 50)?;
+    query.newest_first = true;
+    let first = store.query_audit(&admin, query, 1001)?;
+    assert_eq!(
+        first.entries.first().map(|entry| entry.sequence),
+        Some(first.high_watermark)
+    );
+    let mut sequence = first.high_watermark + 1;
+    let mut page = first;
+    let mut count = 0;
+    loop {
+        for entry in page.entries {
+            assert!(entry.sequence < sequence);
+            sequence = entry.sequence;
+            count += 1;
+        }
+        if !page.more {
+            break;
+        }
+        let mut query = self::query(&store, page.next_sequence, 50)?;
+        query.newest_first = true;
+        page = store.query_audit(&admin, query, 1001)?;
+    }
+    assert_eq!(count, store.audit_count()?);
     Ok(())
 }
 #[test]

@@ -168,6 +168,7 @@ fn sqlite_reopen_preserves_generation_tombstones_counters_and_exact_confirmation
                 security_epoch: s.security_epoch()?,
                 after_sequence: 0,
                 limit: 100,
+                newest_first: false,
             },
             1013,
         )?

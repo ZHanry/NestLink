@@ -49,6 +49,7 @@ fn persistent_relay_quota_is_revision_checked_admin_only_and_audited_atomically(
             security_epoch: s.security_epoch()?,
             after_sequence: 0,
             limit: 100,
+            newest_first: false,
         },
         1001,
     )?;

@@ -320,6 +320,10 @@ async function main() {
       if (await permissions.getAttribute('aria-expanded') !== 'true') await permissions.click();
       await session.getByLabel('Access method', { exact: false }).selectOption(method);
     } else {
+      const options = page.locator('.desktop-detail .session-options');
+      if (!await options.evaluate(element => element.open)) await options.locator(':scope > summary').click();
+      const connection = options.locator('.access-settings');
+      if (!await connection.evaluate(element => element.open)) await connection.locator(':scope > summary').click();
       await page.locator('.desktop-detail').getByLabel('Access method', { exact: false }).selectOption(method);
     }
   };
@@ -327,7 +331,7 @@ async function main() {
     await page.goto(origin, { waitUntil: 'networkidle' });
     await button('English').click();
     check(await page.locator('#deployment, #issuer, #factor').count() === 0, 'Removed trust or factor fields remain');
-    await button('Connect and continue').click();
+    check(await page.locator('#trust-title').count() === 0, 'Separate server confirmation still displayed');
     await page.locator('#username').fill(username);
     await page.locator('#password').fill(initialPassword);
     await button('Sign in').click();

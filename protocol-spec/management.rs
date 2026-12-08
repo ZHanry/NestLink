@@ -660,11 +660,15 @@ pub struct AuditQuery {
     #[schemars(range(min = 1, max = 9223372036854775807u64))]
     pub security_epoch: u64,
     #[serde(default)]
+    /// Sequence of the last record on the previous page, or zero for the first page.
     #[schemars(range(max = 9223372036854775807u64))]
     pub after_sequence: u64,
     #[serde(default = "audit_page_size")]
     #[schemars(range(min = 1, max = 100))]
     pub limit: u16,
+    /// Return the latest records first and continue toward older records.
+    #[serde(default)]
+    pub newest_first: bool,
 }
 fn audit_page_size() -> u16 {
     100

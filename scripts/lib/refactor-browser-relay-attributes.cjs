@@ -113,7 +113,6 @@ async function signIn(page, ready) {
   await page.bringToFront();
   await page.goto(ready.origin, { waitUntil: 'networkidle0' });
   await page.locator('.language-selector button[lang="en"]').click();
-  await page.locator('.entry-panel button.primary').click();
   await page.waitForSelector('#username', { visible: true });
   await page.locator('#username').fill(ready.username);
   await page.locator('#password').fill(ready.password);

@@ -395,12 +395,7 @@ async function main() {
     await page.setViewport({ width: 1440, height: 1000 });
     await page.goto(ready.origin, { waitUntil: 'networkidle0' });
     check(await page.evaluate(() => isSecureContext && location.protocol === 'https:'), 'Production page must run in an HTTPS secure context');
-    await consoleUi.entry(page, args, report, 'connect');
-    // The production entry screen discovers its deployment over this HTTPS
-    // origin; it no longer exposes manual issuer/deployment input fields.
-    await page.locator('.entry-panel button.primary').click();
-    await page.waitForSelector('#username', { visible: true });
-    await consoleUi.entry(page, args, report, 'signin');
+    await consoleUi.entry(page, args, report);
     await page.locator('#username').fill(ready.username);
     await page.locator('#password').fill(ready.password);
     await page.locator('.entry-panel button.primary').click();
@@ -422,7 +417,6 @@ async function main() {
         check(sibling.browserContext() === page.browserContext(),
           'Concurrent sign-in must use the actual controller browser context');
         await sibling.goto(ready.origin, { waitUntil: 'networkidle0' });
-        await sibling.locator('.entry-panel button.primary').click();
         await sibling.waitForSelector('#username', { visible: true });
         await sibling.locator('#username').fill(ready.username);
         await sibling.locator('#password').fill(ready.password);
@@ -453,10 +447,11 @@ async function main() {
       } });
     check(await page.$$eval('button.record', nodes => nodes.length) === 1, 'Fixture must initially expose only its own native host');
     await page.locator('button.record').click();
-    if (profile.with_audio) {
-      await page.locator('.desktop-detail .access-fields label:first-of-type input').click();
-      check(await page.$eval('.desktop-detail .access-fields label:first-of-type input', element => element.checked),
-        'Synthetic audio must be explicitly requested through the actual permission control');
+    const audioPermission = '.desktop-detail .access-fields label:first-of-type input';
+    check(await page.$eval(audioPermission, element => element.checked), 'Desktop sessions must request audio by default');
+    if (!profile.with_audio) {
+      await page.locator('.desktop-detail .session-options > summary').click();
+      await page.locator(audioPermission).click();
     }
     await ownedData.request(page, ready, args);
     await workspaceUi.permissions(page, report);

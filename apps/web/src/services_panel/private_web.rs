@@ -46,16 +46,6 @@ pub(super) fn PrivateWebPanel(
         installation.set(String::new());
     });
     Effect::new(move |_| {
-        let _ = (session_revision.get(), installation.get(), active.get());
-        generation.update(|value| *value = value.wrapping_add(1));
-        page.set(None);
-        service.set(String::new());
-        management.set(String::new());
-        busy.set(false);
-        problem.set(String::new());
-        notice.set(String::new());
-    });
-    Effect::new(move |_| {
         let _ = (
             session_revision.get(),
             installation.get(),
@@ -158,6 +148,26 @@ pub(super) fn PrivateWebPanel(
             }
         });
     });
+    Effect::new(move |_| {
+        let _ = session_revision.get();
+        let visible = active.get();
+        let selected = installation.get();
+        generation.update(|value| *value = value.wrapping_add(1));
+        page.set(None);
+        service.set(String::new());
+        management.set(String::new());
+        busy.set(false);
+        problem.set(String::new());
+        notice.set(String::new());
+        if visible {
+            read.run(if selected.is_empty() {
+                Read::Installations
+            } else {
+                Read::Directory(None)
+            });
+        }
+    });
+
     let export = move |_| {
         if !active.get_untracked() || busy.get_untracked() {
             return;
@@ -220,9 +230,10 @@ pub(super) fn PrivateWebPanel(
         <section class="policy-form form-stack" aria-label=move || t("访问私有 Web 服务", "Access private Web services") aria-busy=move || busy.get().to_string()>
             <h2>{move || t("访问私有 Web 服务", "Access private Web services")}</h2>
             <p>{move || t("选择已加入空间且获私有 ACL 授权的原生网关安装。浏览器通过该安装的独立 HTTPS origin 访问；每个请求仍由原私有 lease、目标批准和共享配额控制。", "Choose a native gateway installation already enrolled in the space and allowed by the private ACL. The browser uses its isolated HTTPS origin; each request retains the original private lease, target approval, and shared quota.")}</p>
-            <button class="secondary" type="button" disabled=move || busy.get() on:click=move |_| read.run(Read::Installations)>{move || t("读取我的设备", "Read my installations")}</button>
+            <button class="text-button" type="button" disabled=move || busy.get() on:click=move |_| read.run(Read::Installations)>{move || t("刷新我的设备", "Refresh my devices")}</button>
+            <Show when=move || busy.get()><p class="muted" role="status">{move || t("正在加载私有服务…", "Loading private services…")}</p></Show>
             <label>{move || t("实际运行网关的原生设备", "Native installation running the gateway")}<select data-private-web-field="installation" disabled=move || busy.get() prop:value=move || installation.get() on:change=move |event| installation.set(event_target_value(&event))><option value="">{move || t("选择设备", "Choose an installation")}</option>{move || installations.get().into_iter().map(|(id,name)| view!{<option value=id>{name}</option>}).collect_view()}</select></label>
-            <button class="secondary" type="button" disabled=move || busy.get() || installation.get().is_empty() on:click=move |_| read.run(Read::Directory(None))>{move || t("读取此设备的私有目录", "Read this installation's private directory")}</button>
+            <button class="text-button" type="button" disabled=move || busy.get() || installation.get().is_empty() on:click=move |_| read.run(Read::Directory(None))>{move || t("刷新私有目录", "Refresh private directory")}</button>
             <label>{move || t("当前授权服务", "Currently authorized service")}<select data-private-web-field="service" disabled=move || busy.get() prop:value=move || service.get() on:change=move |event| {service.set(event_target_value(&event));origin.set(String::new());}><option value="">{move || t("选择服务", "Choose a service")}</option>{move || page.get().into_iter().flat_map(|page| page.entries).map(|entry| {let label=format!("{} · {} · {:?}",entry.service.definition.name,entry.exposure.space_id,entry.availability);view!{<option value=entry.service.id>{label}</option>}}).collect_view()}</select></label>
             <button class="secondary" type="button" disabled=move || busy.get() || page.get().is_none_or(|page| !page.more) on:click=move |_| read.run(Read::Directory(page.get_untracked().and_then(|page| page.next_id)))>{move || t("下一页", "Next page")}</button>
             {move || page.get().into_iter().flat_map(|page| page.entries).find(|entry| entry.service.id==service.get()).map(|entry| {

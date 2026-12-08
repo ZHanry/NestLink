@@ -323,6 +323,7 @@ fn attempt_reservations_survive_cancellation_snapshot_login_and_rotation() -> Re
             security_epoch: f.s.security_epoch()?,
             after_sequence: 0,
             limit: 100,
+            newest_first: false,
         },
         1002,
     )?;

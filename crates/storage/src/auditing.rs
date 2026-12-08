@@ -194,20 +194,33 @@ impl Store {
         if query.after_sequence > settings.high_watermark {
             return Err(StorageError::Conflict);
         }
-        let mut statement=tx.prepare("SELECT sequence,event,resource_id,security_epoch,created_at,actor_json FROM audit WHERE sequence>?1 ORDER BY sequence LIMIT ?2")?;
-        let rows = statement.query_map(
-            params![query.after_sequence, u64::from(query.limit) + 1],
-            |r| {
-                Ok((
-                    r.get::<_, u64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, u64>(3)?,
-                    r.get::<_, u64>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            },
-        )?;
+        let (sql, boundary) = if query.newest_first {
+            let boundary = if query.after_sequence == 0 {
+                settings.high_watermark
+            } else {
+                query.after_sequence - 1
+            };
+            (
+                "SELECT sequence,event,resource_id,security_epoch,created_at,actor_json FROM audit WHERE sequence<=?1 ORDER BY sequence DESC LIMIT ?2",
+                boundary,
+            )
+        } else {
+            (
+                "SELECT sequence,event,resource_id,security_epoch,created_at,actor_json FROM audit WHERE sequence>?1 ORDER BY sequence LIMIT ?2",
+                query.after_sequence,
+            )
+        };
+        let mut statement = tx.prepare(sql)?;
+        let rows = statement.query_map(params![boundary, u64::from(query.limit) + 1], |r| {
+            Ok((
+                r.get::<_, u64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, u64>(3)?,
+                r.get::<_, u64>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
         let mut entries = Vec::with_capacity(usize::from(query.limit) + 1);
         for row in rows {
             let (sequence, event, resource_id, security_epoch, seconds, actor_json) = row?;
@@ -225,16 +238,27 @@ impl Store {
         entries.truncate(usize::from(query.limit));
         // Advancing an empty page to the high watermark accounts for retention
         // without a client endlessly polling an obsolete gap.
-        let next_sequence = entries
-            .last()
-            .map_or(settings.high_watermark, |e| e.sequence);
+        let next_sequence = entries.last().map_or_else(
+            || {
+                if query.newest_first {
+                    query.after_sequence
+                } else {
+                    settings.high_watermark
+                }
+            },
+            |entry| entry.sequence,
+        );
         let page = AuditPage {
             entries,
             security_epoch: epoch,
             next_sequence,
             high_watermark: settings.high_watermark,
             pruned_through: settings.pruned_through,
-            history_pruned: query.after_sequence < settings.pruned_through,
+            history_pruned: if query.newest_first {
+                !more && settings.pruned_through != 0
+            } else {
+                query.after_sequence < settings.pruned_through
+            },
             more,
         };
         tx.commit()?;

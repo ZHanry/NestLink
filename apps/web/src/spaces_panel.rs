@@ -109,6 +109,7 @@ pub(super) fn SpacesPanel(
     session_revision: RwSignal<u64>,
     auth_failure: Callback<SdkHandle>,
     is_admin: bool,
+    active: Signal<bool>,
 ) -> impl IntoView {
     let tab = RwSignal::new(0_u8);
     let dialog = RwSignal::new(0_u8);
@@ -423,7 +424,25 @@ pub(super) fn SpacesPanel(
         busy.set(false);
         problem.set(String::new());
         message.set(String::new());
-        request.run(Command::List);
+    });
+    Effect::new(move |_| {
+        let _ = session_revision.get();
+        if active.get() {
+            request.run(Command::List);
+        }
+    });
+    let audit_available = Memo::new(move |_| {
+        details.with(|current| {
+            current.as_ref().and_then(|current| {
+                matches!(current.space.role, SpaceRole::Owner | SpaceRole::Admin)
+                    .then(|| current.space.space_id.clone())
+            })
+        })
+    });
+    Effect::new(move |_| {
+        if active.get() && tab.get() == 1 && audit_available.get().is_some() {
+            request.run(Command::Audit);
+        }
     });
 
     view! {
@@ -432,13 +451,16 @@ pub(super) fn SpacesPanel(
                 <Show when=move || !problem.get().is_empty()><p role="alert" class="error-message">{move || problem.get()}</p></Show>
                 <p role="status">{move || message.get()}</p>
                 <div class="space-layout"><aside class="space-list">
-                    <button type="button" class="text-button" disabled=move || busy.get() on:click=move |_| request.run(Command::List)>{move || t("读取我的空间", "Read my spaces")}</button>
+                    <button type="button" class="text-button" disabled=move || busy.get() on:click=move |_| request.run(Command::List)>{move || t("刷新空间", "Refresh spaces")}</button>
+                    <Show when=move || busy.get() && spaces.with(Vec::is_empty)>
+                        <p class="muted" role="status">{move || t("正在加载空间…", "Loading spaces…")}</p>
+                    </Show>
                     {move || spaces.get().into_iter().map(|space| {
                         let id = space.space_id.clone();
                         let active_id = space.space_id;
                         view! { <button type="button" class="space-card" class:active=move || details.with(|current| current.as_ref().is_some_and(|current| current.space.space_id == active_id)) disabled=move || busy.get() on:click=move |_| request.run(Command::Read(id.clone()))><super::WorkspaceIcon kind=super::Section::Spaces /><strong>{space.name}</strong><small>" · "{role_name(space.role)}{if space.archived { " · archived" } else { "" }}</small></button> }
                     }).collect_view()}
-                    <Show when=move || spaces.with(Vec::is_empty)><p class="muted">{move || t("创建空间或接受邀请，开始连接你的设备。", "Create a space or accept an invitation to connect your devices.")}</p></Show>
+                    <Show when=move || !busy.get() && spaces.with(Vec::is_empty)><p class="muted">{move || t("创建空间或接受邀请，开始连接你的设备。", "Create a space or accept an invitation to connect your devices.")}</p></Show>
                 </aside><div class="space-detail">
                     <Show when=move || details.get().is_some() fallback=move || view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Spaces /><h2>{move || t("选择网络空间", "Select a network space")}</h2><p>{move || t("从左侧选择空间，查看设备、成员与授权。", "Choose a space to review its devices, people and access.")}</p></div> }>
                         <header class="space-detail-head"><div class="device-symbol"><super::WorkspaceIcon kind=super::Section::Spaces /></div><div><h2>{move || details.with(|current| current.as_ref().map(|current| current.space.name.clone()).unwrap_or_default())}</h2><p class="muted">{move || details.with(|current| current.as_ref().map(|current| format!("{} · revision {}", role_name(current.space.role), current.space.revision)).unwrap_or_default())}</p></div></header>
@@ -482,7 +504,7 @@ pub(super) fn SpacesPanel(
                         <button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| request.run(Command::Archive)>{move || t("归档空间并撤销全部设备和邀请", "Archive space and revoke all devices and invitations")}</button>
                     </Show>
                     <Show when=move || details.get().is_some_and(|details| matches!(details.space.role, SpaceRole::Owner | SpaceRole::Admin))>
-                        <button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| request.run(Command::Audit)>{move || t("读取最近100条空间审计", "Read latest 100 space audit entries")}</button>
+                        <button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| request.run(Command::Audit)>{move || t("刷新空间审计", "Refresh space audit")}</button>
                         {move || audit.get().into_iter().map(|entry| view! { <p>{entry.sequence} " · " {entry.action} " · " {entry.actor_account_id} " · " {entry.target_id}</p> }).collect_view()}
                     </Show>
 

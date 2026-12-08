@@ -129,8 +129,13 @@ async function install(page, ready, args) {
 
 async function request(page, ready, args) {
   if (!owned(ready, args)) return;
+  const options = '.desktop-detail .session-options';
+  if (!await page.$eval(options, element => element.open)) {
+    await page.locator(options + ' > summary').click();
+  }
+  check(await page.$eval(options + ' .access-fields label:nth-of-type(2) input', input => input.checked && !input.disabled),
+    'Remote desktop must request keyboard and mouse control by default');
   const labels = [
-    [2, ['键盘和鼠标控制', 'Keyboard and mouse control']],
     [3, ['文件下载', 'File downloads']],
     [4, ['文件上传', 'File uploads']],
   ];

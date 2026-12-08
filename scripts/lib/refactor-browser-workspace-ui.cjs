@@ -241,13 +241,17 @@ async function workspaces(page, args, report) {
       check(await page.$$eval('.desktop-detail .access-option', options => options.length === 6 &&
         options.every(label => label.querySelector('svg[aria-hidden="true"]') && label.textContent.trim()
           && label.scrollWidth <= label.clientWidth + 1)), 'Phone permission choices need a readable label and icon');
-      const settings = '.desktop-detail .access-settings';
+      const options = '.desktop-detail .session-options';
+      check(!await page.$eval(options, details => details.open), 'Session options must start collapsed');
+      await namedClick(page, options + ' > summary', ['会话选项', 'Session options']);
+      const settings = options + ' .access-settings';
       check(!await page.$eval(settings, details => details.open), 'Connection options must start collapsed');
       await namedClick(page, settings + ' > summary', ['连接选项', 'Connection options']);
       await page.waitForSelector(settings + ' select[name="connection-route"]', { visible: true });
       const expanded = await geometry(page, { connect: '.desktop-detail-actions > button.primary' });
       assertStable(desktop, expanded, ['connect']);
       await page.locator(settings + ' > summary').click();
+      await page.locator(options + ' > summary').click();
       const selectedRow = await page.$eval('.device-record[aria-pressed="true"]', element => element.id);
       await workspacePreview(page, args, true);
       facts.screenshots.push('workspace-phone');
