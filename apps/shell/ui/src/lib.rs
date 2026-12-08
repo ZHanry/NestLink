@@ -6,7 +6,7 @@ use leptos::{html, mount::mount_to_body, prelude::*, task::spawn_local};
 use native::NativeBackend;
 use nestlink_ui_model::{
     DesktopAction, Device, LocalDeviceState, Problem, SessionStatus, WindowControl, Workspace,
-    WorkspacePage, format_device_code,
+    WorkspacePage, format_device_code, parse_device_code,
 };
 use nestlink_web_ui::{DeviceCard, Glyph, Icon, SignInPage, SignInState, WorkspaceBackend};
 use std::{cell::Cell, rc::Rc};
@@ -749,20 +749,6 @@ fn DeviceHome(
 fn only_device<'a>(mut matches: impl Iterator<Item = &'a Device>) -> Option<Device> {
     let device = matches.next()?;
     matches.next().is_none().then(|| device.clone())
-}
-
-fn parse_device_code(input: &str) -> Option<u32> {
-    let digits: String = input
-        .chars()
-        .filter(|value| !value.is_ascii_whitespace())
-        .collect();
-    if digits.len() != 9 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    digits
-        .parse::<u32>()
-        .ok()
-        .filter(|code| *code >= 100_000_000)
 }
 
 fn device_status(device: &Device) -> String {

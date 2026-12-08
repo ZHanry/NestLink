@@ -9,7 +9,9 @@ use nestlink_web::{
     i18n::{self, text as t},
     localized_format,
 };
-use nestlink_web_ui::{Glyph, Icon, SignInPage, SignInState};
+use nestlink_web_ui::{
+    Glyph, Icon, SignInPage, SignInState, format_device_code, parse_device_code,
+};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -35,8 +37,14 @@ mod setup_panel;
 mod spaces_panel;
 
 #[derive(Clone, PartialEq, Eq)]
+enum RemoteDestination {
+    Device(String),
+    Code(u32),
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct RemoteTarget {
-    id: String,
+    destination: RemoteDestination,
     name: String,
     options: SessionOptions,
 }
@@ -191,6 +199,7 @@ impl Section {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Record {
     id: String,
+    connection_code: Option<u32>,
     key: String,
     title: String,
     detail: UiCopy,
@@ -208,6 +217,7 @@ impl Record {
         query.is_empty()
             || self.title.to_lowercase().contains(query)
             || self.id.to_lowercase().contains(query)
+            || parse_device_code(query).is_some_and(|code| self.connection_code == Some(code))
     }
 
     fn matches_filter(&self, query: &str) -> bool {
@@ -1499,7 +1509,7 @@ fn open_remote_target(
 ) {
     options.permissions.remember(id);
     remote_target.set(Some(RemoteTarget {
-        id: id.to_owned(),
+        destination: RemoteDestination::Device(id.to_owned()),
         name: name.to_owned(),
         options,
     }));
@@ -1618,6 +1628,11 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|view| Record {
+                        connection_code: if view.revoked {
+                            None
+                        } else {
+                            view.connection_code
+                        },
                         file_session: view.device.capabilities.iter().any(|capability| {
                             capability == nestlink_protocol::files::FILE_SESSION_CAPABILITY
                         }),
@@ -1681,6 +1696,7 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|request| Record {
+                        connection_code: None,
                         id: request.id.clone(),
                         key: request.id.clone(),
                         title: format!(
@@ -1721,6 +1737,7 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|view| Record {
+                        connection_code: None,
                         id: view.node.id.clone(),
                         key: view.node.id.clone(),
                         title: view.node.name,
@@ -1769,6 +1786,7 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|account| Record {
+                        connection_code: None,
                         id: account.id.clone(),
                         key: account.id.clone(),
                         title: account.name,
@@ -1810,6 +1828,7 @@ async fn load_records(
                     .entries
                     .into_iter()
                     .map(|entry| Record {
+                        connection_code: None,
                         id: entry.resource_id,
                         key: entry.sequence.to_string(),
                         title: entry.event,

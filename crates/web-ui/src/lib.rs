@@ -7,6 +7,7 @@ mod sign_in;
 mod tunnel_card;
 pub use device_card::DeviceCard;
 pub use host_notice::{HostRequestCard, HostSessionBar};
+pub use nestlink_ui_model::{format_device_code, parse_device_code};
 pub use reference::{Glyph, Icon, ScreenArt};
 pub use sign_in::{SignInPage, SignInState};
 pub use tunnel_card::TunnelCard;

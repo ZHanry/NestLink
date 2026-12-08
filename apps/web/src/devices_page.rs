@@ -1,6 +1,7 @@
 use super::{
-    AccessFields, Record, RemoteTarget, Section, SessionOptions, WorkspaceIcon, i18n,
-    open_remote_target, permission_summary, remote_access, t,
+    AccessFields, Record, RemoteDestination, RemoteTarget, Section, SessionOptions, WorkspaceIcon,
+    format_device_code, i18n, open_remote_target, parse_device_code, permission_summary,
+    remote_access, t,
 };
 use leptos::prelude::*;
 #[cfg(target_arch = "wasm32")]
@@ -52,6 +53,7 @@ pub(super) fn DesktopWorkspace(
                     record.file_session,
                     record.key.clone(),
                     record.detail.clone(),
+                    record.connection_code,
                 )
             })
         })
@@ -115,6 +117,14 @@ pub(super) fn DesktopWorkspace(
         let lower = term.to_lowercase();
         let wants_files = file_mode.get();
         rows.with(|rows| {
+            if let Some(code) = parse_device_code(term) {
+                let mut matching = rows
+                    .iter()
+                    .filter(|row| row.connectable && row.connection_code == Some(code));
+                if let Some(first) = matching.next() {
+                    return matching.next().is_none().then(|| first.clone());
+                }
+            }
             let matches = |row: &&Record| {
                 row.connectable
                     && (!wants_files || row.file_session)
@@ -134,11 +144,31 @@ pub(super) fn DesktopWorkspace(
             }
         })
     });
+    let external_code = Memo::new(move |_| {
+        if loading.get() || search_target.with(Option::is_some) {
+            return None;
+        }
+        let code = query.with(|term| parse_device_code(term))?;
+        rows.with(|rows| rows.iter().all(|row| row.connection_code != Some(code)))
+            .then_some(code)
+    });
     let open_device = move |row: &Record, previous| {
         if selected.with_untracked(|chosen| chosen.as_ref() != Some(row)) {
             selected.set(Some(row.clone()));
         }
         focus_device_pane(previous, "selected-device-title".into());
+    };
+    let connect_device = move |row: &Record, files_only| {
+        if row.online == Some(false) || files_only && !row.file_session {
+            file_mode.set(files_only);
+            open_device(row, None);
+            return;
+        }
+        let mut options = SessionOptions::for_device(&row.id);
+        if files_only {
+            options.permissions = remote_access::RequestedPermissions::for_device(&row.id, true);
+        }
+        open_remote_target(remote_target, &row.id, &row.title, options);
     };
     view! {
         <div class="desktop-workspace" class:has-selection=move || selected.with(Option::is_some)>
@@ -165,14 +195,26 @@ pub(super) fn DesktopWorkspace(
                 <form class="device-open" role="search" aria-label=move || t("远程控制设备", "Control a device") on:submit=move |event: leptos::ev::SubmitEvent| {
                     event.prevent_default();
                     if let Some(host) = search_target.get_untracked() {
-                        open_device(&host, None);
+                        connect_device(&host, file_mode.get_untracked());
+                    } else if let Some(code) = external_code.get_untracked() {
+                        let files_only = file_mode.get_untracked();
+                        remote_target.set(Some(RemoteTarget {
+                            destination: RemoteDestination::Code(code),
+                            name: format_device_code(code),
+                            options: SessionOptions {
+                                permissions: remote_access::RequestedPermissions {
+                                    files_only, file_read: files_only, ..Default::default()
+                                },
+                                ..SessionOptions::default()
+                            },
+                        }));
                     }
                 }>
                     <h2>{move || t("远程控制设备", "Control a device")}</h2>
                     <label class="device-search" for="device-search">
                         <Glyph icon=Icon::Monitor />
-                        <span class="visually-hidden">{move || t("搜索设备名或 ID", "Search device name or ID")}</span>
-                        <input id="device-search" type="search" list="remote-device-suggestions" placeholder=move || t("输入设备识别码或名称", "Enter a device ID or name")
+                        <span class="visually-hidden">{move || t("搜索设备名或识别码", "Search device name or code")}</span>
+                        <input id="device-search" type="search" list="remote-device-suggestions" placeholder=move || t("输入设备识别码或名称", "Enter a device code or name")
                             autocomplete="off" prop:value=move || query.get() on:input=move |event| query.set(event_target_value(&event)) />
                     </label>
                     <datalist id="remote-device-suggestions">
@@ -188,10 +230,11 @@ pub(super) fn DesktopWorkspace(
                             <Glyph icon=Icon::Folder />{move || t("文件传输", "File transfer")}
                         </button>
                     </div>
-                    <button class="primary connect-submit" type="submit" disabled=move || search_target.with(Option::is_none)>
+                    <button class="primary connect-submit" type="submit" disabled=move || search_target.with(Option::is_none) && external_code.with(Option::is_none)>
                         {move || t("连接", "Connect")}<Glyph icon=Icon::Arrow />
                     </button>
-                    <p><Glyph icon=Icon::Shield />{move || t("可按设备名称搜索，也可直接输入设备识别码。", "Search by device name or enter its device ID.")}</p>
+                    <p><Glyph icon=Icon::Shield />{move || t("可直接向同账号设备发起连接。连接其他设备需输入临时密码。",
+                        "Connect to devices on this account directly. Other devices require a temporary password.")}</p>
                 </form>
             </div>
             <section class="desktop-directory" id="device-directory" aria-label=move || t("可连接设备", "Remote devices")>
@@ -252,16 +295,7 @@ pub(super) fn DesktopWorkspace(
                         });
                         let connect = Callback::new(move |files_only| {
                             if let Some(row) = row.get_untracked() {
-                                if row.online == Some(false) {
-                                    file_mode.set(files_only);
-                                    open_device(&row, None);
-                                    return;
-                                }
-                                let mut options = SessionOptions::for_device(&row.id);
-                                if files_only && row.file_session {
-                                    options.permissions = remote_access::RequestedPermissions::for_device(&row.id, true);
-                                }
-                                open_remote_target(remote_target, &row.id, &row.title, options);
+                                connect_device(&row, files_only);
                             }
                         });
                         view! {
@@ -291,7 +325,7 @@ pub(super) fn DesktopWorkspace(
                         focus_device_pane(Some("device-detail"), format!("host-row-{}", row.key));
                     }
                 }>
-                {move || if let Some((id, name, file_session, key, detail)) = device.get() {
+                {move || if let Some((id, name, file_session, key, detail, device_code)) = device.get() {
                     let mut draft = SessionOptions::for_device(&id);
                     if file_session && file_mode.get_untracked() {
                         draft.permissions = remote_access::RequestedPermissions::for_device(&id, true);
@@ -309,7 +343,7 @@ pub(super) fn DesktopWorkspace(
                     let launch_id = id.clone();
                     let launch_name = name.clone();
                     let launch = move |_| open_remote_target(remote_target, &launch_id, &launch_name, options.get_untracked());
-                    let copy_id = id.clone();
+                    let copy_code = device_code.map(format_device_code);
                     let desktop_mode = set_mode.clone();
                     let row_id = format!("host-row-{key}");
                     view! {
@@ -336,10 +370,14 @@ pub(super) fn DesktopWorkspace(
                             <details class="connection-facts">
                                 <summary>{move || t("设备信息", "Device details")}</summary>
                                 <dl class="device-facts">
-                                    <dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{id}</code></dd>
+                                    {device_code.map(|code| view! {
+                                        <dt>{move || t("设备识别码", "Device code")}</dt><dd><code>{format_device_code(code)}</code></dd>
+                                    })}
                                     <dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd>
                                 </dl>
-                                <super::CopyText value=copy_id label=Signal::derive(move || t("复制设备 ID", "Copy device ID")) />
+                                {copy_code.map(|code| view! {
+                                    <super::CopyText value=code label=Signal::derive(move || t("复制识别码", "Copy device code")) />
+                                })}
                             </details>
                         </div>
                         <footer class="desktop-detail-actions"><span class="request-summary" aria-live="polite">{move || options.with(|draft| {

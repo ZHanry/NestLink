@@ -1,7 +1,7 @@
 //! The page owns authorization, media and stop cleanup for a persistent browser
 //! installation. Access methods retain their explicit authorization boundaries.
 use crate::{
-    Api, RemoteTarget, SdkHandle,
+    Api, RemoteDestination, RemoteTarget, SdkHandle,
     remote_access::{AccessFields, RequestedPermissions, SessionOptions},
 };
 use gloo_timers::{
@@ -209,6 +209,11 @@ struct RemoteRun {
     clipboard: RefCell<Option<BrowserClipboard>>,
     data_consent: [LocalDataApproval; 4],
     password_submission: RefCell<Option<PasswordSubmission>>,
+}
+
+enum SessionTarget {
+    Device { id: String, access: AccessMethod },
+    Code { code: u32, password: Secret },
 }
 
 impl RemoteRun {
@@ -476,6 +481,17 @@ pub fn RemotePanel(
     let files_only = move || options.with(|draft| draft.permissions.files_only);
     let password_offer = RwSignal::new(None::<PasswordOffer>);
     let remote_password = RwSignal::new(Zeroizing::new(String::new()));
+    let code_password_valid = RwSignal::new(false);
+    let code_password = NodeRef::<leptos::html::Input>::new();
+    let code_dialog = NodeRef::<leptos::html::Dialog>::new();
+    let remote_dialog = NodeRef::<leptos::html::Dialog>::new();
+    let by_code = move || {
+        target.with(|value| {
+            value
+                .as_ref()
+                .is_some_and(|host| matches!(host.destination, RemoteDestination::Code(_)))
+        })
+    };
     let fullscreen = RwSignal::new(false);
     let active = RwSignal::new(false);
     let connection_seconds = RwSignal::new(0_u32);
@@ -514,6 +530,12 @@ pub fn RemotePanel(
     // Only redacted values outlive cleanup. No peer, key or permission owner is retained.
     let last_diagnostic: StoredValue<Option<RemoteDiagnosticSnapshot>, LocalStorage> =
         StoredValue::new_local(None);
+    let clear_code_password = move || {
+        if let Some(field) = code_password.get_untracked() {
+            field.set_value("");
+        }
+        code_password_valid.set(false);
+    };
     let reset = move || {
         generation.update(|value| *value = value.saturating_add(1));
         reconnect_generation.set(None);
@@ -542,6 +564,7 @@ pub fn RemotePanel(
         toolbar_timeout.set_value(None);
         password_offer.set(None);
         remote_password.set(Zeroizing::new(String::new()));
+        clear_code_password();
         exit_remote_fullscreen();
     };
 
@@ -552,7 +575,7 @@ pub fn RemotePanel(
         let _ = fullscreen_observer.try_update_value(|observer| *observer = None);
     });
 
-    let start = move || {
+    let start = move |password: Option<Secret>| {
         if active.get_untracked() {
             return;
         }
@@ -583,9 +606,19 @@ pub fn RemotePanel(
             );
             return;
         }
-        let Some(requested_access) = AccessMethod::parse(&selected.access_method) else {
-            problem.set(t("请选择有效的授权方式。", "Choose a valid access method.").into());
-            return;
+        let session_target = match (host.destination, password) {
+            (RemoteDestination::Device(id), None) => {
+                let Some(access) = AccessMethod::parse(&selected.access_method) else {
+                    problem
+                        .set(t("请选择有效的授权方式。", "Choose a valid access method.").into());
+                    return;
+                };
+                SessionTarget::Device { id, access }
+            }
+            (RemoteDestination::Code(code), Some(password)) => {
+                SessionTarget::Code { code, password }
+            }
+            _ => return,
         };
         let video = web_sys::window()
             .and_then(|window| window.document())
@@ -613,7 +646,11 @@ pub fn RemotePanel(
         };
         video.set_src_object(Some(&stream));
         let request_id = nestlink_auth::random_id();
-        let diagnostics = BrowserConnectionDiagnostics::preflight(&request_id, &host.id);
+        let remote_id = match &session_target {
+            SessionTarget::Device { id, .. } => Some(id.as_str()),
+            SessionTarget::Code { .. } => None,
+        };
+        let diagnostics = BrowserConnectionDiagnostics::preflight(&request_id, remote_id);
         diagnostics.mark(ConnectionStage::RequestStarted);
         let run = Rc::new(RemoteRun {
             live_connected,
@@ -660,10 +697,9 @@ pub fn RemotePanel(
         spawn_local(async move {
             let result = run_session(
                 run.clone(),
-                host,
+                session_target,
                 requested,
                 requested_path,
-                requested_access,
                 SessionUi {
                     phase,
                     status,
@@ -802,9 +838,41 @@ pub fn RemotePanel(
             let _ = problem.try_set(i18n::join_feedback(&problems, " "));
         });
     };
-    let close = move |_| {
+    let close_connection = move || {
         reset();
         target.set(None);
+    };
+    let close = move |_| close_connection();
+    let show_code_prompt = move || {
+        clear_code_password();
+        if let Some(prompt) = code_dialog.get_untracked() {
+            if let Some(dialog) = remote_dialog.get_untracked() {
+                dialog.close();
+            }
+            let _ = prompt.show_modal();
+        }
+    };
+    let retry_connection = move || {
+        if by_code() {
+            show_code_prompt();
+        } else {
+            start(None);
+        }
+    };
+    let submit_code_password = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if let Some(input) = code_password.get_untracked()
+            && let Some(prompt) = code_dialog.get_untracked()
+            && let Some(dialog) = remote_dialog.get_untracked()
+        {
+            let mut password = Zeroizing::new(input.value());
+            if !(12..=1024).contains(&password.len()) || dialog.show_modal().is_err() {
+                return;
+            }
+            clear_code_password();
+            prompt.close();
+            start(Some(Secret::from_text(std::mem::take(&mut *password))));
+        }
     };
     let play = move |_| {
         if let Some(run) = owner.get_value()
@@ -940,18 +1008,18 @@ pub fn RemotePanel(
             untrack(|| {
                 reconnect_generation.set(None);
                 if generation.get_untracked() == revision && !active.get_untracked() {
-                    start();
+                    retry_connection();
                 }
             });
         }
     });
-    let remote_dialog = NodeRef::<leptos::html::Dialog>::new();
     // A launch comes from the device action. Mount the media element before starting,
     // and consume the intent once even if the dialog or another signal notifies again.
-    Effect::new(move |previous: Option<Option<(u64, String)>>| {
+    Effect::new(move |previous: Option<Option<(u64, RemoteDestination)>>| {
         let revision = session_revision.get();
         let host = target.get();
         let dialog = remote_dialog.get();
+        let prompt = code_dialog.get();
         let previous = previous.flatten();
         untrack(|| {
             let Some(host) = host else {
@@ -968,15 +1036,20 @@ pub fn RemotePanel(
             let Some(dialog) = dialog else {
                 return previous;
             };
-            let key = (revision, host.id);
+            let use_code = matches!(host.destination, RemoteDestination::Code(_));
+            if use_code && prompt.is_none() {
+                return previous;
+            }
+            let key = (revision, host.destination);
             if previous.as_ref() != Some(&key) {
                 reset();
                 options.set(host.options);
                 problem.set(String::new());
-                if !dialog.open() {
-                    let _ = dialog.show_modal();
+                if use_code {
+                    show_code_prompt();
+                } else if dialog.open() || dialog.show_modal().is_ok() {
+                    start(None);
                 }
-                start();
             }
             Some(key)
         })
@@ -1051,6 +1124,27 @@ pub fn RemotePanel(
     };
     view! {
         <Show when=move || target.get().is_some()>
+            <dialog id="remote-code-password" node_ref=code_dialog class="task-dialog"
+                aria-labelledby="remote-code-heading"
+                on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); close_connection(); }>
+                <button class="dialog-close" type="button" aria-label=move || t("关闭", "Close") on:click=close>"×"</button>
+                <form class="form-stack" on:submit=submit_code_password>
+                    <h2 id="remote-code-heading">{move || t("临时密码", "Temporary password")}</h2>
+                    <p class="muted">{move || target.with(|value| value.as_ref().map(|host| host.name.clone()).unwrap_or_default())}</p>
+                    <label for="remote-code-password-value">{move || t("输入对方提供的临时密码", "Enter the temporary password from the other device")}</label>
+                    <input id="remote-code-password-value" node_ref=code_password type="password"
+                        required minlength="12" maxlength="1024" autocomplete="off" spellcheck="false" autofocus
+                        on:input=move |event| {
+                            let input = Zeroizing::new(event_target_value(&event));
+                            code_password_valid.set((12..=1024).contains(&input.len()));
+                        } />
+                    <p class="form-error" role="alert">{move || problem.get()}</p>
+                    <div class="remote-code-actions">
+                        <button class="secondary" type="button" on:click=close>{move || t("取消", "Cancel")}</button>
+                        <button class="primary" type="submit" disabled=move || !code_password_valid.get()>{move || t("连接", "Connect")}</button>
+                    </div>
+                </form>
+            </dialog>
             <dialog node_ref=remote_dialog id="remote-session" class="remote-session"
                 class:remote-streaming=move || picture.get() && !files_only()
                 class:remote-tools-open=move || tools_open.get()
@@ -1248,15 +1342,15 @@ pub fn RemotePanel(
                 </Show>
                 </div>
                 <footer class="remote-footer">
-                    <div class="remote-permission-controls"><button class="secondary" type="button" aria-controls="remote-permissions" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限与连接方式", "Access and connection")}</button><span>{move || approved_paths.with(|paths| if paths.is_empty() {
+                    <div class="remote-permission-controls"><button class="secondary" type="button" hidden=by_code aria-controls="remote-permissions" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限与连接方式", "Access and connection")}</button><span>{move || approved_paths.with(|paths| if paths.is_empty() {
                         t("权限按本次请求授予", "Access is granted per request").to_owned()
                     } else {
                         localized_format!("获准路径：{}", "Approved paths: {}", password_paths(paths))
                     })}</span></div>
-                    <div id="remote-permissions" class="remote-permissions" hidden=move || !options_open.get()>
+                    <div id="remote-permissions" class="remote-permissions" hidden=move || by_code() || !options_open.get()>
                         <AccessFields options disabled=Signal::derive(move || active.get()) />
                     </div>
-                    <button class="primary" type="button" on:click=move |_| start() disabled=move || active.get() || !options.with(|draft| draft.permissions.valid())>{move || t("重新连接", "Reconnect")}</button>
+                    <button class="primary" type="button" on:click=move |_| retry_connection() disabled=move || active.get() || !options.with(|draft| draft.permissions.valid())>{move || t("重新连接", "Reconnect")}</button>
                 </footer>
                 <div class="remote-error-slot"><Show when=move || !problem.get().is_empty()><p class="error-message remote-error" role="alert" tabindex="0">{move || problem.get()}</p></Show></div>
             </dialog>
@@ -1278,10 +1372,9 @@ where
 
 async fn run_session(
     run: Rc<RemoteRun>,
-    host: RemoteTarget,
+    target: SessionTarget,
     requested: RequestedPermissions,
     path_mode: String,
-    access_method: AccessMethod,
     ui: SessionUi,
 ) -> Result<(), String> {
     let mode = PeerPathMode::parse(&path_mode).map_err(|problem| {
@@ -1329,19 +1422,38 @@ async fn run_session(
     let permissions = requested.scope();
     run.request_created.set(true);
     run.diagnostics.mark(ConnectionStage::RequestSubmitting);
+    let access_method = match &target {
+        SessionTarget::Device { access, .. } => Some(*access),
+        SessionTarget::Code { .. } => None,
+    };
     let creation = async {
-        let request = RemoteRequest {
-            id: run.id.clone(),
-            controller_device_id: identity.device_id.clone(),
-            host_device_id: host.id,
-            permissions,
-            path_mode,
-        };
         let sdk = run.sdk.lock().await;
-        match access_method {
-            AccessMethod::TrustedDevice => sdk.create_trusted_remote(request).await,
-            AccessMethod::LocalApproval | AccessMethod::Password => {
-                sdk.create_remote(request).await
+        match target {
+            SessionTarget::Code { code, password } => {
+                sdk.request_remote_device_code_with_id(
+                    &identity,
+                    run.id.clone(),
+                    code,
+                    permissions,
+                    path_mode,
+                    password,
+                )
+                .await
+            }
+            SessionTarget::Device { id, access } => {
+                let request = RemoteRequest {
+                    id: run.id.clone(),
+                    controller_device_id: identity.device_id.clone(),
+                    host_device_id: id,
+                    permissions,
+                    path_mode,
+                };
+                match access {
+                    AccessMethod::TrustedDevice => sdk.create_trusted_remote(request).await,
+                    AccessMethod::LocalApproval | AccessMethod::Password => {
+                        sdk.create_remote(request).await
+                    }
+                }
             }
         }
     }
@@ -1355,9 +1467,18 @@ async fn run_session(
             // its later DELETE fail with 403 and block every replacement run.
             // A transport/parse failure, 5xx or conflicting ID can still hide
             // a committed resource, so their cleanup ownership is retained.
-            if matches!(&problem, nestlink_sdk::SdkError::Api(status, _) if matches!(status.as_u16(), 400 | 401 | 403 | 429))
-            {
-                run.request_created.set(false);
+            if let nestlink_sdk::SdkError::Api(status, _) = &problem {
+                if matches!(status.as_u16(), 400 | 401 | 403 | 429)
+                    || access_method.is_none() && status.as_u16() == 404
+                {
+                    run.request_created.set(false);
+                }
+                if access_method.is_none() && matches!(status.as_u16(), 401 | 403) {
+                    return Err(t(
+                        "无法验证设备识别码和临时密码。请检查后重试。",
+                        "Couldn't verify the device code and temporary password. Check both and try again.",
+                    ).into());
+                }
             }
             return Err(i18n::sdk_error(&problem).into());
         }
@@ -1365,18 +1486,18 @@ async fn run_session(
     run.diagnostics.mark(ConnectionStage::RequestSubmitted);
     run.check()?;
     run.diagnostics.mark(ConnectionStage::AwaitApproval);
-    if access_method == AccessMethod::Password {
+    if access_method == Some(AccessMethod::Password) {
         authorize_password(&run, &identity, &view, ui).await?;
     }
     ui.status(match access_method {
-        AccessMethod::LocalApproval => t(
+        Some(AccessMethod::LocalApproval) => t(
             "等待被控设备批准本次访问权限…",
             "Waiting for the remote device to approve this request…",
         ),
-        AccessMethod::TrustedDevice => {
+        Some(AccessMethod::TrustedDevice) => {
             t("正在核验受信设备授权…", "Checking trusted-device approval…")
         }
-        AccessMethod::Password => t(
+        Some(AccessMethod::Password) | None => t(
             "正在核验本次密码授权…",
             "Checking password approval for this request…",
         ),

@@ -74,6 +74,20 @@ pub fn format_device_code(code: u32) -> String {
     )
 }
 
+pub fn parse_device_code(input: &str) -> Option<u32> {
+    let digits: String = input
+        .chars()
+        .filter(|value| !value.is_ascii_whitespace())
+        .collect();
+    if digits.len() != 9 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits
+        .parse::<u32>()
+        .ok()
+        .filter(|code| *code >= 100_000_000)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Workspace {
     pub generation: u64,

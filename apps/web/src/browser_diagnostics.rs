@@ -22,10 +22,10 @@ mod wasm {
             .filter(|now| now.is_finite() && *now >= 0.0)
     }
     impl BrowserConnectionDiagnostics {
-        pub fn preflight(request: &str, remote: &str) -> Self {
+        pub fn preflight(request: &str, remote: Option<&str>) -> Self {
             let mut timeline = ConnectionTimeline::new(request, 0, js_sys::Date::now() as u64);
             timeline.remote_device_sha256 =
-                Some(nestlink_protocol::diagnostics::request_hash(remote));
+                remote.map(nestlink_protocol::diagnostics::request_hash);
             Self {
                 started_ms: monotonic_ms().unwrap_or(f64::NAN),
                 timeline: Rc::new(RefCell::new(timeline)),

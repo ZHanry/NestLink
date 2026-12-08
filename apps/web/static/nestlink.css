@@ -189,6 +189,15 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   box-shadow: 0 18px 64px #15121e40;
 }
 .task-dialog::backdrop, .remote-session::backdrop { background: #19162296; }
+#remote-code-password {
+  --task-dialog-width: 420px;
+  --task-dialog-radius: var(--radius-sheet);
+}
+.remote-code-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
 .task-dialog > .policy-form { margin: 0; padding: 0; border: 0; }
 .dialog-head { padding: 22px 26px; border-bottom: 1px solid var(--divider); background: color-mix(in srgb, var(--canvas) 60%, var(--paper)); }
 .dialog-head p { margin: 0; color: var(--subtle); font-size: 13px; }

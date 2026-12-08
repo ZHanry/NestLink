@@ -117,7 +117,28 @@ impl Sdk {
         path_mode: String,
         password: Secret,
     ) -> Result<RemoteView, SdkError> {
-        if !(100_000_000..=999_999_999).contains(&code) {
+        self.request_remote_device_code_with_id(
+            controller,
+            random_id(),
+            code,
+            permissions,
+            path_mode,
+            password,
+        )
+        .await
+    }
+
+    /// Let a caller retain the request ID for cleanup after a lost response.
+    pub async fn request_remote_device_code_with_id(
+        &self,
+        controller: &DeviceIdentity,
+        request_id: String,
+        code: u32,
+        permissions: Vec<i32>,
+        path_mode: String,
+        password: Secret,
+    ) -> Result<RemoteView, SdkError> {
+        if !valid_id(&request_id) || !(100_000_000..=999_999_999).contains(&code) {
             return Err(SdkError::Invalid);
         }
         let challenge: EnrollmentChallenge = self
@@ -130,7 +151,7 @@ impl Sdk {
         }
         let actor = self.principal().ok_or(SdkError::SignIn)?;
         let choice = RemoteDeviceCodeChoice {
-            id: random_id(),
+            id: request_id,
             controller_device_id: controller.device_id.clone(),
             code,
             permissions,
