@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 use nestlink_protocol::Permission;
+use nestlink_protocol::permissions::PermissionSet;
 use nestlink_web::i18n::text as t;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -30,24 +31,16 @@ impl Default for RequestedPermissions {
 
 impl RequestedPermissions {
     pub(super) fn scope(self) -> Vec<i32> {
-        [
-            (!self.files_only, Permission::View),
-            (!self.files_only && self.audio, Permission::Audio),
-            (!self.files_only && self.input, Permission::Input),
-            (self.file_read, Permission::FileRead),
-            (self.file_write, Permission::FileWrite),
-            (
-                !self.files_only && self.clipboard_read,
-                Permission::ClipboardRead,
-            ),
-            (
-                !self.files_only && self.clipboard_write,
-                Permission::ClipboardWrite,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(enabled, capability)| enabled.then_some(capability as i32))
-        .collect()
+        PermissionSet {
+            view: !self.files_only,
+            audio: !self.files_only && self.audio,
+            input: !self.files_only && self.input,
+            file_read: self.file_read,
+            file_write: self.file_write,
+            clipboard_read: !self.files_only && self.clipboard_read,
+            clipboard_write: !self.files_only && self.clipboard_write,
+        }
+        .wire()
     }
 
     pub(super) fn valid(self) -> bool {
@@ -215,8 +208,8 @@ mod tests {
             RequestedPermissions::default().scope(),
             [
                 Permission::View,
-                Permission::Audio,
                 Permission::Input,
+                Permission::Audio,
                 Permission::ClipboardRead,
                 Permission::ClipboardWrite
             ]

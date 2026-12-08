@@ -570,6 +570,14 @@ pub struct Event {
     pub result: OperationResult,
 }
 
+/// Live notifications tell consumers when to refresh their usual authorized reads.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagementUpdates {
+    pub connected: bool,
+    pub devices_changed: u64,
+    pub requests_changed: u64,
+}
+
 /// Each update is a new immutable snapshot. All lists are actual SDK responses;
 /// `None` means not loaded, while an empty loaded list means the server returned none.
 #[derive(Clone, Serialize, Deserialize)]
@@ -602,6 +610,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub service_edge_namespace: Section<ServiceEdgeNamespaceView>,
     pub requests: Section<Vec<RemoteView>>,
+    #[serde(default)]
+    pub management_updates: ManagementUpdates,
     pub selected_request: Section<RemoteView>,
     #[serde(default)]
     pub selected_media_scope: Section<Option<nestlink_protocol::media_authority::FrozenMediaScope>>,
@@ -662,6 +672,7 @@ impl Default for Snapshot {
             selected_service: Section::default(),
             service_edge_namespace: Section::default(),
             requests: Section::default(),
+            management_updates: ManagementUpdates::default(),
             selected_request: Section::default(),
             selected_media_scope: Section::default(),
             native_session: Section::default(),

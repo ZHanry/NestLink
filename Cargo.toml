@@ -30,6 +30,8 @@ members = [
     "crates/app-core",
     "crates/local-ipc",
     "crates/app-ipc",
+    "crates/desktop-bridge",
+    "crates/web-ui",
     "apps/server",
     "apps/web",
     "apps/daemon",
@@ -78,9 +80,11 @@ nestlink-sdk = { version = "=1.0.0-rc.2", path = "crates/sdk" }
 nestlink-app-core = { version = "=1.0.0-rc.2", path = "crates/app-core" }
 nestlink-local-ipc = { version = "=1.0.0-rc.2", path = "crates/local-ipc" }
 nestlink-app-ipc = { version = "=1.0.0-rc.2", path = "crates/app-ipc" }
+nestlink-desktop-bridge = { version = "=1.0.0-rc.2", path = "crates/desktop-bridge" }
+nestlink-web-ui = { version = "=1.0.0-rc.2", path = "crates/web-ui" }
 nestlink-privileged = { version = "=1.0.0-rc.2", path = "apps/privileged" }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
+serde_json = "1.0.157"
 schemars = "1.2.1"
 thiserror = "2.0.17"
 prost = "0.14.1"

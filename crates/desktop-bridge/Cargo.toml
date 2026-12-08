@@ -1,0 +1,20 @@
+[package]
+name = "nestlink-desktop-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+nestlink-app-core.workspace = true
+nestlink-app-ipc.workspace = true
+nestlink-local-ipc.workspace = true
+nestlink-protocol.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

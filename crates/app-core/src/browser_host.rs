@@ -342,6 +342,8 @@ pub async fn run_browser_host(
     let mut diagnostic = None;
     let mut preparation_generation = 0;
     let mut startup_cancel = cancel.clone();
+    let mut presence = crate::presence::PresenceReporter::default();
+    presence.update(&sdk, &installation);
 
     let startup = async {
         ensure_not_cancelled(&cancel)?;
@@ -727,6 +729,7 @@ pub async fn run_browser_host(
         loop {
             diagnostic_stage = BrowserHostDiagnosticStage::HostLoop;
             ensure_not_cancelled(&cancel)?;
+            presence.update(&sdk, &installation);
             if last_access_refresh.elapsed() >= ACCESS_REFRESH_INTERVAL {
                 // Keep the background host authenticated independently while it
                 // owns the SDK. The rotated SDK is returned to AppCore on exit.

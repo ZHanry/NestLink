@@ -12,6 +12,8 @@ CSS = Path("apps/web/static/nestlink-tokens.css")
 HEX = re.compile(r"#[0-9A-Fa-f]{6}\Z")
 CSS_FONT_FAMILY = re.compile(r"[A-Za-z0-9 ,.\"'_-]{1,160}\Z")
 RAIL_COLORS = ("rail", "rail-text", "rail-muted", "rail-selected", "rail-hover", "rail-focus")
+LOGIN_COLORS = ("start", "end", "glow", "edge", "preview", "plate", "foreground", "secondary")
+LOGIN_SIZES = ("display", "padding", "preview-offset", "panel-width", "control-height")
 
 
 def unique_object(pairs):
@@ -61,6 +63,11 @@ def read_tokens(path):
     media = object_value(tokens.get("media"), "media")
     for key in ("canvas", "foreground"):
         color_value(media.get(key), f"media.{key}")
+    login = object_value(tokens.get("login"), "login")
+    for key in LOGIN_COLORS:
+        color_value(login.get(key), f"login.{key}")
+    for key in (*LOGIN_SIZES, "shadow-y", "shadow-blur"):
+        bounded_number(login.get(key.replace("-", "_")), f"login.{key}", 1, 512)
     typography = object_value(tokens.get("type"), "type")
     for key in ("body", "small", "title", "section"):
         bounded_number(typography.get(key), f"type.{key}", 8, 64)
@@ -83,6 +90,13 @@ def read_tokens(path):
 
 
 def css_value(tokens, mode, key):
+    if key.startswith("login-"):
+        login = tokens["login"]
+        name = key.removeprefix("login-")
+        if name == "shadow":
+            return f"0 {login['shadow_y']}px {login['shadow_blur']}px color-mix(in srgb, var(--login-end) 70%, transparent)"
+        value = login[name.replace("-", "_")]
+        return f"{value}px" if name in LOGIN_SIZES else value
     if key in RAIL_COLORS:
         return tokens[mode][key.replace("-", "_")]
     if key == "plum":
@@ -155,6 +169,10 @@ def css_variables(tokens, mode):
     items = []
     for key in CSS_COLORS + CSS_SIZES + CSS_FONTS:
         items.append(f"  --{key}: {css_value(tokens, mode, key)};")
+    if mode == "light":
+        for name in (*LOGIN_COLORS, *LOGIN_SIZES, "shadow"):
+            key = f"login-{name}"
+            items.append(f"  --{key}: {css_value(tokens, mode, key)};")
     return items
 
 

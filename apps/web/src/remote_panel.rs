@@ -185,6 +185,8 @@ impl SessionUi {
 
 struct RemoteRun {
     sdk: SdkHandle,
+    live_connected: RwSignal<bool>,
+    approval_change: RwSignal<u64>,
     id: String,
     diagnostics: BrowserConnectionDiagnostics,
     control_attempt: RefCell<Option<ControlAttempt>>,
@@ -463,6 +465,8 @@ pub fn RemotePanel(
     api: Api,
     target: RwSignal<Option<RemoteTarget>>,
     session_revision: RwSignal<u64>,
+    live_connected: RwSignal<bool>,
+    approval_change: RwSignal<u64>,
 ) -> impl IntoView {
     let options = RwSignal::new(SessionOptions::default());
     let files_only = move || options.with(|draft| draft.permissions.files_only);
@@ -475,7 +479,9 @@ pub fn RemotePanel(
     let approved_paths = RwSignal::new(Vec::<i32>::new());
     let data_ready = RwSignal::new(false);
     let audio_ready = RwSignal::new(false);
-    let muted = RwSignal::new(false);
+    let muted = RwSignal::new(true);
+    let playing = RwSignal::new(false);
+    let sound_unlocked = RwSignal::new(false);
     let original_size = RwSignal::new(false);
     let displays = RwSignal::new(None::<PeerDisplaySnapshot>);
     let display_switching = RwSignal::new(false);
@@ -513,7 +519,9 @@ pub fn RemotePanel(
         approved_paths.set(Vec::new());
         data_ready.set(false);
         audio_ready.set(false);
-        muted.set(false);
+        muted.set(true);
+        playing.set(false);
+        sound_unlocked.set(false);
         original_size.set(false);
         displays.set(None);
         display_switching.set(false);
@@ -596,6 +604,8 @@ pub fn RemotePanel(
         let diagnostics = BrowserConnectionDiagnostics::preflight(&request_id, &host.id);
         diagnostics.mark(ConnectionStage::RequestStarted);
         let run = Rc::new(RemoteRun {
+            live_connected,
+            approval_change,
             sdk,
             id: request_id,
             diagnostics,
@@ -796,6 +806,20 @@ pub fn RemotePanel(
             }
         }
     };
+    let set_playback_muted = UnsyncCallback::new(move |value: bool| {
+        if let Some(run) = owner.get_value()
+            && run.check().is_ok()
+        {
+            run.video.set_muted(value);
+            muted.set(value);
+            sound_unlocked.set(true);
+        }
+    });
+    let unlock_sound = UnsyncCallback::new(move |()| {
+        if audio_ready.get_untracked() && !sound_unlocked.get_untracked() {
+            set_playback_muted.run(false);
+        }
+    });
     let submit_password = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if !active.get_untracked() {
@@ -967,7 +991,7 @@ pub fn RemotePanel(
                             <span class="visually-hidden">{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</span>
                         </button>
                         <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("操作中心", "Control center") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><SessionGlyph path="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M15 9v6 M10 15v6" /><span class="visually-hidden">{move || t("操作中心", "Control center")}</span></button>
-                        <button hidden=files_only class="secondary session-tool" type="button" title=move || t("播放画面与声音", "Play video and audio") on:click=play disabled=move || !active.get()><SessionGlyph path="M8 4l12 8-12 8z" /><span class="visually-hidden">{move || t("播放画面与声音", "Play video and audio")}</span></button>
+                        <button hidden=move || files_only() || playing.get() || phase.get() < 2 class="secondary session-tool" type="button" title=move || t("开始播放", "Start playback") on:click=play disabled=move || !active.get()><SessionGlyph path="M8 4l12 8-12 8z" /><span class="visually-hidden">{move || t("开始播放", "Start playback")}</span></button>
                         <button class="danger session-disconnect" type="button" title=move || t("停止连接", "Stop connection") on:click=stop disabled=move || !active.get()><SessionGlyph path="M7 7h10v10H7z" />{move || t("停止连接", "Stop connection")}</button>
                         <button class="secondary session-tool" type="button" title=move || t("关闭", "Close") on:click=close><SessionGlyph path="M6 6l12 12 M18 6 6 18" /><span class="visually-hidden">{move || t("关闭", "Close")}</span></button>
                     </div>
@@ -995,7 +1019,7 @@ pub fn RemotePanel(
                                 <option value="fit">{move || t("适应窗口", "Fit to window")}</option>
                                 <option value="original">{move || t("原始尺寸", "Original size")}</option>
                             </select></label>
-                            <label><input type="checkbox" prop:checked=move || muted.get() disabled=move || !active.get() || !audio_ready.get() on:change=move |ev| muted.set(event_target_checked(&ev)) />{move || t("本机静音", "Mute playback")}</label>
+                            <label><input type="checkbox" prop:checked=move || muted.get() disabled=move || !active.get() || !audio_ready.get() on:change=move |ev| set_playback_muted.run(event_target_checked(&ev)) />{move || t("本机静音", "Mute playback")}</label>
                         </div>
                         </section>
                         <RemoteVideoSettings snapshot=quality submit=submit_video_settings />
@@ -1028,8 +1052,11 @@ pub fn RemotePanel(
                     </section>
                 </Show>
                 <Show when=files_only><section class="file-session-stage" aria-label=move || t("仅传文件", "Files only")><RemoteDataPanel owner=owner ready=data_ready files_only=true /></section></Show>
-                <div hidden=files_only class="remote-stage" class:original-size=move || original_size.get() && picture.get()>
-                    <video id="remote-view-video" autoplay playsinline prop:muted=move || muted.get() class=move || if picture.get() { "remote-video visible" } else { "remote-video" } aria-label=move || t("远程屏幕", "Remote screen") />
+                <div hidden=files_only class="remote-stage" class:original-size=move || original_size.get() && picture.get()
+                    on:pointerdown=move |_| unlock_sound.run(()) on:keydown=move |_| unlock_sound.run(())>
+                    <video id="remote-view-video" autoplay playsinline prop:muted=move || muted.get()
+                        on:playing=move |_| playing.set(true) on:pause=move |_| playing.set(false)
+                        class=move || if picture.get() { "remote-video visible" } else { "remote-video" } aria-label=move || t("远程屏幕", "Remote screen") />
                     <Show when=move || options.with(|draft| draft.permissions.input) && active.get()>
                         <textarea id="remote-input-text" class="remote-input-text" disabled=move || display_switching.get() || !data_ready.get() aria-label=move || t("发送到远程设备的文本", "Text to send to the remote device") placeholder=move || t("点击后输入文本或使用输入法", "Click to type text or use your input method") rows="1"></textarea>
                     </Show>
@@ -1209,6 +1236,7 @@ async fn run_session(
             )
             .into());
         }
+        let seen = run.approval_change.try_get_untracked();
         let view =
             managed_request(&run, async { run.sdk.lock().await.remote(&run.id).await }).await?;
         run.check()?;
@@ -1217,7 +1245,20 @@ async fn run_session(
                 *run.control_attempt.borrow_mut() = ControlAttempt::approved(&view);
                 break;
             }
-            "pending" => TimeoutFuture::new(400).await,
+            "pending" => {
+                while run.live_connected.try_get_untracked() == Some(true)
+                    && run.approval_change.try_get_untracked() == seen
+                    && performance_ms()? < approval_deadline
+                {
+                    TimeoutFuture::new(75).await;
+                    run.check()?;
+                }
+                if run.live_connected.try_get_untracked() != Some(true)
+                    && run.approval_change.try_get_untracked() == seen
+                {
+                    TimeoutFuture::new(400).await;
+                }
+            }
             _ => {
                 run.diagnostics.failure(ConnectionFailure::ApprovalRejected);
                 return Err(t(

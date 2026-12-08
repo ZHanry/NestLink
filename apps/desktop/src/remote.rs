@@ -11,6 +11,7 @@ use nestlink_protocol::Permission;
 use nestlink_protocol::api::{
     ApprovalChoice, CandidateKind, DeviceView, RemoteView, Transport, TrustChoice,
 };
+use nestlink_protocol::permissions::PermissionSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
@@ -29,9 +30,12 @@ pub(crate) struct RemoteForm {
     pub(super) host_device_id: Option<String>,
     pub(super) flow: Option<crate::remote_flow::ConnectionFlow>,
     pub(super) next_inbox_poll: std::time::Instant,
+    pub(super) next_devices_poll: std::time::Instant,
+    pub(super) devices_read: u64,
+    pub(super) requests_read: u64,
     search: String,
     inspector_tab: usize,
-    pub(super) permissions: [bool; 7],
+    pub(super) permissions: PermissionSet,
     permission_device: Option<String>,
     file_directions: [bool; 2],
     pub(super) path: String,
@@ -40,7 +44,7 @@ pub(crate) struct RemoteForm {
     approval: Option<ApprovalDraft>,
     host_password: Zeroizing<String>,
     host_password_confirm: Zeroizing<String>,
-    host_password_permissions: [bool; 7],
+    host_password_permissions: PermissionSet,
     host_password_paths: [bool; 2],
     host_password_days: u8,
     one_time_password: Zeroizing<String>,
@@ -57,9 +61,12 @@ impl Default for RemoteForm {
             host_device_id: None,
             flow: None,
             next_inbox_poll: std::time::Instant::now(),
+            next_devices_poll: std::time::Instant::now(),
+            devices_read: 0,
+            requests_read: 0,
             search: String::new(),
             inspector_tab: 0,
-            permissions: Self::DESKTOP_PERMISSIONS,
+            permissions: PermissionSet::DESKTOP,
             permission_device: None,
             file_directions: [true, false],
             path: "direct_preferred".into(),
@@ -68,7 +75,7 @@ impl Default for RemoteForm {
             approval: None,
             host_password: Zeroizing::default(),
             host_password_confirm: Zeroizing::default(),
-            host_password_permissions: [true, false, false, false, false, false, false],
+            host_password_permissions: PermissionSet::VIEW_ONLY,
             host_password_paths: [true, true],
             host_password_days: 1,
             one_time_password: Zeroizing::default(),
@@ -80,12 +87,9 @@ impl Default for RemoteForm {
     }
 }
 impl RemoteForm {
-    const DESKTOP_PERMISSIONS: [bool; 7] = [true, true, true, false, false, true, true];
-    const VIEW_ONLY_PERMISSIONS: [bool; 7] = [true, false, false, false, false, false, false];
-
     pub(super) fn request_permissions(&self, host: Option<&DeviceView>) -> Option<Vec<i32>> {
         if self.tab != RemoteTab::Files {
-            return Some(selected(&self.permissions));
+            return Some(self.permissions.wire());
         }
         let host = host?;
         if host.revoked
@@ -98,7 +102,12 @@ impl RemoteForm {
             return None;
         }
         let [read, write] = self.file_directions;
-        let permissions = selected(&[false, false, false, read, write, false, false]);
+        let permissions = PermissionSet {
+            file_read: read,
+            file_write: write,
+            ..PermissionSet::default()
+        }
+        .wire();
         (!permissions.is_empty()).then_some(permissions)
     }
 
@@ -141,7 +150,7 @@ struct ApprovalDraft {
     id: String,
     nonce: String,
     policy_revision: u64,
-    permissions: [bool; 7],
+    permissions: PermissionSet,
     paths: Vec<i32>,
 }
 impl DesktopApp {
@@ -161,8 +170,8 @@ impl DesktopApp {
                         .get(id)
                         .copied()
                 })
-                .filter(|stored| stored[0])
-                .unwrap_or(RemoteForm::DESKTOP_PERMISSIONS);
+                .filter(|stored| stored.view)
+                .unwrap_or(PermissionSet::DESKTOP);
         }
     }
 
@@ -327,7 +336,7 @@ impl DesktopApp {
             }
         });
         let query = self.remote.search.trim().to_lowercase();
-        let hosts: Vec<_> = snapshot
+        let mut hosts: Vec<_> = snapshot
             .devices
             .data
             .as_deref()
@@ -341,6 +350,7 @@ impl DesktopApp {
                     || view.device.id.to_lowercase().contains(&query)
             })
             .collect();
+        hosts.sort_by_key(|view| !view.online);
         let state_width = ui.available_width();
         widgets::fixed_region(
             ui,
@@ -419,9 +429,10 @@ impl DesktopApp {
                             egui::vec2(ui.available_width(), 58.),
                             egui::Sense::click(),
                         );
+                        let status = self.device_presence(view);
                         let response = response.on_hover_text(format!(
-                            "{}\n{}\n{}",
-                            view.device.name, view.device.platform, view.device.id
+                            "{}\n{}\n{}\n{}",
+                            view.device.name, status, view.device.platform, view.device.id
                         ));
                         // Keep the action label as the exact device name for assistive technology.
                         response.widget_info(|| {
@@ -482,10 +493,16 @@ impl DesktopApp {
                             theme::heading_font(13.),
                             ui.visuals().text_color(),
                         );
+                        let status_color = self.presence_color(ui, view.online);
+                        painter.circle_filled(
+                            text_rect.min + egui::vec2(3., 35.),
+                            3.,
+                            status_color,
+                        );
                         painter.text(
-                            text_rect.min + egui::vec2(0., 35.),
+                            text_rect.min + egui::vec2(11., 35.),
                             egui::Align2::LEFT_CENTER,
-                            &view.device.platform,
+                            &status,
                             egui::FontId::proportional(11.),
                             ui.visuals().weak_text_color(),
                         );
@@ -565,7 +582,12 @@ impl DesktopApp {
             });
         let spacious =
             ui.ctx().content_rect().width() >= 1000. && ui.ctx().content_rect().height() >= 700.;
-        let approval = if self.remote.trusted {
+        let approval = if selected.is_some_and(|view| !view.online) {
+            self.t(
+                "设备似乎离线，仍要尝试连接吗？",
+                "Device appears offline. Try connecting anyway?",
+            )
+        } else if self.remote.trusted {
             self.t("使用已有受信授权", "Use existing device trust")
         } else {
             self.t("由对方批准本次请求", "Host approval required")
@@ -604,6 +626,7 @@ impl DesktopApp {
                     .frame(egui::Frame::new())
                     .show_inside(ui, |ui| {
                         let state = session.map(|session| session.status);
+                        let presence = selected.map(|view| self.device_presence(view));
                         let status = match state {
                             Some(NativeSessionStatus::Connected) => {
                                 match session.and_then(|session| session.path) {
@@ -626,10 +649,7 @@ impl DesktopApp {
                                 "连接失败，查看会话记录",
                                 "Connection failed; see session details",
                             ),
-                            _ if selected.is_some() => {
-                                self.t("连接后确认可用状态", "Availability checked on connection")
-                            }
-                            _ => self.t("等待选择设备", "Awaiting a device"),
+                            _ => presence.as_deref().unwrap_or(self.t("等待选择设备", "Awaiting a device")),
                         };
                         let status_color = match state {
                             Some(NativeSessionStatus::Connected) => theme::color(if self.dark {
@@ -639,7 +659,7 @@ impl DesktopApp {
                             }),
                             Some(NativeSessionStatus::Establishing | NativeSessionStatus::Stopping) => ui.visuals().warn_fg_color,
                             Some(NativeSessionStatus::Failed) => ui.visuals().error_fg_color,
-                            _ => ui.visuals().weak_text_color(),
+                            _ => self.presence_color(ui, selected.is_some_and(|view| view.online)),
                         };
                         ui.spacing_mut().item_spacing.y = 3.;
                         ui.horizontal_top(|ui| {
@@ -718,7 +738,7 @@ impl DesktopApp {
                                 ui.monospace(&view.device.id);
                                 ui.small(self.t("平台", "Platform"));
                                 ui.label(&view.device.platform);
-                                ui.small(self.t("登记信息不代表当前在线，连接后确认实际可用状态。", "Enrollment does not imply online. Availability is checked during connection."));
+                                ui.small(self.device_presence(view));
                             } else { ui.label(self.t("从左侧设备列表选择一台电脑。", "Choose a computer from the list.")); }
                             return;
                         }
@@ -746,12 +766,18 @@ impl DesktopApp {
                         } else if spacious && self.remote.inspector_tab == 0 {
                             ui.label(egui::RichText::new(self.t("会话权限", "Session access")).font(theme::heading_font(17.)));
                             ui.columns(2, |columns| {
-                                if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, self.remote.permissions == RemoteForm::VIEW_ONLY_PERMISSIONS).clicked() {
-                                    self.remote.permissions = RemoteForm::VIEW_ONLY_PERMISSIONS;
+                                if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, self.remote.permissions == PermissionSet::VIEW_ONLY).clicked() {
+                                    self.remote.permissions = PermissionSet::VIEW_ONLY;
                                 }
-                                if widgets::capability_option(&mut columns[1], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions[1]).clicked() { self.remote.permissions[1] = !self.remote.permissions[1]; }
-                                if widgets::capability_option(&mut columns[0], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions[2]).clicked() { self.remote.permissions[2] = !self.remote.permissions[2]; }
-                                if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions[5] || self.remote.permissions[6]).clicked() { self.remote.inspector_tab = 2; }
+                                if widgets::capability_option(&mut columns[1], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions.input).clicked() {
+                                    self.remote.permissions.input = !self.remote.permissions.input;
+                                }
+                                if widgets::capability_option(&mut columns[0], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions.audio).clicked() {
+                                    self.remote.permissions.audio = !self.remote.permissions.audio;
+                                }
+                                if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions.clipboard_read || self.remote.permissions.clipboard_write).clicked() {
+                                    self.remote.inspector_tab = 2;
+                                }
                             });
                             ui.add_space(6.);
                         } else {
@@ -759,25 +785,25 @@ impl DesktopApp {
                         ui.horizontal(|ui| {
                             if ui
                                 .selectable_label(
-                                    self.remote.permissions == RemoteForm::VIEW_ONLY_PERMISSIONS,
+                                    self.remote.permissions == PermissionSet::VIEW_ONLY,
                                     self.t("仅查看", "View only"),
                                 )
                                 .clicked()
                             {
-                                self.remote.permissions = RemoteForm::VIEW_ONLY_PERMISSIONS;
+                                self.remote.permissions = PermissionSet::VIEW_ONLY;
                             }
                             if ui
                                 .selectable_label(
-                                    self.remote.permissions[1],
+                                    self.remote.permissions.input,
                                     self.t("控制键鼠", "Control"),
                                 )
                                 .clicked()
                             {
-                                self.remote.permissions[1] = true;
+                                self.remote.permissions.input = true;
                             }
                         });
                         ui.checkbox(
-                            &mut self.remote.permissions[2],
+                            &mut self.remote.permissions.audio,
                             if self.english {
                                 "System audio"
                             } else {
@@ -785,13 +811,16 @@ impl DesktopApp {
                             },
                         );
                         let label = self.t("文件与剪贴板", "Files and clipboard");
-                        let count = self.remote.permissions[3..].iter().filter(|permission| **permission).count();
+                        let permissions = self.remote.permissions;
+                        let count = [permissions.file_read, permissions.file_write, permissions.clipboard_read, permissions.clipboard_write].into_iter().filter(|enabled| *enabled).count();
                         let directions = |ui: &mut egui::Ui| {
                             ui.set_min_width(ui.available_width());
                             ui.columns(2, |columns| {
-                                for (column, indices) in [(0, [3, 4]), (1, [5, 6])] {
-                                    for index in indices {
-                                        columns[column].checkbox(&mut self.remote.permissions[index], widgets::permissions(&[(index + 1) as i32], self.english));
+                                for (column, choices) in [(0, [Permission::FileRead, Permission::FileWrite]), (1, [Permission::ClipboardRead, Permission::ClipboardWrite])] {
+                                    for permission in choices {
+                                        if let Some(enabled) = self.remote.permissions.enabled_mut(permission) {
+                                            columns[column].checkbox(enabled, widgets::permissions(&[permission as i32], self.english));
+                                        }
                                     }
                                 }
                             });
@@ -868,6 +897,42 @@ impl DesktopApp {
                         }
                     });
             });
+    }
+
+    fn presence_color(&self, ui: &egui::Ui, online: bool) -> egui::Color32 {
+        if online {
+            theme::color(if self.dark {
+                &self.tokens.state.success.dark
+            } else {
+                &self.tokens.state.success.light
+            })
+        } else {
+            ui.visuals().weak_text_color()
+        }
+    }
+
+    fn device_presence(&self, device: &DeviceView) -> String {
+        if device.online {
+            return self.t("在线", "Online").into();
+        }
+        let Some(last_seen) = device.last_seen_unix_ms else {
+            return self.t("离线", "Offline").into();
+        };
+        let now = UNIX_EPOCH
+            .elapsed()
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let minutes = now.saturating_sub(last_seen) / 60_000;
+        let (time, zh, en) = match minutes {
+            0 => return self.t("离线 · 刚刚在线", "Offline · seen just now").into(),
+            1..60 => (minutes, "分钟", "min"),
+            60..1440 => (minutes / 60, "小时", "h"),
+            _ => (minutes / 1440, "天", "d"),
+        };
+        if self.english {
+            format!("Offline · seen {time} {en} ago")
+        } else {
+            format!("离线 · {time} {zh}前在线")
+        }
     }
 
     fn remote_connection_action(
@@ -1953,8 +2018,8 @@ impl DesktopApp {
                 ui.separator();
                 ui.label(self.t("允许的权限", "Allowed permissions"));
                 ui.horizontal_wrapped(|ui| {
-                    for (index, value) in self.remote.host_password_permissions.iter_mut().enumerate() {
-                        ui.checkbox(value, widgets::permissions(&[(index + 1) as i32], english));
+                    for (permission, value) in self.remote.host_password_permissions.choices_mut() {
+                        ui.checkbox(value, widgets::permissions(&[permission as i32], english));
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -2008,7 +2073,7 @@ impl DesktopApp {
                     .add_enabled(
                         snapshot.remote_password.loading.is_none()
                             && loaded
-                            && (self.remote.host_password_permissions[0] || nestlink_protocol::files::file_session_permission(&selected(&self.remote.host_password_permissions)).is_some())
+                            && (self.remote.host_password_permissions.view || nestlink_protocol::files::file_session_permission(&self.remote.host_password_permissions.wire()).is_some())
                             && !paths.is_empty()
                             && password_valid,
                         egui::Button::new(if current.settings.active {
@@ -2029,7 +2094,7 @@ impl DesktopApp {
                         action = Some(Action::ConfigureRemotePassword {
                             settings: RemotePasswordSettings {
                                 expected_revision: current.settings.revision,
-                                permissions: selected(&self.remote.host_password_permissions),
+                                permissions: self.remote.host_password_permissions.wire(),
                                 paths,
                                 expires_at_unix_ms,
                             },
@@ -2248,8 +2313,10 @@ impl DesktopApp {
                     || draft.nonce != request.nonce
                     || draft.policy_revision != request.policy_revision
             }) {
-                let mut permissions = [false; 7];
-                permissions[0] = request.permissions.contains(&1);
+                let permissions = PermissionSet {
+                    view: request.permissions.contains(&(Permission::View as i32)),
+                    ..PermissionSet::default()
+                };
                 self.remote.approval = Some(ApprovalDraft {
                     id: request.id.clone(),
                     nonce: request.nonce.clone(),
@@ -2262,13 +2329,10 @@ impl DesktopApp {
             if let Some(draft) = &mut self.remote.approval {
                 ui.horizontal_wrapped(|ui| {
                     for value in &request.permissions {
-                        if let Ok(index) = usize::try_from(*value - 1)
-                            && index < 7
+                        if let Ok(permission) = Permission::try_from(*value)
+                            && let Some(enabled) = draft.permissions.enabled_mut(permission)
                         {
-                            ui.checkbox(
-                                &mut draft.permissions[index],
-                                widgets::permissions(&[*value], self.english),
-                            );
+                            ui.checkbox(enabled, widgets::permissions(&[*value], self.english));
                         }
                     }
                 });
@@ -2301,9 +2365,10 @@ impl DesktopApp {
                         .add_enabled(
                             !busy
                                 && scope_loaded
-                                && (draft.permissions[0]
+                                && (draft.permissions.view
                                     || (files_only
-                                        && (draft.permissions[3] || draft.permissions[4])))
+                                        && (draft.permissions.file_read
+                                            || draft.permissions.file_write)))
                                 && !draft.paths.is_empty(),
                             egui::Button::new(if self.english {
                                 "Approve selected permissions"
@@ -2329,7 +2394,7 @@ impl DesktopApp {
                     let choice = ApprovalChoice {
                         approved,
                         permissions: if approved {
-                            selected(&draft.permissions)
+                            draft.permissions.wire()
                         } else {
                             Vec::new()
                         },
@@ -2720,14 +2785,6 @@ fn browser_permissions_supported(permissions: &[i32]) -> bool {
         })
 }
 
-pub(super) fn selected(values: &[bool; 7]) -> Vec<i32> {
-    values
-        .iter()
-        .enumerate()
-        .filter_map(|(index, enabled)| enabled.then_some((index + 1) as i32))
-        .collect()
-}
-
 fn selected_paths(values: &[bool; 2]) -> Vec<i32> {
     values
         .iter()
@@ -2791,6 +2848,8 @@ mod tests {
                 path_mode: "direct_preferred".into(),
             },
             revoked,
+            online: !revoked,
+            last_seen_unix_ms: None,
         }
     }
 
@@ -2803,7 +2862,7 @@ mod tests {
         );
         let mut form = RemoteForm {
             tab: RemoteTab::Files,
-            permissions: [true; 7],
+            permissions: [true; 7].into(),
             ..RemoteForm::default()
         };
         assert_eq!(form.request_permissions(None), None);
@@ -3075,6 +3134,8 @@ mod enrollment_tests {
                 path_mode: "direct_only".into(),
             },
             revoked: false,
+            online: true,
+            last_seen_unix_ms: None,
         };
         assert!(!local_enrollment_missing(
             &snapshot,

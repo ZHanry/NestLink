@@ -370,6 +370,8 @@ impl Store {
                     path_mode,
                 },
                 revoked,
+                online: false,
+                last_seen_unix_ms: None,
             });
         }
         Ok(result)
@@ -1267,6 +1269,41 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    pub fn verify_device_presence(
+        &self,
+        actor: &Principal,
+        id: &str,
+        report: &nestlink_protocol::api::DevicePresenceReport,
+        now_ms: u64,
+    ) -> Result<(), StorageError> {
+        let now = now_ms / 1000;
+        self.validate_management_session(actor, now)?;
+        let device = self.device_record_at(id, now)?;
+        if device.account != actor.account_id
+            || !device
+                .capabilities
+                .iter()
+                .any(|capability| capability == "host")
+            || report.expires_at_unix_ms <= now_ms
+            || report.expires_at_unix_ms
+                > now_ms.saturating_add(nestlink_identity::presence::REPORT_LIFETIME_MS + 5_000)
+        {
+            return Err(StorageError::Forbidden);
+        }
+        let signature = URL_SAFE_NO_PAD
+            .decode(&report.signature)
+            .map_err(|_| StorageError::Invalid("invalid device signature encoding"))?;
+        let transcript = nestlink_identity::presence::transcript(
+            self.deployment_id()?,
+            self.security_epoch()?,
+            actor,
+            id,
+            report.expires_at_unix_ms,
+        );
+        verify_device_action(&transcript, &device.public_key, &signature)?;
+        Ok(())
+    }
+
     pub(crate) fn device_record_at(
         &self,
         id: &str,

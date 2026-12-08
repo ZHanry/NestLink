@@ -63,6 +63,7 @@ use std::{
 use tokio::sync::{Semaphore, broadcast};
 
 type RateBuckets = HashMap<String, HashMap<String, (Instant, u32)>>;
+mod presence;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -73,6 +74,7 @@ pub struct AppState {
     work: database_admission::DatabaseAdmission,
     passwords: Arc<Semaphore>,
     events: broadcast::Sender<Event>,
+    presence: Arc<Mutex<presence::Presence>>,
     origin: Arc<String>,
     secure_cookies: bool,
     rates: Arc<Mutex<RateBuckets>>,
@@ -189,6 +191,7 @@ impl AppState {
             work: database_admission::DatabaseAdmission::new(),
             passwords: Arc::new(Semaphore::new(2)),
             events,
+            presence: Arc::new(Mutex::new(presence::Presence::default())),
             origin: Arc::new(origin),
             secure_cookies,
             rates: Arc::new(Mutex::new(HashMap::new())),
@@ -208,6 +211,8 @@ impl AppState {
     }
     pub fn start_maintenance(&self) {
         let store = Arc::downgrade(&self.store);
+        let presence = Arc::downgrade(&self.presence);
+        let events = self.events.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
@@ -215,6 +220,13 @@ impl AppState {
                 let Some(store) = store.upgrade() else {
                     return;
                 };
+                if let Some(presence) = presence.upgrade()
+                    && let Ok(mut presence) = presence.lock()
+                {
+                    for change in presence.expire(Instant::now()) {
+                        change.publish(&events);
+                    }
+                }
                 let result = tokio::task::spawn_blocking(move || {
                     let mut store = store.lock().map_err(|_| StorageError::Conflict)?;
                     store.cleanup_remote_signals(now()?)
@@ -755,6 +767,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v3/policy/scopes", get(path_limits))
         .route("/api/v3/policy/scopes/{scope}/{id}", put(update_path_limit))
         .route("/api/v3/remote", get(pending).post(create_remote))
+        .route("/api/v3/devices/{id}/presence", post(presence::report))
         .route("/api/v3/remote/native-ready/{id}", get(native_ready))
         .route("/api/v3/remote/browser-ready/{id}", get(browser_ready))
         .route(
@@ -1348,12 +1361,20 @@ async fn devices(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let token = access(&headers)?;
-    state
+    let (account, mut devices) = state
         .db(move |s| {
-            let p = s.authenticate(&token, now()?)?;
-            Ok(Json(json!({"devices":s.devices_at(&p, now()?)?})))
+            let at = now()?;
+            let p = s.authenticate(&token, at)?;
+            let devices = s.devices_at(&p, at)?;
+            Ok((p.account_id, devices))
         })
-        .await
+        .await?;
+    state
+        .presence
+        .lock()
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError))?
+        .decorate(&account, &mut devices, Instant::now());
+    Ok(Json(json!({"devices": devices})))
 }
 async fn refresh_browser_features(
     State(state): State<AppState>,
@@ -1377,12 +1398,20 @@ async fn register_device(
     Json(body): Json<DeviceRegistration>,
 ) -> Result<StatusCode, ApiError> {
     let token = access(&headers)?;
-    state
+    let resource = body.device.id.clone();
+    let audience = state
         .db(move |s| {
             let p = s.authenticate(&token, now()?)?;
-            s.register_device(&p, body, now()?)
+            s.register_device(&p, body, now()?)?;
+            Ok(p.account_id)
         })
         .await?;
+    state.emit(
+        "device_registered",
+        Some(resource),
+        Some(vec![audience]),
+        json!({}),
+    );
     Ok(StatusCode::CREATED)
 }
 async fn register_browser_endpoint(
@@ -1778,35 +1807,122 @@ async fn events(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let token = access(&headers)?;
-    let check = token.clone();
-    let principal = state.db(move |s| s.authenticate(&check, now()?)).await?;
+    use nestlink_protocol::api::MANAGEMENT_EVENTS_PROTOCOL;
+    // Browsers cannot supply an Authorization header during an upgrade.
+    // The versioned protocol requires a first-frame token from the exact tab.
+    let versioned = headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .any(|value| {
+            value.to_str().is_ok_and(|value| {
+                value
+                    .split(',')
+                    .any(|protocol| protocol.trim() == MANAGEMENT_EVENTS_PROTOCOL)
+            })
+        });
+    let preauthenticated = if versioned && !headers.contains_key(header::AUTHORIZATION) {
+        if headers
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            != Some(state.origin.as_str())
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                ErrorCode::PermissionRequired,
+            ));
+        }
+        None
+    } else {
+        let token = access(&headers)?;
+        let check = token.clone();
+        let principal = state
+            .db(move |store| store.authenticate(&check, now()?))
+            .await?;
+        Some((token, principal))
+    };
     let global = state
         .event_connections
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, ErrorCode::CapacityExceeded))?;
-    let account = {
-        let mut accounts = state
-            .event_accounts
-            .lock()
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError))?;
-        accounts.retain(|_, slots| slots.available_permits() < 4);
-        accounts
-            .entry(principal.account_id.clone())
-            .or_insert_with(|| Arc::new(Semaphore::new(4)))
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, ErrorCode::CapacityExceeded))?
-    };
-    let subscription = state.events.subscribe();
+    let account = preauthenticated
+        .as_ref()
+        .map(|(_, principal)| event_account_slot(&state, principal))
+        .transpose()?;
     Ok(ws
-        .max_message_size(CONTROL_BYTES as usize)
-        .max_frame_size(CONTROL_BYTES as usize)
-        .on_upgrade(move |socket| async move {
-            let _slots = (global, account);
-            event_loop(socket, state, principal, token, subscription).await;
+        .protocols([MANAGEMENT_EVENTS_PROTOCOL])
+        .max_message_size(256)
+        .max_frame_size(256)
+        .on_upgrade(move |mut socket| async move {
+            let _global = global;
+            let (token, principal, _account) = if let Some((token, principal)) = preauthenticated {
+                (token, principal, account)
+            } else {
+                let Some((token, principal)) = authenticate_event_socket(&mut socket, &state).await
+                else {
+                    bounded_send(&mut socket, Message::Close(None)).await;
+                    return;
+                };
+                let Ok(slot) = event_account_slot(&state, &principal) else {
+                    bounded_send(&mut socket, Message::Close(None)).await;
+                    return;
+                };
+                (token, principal, Some(slot))
+            };
+            let subscription = state.events.subscribe();
+            if versioned
+                && !bounded_send(
+                    &mut socket,
+                    Message::Text(r#"{"kind":"ready","resource_id":null,"payload":{}}"#.into()),
+                )
+                .await
+            {
+                return;
+            }
+            event_loop(socket, state, principal, token, subscription, versioned).await;
         }))
+}
+
+fn event_account_slot(
+    state: &AppState,
+    principal: &Principal,
+) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    let mut accounts = state
+        .event_accounts
+        .lock()
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError))?;
+    accounts.retain(|_, slots| slots.available_permits() < 4);
+    accounts
+        .entry(principal.account_id.clone())
+        .or_insert_with(|| Arc::new(Semaphore::new(4)))
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, ErrorCode::CapacityExceeded))
+}
+
+async fn authenticate_event_socket(
+    socket: &mut WebSocket,
+    state: &AppState,
+) -> Option<(String, Principal)> {
+    let Ok(Some(Ok(Message::Text(token)))) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), socket.recv()).await
+    else {
+        return None;
+    };
+    if token.len() != 43
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    let token = token.to_string();
+    let check = token.clone();
+    let principal = state
+        .db(move |store| store.authenticate(&check, now()?))
+        .await
+        .ok()?;
+    Some((token, principal))
 }
 async fn event_loop(
     mut socket: WebSocket,
@@ -1814,6 +1930,7 @@ async fn event_loop(
     principal: Principal,
     token: String,
     mut subscription: broadcast::Receiver<Event>,
+    versioned: bool,
 ) {
     let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(5));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1823,7 +1940,11 @@ async fn event_loop(
             _=heartbeat.tick()=>{
                 let token=token.clone();
                 match state.db(move|s|s.authenticate(&token,now()?)).await {
-                    Ok(_) => verified_at = Instant::now(),
+                    Ok(_) => {
+                        verified_at = Instant::now();
+                        if !bounded_send(&mut socket, Message::Ping(Vec::new().into())).await { break; }
+                        if versioned && !bounded_send(&mut socket, Message::Text(r#"{"kind":"heartbeat","resource_id":null,"payload":{}}"#.into())).await { break; }
+                    }
                     Err(ApiError(StatusCode::TOO_MANY_REQUESTS, _)) if verified_at.elapsed().as_secs() < 15 => {},
                     Err(_) => break,
                 }

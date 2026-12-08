@@ -1,5 +1,4 @@
-//! A bounded client bridge. The window owns no SDK, network recovery or permissions.
-use eframe::egui;
+//! A bounded client bridge for native windows connected to the local daemon.
 use nestlink_app_core::{
     LocalServiceHostPreview, NativeDisplayRequest, NativeDisplayState, NativeInputAction,
     NativeInputBinding, NativeInputLayout, NativeSessionBinding, OperationId, Snapshot,
@@ -28,6 +27,9 @@ const VIDEO_RETRY_DELAY: Duration = Duration::from_secs(1);
 const INPUT_STATE_POLL: Duration = Duration::from_millis(100);
 const INPUT_RETRY_DELAY: Duration = Duration::from_millis(250);
 const INPUT_QUEUE_CAPACITY: usize = 128;
+
+/// Notify a UI toolkit that a new daemon snapshot or event is available.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub enum Notice {
     Connected,
@@ -189,7 +191,7 @@ struct InputWorkerContext {
     snapshot: Arc<Mutex<Arc<Snapshot>>>,
     layout_state: Arc<Mutex<Option<InputLayoutUpdate>>>,
     displays: SharedDisplays,
-    context: egui::Context,
+    context: Wake,
     runtime_id: Arc<Mutex<Option<String>>>,
 }
 struct QueuedCommand {
@@ -201,9 +203,9 @@ pub struct Bridge {
     // The UI-facing compressed APIs below have a Windows-only consumer.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     compressed: Arc<CompressedBridgeState>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     layout_commands: Option<Receiver<QueuedCommand>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     layout_notices: Option<SyncSender<Notice>>,
     commands: SyncSender<QueuedCommand>,
     next_submission_id: AtomicU64,
@@ -224,8 +226,8 @@ pub struct Bridge {
 }
 impl Bridge {
     /// Layout tests render the real workspace without starting a daemon or media workers.
-    #[cfg(test)]
-    pub(crate) fn for_layout(snapshot: Snapshot) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_layout(snapshot: Snapshot) -> Self {
         let (commands, _) = mpsc::sync_channel(16);
         let (layout_notices, notices) = mpsc::sync_channel(32);
         Self {
@@ -251,36 +253,36 @@ impl Bridge {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn layout_snapshot(&mut self, snapshot: Snapshot) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn layout_snapshot(&mut self, snapshot: Snapshot) {
         *self
             .snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(snapshot);
     }
-    #[cfg(test)]
-    pub(crate) fn layout_runtime_id(&mut self, runtime_id: Option<String>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn layout_runtime_id(&mut self, runtime_id: Option<String>) {
         *self
             .runtime_id
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = runtime_id;
     }
-    #[cfg(test)]
-    pub(crate) fn layout_enable_commands(&mut self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn layout_enable_commands(&mut self) {
         let (commands, receiver) = mpsc::sync_channel(16);
         self.commands = commands;
         self.layout_commands = Some(receiver);
     }
-    #[cfg(test)]
-    pub(crate) fn layout_submission(&self) -> Option<(u64, Command)> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn layout_submission(&self) -> Option<(u64, Command)> {
         self.layout_commands
             .as_ref()?
             .try_recv()
             .ok()
             .map(|queued| (queued.submission_id, queued.command))
     }
-    #[cfg(test)]
-    pub(crate) fn layout_notice(&self, notice: Notice) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn layout_notice(&self, notice: Notice) {
         let Some(sender) = self.layout_notices.as_ref() else {
             panic!("layout notice channel is unavailable");
         };
@@ -289,7 +291,7 @@ impl Bridge {
             .unwrap_or_else(|_| panic!("layout notice queue full"));
     }
 
-    pub fn start(directory: PathBuf, context: egui::Context) -> Self {
+    pub fn start(directory: PathBuf, context: Wake) -> Self {
         let (compressed, compressed_feedback) = CompressedBridgeState::new();
         let video_compressed = compressed.clone();
         let (commands, incoming) = mpsc::sync_channel(16);
@@ -346,7 +348,7 @@ impl Bridge {
                     *view = Arc::new(Snapshot::default());
                 }
                 let _ = outgoing.try_send(Notice::Disconnected);
-                context.request_repaint();
+                context();
             }
         });
         let video_thread = std::thread::spawn(move || {
@@ -393,9 +395,9 @@ impl Bridge {
         });
         Self {
             compressed,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             layout_commands: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             layout_notices: None,
             commands,
             next_submission_id: AtomicU64::new(1),
@@ -765,7 +767,7 @@ fn apply(
     notices: &SyncSender<Notice>,
     snapshot: &Arc<Mutex<Arc<Snapshot>>>,
     pending: &mut VecDeque<(OperationId, Option<u64>)>,
-    context: &egui::Context,
+    context: &Wake,
 ) -> bool {
     let response_generation = response.snapshot.generation;
     let response_runtime_id = response.runtime_id;
@@ -899,12 +901,12 @@ fn apply(
         }
         _ => {}
     }
-    context.request_repaint();
+    context();
     finished
 }
 async fn run(
     directory: PathBuf,
-    context: egui::Context,
+    context: Wake,
     incoming: Receiver<QueuedCommand>,
     outgoing: SyncSender<Notice>,
     snapshot: Arc<Mutex<Arc<Snapshot>>>,
@@ -1040,7 +1042,7 @@ async fn run(
                     }
                     mailbox.state = state;
                 }
-                context.request_repaint();
+                context();
             }
         } else if let Ok(mut mailbox) = displays.lock() {
             *mailbox = DisplayMailbox::default();
@@ -1125,14 +1127,10 @@ impl VideoTarget {
     }
 }
 
-fn publish_video(
-    updates: &Arc<Mutex<Option<VideoUpdate>>>,
-    context: &egui::Context,
-    update: VideoUpdate,
-) {
+fn publish_video(updates: &Arc<Mutex<Option<VideoUpdate>>>, context: &Wake, update: VideoUpdate) {
     if let Ok(mut current) = updates.lock() {
         *current = Some(update);
-        context.request_repaint();
+        context();
     }
 }
 
@@ -1155,7 +1153,7 @@ async fn run_compressed_session(
     target: &VideoTarget,
     interested: &tokio::sync::watch::Receiver<bool>,
     stopped: &mut tokio::sync::watch::Receiver<bool>,
-    context: &egui::Context,
+    context: &Wake,
     shared: &Arc<CompressedBridgeState>,
     feedback: &mut tokio::sync::mpsc::Receiver<CompressedVideoFeedback>,
 ) {
@@ -1182,7 +1180,7 @@ async fn run_compressed_session(
         Err(_) => {
             shared.stop();
             shared.enabled.send_replace(false);
-            context.request_repaint();
+            context();
             return;
         }
     };
@@ -1233,7 +1231,7 @@ async fn run_compressed_session(
             closing = true;
             active = false;
             shared.stop();
-            context.request_repaint();
+            context();
             let _ = tx
                 .send(CompressedVideoFeedback::Fence {
                     context: binding.clone(),
@@ -1255,17 +1253,17 @@ async fn run_compressed_session(
                         active=false;shared.deadline.store(0,Ordering::Release);authority_seen=false;
                         binding=next;
                         if let Ok(mut queue)=shared.updates.lock(){queue.clear();queue.push_back(CompressedVideoUpdate::Preparing{context:binding.clone(),width,height});}
-                        context.request_repaint();
+                        context();
                     }
                     Some(Ok(ServerControl::Activate{context:next})) if next==binding && !closing=>active=true,
                     Some(Ok(ServerControl::Authority{context:next,sequence,not_after_qpc})) if next==binding && !closing=>{
                         if sequence<=authority_sequence {break;}
                         let Ok((now,freq))=nestlink_app_ipc::compressed_video::qpc() else{break;};
                         if not_after_qpc<=now || not_after_qpc.saturating_sub(now)>freq*150/1000{break;}
-                        authority_sequence=sequence;authority_seen=true;shared.deadline.store(not_after_qpc,Ordering::Release);context.request_repaint();
+                        authority_sequence=sequence;authority_seen=true;shared.deadline.store(not_after_qpc,Ordering::Release);context();
                     }
                     Some(Ok(ServerControl::Stop{..}))|Some(Err(_))|None if !closing=>{
-                        closing=true;active=false;shared.stop();context.request_repaint();close_deadline=Some(tokio::time::Instant::now()+Duration::from_millis(250));
+                        closing=true;active=false;shared.stop();context();close_deadline=Some(tokio::time::Instant::now()+Duration::from_millis(250));
                     }
                     _=>{}
                 }
@@ -1275,7 +1273,7 @@ async fn run_compressed_session(
                 if response.context()!=&binding{continue;}
                 let joined=matches!(&response,CompressedVideoFeedback::Stopped{joined:true,..});
                 if tx.send(response).await.is_err(){break;}
-                if joined{shared.stop();context.request_repaint();return;}
+                if joined{shared.stop();context();return;}
             }
             unit=units.recv(),if !closing && active=>{
                 let Some(Ok(unit))=unit else{break;};
@@ -1290,14 +1288,14 @@ async fn run_compressed_session(
                         not_after_qpc:unit.not_after_qpc,keyframe:unit.keyframe,payload:unit.payload});}
                 }else{break;}
                 if full{active=false;shared.deadline.store(0,Ordering::Release);let _=tx.send(CompressedVideoFeedback::NeedKeyframe{context:binding.clone()}).await;}
-                context.request_repaint();
+                context();
             }
             _=tokio::time::sleep(Duration::from_millis(10))=>{},
         }
     }
     shared.stop();
     shared.enabled.send_replace(false);
-    context.request_repaint();
+    context();
 }
 
 /// Prefer the original-daemon shared surface on exact HEVC. A H264 route is
@@ -1312,7 +1310,7 @@ async fn run_shared_session(
     target: &VideoTarget,
     interested: &tokio::sync::watch::Receiver<bool>,
     stopped: &mut tokio::sync::watch::Receiver<bool>,
-    context: &egui::Context,
+    context: &Wake,
     shared: &Arc<CompressedBridgeState>,
     feedback: &mut tokio::sync::mpsc::Receiver<CompressedVideoFeedback>,
 ) -> bool {
@@ -1409,14 +1407,14 @@ async fn run_shared_session(
                 break;
             }
         }
-        context.request_repaint();
+        context();
     }
     drop(client); // Revokes all queued frame leases and this exact native peer.
     shared.stop();
     if failed {
         shared.enabled.send_replace(false);
     }
-    context.request_repaint();
+    context();
     true
 }
 
@@ -1428,7 +1426,7 @@ async fn run_video(
     updates: Arc<Mutex<Option<VideoUpdate>>>,
     mut interested: tokio::sync::watch::Receiver<bool>,
     mut stopped: tokio::sync::watch::Receiver<bool>,
-    context: egui::Context,
+    context: Wake,
     media: NativeMediaContext,
     compressed: Arc<CompressedBridgeState>,
     mut compressed_feedback: tokio::sync::mpsc::Receiver<CompressedVideoFeedback>,
@@ -1891,16 +1889,16 @@ async fn release_input_client(
 
 fn publish_input_layout(
     layouts: &Arc<Mutex<Option<InputLayoutUpdate>>>,
-    context: &egui::Context,
+    context: &Wake,
     layout: Option<InputLayoutUpdate>,
 ) {
     if let Ok(mut current) = layouts.lock() {
         *current = layout;
-        context.request_repaint();
+        context();
     }
 }
 
-fn clear_input_layout(layouts: &Arc<Mutex<Option<InputLayoutUpdate>>>, context: &egui::Context) {
+fn clear_input_layout(layouts: &Arc<Mutex<Option<InputLayoutUpdate>>>, context: &Wake) {
     publish_input_layout(layouts, context, None);
 }
 
@@ -2150,7 +2148,7 @@ mod video_bridge_tests {
     #[test]
     fn video_mailbox_replaces_old_frames_and_clear_discards_the_latest_message() {
         let mailbox = Arc::new(Mutex::new(None));
-        let context = egui::Context::default();
+        let context = Arc::new(|| {}) as Wake;
         publish_video(&mailbox, &context, VideoUpdate::Connecting(binding()));
         publish_video(&mailbox, &context, queued_frame());
         publish_video(
@@ -2175,7 +2173,7 @@ mod video_bridge_tests {
         let runtime_id = Arc::new(Mutex::new(Some(RUNTIME_ID.to_owned())));
         let (interest, interest_rx) = tokio::sync::watch::channel(true);
         let (stop, stop_rx) = tokio::sync::watch::channel(false);
-        let context = egui::Context::default();
+        let context = Arc::new(|| {}) as Wake;
         let worker = tokio::spawn(run_video(
             PathBuf::new(),
             snapshot,
@@ -2219,7 +2217,7 @@ mod video_bridge_tests {
             mailbox.clone(),
             interest_rx,
             stop_rx,
-            egui::Context::default(),
+            Arc::new(|| {}) as Wake,
             NativeMediaContext {
                 runtime_id,
                 displays: Arc::new(Mutex::new(DisplayMailbox::default())),

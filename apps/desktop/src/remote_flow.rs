@@ -1,6 +1,6 @@
 //! The controller's explicit Connect action continues through approval and proof.
 use crate::{
-    DesktopApp, RemoteViewportTarget,
+    DesktopApp, RemoteViewportTarget, Screen,
     icons::{self, Icon},
     widgets,
 };
@@ -29,6 +29,7 @@ pub(crate) struct ConnectionFlow {
     submission: Option<u64>,
     deadline: Instant,
     next_poll: Instant,
+    requests_read: u64,
     error: Option<String>,
     opened: bool,
     relay_node_id: Option<String>,
@@ -111,6 +112,7 @@ impl DesktopApp {
             submission,
             deadline: Instant::now() + Duration::from_secs(120),
             next_poll: Instant::now(),
+            requests_read: snapshot.management_updates.requests_changed,
             error: submission.is_none().then(|| {
                 if !selection_valid {
                     return self.t("请输入规范的中继节点 UUID；仅直连不能指定中继。", "Enter a canonical relay node UUID. Direct-only connections cannot select a relay.").into();
@@ -165,10 +167,27 @@ impl DesktopApp {
             return;
         }
         let now = Instant::now();
-        // Incoming requests continue to refresh while the window is in the tray.
-        if now >= self.remote.next_inbox_poll && snapshot.requests.loading.is_none() {
+        let updates = snapshot.management_updates;
+        let request_changed = updates.requests_changed != self.remote.requests_read;
+        if snapshot.requests.loading.is_none()
+            && (request_changed
+                || (!updates.connected || snapshot.requests.error.is_some())
+                    && now >= self.remote.next_inbox_poll)
+        {
+            self.remote.requests_read = updates.requests_changed;
             self.remote.next_inbox_poll = now + Duration::from_secs(3);
             self.load(snapshot, Page::Requests);
+        }
+        let devices_changed = updates.devices_changed != self.remote.devices_read;
+        if self.screen == Screen::Remote
+            && snapshot.devices.loading.is_none()
+            && (devices_changed
+                || (!updates.connected || snapshot.devices.error.is_some())
+                    && now >= self.remote.next_devices_poll)
+        {
+            self.remote.devices_read = updates.devices_changed;
+            self.remote.next_devices_poll = now + Duration::from_secs(5);
+            self.load(snapshot, Page::Devices);
         }
         let Some(flow) = &mut self.remote.flow else {
             return;
@@ -261,7 +280,14 @@ impl DesktopApp {
                     relay_node_id: flow.relay_node_id.clone(),
                 })
             }
-            _ if now >= flow.next_poll && snapshot.selected_request.loading.is_none() => {
+            _ if snapshot.selected_request.loading.is_none()
+                && (updates.requests_changed != flow.requests_read
+                    || now >= flow.next_poll
+                        && (!updates.connected
+                            || current.is_none()
+                            || flow.stage != Stage::Approval)) =>
+            {
+                flow.requests_read = updates.requests_changed;
                 flow.next_poll = now + Duration::from_secs(1);
                 Some(Action::InspectRemote { request_id: id })
             }

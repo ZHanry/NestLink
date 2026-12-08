@@ -24,7 +24,7 @@ nestlink-session = { version = "=1.0.0-rc.2", path = "../../../crates/session" }
 axum = "=0.8.9"
 base64 = "=0.22.1"
 log = "=0.4.34"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"
 tower = { version = "=0.5.3", features = ["util"] }

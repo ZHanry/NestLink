@@ -1471,6 +1471,8 @@ fn enrolled_snapshot() -> Snapshot {
                 path_mode: "direct_preferred".into(),
             },
             revoked: false,
+            online: true,
+            last_seen_unix_ms: None,
         })
         .into_iter()
         .collect(),
@@ -1841,7 +1843,7 @@ fn a_refresh_and_notification_between_press_and_release_keep_the_click() {
     }
     let baseline = workspace.bounds("系统声音");
     assert_eq!(baseline.len(), 1, "audio checkbox must be accessible");
-    let audio_before_press = workspace.app.remote.permissions[2];
+    let audio_before_press = workspace.app.remote.permissions.audio;
     let position = baseline[0].center();
     assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(position));
     workspace.frame(
@@ -1875,7 +1877,7 @@ fn a_refresh_and_notification_between_press_and_release_keep_the_click() {
         }],
     );
     assert_ne!(
-        workspace.app.remote.permissions[2], audio_before_press,
+        workspace.app.remote.permissions.audio, audio_before_press,
         "refresh or notification swallowed the click"
     );
 }
@@ -2315,9 +2317,9 @@ fn selecting_devices_and_refreshing_long_names_keep_the_entry_visible_and_fixed(
         );
         workspace.frame(size, vec![]);
         let status = if size.y < 700. {
-            "windows · 连接后确认可用状态"
+            "windows · 在线"
         } else {
-            "连接后确认可用状态"
+            "在线"
         };
         let output = workspace.last_output.as_ref().expect("device output");
         let mut status_painted = false;

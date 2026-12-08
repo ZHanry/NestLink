@@ -2374,6 +2374,9 @@ impl Actor {
         let mut timer = tokio::time::interval(Duration::from_millis(100));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut quality_deadline = tokio::time::Instant::now();
+        let mut presence = crate::presence::PresenceReporter::default();
+        let mut presence_generation = self.view.generation;
+        let mut management = crate::management_events::LiveManagement::default();
         loop {
             if !matches!(self.view.lifecycle, Lifecycle::Running) {
                 if self.active.is_none()
@@ -2392,6 +2395,36 @@ impl Actor {
                 // revoke the independent, still-valid refresh credential.
                 self.request_native_stop(StopReason::Expired, None);
                 self.stop_local_service_host_owner();
+            }
+            if presence_generation != self.view.generation {
+                presence = crate::presence::PresenceReporter::default();
+                management = crate::management_events::LiveManagement::default();
+                presence_generation = self.view.generation;
+            }
+            if self.view.lifecycle == Lifecycle::Running
+                && self.boundary.is_none()
+                && !self.retire
+                && self.view.authentication == Authentication::SignedIn
+                && self.native.as_ref().is_some_and(|config| {
+                    config.listen_for_native_requests || config.browser_host.is_some()
+                })
+                && let (Some(client), Some(identity)) = (&self.sdk, &self.identity)
+            {
+                presence.update(&client.sdk, identity);
+            }
+            if self.view.lifecycle == Lifecycle::Running
+                && self.boundary.is_none()
+                && !self.retire
+                && self.view.authentication == Authentication::SignedIn
+                && self.native.is_some()
+                && let Some(client) = &self.sdk
+            {
+                management.update(&client.sdk);
+            }
+            let updates = management.read();
+            if updates != self.view.management_updates {
+                self.view.management_updates = updates;
+                self.publish();
             }
             self.start_next();
             enum Step {

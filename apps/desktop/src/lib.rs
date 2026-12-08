@@ -1,5 +1,5 @@
 //! Desktop binding: actual state belongs to the user daemon, never the window.
-mod bridge;
+use nestlink_desktop_bridge as bridge;
 mod browser_data;
 mod browser_displays;
 mod clipboard;
@@ -53,6 +53,14 @@ use nestlink_app_core::{
 use nestlink_app_ipc::wire::{Command, ExitResult, SensitiveReply};
 use std::collections::BTreeSet;
 use std::{path::PathBuf, time::Duration};
+
+fn start_bridge(directory: PathBuf, context: &egui::Context) -> Bridge {
+    let context = context.clone();
+    Bridge::start(
+        directory,
+        std::sync::Arc::new(move || context.request_repaint()),
+    )
+}
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,7 +240,7 @@ impl DesktopApp {
         Ok(Self::from_parts(
             directory.clone(),
             tokens,
-            Bridge::start(directory, creation.egui_ctx.clone()),
+            start_bridge(directory, &creation.egui_ctx),
             tray::Tray::create(creation.egui_ctx.clone()).ok(),
             message,
             message_tone,
@@ -2180,7 +2188,7 @@ impl eframe::App for DesktopApp {
                     }
                     if !self.connected && ui.button(self.t("重新连接", "Reconnect")).clicked() {
                         self.clear_private_view(&context);
-                        self.bridge = Bridge::start(self.directory.clone(), context.clone());
+                        self.bridge = start_bridge(self.directory.clone(), &context);
                     }
                 });
             });

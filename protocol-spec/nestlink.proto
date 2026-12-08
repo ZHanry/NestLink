@@ -103,6 +103,7 @@ enum DeviceAction {
   APPROVE_SERVICE_TARGET = 15;
   PREPARE_BROWSER_HOST = 16;
   ANNOUNCE_MEDIA = 17;
+  REPORT_DEVICE_PRESENCE = 18;
 }
 
 message DeviceActionClaims {

@@ -45,3 +45,7 @@ pub use nestlink_media_session::native_video_qpc;
 mod native_media_provider;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_media_provider::NativeMediaProvider;
+#[cfg(not(target_arch = "wasm32"))]
+mod management_events;
+#[cfg(not(target_arch = "wasm32"))]
+mod presence;

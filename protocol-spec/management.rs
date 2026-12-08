@@ -588,6 +588,25 @@ pub struct EnrollmentChallenge {
 pub struct DeviceView {
     pub device: DeviceDescriptor,
     pub revoked: bool,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub last_seen_unix_ms: Option<u64>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DevicePresenceReport {
+    pub expires_at_unix_ms: u64,
+    pub signature: String,
+}
+
+pub const MANAGEMENT_EVENTS_PROTOCOL: &str = "nestlink.events.v1";
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagementEvent {
+    pub kind: String,
+    pub resource_id: Option<String>,
+    pub payload: serde_json::Value,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct DevicesResponse {

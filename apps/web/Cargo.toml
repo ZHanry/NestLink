@@ -17,6 +17,7 @@ nestlink-auth.workspace = true
 nestlink-identity.workspace = true
 nestlink-protocol.workspace = true
 nestlink-sdk.workspace = true
+nestlink-web-ui.workspace = true
 nestlink-session.workspace = true
 nestlink-policy.workspace = true
 serde_json.workspace = true

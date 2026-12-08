@@ -108,7 +108,9 @@ pub struct Sdk {
     health: HealthResponse,
     login: Option<LoginState>,
 }
+mod management_events;
 mod native_discovery;
+pub use management_events::ManagementEvents;
 mod node_discovery;
 mod reconnection;
 mod relay_allocation;
@@ -515,6 +517,52 @@ impl Sdk {
             .required::<(), DevicesResponse>(Method::GET, "/devices", None)
             .await?
             .devices)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn device_presence_request(
+        &self,
+        identity: &DeviceIdentity,
+    ) -> Result<impl Future<Output = Result<(), SdkError>> + use<>, SdkError> {
+        use nestlink_identity::presence::{REPORT_LIFETIME_MS, transcript};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let login = self.login.as_ref().ok_or(SdkError::SignIn)?;
+        let now_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| SdkError::Invalid)?
+                .as_millis(),
+        )
+        .map_err(|_| SdkError::Invalid)?;
+        let expires_at_unix_ms = now_ms.saturating_add(REPORT_LIFETIME_MS);
+        let claims = transcript(
+            self.trust.deployment_id.clone(),
+            self.health.security_epoch,
+            &login.principal,
+            &identity.device_id,
+            expires_at_unix_ms,
+        );
+        let body = serde_json::to_value(nestlink_protocol::api::DevicePresenceReport {
+            expires_at_unix_ms,
+            signature: URL_SAFE_NO_PAD.encode(identity.identity.sign_action(&claims)?),
+        })?;
+        let path = format!("{}/presence", resource("devices", &identity.device_id)?);
+        let client = self.client.clone();
+        let origin = self.origin.clone();
+        let token = Secret::from_text(login.access.expose().to_owned());
+        Ok(async move {
+            request::<serde_json::Value>(
+                &client,
+                &origin,
+                Method::POST,
+                &path,
+                Some(body),
+                Some(token.expose()),
+            )
+            .await?;
+            Ok(())
+        })
     }
     /// Resolve a peer's registered signing key only when it matches a fresh,
     /// verified permit's expected digest.

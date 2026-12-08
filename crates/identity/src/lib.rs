@@ -13,6 +13,7 @@ pub mod network_topology;
 pub mod node_discovery;
 pub mod nodes;
 pub mod offline;
+pub mod presence;
 pub mod reconnection;
 pub mod relay;
 pub mod remote_budget;
@@ -336,6 +337,7 @@ fn validate_action(claims: &nestlink_protocol::DeviceActionClaims) -> Result<(),
         || !matches!(
             DeviceAction::try_from(claims.action),
             Ok(DeviceAction::AnnounceMedia
+                | DeviceAction::ReportDevicePresence
                 | DeviceAction::Register
                 | DeviceAction::RegisterBrowserEndpoint
                 | DeviceAction::Approve

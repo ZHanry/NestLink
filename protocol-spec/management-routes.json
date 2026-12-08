@@ -71,6 +71,7 @@
   {"path":"/devices/challenge","method":"post","operation":"challenge","response":"EnrollmentChallenge","status":200,"auth":true},
   {"path":"/devices","method":"get","operation":"devices","response":"DevicesResponse","status":200,"auth":true},
   {"path":"/devices","method":"post","operation":"register_device","request":"DeviceRegistration","status":201,"auth":true},
+  {"path":"/devices/{id}/presence","method":"post","operation":"presence::report","request":"DevicePresenceReport","status":204,"auth":true},
   {"path":"/devices/browser","method":"post","operation":"register_browser_endpoint","request":"BrowserEndpointRegistration","response":"BrowserEndpointLease","status":201,"auth":true},
   {"path":"/devices/{id}","method":"delete","operation":"revoke_device","request":"RevokeDevice","status":204,"auth":true},
   {"path":"/devices/{id}/media/{direction}","method":"get","operation":"media_authority::get","response":"MediaAnnouncementResponse","status":200,"auth":true},

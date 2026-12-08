@@ -2,46 +2,46 @@
   "schema_version": 1,
   "product": "NestLink",
   "light": {
-    "primary": "#185CB7",
-    "primary_text": "#174E95",
-    "canvas": "#F5F7FA",
-    "sidebar": "#EDF2F8",
+    "primary": "#6A4BD6",
+    "primary_text": "#5634C2",
+    "canvas": "#F3F4F7",
+    "sidebar": "#EFEBFF",
     "surface": "#FFFFFF",
-    "text": "#182334",
-    "muted": "#536378",
-    "border": "#D9E1EB",
+    "text": "#15171C",
+    "muted": "#687080",
+    "border": "#E4E6ED",
     "danger": "#AD3443",
     "rail": "#EDF2F7",
     "rail_text": "#1B2B42",
     "rail_muted": "#506077",
-    "rail_selected": "#D8E6F8",
-    "rail_hover": "#E2E9F2",
-    "rail_focus": "#175BB0"
+    "rail_selected": "#EFEBFF",
+    "rail_hover": "#F7F8FA",
+    "rail_focus": "#6A4BD6"
   },
   "dark": {
-    "primary": "#94BCFF",
-    "primary_text": "#A8CBFF",
-    "canvas": "#181E27",
-    "sidebar": "#2A3340",
-    "surface": "#212935",
-    "text": "#EDF2F8",
-    "muted": "#B0BDCD",
-    "border": "#3B4655",
+    "primary": "#8B6CF0",
+    "primary_text": "#BBA8FF",
+    "canvas": "#0F1015",
+    "sidebar": "#29223F",
+    "surface": "#181A21",
+    "text": "#ECEDF2",
+    "muted": "#9CA2AF",
+    "border": "#2A2D38",
     "danger": "#FFA7B1",
     "rail": "#121923",
     "rail_text": "#F1F4FA",
     "rail_muted": "#ACBBCF",
-    "rail_selected": "#273C59",
-    "rail_hover": "#202D3E",
-    "rail_focus": "#9CC3FF"
+    "rail_selected": "#29223F",
+    "rail_hover": "#1D1F28",
+    "rail_focus": "#9D82F5"
   },
   "type": {
     "body": 14,
     "small": 12,
-    "title": 30,
-    "section": 18,
+    "title": 22,
+    "section": 16,
     "family": "OS UI font with a system-installed Chinese fallback; no unreviewed fonts bundled",
-    "css_family": "\"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft YaHei UI\", system-ui, sans-serif",
+    "css_family": "\"Segoe UI Variable Text\", \"Segoe UI\", \"HarmonyOS Sans SC\", \"MiSans\", \"Microsoft YaHei UI\", system-ui, sans-serif",
     "css_code_family": "ui-monospace, \"Cascadia Code\", Consolas, monospace"
   },
   "layout": {
@@ -64,27 +64,27 @@
     "web_mobile_padding": 16
   },
   "shape": {
-    "control": 8,
-    "panel": 12,
+    "control": 9,
+    "panel": 14,
     "window": 12,
-    "sheet": 10
+    "sheet": 18
   },
   "state": {
     "primary_action_text": {
       "light": "#FFFFFF",
-      "dark": "#102442"
+      "dark": "#0F1015"
     },
     "focus": {
-      "light": "#175BB0",
-      "dark": "#9CC3FF"
+      "light": "#6A4BD6",
+      "dark": "#9D82F5"
     },
     "warning": {
       "light": "#895711",
       "dark": "#DFBC77"
     },
     "success": {
-      "light": "#206D55",
-      "dark": "#82C6A7"
+      "light": "#17995A",
+      "dark": "#3DCB80"
     },
     "danger_soft": {
       "light": "#FCEEF1",
@@ -102,6 +102,23 @@
   "media": {
     "canvas": "#0B0D10",
     "foreground": "#F0F3F8"
+  },
+  "login": {
+    "start": "#2C1F6B",
+    "end": "#1A1442",
+    "glow": "#584293",
+    "edge": "#205257",
+    "preview": "#AD8EFF",
+    "plate": "#B6A6E5",
+    "foreground": "#FFFFFF",
+    "secondary": "#DED4F6",
+    "display": 34,
+    "padding": 44,
+    "preview_offset": 110,
+    "panel_width": 360,
+    "control_height": 46,
+    "shadow_y": 30,
+    "shadow_blur": 60
   },
   "navigation": [
     "远程桌面",

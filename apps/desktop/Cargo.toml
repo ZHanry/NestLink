@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 nestlink-app-core.workspace = true
 nestlink-app-ipc.workspace = true
+nestlink-desktop-bridge.workspace = true
 nestlink-local-ipc.workspace = true
 nestlink-auth.workspace = true
 nestlink-protocol.workspace = true
@@ -27,6 +28,9 @@ uuid.workspace = true
 [target.'cfg(windows)'.dependencies]
 nestlink-media-codec.workspace = true
 egui_glow = { version = "=0.34.3", default-features = false }
+
+[dev-dependencies]
+nestlink-desktop-bridge = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

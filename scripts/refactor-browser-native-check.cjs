@@ -458,18 +458,14 @@ async function main() {
     const requestStarted = performance.now();
     await page.locator('.desktop-detail-actions > button.primary').click();
     await workspaceUi.requestStarted(page, report);
-    await page.waitForFunction(() => {
-      return [...document.querySelectorAll('.remote-actions button.secondary')].some(button =>
-        ['播放画面与声音', 'Play video and audio'].some(label => button.textContent.includes(label)) && !button.disabled);
-    });
     // Decode the owned tone without disturbing the user's speakers. This
     // verifies receiver samples, not audible playback or output-device delay.
     await page.$eval('#remote-view-video', video => { video.volume = 0; });
     report.audio_output_muted = true;
-    await page.locator('::-p-xpath(//div[contains(@class,"remote-actions")]/button[contains(.,"播放画面与声音") or contains(.,"Play video and audio")])').click();
     await page.waitForFunction(profile => {
       const video = document.querySelector('#remote-view-video');
-      return video?.videoWidth === profile.width && video.videoHeight === profile.height && video.currentTime > 0 && video.readyState >= 2;
+      return video?.videoWidth === profile.width && video.videoHeight === profile.height
+        && !video.paused && video.currentTime > 0 && video.readyState >= 2;
     }, { timeout: 35000 }, profile);
     // The HTML video can render its first frame before getStats publishes its
     // inbound stream. Start the measured interval only with a real RTP baseline.

@@ -31,7 +31,8 @@ pub(crate) struct Preferences {
     pub english: bool,
     pub compact: bool,
     pub reduced_motion: bool,
-    pub remote_permissions: std::collections::BTreeMap<String, [bool; 7]>,
+    pub remote_permissions:
+        std::collections::BTreeMap<String, nestlink_protocol::permissions::PermissionSet>,
 }
 
 impl WorkspaceState {

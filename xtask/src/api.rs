@@ -226,6 +226,7 @@ pub fn document(root: &Path) -> Result<(Value, Value), Box<dyn std::error::Error
         EnrollmentChallenge,
         DeviceView,
         DevicesResponse,
+        DevicePresenceReport,
         RemoteView,
         SubnetMappingRequest,
         SubnetGatewayView,

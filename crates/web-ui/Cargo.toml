@@ -1,0 +1,12 @@
+[package]
+name = "nestlink-web-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+leptos = { version = "=0.8.19", default-features = false, features = ["csr"] }
+
+[lints]
+workspace = true

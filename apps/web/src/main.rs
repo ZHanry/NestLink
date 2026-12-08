@@ -9,6 +9,7 @@ use nestlink_web::{
     i18n::{self, text as t},
     localized_format,
 };
+use nestlink_web_ui::{SignInPage, SignInState};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -19,6 +20,7 @@ use nestlink_web::{browser_clipboard, browser_files, browser_rpc};
 
 mod account_security_panel;
 mod edge_namespace_panel;
+mod live_events;
 mod login_devices_panel;
 mod network_membership_panel;
 mod node_relay_attributes_panel;
@@ -186,6 +188,7 @@ struct Record {
     detail: UiCopy,
     status: UiCopy,
     kind: &'static str,
+    online: Option<bool>,
     connectable: bool,
     file_session: bool,
     is_relay_node: bool,
@@ -412,6 +415,8 @@ fn App() -> impl IntoView {
     let load_revision = RwSignal::new(0_u64);
     let session_revision = RwSignal::new(0_u64);
     let remote_target = RwSignal::new(None::<RemoteTarget>);
+    let live = live_events::LiveSignals::new();
+    live.observe(api, session_revision, screen, section);
 
     let clear_workspace = Callback::new(move |_: ()| {
         nav_open.set(false);
@@ -642,6 +647,56 @@ fn App() -> impl IntoView {
                 loading_records.set(false);
             });
         }
+    });
+
+    let live_loaded = RwSignal::new(0_u64);
+    let live_pending = RwSignal::new(false);
+    Effect::new(move |_| {
+        let count = live.refresh.get();
+        let ready = !loading_records.get() && !live_pending.get();
+        let current = section.get();
+        if count == live_loaded.get()
+            || !ready
+            || !matches!(
+                current,
+                Section::Desktop | Section::Hosts | Section::Requests
+            )
+            || screen.get() != Screen::Workspace
+        {
+            return;
+        }
+        let Some(sdk) = api.get_value() else {
+            return;
+        };
+        let load_id = load_revision.get_untracked();
+        let session = session_revision.get_untracked();
+        live_pending.set(true);
+        spawn_local(async move {
+            let result = load_records(sdk.clone(), current, 0).await;
+            if session_revision.get_untracked() == session
+                && load_revision.get_untracked() == load_id
+            {
+                match result {
+                    Ok((data, _, _)) => {
+                        if let Some(previous) = selected.get_untracked() {
+                            let latest = data.rows.iter().find(|row| {
+                                row.key == previous.key
+                                    && (current != Section::Desktop || row.connectable)
+                            });
+                            if latest != Some(&previous) {
+                                selected.set(latest.cloned());
+                            }
+                        }
+                        rows.set(data.rows);
+                        empty_text.set(data.empty);
+                    }
+                    Err(problem) if problem.requires_sign_in => auth_failure.run(sdk),
+                    Err(_) => (),
+                }
+            }
+            live_loaded.set(count);
+            live_pending.set(false);
+        });
     });
 
     let load_more_auth_failure = auth_failure;
@@ -1110,6 +1165,15 @@ fn App() -> impl IntoView {
         });
     };
 
+    let sign_in_state = SignInState {
+        username,
+        password,
+        remember: remember_login,
+        busy,
+        server_ready,
+        origin: Signal::derive(move || display_origin.get_value()),
+    };
+    let submit = UnsyncCallback::new(sign_in);
     view! {
         <header class="app-topbar" inert=move || nav_open.get() class:entry-topbar=move || screen.get() != Screen::Workspace>
             <Show when=move || screen.get() == Screen::Workspace>
@@ -1122,32 +1186,7 @@ fn App() -> impl IntoView {
             <LanguageSelector />
         </header>
         <Show when=move || screen.get() == Screen::SignIn>
-            <main class="entry-shell">
-                <EntryBrand />
-                <section class="entry-panel" aria-labelledby="signin-title">
-                    <h1 id="signin-title">{move || t("账号登录", "Sign in")}</h1>
-                    <div class="entry-server">
-                        <span>{move || t("当前服务器", "Current server")}</span><code>{move || display_origin.get_value()}</code>
-                        <Show when=move || !server_ready.get()>
-                            <button class="text-button" type="button" disabled=move || busy.get() on:click=move |_| verify_server.run(())>
-                                {move || if busy.get() { t("正在验证…", "Verifying…") } else { t("重试", "Retry") }}
-                            </button>
-                        </Show>
-                    </div>
-                    <form on:submit=sign_in class="form-stack">
-                        <div class="entry-field"><label for="username">{move || t("账号", "Account")}</label>
-                            <input id="username" required maxlength="128" disabled=move || busy.get() autocomplete="username" autocapitalize="off" spellcheck="false" prop:value=move || username.get() on:input=move |event| username.set(event_target_value(&event)) /></div>
-                        <div class="entry-field"><label for="password">{move || t("密码", "Password")}</label>
-                            <input id="password" required maxlength="1024" disabled=move || busy.get() type="password" autocomplete="current-password" prop:value=move || password.get() on:input=move |event| password.set(event_target_value(&event)) /></div>
-
-                        <label class="checkbox-row"><input type="checkbox" prop:checked=move || remember_login.get() on:change=move |event| remember_login.set(event_target_checked(&event)) />{move || t("在此浏览器保持登录", "Keep me signed in on this browser")}</label>
-                        <button class="primary" type="submit" disabled=move || busy.get() || !server_ready.get()>
-                            {move || if busy.get() && server_ready.get() { t("请稍候…", "Please wait…") } else { t("登录", "Sign in") }}
-                        </button>
-                    </form>
-                    <Feedback error notice />
-                </section>
-            </main>
+            <SignInPage state=sign_in_state translate=t submit retry=verify_server><Feedback error notice /></SignInPage>
         </Show>
 
         <Show when=move || screen.get() == Screen::Workspace>
@@ -1381,7 +1420,7 @@ fn App() -> impl IntoView {
                 <div class="confirmation-actions"><button class="secondary" type="button" on:click=move |_| pending_revoke.set(None)>{move || t("取消", "Cancel")}</button><button class="danger" type="button" disabled=move || busy.get() on:click=revoke_selected>{move || t("确认撤销", "Confirm revocation")}</button></div>
             </TaskDialog>
         </Show>
-        {remote_panel_view(api, remote_target, session_revision)}
+        {remote_panel_view(api, remote_target, session_revision, live)}
     }
 }
 
@@ -1389,14 +1428,15 @@ fn remote_panel_view(
     api: Api,
     target: RwSignal<Option<RemoteTarget>>,
     session_revision: RwSignal<u64>,
+    live: live_events::LiveSignals,
 ) -> AnyView {
     #[cfg(target_arch = "wasm32")]
     {
-        view! { <remote_panel::RemotePanel api target session_revision /> }.into_any()
+        view! { <remote_panel::RemotePanel api target session_revision live_connected=live.connected approval_change=live.approval /> }.into_any()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (api, target, session_revision);
+        let _ = (api, target, session_revision, live.connected, live.approval);
         ().into_any()
     }
 }
@@ -1416,15 +1456,6 @@ fn LanguageSelector() -> impl IntoView {
                 "English"
             </button>
         </div>
-    }
-}
-
-#[component]
-fn EntryBrand() -> impl IntoView {
-    view! {
-        <header class="entry-brand">
-            <div class="entry-brand-name"><BrandMark /><strong>"NestLink"</strong></div>
-        </header>
     }
 }
 
@@ -1503,6 +1534,34 @@ fn DesktopWorkspace(
     loading: RwSignal<bool>,
     remote_target: RwSignal<Option<RemoteTarget>>,
 ) -> impl IntoView {
+    let device = Memo::new(move |_| {
+        selected.with(|selection| {
+            selection.as_ref().map(|record| {
+                (
+                    record.id.clone(),
+                    record.title.clone(),
+                    record.file_session,
+                    record.key.clone(),
+                    record.detail.clone(),
+                )
+            })
+        })
+    });
+    let status = move || {
+        selected.with(|selection| {
+            selection
+                .as_ref()
+                .map(|record| record.status.current())
+                .unwrap_or_default()
+        })
+    };
+    let offline = move || {
+        selected.with(|selection| {
+            selection
+                .as_ref()
+                .is_some_and(|record| record.online == Some(false))
+        })
+    };
     let query = RwSignal::new(String::new());
     let hosts = Memo::new(move |_| {
         let query = query.get().trim().to_lowercase();
@@ -1571,11 +1630,12 @@ fn DesktopWorkspace(
                         let active_key = item.key.clone();
                         let pressed_key = item.key.clone();
                         let status = item.status.clone();
+                        let online = item.online == Some(true);
                         view! {
                             <button id=format!("host-row-{}", item.key) class=move || if selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == active_key)) { "record device-record selected" } else { "record device-record" } type="button" aria-controls="device-detail" aria-pressed=move || selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == pressed_key)).to_string() on:click=move |_| {
                                 open_device(&row, Some("device-directory"));
                             }>
-                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=item.title.clone()>{item.title.clone()}</strong><span class="directory-device-id"><span>"ID"</span><code title=item.id.clone()>{item.id.clone()}</code></span><small>{move || status.current()}</small></span>
+                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=item.title.clone()>{item.title.clone()}</strong><span class="directory-device-id"><span>"ID"</span><code title=item.id.clone()>{item.id.clone()}</code></span><small class="device-presence"><span class="presence-dot" class:online=online aria-hidden="true"></span>{move || status.current()}</small></span>
                                 <svg class="device-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg>
                             </button>
                         }
@@ -1583,11 +1643,8 @@ fn DesktopWorkspace(
                 </div>
             </section>
             <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")>
-                {move || if let Some(item) = selected.get() {
-                    let id = item.id.clone();
-                    let name = item.title.clone();
+                {move || if let Some((id, name, file_session, key, detail)) = device.get() {
                     let options = RwSignal::new(SessionOptions::for_device(&id));
-                    let file_session = item.file_session;
                     let files_only = move || options.with(|v| v.permissions.files_only);
                     let mode_device = id.clone();
                     let set_mode = move |files_only| {
@@ -1597,11 +1654,11 @@ fn DesktopWorkspace(
                             }
                         });
                     };
-                    let launch = move |_| open_remote_target(remote_target, &id, &name, options.get_untracked());
+                    let launch_id = id.clone();
+                    let launch_name = name.clone();
+                    let launch = move |_| open_remote_target(remote_target, &launch_id, &launch_name, options.get_untracked());
                     let desktop_mode = set_mode.clone();
-                    let status = item.status.clone();
-                    let detail = item.detail.clone();
-                    let row_id = format!("host-row-{}", item.key);
+                    let row_id = format!("host-row-{key}");
                     view! {
                         <header class="desktop-detail-head">
                             <button class="text-button back-to-devices" type="button" on:click=move |_| {
@@ -1612,17 +1669,18 @@ fn DesktopWorkspace(
                                 <span class="visually-hidden">{move || t("返回设备", "Back to devices")}</span>
                             </button>
                             <div class="device-identity"><span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><div>
-                                <h2 id="selected-device-title" tabindex="-1" title=item.title.clone()>{item.title.clone()}</h2><p>{move || status.current()}</p>
+                                <h2 id="selected-device-title" tabindex="-1" title=name.clone()>{name.clone()}</h2><p>{status}</p>
                             </div></div>
                         </header>
                         <div class="desktop-detail-body">
+                            <Show when=offline><p class="connection-note">{move || t("设备似乎离线，仍要尝试连接吗？", "Device appears offline. Try connecting anyway?")}</p></Show>
                             <div class="session-mode" role="group" aria-label=move || t("会话类型", "Session type")>
                                 <button type="button" aria-pressed=move || (!files_only()).to_string() on:click=move |_| desktop_mode(false)><WorkspaceIcon kind=Section::Desktop /><span>{move || t("远程桌面", "Remote desktop")}</span></button>
                                 <button type="button" disabled=!file_session aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)><svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 6h7l2 2h9v11H3z" /></svg><span>{move || t("仅传文件", "Files only")}</span></button>
                             </div>
                             <Show when=move || !file_session><p class="connection-note">{move || t("此主机暂不支持仅传文件", "File-only sessions unavailable on this host")}</p></Show>
                             <AccessFields options disabled=Signal::derive(move || loading.get()) />
-                            <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{item.id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd></dl></details>
+                            <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd></dl></details>
                         </div>
                         <footer class="desktop-detail-actions"><span class="request-summary" aria-live="polite">{move || options.with(|draft| {
                             if draft.permissions.valid() {
@@ -1755,11 +1813,8 @@ async fn load_records(
                                 view.device.path_mode
                             ),
                         ),
-                        status: if view.revoked {
-                            UiCopy::new("已撤销", "Revoked")
-                        } else {
-                            UiCopy::new("已登记，在线状态未知", "Registered; availability unknown")
-                        },
+                        status: device_presence(view.revoked, view.online, view.last_seen_unix_ms),
+                        online: (!view.revoked).then_some(view.online),
                         kind: "device",
                         is_relay_node: false,
                         is_edge_node: false,
@@ -1805,6 +1860,7 @@ async fn load_records(
                         ),
                         status: remote_status(&request.status),
                         kind: "request",
+                        online: None,
                         is_relay_node: false,
                         is_edge_node: false,
                         connectable: false,
@@ -1852,6 +1908,7 @@ async fn load_records(
                             UiCopy::new("等待节点", "Waiting for node")
                         },
                         kind: "node",
+                        online: None,
                         is_relay_node: !view.revoked
                             && view
                                 .node
@@ -1892,6 +1949,7 @@ async fn load_records(
                             UiCopy::new("可登录", "Sign-in enabled")
                         },
                         kind: "account",
+                        online: None,
                         is_relay_node: false,
                         is_edge_node: false,
                         connectable: false,
@@ -1936,6 +1994,7 @@ async fn load_records(
                             ),
                         ),
                         status: format_time(entry.created_at_unix_ms),
+                        online: None,
                         kind: "audit",
                         is_relay_node: false,
                         is_edge_node: false,
@@ -1980,16 +2039,19 @@ fn copy_language(english: bool, chinese: &'static str, english_text: &'static st
 }
 
 fn permission_summary(values: &[i32], english: bool) -> String {
+    use nestlink_protocol::Permission;
     values
         .iter()
-        .map(|value| match value {
-            1 => copy_language(english, "观看画面", "View screen"),
-            2 => copy_language(english, "控制输入", "Control input"),
-            3 => copy_language(english, "音频", "Audio"),
-            4 => copy_language(english, "读取文件", "Read files"),
-            5 => copy_language(english, "写入文件", "Write files"),
-            6 => copy_language(english, "读取剪贴板", "Read clipboard"),
-            7 => copy_language(english, "写入剪贴板", "Write clipboard"),
+        .map(|value| match Permission::try_from(*value) {
+            Ok(Permission::View) => copy_language(english, "观看画面", "View screen"),
+            Ok(Permission::Input) => copy_language(english, "控制输入", "Control input"),
+            Ok(Permission::Audio) => copy_language(english, "音频", "Audio"),
+            Ok(Permission::FileRead) => copy_language(english, "读取文件", "Read files"),
+            Ok(Permission::FileWrite) => copy_language(english, "写入文件", "Write files"),
+            Ok(Permission::ClipboardRead) => copy_language(english, "读取剪贴板", "Read clipboard"),
+            Ok(Permission::ClipboardWrite) => {
+                copy_language(english, "写入剪贴板", "Write clipboard")
+            }
             _ => copy_language(english, "其他权限", "Other permission"),
         })
         .collect::<Vec<_>>()
@@ -2036,6 +2098,35 @@ fn actor_summary(actor: &nestlink_protocol::api::AuditActor, english: bool) -> S
             )
         }
     }
+}
+
+fn device_presence(revoked: bool, online: bool, last_seen: Option<u64>) -> UiCopy {
+    if revoked {
+        return UiCopy::new("已撤销", "Revoked");
+    }
+    if online {
+        return UiCopy::new("在线", "Online");
+    }
+    let Some(last_seen) = last_seen else {
+        return UiCopy::new("离线", "Offline");
+    };
+    #[cfg(target_arch = "wasm32")]
+    let now = js_sys::Date::now() as u64;
+    #[cfg(not(target_arch = "wasm32"))]
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+    let minutes = now.saturating_sub(last_seen) / 60_000;
+    let (time, zh, en) = match minutes {
+        0 => return UiCopy::new("离线 · 刚刚在线", "Offline · seen just now"),
+        1..60 => (minutes, "分钟", "min"),
+        60..1440 => (minutes / 60, "小时", "h"),
+        _ => (minutes / 1440, "天", "d"),
+    };
+    UiCopy::new(
+        format!("离线 · {time} {zh}前在线"),
+        format!("Offline · seen {time} {en} ago"),
+    )
 }
 
 fn format_time(unix_ms: u64) -> UiCopy {
