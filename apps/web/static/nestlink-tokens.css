@@ -30,7 +30,7 @@
   --control-height: 36px;
   --row-height: 64px;
   --content-padding: 32px;
-  --sidebar-width: 214px;
+  --sidebar-width: 72px;
   --sidebar-width-compact: 76px;
   --mobile-padding: 16px;
   --radius-control: 9px;
@@ -87,7 +87,7 @@
     --control-height: 36px;
     --row-height: 64px;
     --content-padding: 32px;
-    --sidebar-width: 214px;
+    --sidebar-width: 72px;
     --sidebar-width-compact: 76px;
     --mobile-padding: 16px;
     --radius-control: 9px;

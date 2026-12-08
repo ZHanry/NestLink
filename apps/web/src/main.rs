@@ -19,6 +19,8 @@ mod remote_panel;
 use nestlink_web::{browser_clipboard, browser_files, browser_rpc};
 
 mod account_security_panel;
+mod devices_page;
+use devices_page::DesktopWorkspace;
 mod edge_namespace_panel;
 mod live_events;
 mod login_devices_panel;
@@ -26,6 +28,7 @@ mod network_membership_panel;
 mod node_relay_attributes_panel;
 mod remote_access;
 use remote_access::{AccessFields, SessionOptions};
+mod routes;
 mod service_quota_panel;
 mod services_panel;
 mod setup_panel;
@@ -64,8 +67,13 @@ enum Section {
 impl Section {
     fn navigation_group(self) -> Option<Self> {
         match self {
-            Self::Desktop | Self::Hosts | Self::Requests => Some(Self::Desktop),
-            Self::Network | Self::Quotas => Some(Self::Network),
+            Self::Services | Self::Spaces => Some(Self::Services),
+            Self::Security | Self::Devices | Self::Hosts | Self::Diagnostics => {
+                Some(Self::Security)
+            }
+            Self::Accounts | Self::Network | Self::Nodes | Self::Quotas | Self::Audit => {
+                Some(Self::Accounts)
+            }
             _ => None,
         }
     }
@@ -325,38 +333,7 @@ fn App() -> impl IntoView {
     let origin = String::new();
     let screen = RwSignal::new(Screen::SignIn);
     let section = RwSignal::new(Section::Desktop);
-    let nav_open = RwSignal::new(false);
-    let nav_toggle = NodeRef::<leptos::html::Button>::new();
     let workspace_main = NodeRef::<leptos::html::Main>::new();
-    let focus_workspace = move || {
-        #[cfg(target_arch = "wasm32")]
-        request_animation_frame(move || {
-            if let Some(main) = workspace_main.get() {
-                let _ = main.focus();
-            }
-        });
-    };
-    #[cfg(target_arch = "wasm32")]
-    {
-        let viewport_listener = window_event_listener(leptos::ev::resize, move |_| {
-            if nav_open.get_untracked()
-                && nav_toggle
-                    .get()
-                    .is_some_and(|button| button.client_width() == 0)
-            {
-                nav_open.set(false);
-                focus_workspace();
-            }
-        });
-        on_cleanup(move || viewport_listener.remove());
-    }
-    let close_menu = move || {
-        nav_open.set(false);
-        #[cfg(target_arch = "wasm32")]
-        if let Some(button) = nav_toggle.get() {
-            let _ = button.focus();
-        }
-    };
     let api: Api = StoredValue::new_local(None);
     let principal = RwSignal::new(None::<Principal>);
     // Token renewal changes expiry, not workspace identity. Keep forms and
@@ -419,7 +396,6 @@ fn App() -> impl IntoView {
     live.observe(api, session_revision, screen, section);
 
     let clear_workspace = Callback::new(move |_: ()| {
-        nav_open.set(false);
         remote_target.set(None);
         principal.set(None);
         record_query.set(String::new());
@@ -554,10 +530,6 @@ fn App() -> impl IntoView {
 
     let load = Callback::new({
         move |key: String| {
-            if nav_open.get_untracked() {
-                nav_open.set(false);
-                focus_workspace();
-            }
             let Some(sdk) = api.get_value() else {
                 clear_workspace.run(());
                 screen.set(Screen::SignIn);
@@ -570,16 +542,19 @@ fn App() -> impl IntoView {
                 );
                 return;
             };
-            let current = Section::from_key(&key);
+            let requested = Section::from_key(&key);
+            let admin =
+                principal.with_untracked(|user| user.as_ref().is_some_and(|user| user.is_admin));
+            let current = if requested.admin_only() && !admin {
+                Section::Security
+            } else {
+                requested
+            };
             let navigating = current != section.get_untracked();
             loading_records.set(false);
-            section.set(current);
             #[cfg(target_arch = "wasm32")]
-            if let Some(storage) =
-                web_sys::window().and_then(|window| window.session_storage().ok().flatten())
-            {
-                let _ = storage.set_item("nestlink.management-section", current.key());
-            }
+            routes::update_url(current, requested != current || !navigating);
+            section.set(current);
             if navigating {
                 audit_cursors.update(Vec::clear);
                 record_query.set(String::new());
@@ -796,20 +771,7 @@ fn App() -> impl IntoView {
                                 server_ready.set(true);
                                 screen.set(Screen::Workspace);
                                 busy.set(false);
-                                let page = if spaces_panel::invitation_pending() {
-                                    Section::Spaces
-                                } else {
-                                    web_sys::window()
-                                        .and_then(|window| window.session_storage().ok().flatten())
-                                        .and_then(|storage| {
-                                            storage
-                                                .get_item("nestlink.management-section")
-                                                .ok()
-                                                .flatten()
-                                        })
-                                        .map(|key| Section::from_key(&key))
-                                        .unwrap_or(Section::Desktop)
-                                };
+                                let page = routes::current_section();
                                 load.run(page.key().to_owned());
                                 return;
                             }
@@ -906,11 +868,7 @@ fn App() -> impl IntoView {
                     principal.set(Some(user));
                     screen.set(Screen::Workspace);
                     busy.set(false);
-                    let page = if spaces_panel::invitation_pending() {
-                        Section::Spaces
-                    } else {
-                        Section::Desktop
-                    };
+                    let page = routes::current_section();
                     load.run(page.key().to_owned());
                 }
                 Err(problem) => {
@@ -924,6 +882,16 @@ fn App() -> impl IntoView {
             }
         });
     };
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let listener = window_event_listener(leptos::ev::popstate, move |_| {
+            if screen.get_untracked() == Screen::Workspace {
+                load.run(routes::current_section().key().to_owned());
+            }
+        });
+        on_cleanup(move || listener.remove());
+    }
 
     let sign_out = Callback::new(move |(): ()| {
         if screen.get_untracked() != Screen::Workspace {
@@ -1174,18 +1142,26 @@ fn App() -> impl IntoView {
         origin: Signal::derive(move || display_origin.get_value()),
     };
     let submit = UnsyncCallback::new(sign_in);
+    let find_device = move || {
+        if section.get_untracked() != Section::Desktop {
+            load.run(Section::Desktop.key().to_owned());
+        }
+        selected.set(None);
+        #[cfg(target_arch = "wasm32")]
+        request_animation_frame(move || {
+            use wasm_bindgen::JsCast;
+            if let Some(search) = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.get_element_by_id("device-search"))
+                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = search.focus();
+            }
+        });
+    };
     view! {
-        <header class="app-topbar" inert=move || nav_open.get() class:entry-topbar=move || screen.get() != Screen::Workspace>
-            <Show when=move || screen.get() == Screen::Workspace>
-                <span class="topbar-context">
-                    <WorkspaceIcon kind=Section::Nodes />
-                    <span>{move || t("当前服务器", "Current server")}</span>
-                    <code title=move || display_origin.get_value()>{move || display_origin.get_value()}</code>
-                </span>
-            </Show>
-            <LanguageSelector />
-        </header>
         <Show when=move || screen.get() == Screen::SignIn>
+            <header class="app-topbar entry-topbar"><LanguageSelector /></header>
             <SignInPage state=sign_in_state translate=t submit retry=verify_server><Feedback error notice /></SignInPage>
         </Show>
 
@@ -1196,61 +1172,66 @@ fn App() -> impl IntoView {
                 let group = move || section.get().navigation_group();
                 let refresh_label = move || if loading_records.get() { t("正在更新…", "Updating…") } else { t("刷新", "Refresh") };
                 view! {
+                    <header class="app-topbar">
+                        <Brand />
+                        <button class="text-button device-finder" type="button" on:click=move |_| find_device()
+                            aria-keyshortcuts="Control+k Meta+k"><span>{move || t("查找设备", "Find a device")}</span><kbd>"Ctrl K"</kbd></button>
+                        <span class="topbar-context" title=move || display_origin.get_value()>
+                            <span class="presence-dot" class:online=move || live.connected.get() aria-hidden="true"></span>
+                            <span>{move || if live.connected.get() { t("已连接", "Connected") } else { t("正在连接实时更新", "Connecting live updates") }}</span>
+                        </span>
+                        <LanguageSelector />
+                        <div class="account-menu">
+                            <span class="user-name">{user.as_ref().map(|value| value.1.clone()).unwrap_or_default()}</span>
+                            <button class="text-button" type="button" data-action="sign-out" on:click=move |_| sign_out.run(())>{move || t("退出登录", "Sign out")}</button>
+                        </div>
+                    </header>
                     <div class="workspace" class:device-selected=move || section.get() == Section::Desktop && selected.with(Option::is_some)
                         on:keydown=move |event: leptos::ev::KeyboardEvent| {
-                            if event.key() == "Escape" && nav_open.get_untracked() {
+                            if (event.ctrl_key() || event.meta_key()) && event.key().eq_ignore_ascii_case("k") {
                                 event.prevent_default();
-                                close_menu();
+                                find_device();
                             }
                         }>
-                        <a class="skip-link" inert=move || nav_open.get() href="#workspace-main">{move || t("跳到页面内容", "Skip to page content")}</a>
-                        <aside class="sidebar" class:nav-open=move || nav_open.get()>
-                            <Brand />
-                            <button class="mobile-nav-shade" type="button" tabindex="-1" aria-label=move || t("关闭导航", "Close navigation") on:click=move |_| close_menu()></button>
-                            <button class="mobile-nav-toggle" type="button" node_ref=nav_toggle aria-controls="workspace-navigation" aria-expanded=move || nav_open.get().to_string()
-                                on:click=move |_| nav_open.update(|open| *open = !*open)>
-                                <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
-                                <span>{move || t("全部页面", "All pages")}</span>
-                            </button>
+                        <a class="skip-link" href="#workspace-main">{move || t("跳到页面内容", "Skip to page content")}</a>
+                        <aside class="sidebar">
                             <nav id="workspace-navigation" aria-label=move || t("主导航", "Main navigation")>
-                                <p class="nav-label">{move || t("主要功能", "Workspace")}</p>
                                 <NavButton section current=Section::Desktop load busy />
                                 <NavButton section current=Section::Services load busy />
-                                <NavButton section current=Section::Spaces load busy />
-                                <NavButton section current=Section::Devices load busy />
-                                {if is_admin {
-                                    view! {
-                                        <p class="nav-label nav-group">{move || t("管理控制台", "Administration")}</p>
-                                        <NavButton section current=Section::Accounts load busy />
-                                        <NavButton section current=Section::Network load busy />
-                                        <NavButton section current=Section::Nodes load busy />
-                                        <NavButton section current=Section::Audit load busy />
-                                    }.into_any()
-                                } else { ().into_any() }}
+                                <NavButton section current=Section::Requests load busy />
+                                <NavButton section current=Section::Security load busy />
                             </nav>
-                            <div class="sidebar-foot">
-                                <button class="text-button" type="button" data-section="diagnostics" title=move || Section::Diagnostics.title() aria-label=move || Section::Diagnostics.title() aria-current=move || (section.get() == Section::Diagnostics).then_some("page") on:click=move |_| load.run(Section::Diagnostics.key().into())><WorkspaceIcon kind=Section::Diagnostics /><span>{move || Section::Diagnostics.title()}</span></button>
-                                <div class="sidebar-account"><WorkspaceIcon kind=Section::Accounts /><div><span class="user-name">{user.as_ref().map(|v| v.1.clone()).unwrap_or_default()}</span>
-                                    <span class="user-role">{move || if is_admin { t("管理员", "Administrator") } else { t("普通账号", "Standard account") }}</span></div></div>
-                                <button class="text-button" type="button" data-section="security" title=move || Section::Security.title() aria-label=move || Section::Security.title() aria-current=move || (section.get() == Section::Security).then_some("page") disabled=move || busy.get() on:click=move |_| load.run(Section::Security.key().to_owned())><WorkspaceIcon kind=Section::Security /><span>{move || Section::Security.title()}</span></button>
-                                <button class="text-button" type="button" on:click=move |_| sign_out.run(())>{move || t("退出登录", "Sign out")}</button>
-                            </div>
                         </aside>
-                        <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1" inert=move || nav_open.get()>
+                        <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1">
                             <header class="page-head" class:has-tabs=move || group().is_some()>
                                 <div class="page-heading">
-                                    <h1>{move || group().unwrap_or_else(|| section.get()).title()}</h1>
-                                    <Show when=move || group().is_none()><p>{move || section.get().description()}</p></Show>
+                                    <h1>{move || section.get().title()}</h1>
+                                    <p>{move || section.get().description()}</p>
                                 </div>
-                                <Show when=move || group() == Some(Section::Desktop)>
-                                    <nav class="workspace-tabs" aria-label=move || t("远程桌面页面", "Remote desktop pages")>
-                                        <NavButton section current=Section::Desktop load busy workspace_tab=true />
-                                        <NavButton section current=Section::Hosts load busy workspace_tab=true />
-                                        <NavButton section current=Section::Requests load busy workspace_tab=true />
+                                <Show when=move || group() == Some(Section::Services)>
+                                    <nav class="workspace-tabs" aria-label=move || t("穿透与共享", "Tunnels and sharing")>
+                                        <NavButton section current=Section::Services load busy workspace_tab=true />
+                                        <NavButton section current=Section::Spaces load busy workspace_tab=true />
                                     </nav>
                                 </Show>
-                                <Show when=move || group() == Some(Section::Network)>
-                                    <nav class="workspace-tabs" aria-label=move || t("策略与配额页面", "Policy and quota pages")><NavButton section current=Section::Network load busy workspace_tab=true /><NavButton section current=Section::Quotas load busy workspace_tab=true /></nav>
+                                <Show when=move || group() == Some(Section::Security)>
+                                    <nav class="workspace-tabs" aria-label=move || t("设置页面", "Settings pages")>
+                                        <NavButton section current=Section::Security load busy workspace_tab=true />
+                                        <NavButton section current=Section::Devices load busy workspace_tab=true />
+                                        <NavButton section current=Section::Hosts load busy workspace_tab=true />
+                                        <NavButton section current=Section::Diagnostics load busy workspace_tab=true />
+                                        <Show when=move || is_admin><NavButton section current=Section::Accounts load busy workspace_tab=true /></Show>
+                                    </nav>
+                                </Show>
+                                <Show when=move || group() == Some(Section::Accounts)>
+                                    <nav class="workspace-tabs" aria-label=move || t("管理页面", "Administration pages")>
+                                        <NavButton section current=Section::Security load busy workspace_tab=true />
+                                        <NavButton section current=Section::Accounts load busy workspace_tab=true />
+                                        <NavButton section current=Section::Network load busy workspace_tab=true />
+                                        <NavButton section current=Section::Nodes load busy workspace_tab=true />
+                                        <NavButton section current=Section::Quotas load busy workspace_tab=true />
+                                        <NavButton section current=Section::Audit load busy workspace_tab=true />
+                                    </nav>
                                 </Show>
                                 <button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
                                     <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 4v5h-5 M20 9a8 8 0 1 0 .4 5" /></svg>
@@ -1269,7 +1250,7 @@ fn App() -> impl IntoView {
                                 <DesktopWorkspace rows selected loading=loading_records remote_target />
                             </Show>
                             <div hidden=move || section.get() != Section::Services>
-                                <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure error notice />
+                                <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure />
                             </div>
                             <div hidden=move || section.get() != Section::Quotas>
                                 <service_quota_panel::ServiceQuotaPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Quotas) auth_failure error notice />
@@ -1500,204 +1481,6 @@ fn WorkspaceIcon(kind: Section) -> impl IntoView {
     view! { <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=path /></svg> }
 }
 
-// A keyboard submission explicitly opens its result. Pointer selection only
-// transfers focus when the responsive layout hides the previous pane.
-fn focus_device_pane(previous: Option<&'static str>, destination: String) {
-    #[cfg(target_arch = "wasm32")]
-    spawn_local(async move {
-        use wasm_bindgen::JsCast;
-        gloo_timers::future::TimeoutFuture::new(0).await;
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-            return;
-        };
-        let move_focus = previous.is_none_or(|id| {
-            document
-                .get_element_by_id(id)
-                .is_some_and(|pane| pane.get_bounding_client_rect().width() == 0.0)
-        });
-        if move_focus
-            && let Some(target) = document
-                .get_element_by_id(&destination)
-                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
-        {
-            let _ = target.focus();
-        }
-    });
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = (previous, destination);
-}
-
-#[component]
-fn DesktopWorkspace(
-    rows: RwSignal<Vec<Record>>,
-    selected: RwSignal<Option<Record>>,
-    loading: RwSignal<bool>,
-    remote_target: RwSignal<Option<RemoteTarget>>,
-) -> impl IntoView {
-    let device = Memo::new(move |_| {
-        selected.with(|selection| {
-            selection.as_ref().map(|record| {
-                (
-                    record.id.clone(),
-                    record.title.clone(),
-                    record.file_session,
-                    record.key.clone(),
-                    record.detail.clone(),
-                )
-            })
-        })
-    });
-    let status = move || {
-        selected.with(|selection| {
-            selection
-                .as_ref()
-                .map(|record| record.status.current())
-                .unwrap_or_default()
-        })
-    };
-    let offline = move || {
-        selected.with(|selection| {
-            selection
-                .as_ref()
-                .is_some_and(|record| record.online == Some(false))
-        })
-    };
-    let query = RwSignal::new(String::new());
-    let hosts = Memo::new(move |_| {
-        let query = query.get().trim().to_lowercase();
-        rows.with(|rows| {
-            rows.iter()
-                .filter(|row| row.connectable && row.matches_device_query(&query))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-    });
-    let search_target = Memo::new(move |_| {
-        let value = query.get();
-        let term = value.trim();
-        if term.is_empty() {
-            return None;
-        }
-        hosts.with(|matches| match matches.as_slice() {
-            [host] => Some(host.clone()),
-            several => several.iter().find(|host| host.id == term).cloned(),
-        })
-    });
-    let open_device = move |row: &Record, previous| {
-        if selected.with_untracked(|chosen| chosen.as_ref() != Some(row)) {
-            selected.set(Some(row.clone()));
-        }
-        focus_device_pane(previous, "selected-device-title".into());
-    };
-    view! {
-        <div class="desktop-workspace" class:has-selection=move || selected.with(Option::is_some)>
-            <section class="desktop-directory" id="device-directory" aria-label=move || t("可连接设备", "Remote devices")>
-                <header class="directory-head">
-                    <h2>{move || t("我的设备", "My devices")}</h2>
-                    <span class="directory-count" aria-live="polite">{move || hosts.with(Vec::len)}<span class="visually-hidden">{move || t(" 台设备", " devices")}</span></span>
-                    <form class="device-open" role="search" aria-label=move || t("查找设备", "Find a device") on:submit=move |event: leptos::ev::SubmitEvent| {
-                        event.prevent_default();
-                        if let Some(host) = search_target.get_untracked() {
-                            open_device(&host, None);
-                        }
-                    }>
-                        <label class="device-search" for="device-search">
-                            <svg class="device-search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6.5" /><path d="m15 15 5 5" /></svg>
-                            <span class="visually-hidden">{move || t("搜索设备名或 ID", "Search device name or ID")}</span>
-                            <input id="device-search" type="search" enterkeyhint="go" placeholder=move || t("输入设备 ID 或名称", "Enter a device ID or name") autocomplete="off" prop:value=move || query.get() on:input=move |event| {
-                                let value = event_target_value(&event);
-                                let search = value.trim().to_lowercase();
-                                if selected.with_untracked(|record| record.as_ref().is_some_and(|row| !row.matches_device_query(&search))) {
-                                    selected.set(None);
-                                }
-                                query.set(value);
-                            } />
-                        </label>
-                        <button class="secondary" type="submit" title=move || t("打开设备", "Open device") disabled=move || search_target.with(Option::is_none)>
-                            <span>{move || t("打开设备", "Open device")}</span>
-                            <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15m-6-6 6 6-6 6" /></svg>
-                        </button>
-                    </form>
-                </header>
-                <div class="device-records records" aria-busy=move || loading.get().to_string()>
-                    <Show when=move || hosts.with(Vec::is_empty)>
-                        <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if loading.get() { t("正在读取设备", "Loading devices") } else if !query.get().is_empty() { t("没有匹配的设备", "No matching devices") } else { t("还没有被控主机", "No remote hosts yet") }}</h3>
-                            <Show when=move || !loading.get()><p>{move || if !query.get().is_empty() { t("试试其他名称或设备 ID。", "Try another name or device ID.") } else { t("在 Windows 客户端登录并登记主机后，设备会显示在这里。", "Sign in and enroll the host in the Windows client to see it here.") }}</p></Show>
-                        </div>
-                    </Show>
-                    <For each=move || hosts.get() key=|item| item.clone() children=move |item| {
-                        let row = item.clone();
-                        let active_key = item.key.clone();
-                        let pressed_key = item.key.clone();
-                        let status = item.status.clone();
-                        let online = item.online == Some(true);
-                        view! {
-                            <button id=format!("host-row-{}", item.key) class=move || if selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == active_key)) { "record device-record selected" } else { "record device-record" } type="button" aria-controls="device-detail" aria-pressed=move || selected.with(|chosen| chosen.as_ref().is_some_and(|v| v.key == pressed_key)).to_string() on:click=move |_| {
-                                open_device(&row, Some("device-directory"));
-                            }>
-                                <span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><span class="record-main"><strong title=item.title.clone()>{item.title.clone()}</strong><span class="directory-device-id"><span>"ID"</span><code title=item.id.clone()>{item.id.clone()}</code></span><small class="device-presence"><span class="presence-dot" class:online=online aria-hidden="true"></span>{move || status.current()}</small></span>
-                                <svg class="device-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg>
-                            </button>
-                        }
-                    } />
-                </div>
-            </section>
-            <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")>
-                {move || if let Some((id, name, file_session, key, detail)) = device.get() {
-                    let options = RwSignal::new(SessionOptions::for_device(&id));
-                    let files_only = move || options.with(|v| v.permissions.files_only);
-                    let mode_device = id.clone();
-                    let set_mode = move |files_only| {
-                        options.update(|draft| {
-                            if draft.permissions.files_only != files_only {
-                                draft.permissions = remote_access::RequestedPermissions::for_device(&mode_device, files_only);
-                            }
-                        });
-                    };
-                    let launch_id = id.clone();
-                    let launch_name = name.clone();
-                    let launch = move |_| open_remote_target(remote_target, &launch_id, &launch_name, options.get_untracked());
-                    let desktop_mode = set_mode.clone();
-                    let row_id = format!("host-row-{key}");
-                    view! {
-                        <header class="desktop-detail-head">
-                            <button class="text-button back-to-devices" type="button" on:click=move |_| {
-                                selected.set(None);
-                                focus_device_pane(Some("device-detail"), row_id.clone());
-                            } title=move || t("返回设备", "Back to devices")>
-                                <svg class="workspace-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m13 5-7 7 7 7M6 12h14" /></svg>
-                                <span class="visually-hidden">{move || t("返回设备", "Back to devices")}</span>
-                            </button>
-                            <div class="device-identity"><span class="device-symbol"><WorkspaceIcon kind=Section::Desktop /></span><div>
-                                <h2 id="selected-device-title" tabindex="-1" title=name.clone()>{name.clone()}</h2><p>{status}</p>
-                            </div></div>
-                        </header>
-                        <div class="desktop-detail-body">
-                            <Show when=offline><p class="connection-note">{move || t("设备似乎离线，仍要尝试连接吗？", "Device appears offline. Try connecting anyway?")}</p></Show>
-                            <div class="session-mode" role="group" aria-label=move || t("会话类型", "Session type")>
-                                <button type="button" aria-pressed=move || (!files_only()).to_string() on:click=move |_| desktop_mode(false)><WorkspaceIcon kind=Section::Desktop /><span>{move || t("远程桌面", "Remote desktop")}</span></button>
-                                <button type="button" disabled=!file_session aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)><svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 6h7l2 2h9v11H3z" /></svg><span>{move || t("仅传文件", "Files only")}</span></button>
-                            </div>
-                            <Show when=move || !file_session><p class="connection-note">{move || t("此主机暂不支持仅传文件", "File-only sessions unavailable on this host")}</p></Show>
-                            <AccessFields options disabled=Signal::derive(move || loading.get()) />
-                            <details class="connection-facts"><summary>{move || t("设备信息", "Device details")}</summary><dl class="device-facts"><dt>{move || t("设备 ID", "Device ID")}</dt><dd><code>{id}</code></dd><dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd></dl></details>
-                        </div>
-                        <footer class="desktop-detail-actions"><span class="request-summary" aria-live="polite">{move || options.with(|draft| {
-                            if draft.permissions.valid() {
-                                format!("{}{}", t("将请求：", "Requesting: "), permission_summary(&draft.permissions.scope(), i18n::english()))
-                            } else {
-                                t("请选择下载或上传。", "Choose download or upload access.").into()
-                            }
-                        })}</span><button class="primary" type="button" disabled=move || loading.get() || !options.with(|draft| draft.permissions.valid()) on:click=launch>{move || t("请求连接", "Request connection")}</button></footer>
-                    }.into_any()
-                } else {
-                    ().into_any()
-                }}
-            </section>
-        </div>
-    }
-}
-
 fn open_remote_target(
     remote_target: RwSignal<Option<RemoteTarget>>,
     id: &str,
@@ -1727,6 +1510,31 @@ fn Feedback(error: RwSignal<String>, notice: RwSignal<String>) -> impl IntoView 
 }
 
 #[component]
+fn CopyText(value: String, label: Signal<&'static str>) -> impl IntoView {
+    let copied = RwSignal::new(None::<bool>);
+    let copy = move |_| {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(window) = web_sys::window() {
+            let request = window.navigator().clipboard().write_text(&value);
+            spawn_local(async move {
+                let result = wasm_bindgen_futures::JsFuture::from(request).await;
+                let _ = copied.try_set(Some(result.is_ok()));
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = &value;
+    };
+    view! {
+        <button type="button" class="secondary" on:click=copy>{move || label.get()}</button>
+        <small role="status">{move || match copied.get() {
+            Some(true) => t("已复制", "Copied"),
+            Some(false) => t("可选中文字手动复制。", "Select the text to copy it manually."),
+            None => "",
+        }}</small>
+    }
+}
+
+#[component]
 fn NavButton(
     section: RwSignal<Section>,
     current: Section,
@@ -1735,19 +1543,23 @@ fn NavButton(
     #[prop(optional)] workspace_tab: bool,
 ) -> impl IntoView {
     let _ = busy;
-    let label = move || {
-        if workspace_tab && current == Section::Desktop {
-            t("设备目录", "Device directory")
-        } else {
-            current.title()
-        }
+    let label = move || match (workspace_tab, current) {
+        (false, Section::Security) => t("设置", "Settings"),
+        (false, Section::Requests) => t("记录", "History"),
+        _ => current.title(),
     };
-    let in_group = move || !workspace_tab && section.get().navigation_group() == Some(current);
+    let in_group = move || {
+        let group = section.get().navigation_group();
+        !workspace_tab
+            && (group == Some(current)
+                || (current == Section::Security && group == Some(Section::Accounts)))
+    };
     view! {
         <button
             type="button"
             data-section=current.key()
             title=label
+            aria-label=label
             class=move || if section.get() == current || in_group() { "nav-item active" } else { "nav-item" }
             aria-current=move || if section.get() == current { Some("page") } else if in_group() { Some("location") } else { None }
             on:click=move |_| load.run(current.key().to_owned())

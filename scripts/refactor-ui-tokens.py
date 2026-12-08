@@ -77,7 +77,7 @@ def read_tokens(path):
             raise ValueError(f"invalid CSS font family type.{key}")
     layout = object_value(tokens.get("layout"), "layout")
     for key in ("desktop_width", "desktop_height", "minimum_width", "minimum_height", "sidebar_width",
-                "sidebar_width_compact", "content_padding", "row_height", "control_height"):
+                "sidebar_width_compact", "web_sidebar_width", "content_padding", "row_height", "control_height"):
         bounded_number(layout.get(key), f"layout.{key}", 1, 4096)
     spacing = object_value(tokens.get("spacing"), "spacing")
     for key in ("egui_item_horizontal", "egui_item_vertical", "egui_button_horizontal",
@@ -139,7 +139,7 @@ def css_value(tokens, mode, key):
     if key == "content-padding":
         return f"{tokens['layout']['content_padding']}px"
     if key == "sidebar-width":
-        return f"{tokens['layout']['sidebar_width']}px"
+        return f"{tokens['layout']['web_sidebar_width']}px"
     if key == "sidebar-width-compact":
         return f"{tokens['layout']['sidebar_width_compact']}px"
     if key == "mobile-padding":

@@ -1,5 +1,6 @@
 // Production relay metadata controls, SDK and real server/SQLite. No mocks.
 'use strict';
+const { openSection } = require('./refactor-browser-console.cjs');
 const { prepareManagementResponseObservation } = require('./refactor-browser-response-observer.cjs');
 const { requestJson } = require('./refactor-browser-bidi.cjs');
 const PANEL = '[aria-label="Relay attributes"]';
@@ -29,7 +30,7 @@ async function click(page, selector, text) {
   throw new Error('Relay attributes UI action missing: ' + text);
 }
 async function network(page) {
-  await click(page, '.sidebar nav button', 'Relay nodes');
+  await openSection(page, 'nodes');
   await page.waitForSelector('.content-grid .records .record', { visible: true, timeout: 8000 });
   await page.waitForFunction(() => document.querySelector('.refresh-button')?.disabled === false);
 }
@@ -117,7 +118,7 @@ async function signIn(page, ready) {
   await page.locator('#username').fill(ready.username);
   await page.locator('#password').fill(ready.password);
   await page.locator('.entry-panel button.primary').click();
-  await page.waitForSelector('.desktop-directory button.record', { visible: true });
+  await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
 }
 async function leaveDuringRead(page, leave) {
   const captured = active.observers.get(page)?.expect('GET ' + active.path);
@@ -225,7 +226,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
 
     facts.stage = 'unmount_during_read';
     const old = await leaveDuringRead(page, () => click(page, '.sidebar nav button', 'Remote desktop'));
-    await page.waitForSelector('.desktop-directory button.record', { visible: true });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
     check(old.revision === cleared.revision && await page.$(PANEL) === null,
       'Old real metadata response restored an unmounted editor');
     await network(page);
@@ -236,7 +237,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     facts.unmounted_response_ignored = true;
 
     facts.stage = 'logout_during_read';
-    const loggedOut = await leaveDuringRead(sibling, () => click(sibling, '.sidebar-foot button', 'Sign out'));
+    const loggedOut = await leaveDuringRead(sibling, () => sibling.locator('[data-action="sign-out"]').click());
     await sibling.waitForFunction(() => !document.querySelector('.workspace')
       && document.querySelector('.entry-panel button.primary')?.disabled === false);
     check(loggedOut.revision === cleared.revision && await sibling.$(PANEL) === null,
@@ -264,7 +265,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     if (sibling) { sibling.off('response', siblingResponse); await sibling.close(); }
     active = null;
     await click(page, '.sidebar nav button', 'Remote desktop');
-    await page.waitForSelector('.desktop-directory button.record', { visible: true });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
     check(facts.response_observers_closed, 'Owned relay metadata response observer cleanup failed');
   }
 }

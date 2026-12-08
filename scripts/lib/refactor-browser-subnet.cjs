@@ -1,6 +1,7 @@
 // Production subnet controls against the existing real space/SQLite fixture.
 // This covers management state and races; it claims no gateway OS forwarding.
 'use strict';
+const { openSection } = require('./refactor-browser-console.cjs');
 const { randomUUID } = require('node:crypto');
 const PANEL = '[aria-label="Subnet mappings"]';
 const SPACE = '[aria-label="Space membership"] input';
@@ -33,7 +34,7 @@ async function disabled(page, text) {
   throw new Error('Subnet UI action missing: ' + text);
 }
 async function network(page) {
-  await click(page, '.sidebar nav button', 'Network spaces');
+  await openSection(page, 'spaces');
   await page.locator('[data-space-action="network"]').click();
   if (!await page.$eval('.managed-network', element => element.open)) {
     await page.locator('.managed-network > summary').click();

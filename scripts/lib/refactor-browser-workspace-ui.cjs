@@ -135,33 +135,19 @@ async function workspacePreview(page, args, phone) {
   }
 }
 
-async function phoneNavigation(page, args, viewport) {
-  const toggle = '.mobile-nav-toggle';
-  await namedClick(page, '.language-selector button[lang="zh-CN"]', ['简体中文']);
-  try {
-    await namedClick(page, toggle, ['全部页面']);
-    const audit = '#workspace-navigation [data-section="audit"]';
-    await page.waitForSelector(audit, { visible: true });
-    check(await page.evaluate(() => document.querySelector('.content').inert && document.querySelector('.app-topbar').inert),
-      'Controls behind the open mobile navigation must be inert');
-    await page.screenshot({ path: picturePath(args, 'workspace-phone-menu'), fullPage: false });
-    await page.focus('.sidebar-foot button:last-child');
-    await page.keyboard.press('Tab');
-    check(await page.evaluate(() => !document.activeElement?.closest('[inert]')), 'Tab entered the covered workspace');
-    await page.focus(audit);
-    await page.keyboard.press('Escape');
-    await page.waitForFunction(() => document.activeElement?.matches('.mobile-nav-toggle[aria-expanded="false"]'));
-
-    await namedClick(page, toggle, ['全部页面']);
-    await page.setViewport({ width: 900, height: 800 });
-    await page.waitForFunction(() => document.querySelector('.mobile-nav-toggle')?.clientWidth === 0
-      && !document.querySelector('.sidebar').classList.contains('nav-open')
-      && !document.querySelector('#workspace-main').inert && document.activeElement?.id === 'workspace-main');
-    await page.setViewport(viewport);
-    await page.waitForSelector('.mobile-nav-toggle[aria-expanded="false"]', { visible: true });
-  } finally {
-    await namedClick(page, '.language-selector button[lang="en"]', ['English']);
-  }
+async function phoneNavigation(page, args) {
+  const position = await page.$eval('#workspace-navigation', nav => {
+    const links = [...nav.querySelectorAll('button')];
+    return {
+      names: links.map(button => button.dataset.section),
+      visible: links.every(button => button.getBoundingClientRect().height > 0),
+      bottomDock: Math.abs(nav.getBoundingClientRect().bottom - innerHeight) < 8,
+    };
+  });
+  check(position.visible && position.bottomDock
+    && JSON.stringify(position.names) === JSON.stringify(['desktop', 'services', 'requests', 'security']),
+    'Phone navigation must expose the four primary destinations in the bottom dock');
+  await page.screenshot({ path: picturePath(args, 'workspace-phone-menu'), fullPage: false });
 }
 
 async function workspaces(page, args, report) {
@@ -182,7 +168,7 @@ async function workspaces(page, args, report) {
     await afterPaint(page);
     check(await page.$eval('.sidebar nav button:nth-of-type(1)', button => button.getAttribute('aria-current')) === 'page',
       'Remote desktop must be the active workspace');
-    await page.waitForSelector('.desktop-directory button.record', { visible: true, timeout: 5000 });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true, timeout: 5000 });
     check(await page.$eval('.desktop-workspace', workspace => {
       const detail = workspace.querySelector('.desktop-detail');
       const directory = workspace.querySelector('.desktop-directory');
@@ -197,13 +183,18 @@ async function workspaces(page, args, report) {
       await namedClick(page, '.language-selector button[lang="en"]', ['English']);
     }
     if (viewport.width === 390) {
-      await phoneNavigation(page, args, viewport);
+      await phoneNavigation(page, args);
       facts.screenshots.push('workspace-phone-menu');
-      const host = await page.$eval('.desktop-directory button.record', row => ({
-        id: row.querySelector('.directory-device-id code').textContent,
-        title: row.querySelector('strong').textContent,
-      }));
-      check(host.id.trim().length > 0, 'The directory must expose the enrolled device ID');
+      const hostRow = page.locator('.desktop-directory .host-identity');
+      const title = await page.$eval('.desktop-directory .host-identity strong', row => row.textContent);
+      check(await page.$eval('.host-card', row => !row.querySelector('code')),
+        'The device card must keep its identifier in the details panel');
+      await hostRow.click();
+      await page.locator('.desktop-detail .connection-facts:has(.device-facts) > summary').click();
+      const id = await page.$eval('.desktop-detail .device-facts code', code => code.textContent);
+      check(id.trim().length > 0, 'The device details must show its identifier');
+      const host = { id, title };
+      await namedClick(page, '.back-to-devices', ['返回设备', 'Back to devices']);
       const search = page.locator('#device-search').setTimeout(3000);
       await search.fill(host.id + '-missing');
       await page.keyboard.press('Enter');
@@ -217,7 +208,7 @@ async function workspaces(page, args, report) {
         && document.activeElement.textContent === title && !document.querySelector('#remote-session'), {}, host.title);
       facts.known_device_id_opened_access_review = true;
     } else {
-      await page.locator('.desktop-directory button.record').setTimeout(5000).click();
+      await page.locator('.desktop-directory .host-identity').setTimeout(5000).click();
     }
     await page.waitForFunction(() => document.querySelector('.desktop-workspace')?.classList.contains('has-selection'), { timeout: 5000 });
     await afterPaint(page);
@@ -252,28 +243,26 @@ async function workspaces(page, args, report) {
       assertStable(desktop, expanded, ['connect']);
       await page.locator(settings + ' > summary').click();
       await page.locator(options + ' > summary').click();
-      const selectedRow = await page.$eval('.device-record[aria-pressed="true"]', element => element.id);
+      const selectedRow = await page.$eval('.host-identity[aria-pressed="true"]', element => element.id);
       await workspacePreview(page, args, true);
       facts.screenshots.push('workspace-phone');
       await namedClick(page, '.back-to-devices', ['返回设备', 'Back to devices']);
-      await page.waitForSelector('.desktop-directory button.record', { visible: true, timeout: 5000 });
+      await page.waitForSelector('.desktop-directory .host-identity', { visible: true, timeout: 5000 });
       await page.waitForFunction(id => document.activeElement?.id === id, { timeout: 3000 }, selectedRow);
       check(await page.$eval('.desktop-detail', element => getComputedStyle(element).display) === 'none',
         'Narrow back navigation must return to the device directory');
-      await namedClick(page, '.mobile-nav-toggle', ['全部页面', 'All pages']);
     }
     await namedClick(page, '.sidebar nav button:nth-of-type(2)', ['内网穿透', 'Tunnels']);
     await page.waitForFunction(() => document.querySelector('.sidebar nav button:nth-of-type(2)')?.getAttribute('aria-current') === 'page' &&
       document.querySelector('.tunnel-records')?.getAttribute('aria-busy') === 'false' &&
       document.querySelector('.tunnel-records .empty-state, .tunnel-record'), { timeout: 5000 });
-    if (viewport.width === 390) {
-      await page.waitForFunction(() => document.querySelector('.mobile-nav-toggle')?.getAttribute('aria-expanded') === 'false'
-        && !document.querySelector('#workspace-main').inert && document.activeElement?.id === 'workspace-main');
-    }
     const tunnels = await geometry(page, { create: '.tunnel-heading > button.primary' });
     assertVisibleGeometry(tunnels, ['create']);
-    await namedClick(page, '.tunnel-heading > button.primary', ['新建服务', 'New service']);
+    await namedClick(page, '.tunnel-heading > button.primary', ['新建隧道', 'New tunnel']);
     await page.waitForSelector('.task-dialog[open] .service-editor', { visible: true, timeout: 5000 });
+    check(await page.$$eval('.service-editor select', elements => elements.length) >= 3 &&
+      await page.$('.service-editor input[list]') === null,
+      'Tunnel creation must use device and access pickers');
     const editor = await geometry(page, EDITOR);
     assertVisibleGeometry(editor, ['save', 'close']);
     if (viewport.width === 390) {
@@ -310,7 +299,7 @@ async function workspaces(page, args, report) {
     await namedClick(page, '.sidebar nav button:nth-of-type(1)', ['远程桌面', 'Remote desktop']);
     await page.waitForFunction(() => document.querySelector('.sidebar nav button:nth-of-type(1)')?.getAttribute('aria-current') === 'page' &&
       !document.querySelector('.desktop-workspace')?.classList.contains('has-selection'), { timeout: 5000 });
-    await page.waitForSelector('.desktop-directory button.record', { visible: true, timeout: 5000 });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true, timeout: 5000 });
     facts.navigation.push({ viewport, desktop, tunnels, editor, after_scroll: scrolled,
       native_body_scroll_observed: body.scrollable, draft_preserved: draftPreserved });
     check(performance.now() - started < 25000, 'Workspace interaction exceeded its original fixture budget');

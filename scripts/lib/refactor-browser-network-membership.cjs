@@ -1,5 +1,6 @@
 // Compiled production controls, SDK and real server/SQLite. No response or DOM mocks.
 'use strict';
+const { openSection } = require('./refactor-browser-console.cjs');
 const { randomUUID } = require('node:crypto');
 const { prepareManagementResponseObservation } = require('./refactor-browser-response-observer.cjs');
 const { requestJson } = require('./refactor-browser-bidi.cjs');
@@ -44,7 +45,7 @@ async function click(page, selector, text) {
 }
 async function network(page) {
   await page.bringToFront();
-  await click(page, '.sidebar nav button', 'Network spaces');
+  await openSection(page, 'spaces');
   await page.locator('[data-space-action="network"]').click();
   if (!await page.$eval('.managed-network', element => element.open)) {
     await page.locator('.managed-network > summary').click();
@@ -229,7 +230,7 @@ async function signIn(page, ready) {
   await page.locator('#username').fill(ready.username);
   await page.locator('#password').fill(ready.password);
   await page.locator('.entry-panel button.primary').click();
-  await page.waitForSelector('.desktop-directory button.record', { visible: true });
+  await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
 }
 async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
   const space = randomUUID();
@@ -323,7 +324,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     await click(sibling, '.sidebar nav button', 'Remote desktop');
     check(!arrived, 'Unmount must precede the delayed real member response');
     check((await pending).status() === 200, 'Old member response was not real server success');
-    await sibling.waitForSelector('.desktop-directory button.record', { visible: true });
+    await sibling.waitForSelector('.desktop-directory .host-identity', { visible: true });
     await sibling.waitForFunction(() => document.querySelector('.refresh-button')?.disabled === false);
     await network(sibling);
     check(await sibling.$eval(SPACE, el => el.value) === '' && await sibling.$(DEVICE) === null,
@@ -342,7 +343,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     pending.then(() => { arrived = true; });
     requested = sibling.waitForRequest(r => r.method() === 'GET' && new URL(r.url()).pathname === active.policy);
     await click(sibling, PANEL + ' button', ACTION.read); await requested;
-    await click(sibling, '.sidebar-foot button', 'Sign out');
+    await sibling.locator('[data-action="sign-out"]').click();
     check(!arrived, 'Logout must precede the delayed real policy response');
     check((await pending).status() === 200, 'Old policy response was not real server success');
     await sibling.waitForFunction(() => !document.querySelector('.workspace')
@@ -378,7 +379,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     if (sibling) await sibling.close();
     await page.bringToFront();
     await click(page, '.sidebar nav button', 'Remote desktop');
-    await page.waitForSelector('.desktop-directory button.record', { visible: true });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
     check(facts.response_observers_closed, 'Owned management response observer cleanup failed');
   }
 }

@@ -2,7 +2,25 @@
 'use strict';
 function check(value, message) { if (!value) throw new Error('Console UI: ' + message); }
 const palette = require('../../config/ui-tokens.json');
-const devices = '[data-section="devices"]';
+const groups = {
+  spaces: ['services'], devices: ['security'], hosts: ['security'], diagnostics: ['security'],
+  accounts: ['security'], network: ['security', 'accounts'], nodes: ['security', 'accounts'],
+  quotas: ['security', 'accounts'], audit: ['security', 'accounts'],
+};
+async function openSection(page, section) {
+  const selector = '#workspace-navigation [data-section="' + section + '"], .page-head [data-section="' + section + '"]';
+  let target = await page.$(selector);
+  if (!target) {
+    for (const parent of groups[section] ?? []) {
+      const parentSelector = '#workspace-navigation [data-section="' + parent + '"], .page-head [data-section="' + parent + '"]';
+      await page.locator(parentSelector).click();
+      target = await page.$(selector);
+      if (target) break;
+    }
+  }
+  // The Settings rail button and its Account tab point to the same page.
+  await page.locator(selector).click();
+}
 const signInAction = '.entry-panel[aria-labelledby="signin-title"] button.primary';
 async function entry(page, args, report) {
   const facts = report.console_ui ??= { passed: false };
@@ -31,17 +49,15 @@ async function entry(page, args, report) {
   facts.entry_is_focused = true;
 }
 async function openDevices(page) {
-  await page.locator(devices).click();
+  await openSection(page, 'devices');
   await page.waitForFunction(() => document.querySelector('.login-devices')?.getAttribute('aria-busy') === 'false'
     && document.querySelector('.login-device-card .current-device'), { timeout: 12000 });
 }
 async function sessions(page, sibling, args, report) {
   const facts = report.console_ui;
-  const expected = ['desktop', 'services', 'spaces', 'devices', 'accounts', 'network', 'nodes', 'audit'];
+  const expected = ['desktop', 'services', 'requests', 'security'];
   check(JSON.stringify(await page.$$eval('.sidebar nav [data-section]', elements => elements.map(element => element.dataset.section))) === JSON.stringify(expected),
-    'Primary and expanded administrator navigation must match the approved design');
-  check(await page.$$eval('.sidebar nav details', elements => elements.length) === 0,
-    'Administrator navigation must stay expanded');
+    'The rail must show the four primary destinations');
   facts.navigation_matches_prototype = true;
   await openDevices(sibling);
   const siblingId = await sibling.$eval('.login-device-card:has(.current-device)', element => element.dataset.loginSession);
@@ -87,7 +103,7 @@ async function sessions(page, sibling, args, report) {
     await page.bringToFront();
     await page.screenshot({ path: args.report.replace(/\.json$/, '-login-devices.png'), fullPage: false });
     await page.locator('[data-section="desktop"]').click();
-    await page.waitForSelector('.desktop-directory button.record', { visible: true });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
     facts.current_session_preserved = true;
     facts.passed = true;
   } finally { page.off('request', observe); }
@@ -99,8 +115,8 @@ async function pages(page, args, report) {
   await page.setViewport({ width: 1440, height: 1000 });
   await page.locator('.language-selector button[lang="zh-CN"]').click();
   for (const name of ['desktop','services','spaces','devices','accounts','network','nodes','audit']) {
-    await page.locator('.sidebar nav [data-section="' + name + '"]').click();
-    await page.waitForFunction(name => document.querySelector('.sidebar nav [aria-current="page"]')?.dataset.section === name
+    await openSection(page, name);
+    await page.waitForFunction(name => [...document.querySelectorAll('[data-section][aria-current="page"]')].some(button => button.dataset.section === name)
       && document.querySelector('.refresh-button')?.disabled === false, {}, name);
     if (name === 'services') await page.waitForFunction(() => document.querySelector('.tunnel-records')?.getAttribute('aria-busy') === 'false');
     if (name === 'devices') await page.waitForFunction(() => document.querySelector('.login-devices')?.getAttribute('aria-busy') === 'false');
@@ -109,7 +125,7 @@ async function pages(page, args, report) {
       sidebar_width: document.querySelector('.sidebar').getBoundingClientRect().width,
       dark: matchMedia('(prefers-color-scheme: dark)').matches,
       sidebar_color: getComputedStyle(document.querySelector('.sidebar')).backgroundColor }));
-    check(!layout.horizontal_overflow && layout.headings === 1 && layout.sidebar_width === palette.layout.sidebar_width,
+    check(!layout.horizontal_overflow && layout.headings === 1 && layout.sidebar_width === palette.layout.web_sidebar_width,
       'Approved page frame is missing or overflows: ' + name);
     const sidebar = palette[layout.dark ? 'dark' : 'light'].rail;
     const rgb = sidebar.slice(1).match(/../g).map(value => parseInt(value, 16));
@@ -196,16 +212,16 @@ async function pages(page, args, report) {
     }
   }
   for (const [name, content] of [['security', '#security-password'], ['diagnostics', '.setup-guide > summary']]) {
-    await page.locator('.sidebar-foot [data-section="' + name + '"]').click();
+    await openSection(page, name);
     await page.waitForSelector(content, { visible: true });
-    await page.waitForSelector('.sidebar-foot [data-section="' + name + '"][aria-current="page"]');
+    await page.waitForSelector('[data-section="' + name + '"][aria-current="page"]');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
       'Settings page overflows: ' + name);
     await page.screenshot({ path: args.report.replace(/\.json$/, '-console-' + name + '.png'), fullPage: false });
   }
   await page.locator('.language-selector button[lang="en"]').click();
   await page.locator('[data-section="desktop"]').click();
-  await page.waitForSelector('.desktop-directory button.record', { visible: true });
+  await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
   facts.all_pages_reviewable = true;
 }
-module.exports = { entry, sessions, pages };
+module.exports = { entry, sessions, pages, openSection };

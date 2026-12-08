@@ -1,5 +1,6 @@
 // Actual compiled onboarding controls and server readbacks; no response mocks.
 'use strict';
+const { openSection } = require('./refactor-browser-console.cjs');
 const PANEL = 'details[aria-label="Connection checks"]';
 function check(value, message) { if (!value) throw new Error('Setup guide: ' + message); }
 async function clickText(page, text) {
@@ -11,7 +12,7 @@ async function clickText(page, text) {
   throw new Error('Setup action missing: ' + text);
 }
 async function diagnostics(page) {
-  await page.locator('[data-section="diagnostics"]').click();
+  await openSection(page, 'diagnostics');
   await page.waitForSelector(PANEL, { visible: true, timeout: 10000 });
 }
 async function signIn(page, ready) {
@@ -21,7 +22,7 @@ async function signIn(page, ready) {
   await page.locator('#username').fill(ready.username);
   await page.locator('#password').fill(ready.password);
   await page.locator('.entry-panel button.primary').click();
-  await page.waitForSelector('.desktop-directory button.record', { visible: true });
+  await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
 }
 async function logoutDuringRead(page, ready, facts) {
   const sibling = await page.browserContext().newPage();
@@ -40,7 +41,7 @@ async function logoutDuringRead(page, ready, facts) {
     const requested = sibling.waitForRequest(value => value.method() === 'GET'
       && new URL(value.url()).pathname === '/api/v3/auth/me');
     await clickText(sibling, 'Read current state'); await requested;
-    await sibling.locator('.sidebar-foot button:last-child').click();
+    await sibling.locator('[data-action="sign-out"]').click();
     check(!arrived, 'Logout did not precede the delayed actual account read');
     check((await response).status() === 200, 'Delayed account read was not real server success');
     await sibling.waitForFunction(() => !document.querySelector('.workspace')
@@ -106,7 +107,7 @@ async function run(page, ready, report) {
     await diagnostics(page);
     await page.select('#setup-purpose', 'remote');
     await clickText(page, 'Choose remote device');
-    await page.waitForSelector('.desktop-directory button.record', { visible: true, timeout: 10000 });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true, timeout: 10000 });
     facts.existing_space_and_remote_navigation = true;
     check(observed.every(request => request.method === 'GET'), 'The setup read changed a protected resource');
     facts.read_only = true;

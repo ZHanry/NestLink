@@ -1,5 +1,6 @@
 // Production space controls -> typed SDK -> real server/SQLite, without mocks.
 'use strict';
+const { openSection } = require('./refactor-browser-console.cjs');
 const { randomUUID } = require('node:crypto');
 const { prepareManagementResponseObservation } = require('./refactor-browser-response-observer.cjs');
 const { requestJson } = require('./refactor-browser-bidi.cjs');
@@ -37,7 +38,7 @@ async function settled(page) {
 }
 async function security(page) {
   await page.bringToFront();
-  await click(page, '.sidebar nav button', 'Network spaces');
+  await openSection(page, 'spaces');
   await page.waitForSelector(PANEL, { visible: true, timeout: 12000 });
   await page.waitForFunction(() => document.querySelector('.refresh-button')?.disabled === false);
 }
@@ -109,7 +110,7 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
   try {
     await observe(page, 'space-owner');
     facts.stage = 'create_recipient_account';
-    await click(page, '.sidebar nav button', 'Account management');
+    await openSection(page, 'accounts');
     await page.locator('[data-action="create-account"]').click();
     await page.waitForSelector('#new-account', { visible: true });
     await page.waitForFunction(() => document.querySelector('#new-account')?.disabled === false);

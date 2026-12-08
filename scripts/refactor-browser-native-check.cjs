@@ -399,7 +399,7 @@ async function main() {
     await page.locator('#username').fill(ready.username);
     await page.locator('#password').fill(ready.password);
     await page.locator('.entry-panel button.primary').click();
-    await page.waitForSelector('button.record', { visible: true });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
     if ((ready.files_only === true) !== (args['files-only'] === 'true')) throw new Error('Fixture and browser file modes disagree');
     if (ready.files_only === true) {
       report.scope = 'Production file-only Web UI, real native Core and temporary file roots';
@@ -421,7 +421,7 @@ async function main() {
         await sibling.locator('#username').fill(ready.username);
         await sibling.locator('#password').fill(ready.password);
         await sibling.locator('.entry-panel button.primary').click();
-        await sibling.waitForSelector('button.record', { visible: true });
+        await sibling.waitForSelector('.desktop-directory .host-identity', { visible: true });
         await consoleUi.sessions(page, sibling, args, report);
         await sibling.waitForFunction(() => document.querySelector('.entry-panel button.primary')?.disabled === false
           && document.querySelector('#username')?.value === '' && !document.querySelector('.workspace'));
@@ -445,8 +445,8 @@ async function main() {
           reviewPage => consoleUi.pages(reviewPage, args, report));
         await workspaceUi.workspaces(page, args, report);
       } });
-    check(await page.$$eval('button.record', nodes => nodes.length) === 1, 'Fixture must initially expose only its own native host');
-    await page.locator('button.record').click();
+    check(await page.$$eval('.desktop-directory .host-identity', nodes => nodes.length) === 1, 'Fixture must initially expose only its own native host');
+    await page.locator('.desktop-directory .host-identity').click();
     const audioPermission = '.desktop-detail .access-fields label:first-of-type input';
     check(await page.$eval(audioPermission, element => element.checked), 'Desktop sessions must request audio by default');
     if (!profile.with_audio) {

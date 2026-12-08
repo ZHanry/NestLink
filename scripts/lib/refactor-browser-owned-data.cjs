@@ -445,7 +445,7 @@ async function transferFiles(page, ready, args, data) {
 async function filesOnly(page, ready, args, report) {
   check(ready.files_only === true && owned(ready, args), 'Dedicated file host mode is required');
   const data = report.owned_data = { requested: true, files_only: true, passed: false };
-  await page.locator('.desktop-directory button.record').click();
+  await page.locator('.desktop-directory .host-identity').click();
   await page.locator('.desktop-detail .session-mode button:nth-child(2)').click();
   check(await page.$eval('.desktop-detail .session-mode button:nth-child(2)', button => button.getAttribute('aria-pressed') === 'true'),
     'The registered host must advertise the independent file entry');

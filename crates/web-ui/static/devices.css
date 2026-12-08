@@ -1,0 +1,122 @@
+.host-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 225px), 1fr));
+  align-content: start;
+  gap: 12px;
+  padding: 3px;
+  overflow-y: auto;
+}
+
+.host-grid > .empty-state {
+  grid-column: 1 / -1;
+  padding-block: 24px;
+}
+
+.host-card {
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-panel);
+  background: var(--paper);
+  box-shadow: var(--surface-shadow);
+}
+
+.host-card:is(:focus-within, :hover, .host-selected) {
+  border-color: var(--selection-line);
+}
+
+.host-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: radial-gradient(ellipse at top right, var(--paper), var(--selection));
+  color: var(--plum-ink);
+}
+
+.host-preview.host-offline {
+  background: var(--canvas);
+  color: var(--subtle);
+}
+
+.host-preview > svg {
+  width: 40px;
+  height: 40px;
+}
+
+.host-actions {
+  position: absolute;
+  inset: auto 4px 4px;
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.host-actions > button {
+  min-height: 36px;
+  padding: 4px 10px;
+  font-size: var(--text-small);
+}
+
+.host-identity {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 8px 7px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+.host-identity > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-identity > small {
+  color: var(--subtle);
+}
+
+.host-filters {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.host-filters > button {
+  padding: 4px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  background: var(--paper);
+  cursor: pointer;
+}
+
+.host-filters > button[aria-pressed="true"] {
+  border-color: var(--selection-line);
+  background: var(--selection);
+  color: var(--plum-ink);
+}
+
+@media (hover: hover) {
+  .host-card:not(:hover, :focus-within) .host-actions {
+    opacity: 0;
+  }
+
+  .host-actions {
+    transition: opacity 150ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .host-actions {
+    transition: none;
+  }
+}

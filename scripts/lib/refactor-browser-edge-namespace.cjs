@@ -1,5 +1,6 @@
 // Production UI + real SDK/server namespace checks. No response or DOM mocking.
 'use strict';
+const { openSection } = require('./refactor-browser-console.cjs');
 let active = null;
 const PANEL = '[aria-label="Public service ingress"]';
 const INPUTS = PANEL + ' input';
@@ -24,7 +25,7 @@ async function clickText(page, selector, text) {
   throw new Error('Edge namespace UI action missing: ' + text);
 }
 async function network(page) {
-  await clickText(page, '.sidebar nav button', 'Relay nodes');
+  await openSection(page, 'nodes');
   await page.waitForSelector('.content-grid .records .record', { visible: true, timeout: 5000 });
 }
 async function node(page, name) {
@@ -69,7 +70,7 @@ async function signIn(page, ready, facts) {
   facts.stage = 'concurrent_signin_submit';
   await page.locator('.entry-panel button.primary').click();
   facts.stage = 'concurrent_workspace';
-  await page.waitForSelector('button.record', { visible: true });
+  await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
 }
 async function run(page, ready, report) {
   const fixtures = ready.edge_namespace;
@@ -185,7 +186,7 @@ async function run(page, ready, report) {
     if (sibling) await sibling.close();
     await page.bringToFront();
     await clickText(page, '.sidebar nav button', 'Remote desktop');
-    await page.waitForSelector('.desktop-directory button.record', { visible: true, timeout: 5000 });
+    await page.waitForSelector('.desktop-directory .host-identity', { visible: true, timeout: 5000 });
   }
 }
 module.exports = { run, expectedFailure };
