@@ -1,7 +1,7 @@
 use super::{
-    AccessFields, Record, RemoteDestination, RemoteTarget, Section, SessionOptions, WorkspaceIcon,
-    format_device_code, i18n, open_remote_target, parse_device_code, permission_summary,
-    remote_access, t,
+    AccessFields, Api, Record, RemoteDestination, RemoteTarget, Section, SessionOptions,
+    WorkspaceIcon, format_device_code, i18n, open_remote_target, parse_device_code,
+    permission_summary, remote_access, t,
 };
 use leptos::prelude::*;
 #[cfg(target_arch = "wasm32")]
@@ -43,6 +43,8 @@ pub(super) fn DesktopWorkspace(
     remote_target: RwSignal<Option<RemoteTarget>>,
     connected: RwSignal<bool>,
     load: Callback<String>,
+    api: Api,
+    session_revision: RwSignal<u64>,
 ) -> impl IntoView {
     let device = Memo::new(move |_| {
         selected.with(|selection| {
@@ -287,6 +289,23 @@ pub(super) fn DesktopWorkspace(
                         let row_id = format!("host-row-{key}");
                         let palette = key.bytes().map(usize::from).sum::<usize>() % 4;
                         let row = Memo::new(move |_| rows.with(|rows| rows.iter().find(|row| row.key == key).cloned()));
+                        let image_key = Memo::new(move |_| row.with(|row| row.as_ref().and_then(|row| {
+                            Some((row.id.clone(), row.thumbnail_unix_ms?))
+                        })));
+                        let thumbnail = LocalResource::new(move || {
+                            let image_key = image_key.get();
+                            let session = session_revision.get();
+                            let sdk = api.get_value();
+                            async move {
+                                let (id, timestamp) = image_key?;
+                                let sdk = sdk?;
+                                let request = sdk.lock().await.device_thumbnail_request(&id).ok()?;
+                                let image = request.await.ok()??;
+                                (session_revision.try_get_untracked() == Some(session)
+                                    && image.captured_at_unix_ms == timestamp)
+                                    .then_some((session, id, timestamp, image.jpeg_base64))
+                            }
+                        });
                         let details = Callback::new(move |()| {
                             if let Some(row) = row.get_untracked() {
                                 file_mode.set(false);
@@ -300,6 +319,10 @@ pub(super) fn DesktopWorkspace(
                         });
                         view! {
                             <DeviceCard row_id palette translate=t details connect
+                                thumbnail=Signal::derive_local(move || thumbnail.get().flatten().and_then(|(session, id, timestamp, jpeg)| {
+                                    (session == session_revision.get() && image_key.get() == Some((id, timestamp)))
+                                        .then_some(jpeg)
+                                }))
                                 name=Signal::derive(move || row.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default()))
                                 status=Signal::derive(move || row.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default()))
                                 online=Signal::derive(move || row.with(|row| row.as_ref().is_some_and(|row| row.online == Some(true))))

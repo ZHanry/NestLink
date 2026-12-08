@@ -53,6 +53,8 @@ pub struct Device {
     pub file_access: bool,
     pub last_seen_unix_ms: Option<u64>,
     pub connection_code: Option<u32>,
+    #[serde(default)]
+    pub thumbnail_unix_ms: Option<u64>,
 }
 
 /// A short alias for looking up a device in the current account's directory.
@@ -97,6 +99,8 @@ pub struct Workspace {
     pub local_id: Option<String>,
     pub local_device: LocalDevice,
     pub devices: Vec<Device>,
+    #[serde(default)]
+    pub share_device_thumbnail: bool,
     pub viewer_available: bool,
     pub connection: Option<ConnectionView>,
     pub tunnel_setup: Option<TunnelSetup>,
@@ -275,6 +279,9 @@ pub enum DesktopAction {
         settings: LocalNetwork,
     },
     SetAutostart {
+        enabled: bool,
+    },
+    ShareDeviceThumbnail {
         enabled: bool,
     },
     RegisterLocalDevice {

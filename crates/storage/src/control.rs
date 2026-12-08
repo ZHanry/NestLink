@@ -409,6 +409,7 @@ impl Store {
                 online: false,
                 last_seen_unix_ms: None,
                 connection_code,
+                thumbnail_unix_ms: None,
             });
         }
         Ok(result)
@@ -1383,6 +1384,57 @@ impl Store {
             report.expires_at_unix_ms,
         );
         verify_device_action(&transcript, &device.public_key, &signature)?;
+        Ok(())
+    }
+
+    pub fn verify_device_thumbnail(
+        &self,
+        actor: &Principal,
+        id: &str,
+        update: &nestlink_protocol::api::DeviceThumbnailUpdate,
+        now_ms: u64,
+    ) -> Result<(), StorageError> {
+        use nestlink_identity::presence::{REPORT_LIFETIME_MS, thumbnail_transcript};
+        let now = now_ms / 1000;
+        self.validate_management_session(actor, now)?;
+        let device = self.device_record_at(id, now)?;
+        if device.account != actor.account_id
+            || !device
+                .capabilities
+                .iter()
+                .any(|capability| capability == "host")
+            || update.expires_at_unix_ms <= now_ms
+            || update.expires_at_unix_ms > now_ms.saturating_add(REPORT_LIFETIME_MS + 5_000)
+            || now_ms.abs_diff(update.observed_at_unix_ms) > REPORT_LIFETIME_MS
+            || update.observed_at_unix_ms >= update.expires_at_unix_ms
+        {
+            return Err(StorageError::Forbidden);
+        }
+        let transcript = thumbnail_transcript(
+            self.deployment_id()?,
+            self.security_epoch()?,
+            actor,
+            id,
+            update,
+        );
+        verify_device_action(
+            &transcript,
+            &device.public_key,
+            &decode_signature(&update.signature)?,
+        )?;
+        Ok(())
+    }
+
+    pub fn owns_active_device(
+        &self,
+        actor: &Principal,
+        id: &str,
+        now: u64,
+    ) -> Result<(), StorageError> {
+        self.validate_management_session(actor, now)?;
+        if self.device_record_at(id, now)?.account != actor.account_id {
+            return Err(StorageError::Forbidden);
+        }
         Ok(())
     }
 

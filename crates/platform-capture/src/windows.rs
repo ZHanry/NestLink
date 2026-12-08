@@ -1,6 +1,7 @@
 //! Windows DXGI capture with a GDI compatibility fallback and terminal OS facts.
 #![allow(unsafe_code)]
 use nestlink_platform_session::{WindowsSessionObserver, WindowsSessionSnapshot};
+mod thumbnail;
 use nestlink_remote::{
     input::InputLayout,
     video::{CaptureDevice, Display, RAW_FRAME_BYTES, RawFrame},
@@ -18,6 +19,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub use thumbnail::capture_device_thumbnail;
 #[cfg(test)]
 use windows_sys::Win32::{
     Foundation::{HWND, LRESULT, WPARAM},

@@ -606,6 +606,8 @@ pub struct Snapshot {
     pub authentication_error: Option<Failure>,
     pub security: Section<MeResponse>,
     pub devices: Section<Vec<DeviceView>>,
+    #[serde(default)]
+    pub share_device_thumbnail: bool,
     pub services: Section<ServicePage>,
     #[serde(default)]
     pub spaces: Section<Vec<nestlink_protocol::spaces::SpaceView>>,
@@ -684,6 +686,7 @@ impl Default for Snapshot {
             authentication_error: None,
             security: Section::default(),
             devices: Section::default(),
+            share_device_thumbnail: false,
             services: Section::default(),
             spaces: Section::default(),
             space_context: String::new(),

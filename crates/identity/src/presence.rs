@@ -1,5 +1,8 @@
 use crate::digest;
-use nestlink_protocol::{DeviceAction, DeviceActionClaims, SCHEMA_VERSION, api::Principal};
+use nestlink_protocol::{
+    DeviceAction, DeviceActionClaims, SCHEMA_VERSION,
+    api::{DeviceThumbnailUpdate, Principal},
+};
 
 pub const REPORT_LIFETIME_MS: u64 = 10_000;
 
@@ -24,4 +27,29 @@ pub fn transcript(
         payload_sha256: digest(&[]).to_vec(),
         expires_at_unix_ms,
     }
+}
+
+pub fn thumbnail_transcript(
+    deployment_id: String,
+    security_epoch: u64,
+    principal: &Principal,
+    device_id: &str,
+    update: &DeviceThumbnailUpdate,
+) -> DeviceActionClaims {
+    let mut claims = transcript(
+        deployment_id,
+        security_epoch,
+        principal,
+        device_id,
+        update.expires_at_unix_ms,
+    );
+    claims.action = DeviceAction::UpdateDeviceThumbnail as i32;
+    let timestamp = update.observed_at_unix_ms.to_be_bytes();
+    let encoded = update.jpeg_base64.as_deref().unwrap_or("").as_bytes();
+    let mut payload = Vec::with_capacity(timestamp.len() + encoded.len() + 1);
+    payload.extend_from_slice(&timestamp);
+    payload.push(u8::from(update.jpeg_base64.is_some()));
+    payload.extend_from_slice(encoded);
+    claims.payload_sha256 = digest(&payload).to_vec();
+    claims
 }

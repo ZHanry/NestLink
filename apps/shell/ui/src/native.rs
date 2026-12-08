@@ -6,6 +6,10 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(inline_js = r#"
     export const snapshot = () => window.__TAURI__.core.invoke("snapshot");
     export const submit = (generation, action) => window.__TAURI__.core.invoke("submit", { generation, action });
+    export const device_thumbnail = (generation, deviceId, capturedAtUnixMs) =>
+        window.__TAURI__.core.invoke("device_thumbnail", { generation, deviceId, capturedAtUnixMs });
+    export const wait_for_thumbnail_retry = () => new Promise(resolve =>
+        setTimeout(resolve, 300 + Math.random() * 300));
     export const window_control = control => window.__TAURI__.core.invoke("window_control", { control });
     export const listen = callback => window.__TAURI__.event.listen("snapshot-changed", callback);
     export const host_window = () => window.location.pathname === "/host-request.html" ? 1
@@ -26,6 +30,13 @@ unsafe extern "C" {
     async fn snapshot() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn submit(generation: f64, action: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn device_thumbnail(
+        generation: f64,
+        device_id: String,
+        captured_at_unix_ms: f64,
+    ) -> Result<JsValue, JsValue>;
+    async fn wait_for_thumbnail_retry();
     #[wasm_bindgen(catch)]
     async fn window_control(control: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
@@ -50,6 +61,20 @@ unsafe extern "C" {
 pub(super) struct NativeBackend;
 
 impl NativeBackend {
+    pub async fn device_thumbnail(generation: u64, id: String, timestamp: u64) -> Option<String> {
+        for attempt in 0..3 {
+            match device_thumbnail(generation as f64, id.clone(), timestamp as f64).await {
+                Ok(value) => return value.as_string(),
+                Err(error) if attempt < 2 && problem(error.clone()) != Problem::StaleView => {
+                    // An initial directory load can contend for the bounded local IPC slots.
+                    wait_for_thumbnail_retry().await;
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
     pub async fn observe_host(callback: impl FnMut(JsValue) + 'static) -> Result<(), Problem> {
         let callback = Closure::<dyn FnMut(JsValue)>::new(callback);
         host_listen(callback.into_js_value())

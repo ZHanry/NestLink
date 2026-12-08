@@ -3008,6 +3008,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3687,10 +3689,12 @@ dependencies = [
  "nestlink-media-codec",
  "nestlink-media-session",
  "nestlink-node",
+ "nestlink-platform-capture",
  "nestlink-platform-clipboard",
  "nestlink-platform-files",
  "nestlink-platform-network",
  "nestlink-platform-security",
+ "nestlink-platform-session",
  "nestlink-policy",
  "nestlink-protocol",
  "nestlink-remote",
@@ -3993,6 +3997,7 @@ name = "nestlink-platform-capture"
 version = "1.0.0-rc.2"
 dependencies = [
  "cc",
+ "image",
  "libc",
  "nestlink-auth",
  "nestlink-identity",
@@ -4280,6 +4285,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "futures-util",
+ "image",
  "nestlink-auth",
  "nestlink-identity",
  "nestlink-local-ipc",

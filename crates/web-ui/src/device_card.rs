@@ -11,6 +11,7 @@ pub fn DeviceCard(
     selected: Signal<bool>,
     can_transfer: Signal<bool>,
     #[prop(optional)] can_connect: Option<Signal<bool>>,
+    #[prop(optional)] thumbnail: Option<Signal<Option<String>, LocalStorage>>,
     translate: Translate,
     details: Callback<()>,
     connect: Callback<bool>,
@@ -20,7 +21,11 @@ pub fn DeviceCard(
         <article class="host-card" class:host-selected=move || selected.get()>
             <div class="host-preview" class:host-offline=move || !online.get()
                 on:dblclick=move |_| if connection_available() { connect.run(false); } else { details.run(()); }>
-                <ScreenArt palette />
+                {move || {
+                    thumbnail.and_then(|image| image.get()).and_then(jpeg_data_url)
+                        .map(|source| view! { <img class="host-thumbnail" src=source alt="" decoding="async" /> }.into_any())
+                        .unwrap_or_else(|| view! { <ScreenArt palette /> }.into_any())
+                }}
                 <span class="host-tag"><i class:online=move || online.get()></i>
                     {move || if online.get() { translate("在线", "Online") } else { translate("离线", "Offline") }}
                 </span>
@@ -52,4 +57,21 @@ pub fn DeviceCard(
             </div>
         </article>
     }
+}
+
+fn jpeg_data_url(mut encoded: String) -> Option<String> {
+    if encoded.is_empty()
+        || encoded.len() > 32 * 1024
+        || encoded.len() % 4 == 1
+        || !encoded
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return None;
+    }
+    encoded = encoded.replace('-', "+").replace('_', "/");
+    while encoded.len() % 4 != 0 {
+        encoded.push('=');
+    }
+    Some(format!("data:image/jpeg;base64,{encoded}"))
 }

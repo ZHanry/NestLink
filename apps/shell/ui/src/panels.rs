@@ -666,6 +666,27 @@ fn LocalDeviceSettings(context: Context) -> impl IntoView {
             {move || match device.with(|device| device.state) {
                 LocalDeviceState::Registered => view! {
                     <p>{device.with(|device| device.name.clone())} " · " {t("已登记", "Registered")}</p>
+                    <div class="shell-setting-row">
+                        <div><strong id="share-device-thumbnail-label">{t("设备缩略图", "Device thumbnail")}</strong>
+                            <p class="muted">{t(
+                                "解锁时每五分钟更新，仅当前账号可见。",
+                                "Updates every five minutes while unlocked and is visible to this account."
+                            )}</p>
+                        </div>
+                        <button class="secondary" type="button" role="switch" aria-labelledby="share-device-thumbnail-label"
+                            aria-checked=move || context.model.with(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail)).to_string()
+                            disabled=move || context.pending()
+                            on:click=move |_| {
+                                let enabled = context.model.with_untracked(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail));
+                                context.submit.run(DesktopAction::ShareDeviceThumbnail { enabled: !enabled });
+                            }>
+                            {move || if context.model.with(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail)) {
+                                t("开启", "On")
+                            } else {
+                                t("关闭", "Off")
+                            }}
+                        </button>
+                    </div>
                 }.into_any(),
                 LocalDeviceState::Revoked => view! {
                     <p>{t("此设备的登记已撤销。", "This device’s registration has been revoked.")}</p>

@@ -616,10 +616,39 @@ pub struct DeviceView {
     pub last_seen_unix_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_code: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_unix_ms: Option<u64>,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DevicePresenceReport {
+    pub expires_at_unix_ms: u64,
+    pub signature: String,
+}
+
+pub const DEVICE_THUMBNAIL_WIDTH: u32 = 320;
+pub const DEVICE_THUMBNAIL_HEIGHT: u32 = 180;
+pub const DEVICE_THUMBNAIL_MAX_BYTES: usize = 24 * 1024;
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceThumbnail {
+    pub captured_at_unix_ms: u64,
+    pub jpeg_base64: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceThumbnailResponse {
+    pub thumbnail: Option<DeviceThumbnail>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceThumbnailUpdate {
+    pub observed_at_unix_ms: u64,
+    /// Null clears the previously published thumbnail.
+    pub jpeg_base64: Option<String>,
     pub expires_at_unix_ms: u64,
     pub signature: String,
 }

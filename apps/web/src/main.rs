@@ -200,6 +200,7 @@ impl Section {
 struct Record {
     id: String,
     connection_code: Option<u32>,
+    thumbnail_unix_ms: Option<u64>,
     key: String,
     title: String,
     detail: UiCopy,
@@ -1267,7 +1268,7 @@ fn App() -> impl IntoView {
                                 <spaces_panel::SpacesPanel api session_revision auth_failure is_admin active=Signal::derive(move || section.get() == Section::Spaces) />
                             </Show>
                             <Show when=move || section.get() == Section::Desktop>
-                                <DesktopWorkspace rows selected loading=loading_records remote_target connected=live.connected load />
+                                <DesktopWorkspace rows selected loading=loading_records remote_target connected=live.connected load api session_revision />
                             </Show>
                             <div hidden=move || section.get() != Section::Services>
                                 <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure />
@@ -1628,6 +1629,7 @@ async fn load_records(
                 rows: result
                     .into_iter()
                     .map(|view| Record {
+                        thumbnail_unix_ms: view.thumbnail_unix_ms,
                         connection_code: if view.revoked {
                             None
                         } else {
@@ -1697,6 +1699,7 @@ async fn load_records(
                     .into_iter()
                     .map(|request| Record {
                         connection_code: None,
+                        thumbnail_unix_ms: None,
                         id: request.id.clone(),
                         key: request.id.clone(),
                         title: format!(
@@ -1738,6 +1741,7 @@ async fn load_records(
                     .into_iter()
                     .map(|view| Record {
                         connection_code: None,
+                        thumbnail_unix_ms: None,
                         id: view.node.id.clone(),
                         key: view.node.id.clone(),
                         title: view.node.name,
@@ -1787,6 +1791,7 @@ async fn load_records(
                     .into_iter()
                     .map(|account| Record {
                         connection_code: None,
+                        thumbnail_unix_ms: None,
                         id: account.id.clone(),
                         key: account.id.clone(),
                         title: account.name,
@@ -1829,6 +1834,7 @@ async fn load_records(
                     .into_iter()
                     .map(|entry| Record {
                         connection_code: None,
+                        thumbnail_unix_ms: None,
                         id: entry.resource_id,
                         key: entry.sequence.to_string(),
                         title: entry.event,

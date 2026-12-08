@@ -74,7 +74,7 @@ impl LiveSignals {
                                             devices || requests
                                         }
                                         "device_presence" | "device_registered"
-                                        | "device_revoked" => devices,
+                                        | "device_revoked" | "device_thumbnail" => devices,
                                         "approval_requested" | "approval_changed"
                                         | "remote_revoked" | "policy_revoked" => {
                                             self.approval.update(|count| *count += 1);

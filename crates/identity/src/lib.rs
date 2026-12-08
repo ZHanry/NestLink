@@ -349,6 +349,7 @@ fn validate_action(claims: &nestlink_protocol::DeviceActionClaims) -> Result<(),
                 | DeviceAction::ConfigureRemotePassword
                 | DeviceAction::UseRemotePassword
                 | DeviceAction::UseRemoteDeviceCode)
+                | Ok(DeviceAction::UpdateDeviceThumbnail)
                 | Ok(DeviceAction::RelayAllocate
                     | DeviceAction::NodeRelayConnect
                     | DeviceAction::RelayDiscover

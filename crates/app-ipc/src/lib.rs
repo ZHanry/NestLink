@@ -556,6 +556,32 @@ async fn serve_requests(
                     }
                 }
                 Command::Snapshot => Reply::Snapshot,
+                Command::ReadDeviceThumbnail { device_id } => match core
+                    .read_device_thumbnail(request.expected_generation, device_id)
+                    .await
+                {
+                    Ok(thumbnail) => Reply::DeviceThumbnail { thumbnail },
+                    Err(error) => rejection(error),
+                },
+                Command::ShareDeviceThumbnail { enabled } => {
+                    #[cfg(windows)]
+                    {
+                        match core
+                            .share_device_thumbnail(request.expected_generation, enabled)
+                            .await
+                        {
+                            Ok(()) => Reply::DeviceThumbnailPreferenceSaved,
+                            Err(error) => rejection(error),
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = enabled;
+                        Reply::Rejected {
+                            reason: Rejection::Invalid,
+                        }
+                    }
+                }
                 Command::PrivilegedInput { action } => Reply::PrivilegedInput {
                     generation: request.expected_generation,
                     result: match privileged_input.as_ref() {

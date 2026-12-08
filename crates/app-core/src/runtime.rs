@@ -1673,6 +1673,50 @@ impl CoreHandle {
     pub fn logout_for_generation(&self, expected: u64) -> Result<Ticket, SubmitError> {
         self.logout_inner(Some(expected))
     }
+    pub async fn read_device_thumbnail(
+        &self,
+        expected_generation: u64,
+        device_id: String,
+    ) -> Result<Option<nestlink_protocol::api::DeviceThumbnail>, SubmitError> {
+        if !nestlink_protocol::valid_id(&device_id) {
+            return Err(SubmitError::Invalid);
+        }
+        let permit = self.capacity(true)?;
+        let (reply, receive) = oneshot::channel();
+        self.controls
+            .try_send(Control::ReadDeviceThumbnail {
+                expected_generation,
+                device_id,
+                reply,
+                permit,
+            })
+            .map_err(send_error)?;
+        let thumbnail = receive.await.map_err(|_| SubmitError::Stopped)??;
+        if expected_generation != self.shared.generation.load(Ordering::Acquire) {
+            return Err(SubmitError::StaleGeneration);
+        }
+        Ok(thumbnail)
+    }
+
+    #[cfg(windows)]
+    pub async fn share_device_thumbnail(
+        &self,
+        expected_generation: u64,
+        enabled: bool,
+    ) -> Result<(), SubmitError> {
+        let permit = self.capacity(true)?;
+        let (reply, receive) = oneshot::channel();
+        self.controls
+            .try_send(Control::ShareDeviceThumbnail {
+                expected_generation,
+                enabled,
+                reply,
+                _permit: permit,
+            })
+            .map_err(send_error)?;
+        receive.await.map_err(|_| SubmitError::Stopped)?
+    }
+
     /// Produce an authenticated, one-use preview from the exact selected
     /// service view. The literal target comes from native UI input and is
     /// parsed as SocketAddr before it can enter Core state.
@@ -1980,6 +2024,8 @@ impl AppCore {
             finish,
             views,
             view,
+            #[cfg(windows)]
+            thumbnails: crate::thumbnails::Reporter::default(),
             identity,
             native,
             sdk: recovered,
@@ -2120,6 +2166,20 @@ impl Boundary {
 }
 enum Control {
     Boundary(Box<Boundary>),
+    ReadDeviceThumbnail {
+        expected_generation: u64,
+        device_id: String,
+        reply:
+            oneshot::Sender<Result<Option<nestlink_protocol::api::DeviceThumbnail>, SubmitError>>,
+        permit: OwnedSemaphorePermit,
+    },
+    #[cfg(windows)]
+    ShareDeviceThumbnail {
+        expected_generation: u64,
+        enabled: bool,
+        reply: oneshot::Sender<Result<(), SubmitError>>,
+        _permit: OwnedSemaphorePermit,
+    },
     ConfigureNativeNetwork {
         expected_generation: u64,
         expected_revision: u64,
@@ -2370,9 +2430,82 @@ struct Actor {
     secret_slots: Vec<Weak<Mutex<Option<SensitiveMaterial>>>>,
     access_deadline: Option<tokio::time::Instant>,
     session_refresh_retry: tokio::time::Instant,
+    #[cfg(windows)]
+    thumbnails: crate::thumbnails::Reporter,
 }
 
 impl Actor {
+    #[cfg(windows)]
+    fn thumbnail_preference(&self) -> Option<std::path::PathBuf> {
+        if self.view.authentication != Authentication::SignedIn || self.retire {
+            return None;
+        }
+        let directory = self
+            .native
+            .as_ref()?
+            .device_thumbnail_directory
+            .as_deref()?;
+        crate::thumbnails::preference(directory, &self.view)
+    }
+
+    #[cfg(windows)]
+    fn thumbnail_device_registered(&self) -> bool {
+        self.view.installation.as_ref().is_some_and(|installation| {
+            self.view.devices.data.as_ref().is_some_and(|devices| {
+                devices.iter().any(|device| {
+                    !device.revoked
+                        && device.device.id == installation.device_id
+                        && device
+                            .device
+                            .capabilities
+                            .iter()
+                            .any(|capability| capability == "host")
+                })
+            })
+        })
+    }
+
+    #[cfg(windows)]
+    fn set_device_thumbnail(&mut self, generation: u64, enabled: bool) -> Result<(), SubmitError> {
+        if generation != self.view.generation {
+            return Err(SubmitError::StaleGeneration);
+        }
+        let preference = self.thumbnail_preference().ok_or(SubmitError::Invalid)?;
+        if enabled && !self.thumbnail_device_registered() {
+            return Err(SubmitError::Invalid);
+        }
+        crate::thumbnails::save(&preference, enabled).map_err(|_| SubmitError::Invalid)?;
+        self.thumbnails.preference = Some(preference);
+        self.thumbnails.set(enabled);
+        self.view.share_device_thumbnail = enabled;
+        self.publish();
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    async fn update_device_thumbnail(&mut self) {
+        if self.view.lifecycle != Lifecycle::Running || self.boundary.is_some() || self.retire {
+            return;
+        }
+        if self.thumbnails.preference.is_none()
+            && let Some(preference) = self.thumbnail_preference()
+        {
+            let enabled = crate::thumbnails::read(&preference);
+            self.thumbnails.preference = Some(preference);
+            self.thumbnails.enabled = enabled;
+            self.view.share_device_thumbnail = enabled;
+            if enabled {
+                self.publish();
+            }
+        }
+        let registered = self.thumbnail_device_registered();
+        if let (Some(client), Some(identity)) = (&self.sdk, &self.identity) {
+            self.thumbnails
+                .tick(&client.sdk, identity, registered)
+                .await;
+        }
+    }
+
     async fn run(mut self) {
         let mut timer = tokio::time::interval(Duration::from_millis(100));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2417,6 +2550,8 @@ impl Actor {
             {
                 presence.update(&client.sdk, identity);
             }
+            #[cfg(windows)]
+            self.update_device_thumbnail().await;
             if self.view.lifecycle == Lifecycle::Running
                 && self.boundary.is_none()
                 && !self.retire
@@ -3119,6 +3254,11 @@ impl Actor {
     }
 
     fn fence(&mut self) {
+        #[cfg(windows)]
+        {
+            self.thumbnails = crate::thumbnails::Reporter::default();
+            self.view.share_device_thumbnail = false;
+        }
         self.native_space_preview = None;
         self.service_host_preview = None;
         self.stop_local_service_host_owner();
@@ -3201,6 +3341,44 @@ impl Actor {
     }
     fn control(&mut self, control: Control) {
         match control {
+            Control::ReadDeviceThumbnail {
+                expected_generation,
+                device_id,
+                reply,
+                permit,
+            } => {
+                if expected_generation != self.view.generation {
+                    let _ = reply.send(Err(SubmitError::StaleGeneration));
+                } else if self.view.authentication != Authentication::SignedIn || self.retire {
+                    let _ = reply.send(Err(SubmitError::Invalid));
+                } else if let Some(request) = self
+                    .sdk
+                    .as_ref()
+                    .and_then(|client| client.sdk.device_thumbnail_request(&device_id).ok())
+                {
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let thumbnail = tokio::time::timeout(Duration::from_secs(4), request)
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .flatten();
+                        let _ = reply.send(Ok(thumbnail));
+                    });
+                } else {
+                    let _ = reply.send(Err(SubmitError::Capacity));
+                }
+            }
+            #[cfg(windows)]
+            Control::ShareDeviceThumbnail {
+                expected_generation,
+                enabled,
+                reply,
+                ..
+            } => {
+                let result = self.set_device_thumbnail(expected_generation, enabled);
+                let _ = reply.send(result);
+            }
             Control::ConfigureNativeNetwork {
                 expected_generation,
                 expected_revision,
@@ -3664,6 +3842,13 @@ impl Actor {
         }
         while let Ok(control) = self.controlling.try_recv() {
             match control {
+                Control::ReadDeviceThumbnail { reply, .. } => {
+                    let _ = reply.send(Err(SubmitError::Stopped));
+                }
+                #[cfg(windows)]
+                Control::ShareDeviceThumbnail { reply, .. } => {
+                    let _ = reply.send(Err(SubmitError::Stopped));
+                }
                 Control::ConfigureNativeNetwork { reply, .. }
                 | Control::InstallNativeNetworkSettingsStore { reply, .. } => {
                     let _ = reply.send(Err(crate::NativeNetworkError::Stopped));

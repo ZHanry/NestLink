@@ -53,3 +53,5 @@ pub use native_media_provider::NativeMediaProvider;
 mod management_events;
 #[cfg(not(target_arch = "wasm32"))]
 mod presence;
+#[cfg(windows)]
+mod thumbnails;

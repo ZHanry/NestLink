@@ -36,6 +36,7 @@ uuid.workspace = true
 rustls.workspace = true
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "json"] }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 
 [dev-dependencies]
 tower.workspace = true

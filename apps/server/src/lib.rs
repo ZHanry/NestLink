@@ -63,6 +63,7 @@ use std::{
 use tokio::sync::{Semaphore, broadcast};
 
 type RateBuckets = HashMap<String, HashMap<String, (Instant, u32)>>;
+mod device_thumbnails;
 mod presence;
 
 #[derive(Clone)]
@@ -75,6 +76,7 @@ pub struct AppState {
     passwords: Arc<Semaphore>,
     events: broadcast::Sender<Event>,
     presence: Arc<Mutex<presence::Presence>>,
+    device_thumbnails: Arc<Mutex<device_thumbnails::Thumbnails>>,
     origin: Arc<String>,
     secure_cookies: bool,
     rates: Arc<Mutex<RateBuckets>>,
@@ -192,6 +194,7 @@ impl AppState {
             passwords: Arc::new(Semaphore::new(2)),
             events,
             presence: Arc::new(Mutex::new(presence::Presence::default())),
+            device_thumbnails: Arc::new(Mutex::new(device_thumbnails::Thumbnails::default())),
             origin: Arc::new(origin),
             secure_cookies,
             rates: Arc::new(Mutex::new(HashMap::new())),
@@ -772,6 +775,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v3/policy/scopes/{scope}/{id}", put(update_path_limit))
         .route("/api/v3/remote", get(pending).post(create_remote))
         .route("/api/v3/devices/{id}/presence", post(presence::report))
+        .route(
+            "/api/v3/devices/{id}/thumbnail",
+            get(device_thumbnails::read)
+                .put(device_thumbnails::update)
+                .layer(DefaultBodyLimit::max(device_thumbnails::MAX_BODY_BYTES)),
+        )
         .route("/api/v3/remote/native-ready/{id}", get(native_ready))
         .route("/api/v3/remote/browser-ready/{id}", get(browser_ready))
         .route(
@@ -1379,6 +1388,11 @@ async fn devices(
         .await?;
     state
         .presence
+        .lock()
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError))?
+        .decorate(&account, &mut devices, Instant::now());
+    state
+        .device_thumbnails
         .lock()
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError))?
         .decorate(&account, &mut devices, Instant::now());

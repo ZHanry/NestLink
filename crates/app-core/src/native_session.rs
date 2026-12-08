@@ -44,6 +44,8 @@ pub struct NativeSessionConfig {
     pub management_login_store: Option<Arc<dyn ManagementLoginStore>>,
     pub private_service_usage_directory: Option<std::path::PathBuf>,
     pub private_service_proxy_directory: Option<std::path::PathBuf>,
+    #[cfg(windows)]
+    pub device_thumbnail_directory: Option<std::path::PathBuf>,
     network: Arc<NetworkMonitor>,
     pub(crate) network_settings_store: Option<Arc<dyn NativeNetworkSettingsStore>>,
 }
@@ -123,6 +125,8 @@ impl NativeSessionConfig {
             management_login_store: None,
             private_service_usage_directory: None,
             private_service_proxy_directory: None,
+            #[cfg(windows)]
+            device_thumbnail_directory: None,
             network,
             network_settings_store: None,
         }

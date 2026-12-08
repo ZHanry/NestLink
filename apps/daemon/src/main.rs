@@ -733,6 +733,10 @@ async fn serve(args: Args) -> Result<(), Box<dyn std::error::Error + Send + Sync
     native.management_login_store = Some(login_store);
     native.private_service_usage_directory = Some(private_service_usage_directory);
     native.private_service_proxy_directory = Some(private_service_proxy_directory);
+    #[cfg(windows)]
+    {
+        native.device_thumbnail_directory = Some(state_dir.clone());
+    }
     if recovered.is_some() {
         native.listen_for_native_requests = false;
     }

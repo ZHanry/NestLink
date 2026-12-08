@@ -50,7 +50,8 @@ impl LiveManagement {
                             view.devices_changed = view.devices_changed.saturating_add(1);
                             view.requests_changed = view.requests_changed.saturating_add(1);
                         }
-                        "device_presence" | "device_registered" | "device_revoked" => {
+                        "device_presence" | "device_registered" | "device_revoked"
+                        | "device_thumbnail" => {
                             view.devices_changed = view.devices_changed.saturating_add(1);
                         }
                         "approval_requested" | "approval_changed" | "remote_revoked"

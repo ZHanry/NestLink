@@ -551,6 +551,84 @@ impl Sdk {
             .devices)
     }
 
+    pub async fn device_thumbnail(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<DeviceThumbnail>, SdkError> {
+        self.device_thumbnail_request(device_id)?.await
+    }
+
+    pub fn device_thumbnail_request(
+        &self,
+        device_id: &str,
+    ) -> Result<impl Future<Output = Result<Option<DeviceThumbnail>, SdkError>> + use<>, SdkError>
+    {
+        let login = self.login.as_ref().ok_or(SdkError::SignIn)?;
+        let path = format!("{}/thumbnail", resource("devices", device_id)?);
+        let client = self.client.clone();
+        let origin = self.origin.clone();
+        let token = Secret::from_text(login.access.expose().to_owned());
+        Ok(async move {
+            let response = request::<DeviceThumbnailResponse>(
+                &client,
+                &origin,
+                Method::GET,
+                &path,
+                None,
+                Some(token.expose()),
+            )
+            .await?
+            .ok_or(SdkError::Invalid)?;
+            Ok(response.thumbnail)
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn update_device_thumbnail(
+        &self,
+        identity: &DeviceIdentity,
+        observed_at_unix_ms: u64,
+        jpeg: Option<&[u8]>,
+    ) -> Result<impl Future<Output = Result<(), SdkError>> + use<>, SdkError> {
+        use nestlink_identity::presence::{REPORT_LIFETIME_MS, thumbnail_transcript};
+
+        let login = self.login.as_ref().ok_or(SdkError::SignIn)?;
+        if jpeg.is_some_and(|jpeg| jpeg.is_empty() || jpeg.len() > DEVICE_THUMBNAIL_MAX_BYTES) {
+            return Err(SdkError::Invalid);
+        }
+        let mut update = DeviceThumbnailUpdate {
+            observed_at_unix_ms,
+            expires_at_unix_ms: observed_at_unix_ms.saturating_add(REPORT_LIFETIME_MS),
+            jpeg_base64: jpeg.map(|bytes| URL_SAFE_NO_PAD.encode(bytes)),
+            signature: String::new(),
+        };
+        let claims = thumbnail_transcript(
+            self.trust.deployment_id.clone(),
+            self.health.security_epoch,
+            &login.principal,
+            &identity.device_id,
+            &update,
+        );
+        update.signature = URL_SAFE_NO_PAD.encode(identity.identity.sign_action(&claims)?);
+        let body = serde_json::to_value(update)?;
+        let path = format!("{}/thumbnail", resource("devices", &identity.device_id)?);
+        let client = self.client.clone();
+        let origin = self.origin.clone();
+        let token = Secret::from_text(login.access.expose().to_owned());
+        Ok(async move {
+            request::<serde_json::Value>(
+                &client,
+                &origin,
+                Method::PUT,
+                &path,
+                Some(body),
+                Some(token.expose()),
+            )
+            .await?;
+            Ok(())
+        })
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn device_presence_request(
         &self,

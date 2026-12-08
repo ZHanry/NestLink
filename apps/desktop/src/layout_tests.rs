@@ -1483,6 +1483,7 @@ fn enrolled_snapshot() -> Snapshot {
             online: true,
             last_seen_unix_ms: None,
             connection_code: None,
+            thumbnail_unix_ms: None,
         })
         .into_iter()
         .collect(),

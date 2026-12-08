@@ -39,6 +39,12 @@ pub enum Command {
     },
     #[serde(deserialize_with = "empty_command")]
     Snapshot,
+    ReadDeviceThumbnail {
+        device_id: String,
+    },
+    ShareDeviceThumbnail {
+        enabled: bool,
+    },
     /// Changes only this device's locally persisted dialing consent.
     ConfigureNativeNetwork {
         expected_revision: u64,
@@ -242,6 +248,10 @@ pub enum Reply {
     },
     CompressedDataOpened,
     Snapshot,
+    DeviceThumbnail {
+        thumbnail: Option<nestlink_protocol::api::DeviceThumbnail>,
+    },
+    DeviceThumbnailPreferenceSaved,
     NativeNetworkConfigured {
         result:
             Result<nestlink_app_core::NativeNetworkSettings, nestlink_app_core::NativeNetworkError>,

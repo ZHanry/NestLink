@@ -3,6 +3,7 @@ fn main() {
         let manifest = tauri_build::AppManifest::new().commands(&[
             "snapshot",
             "submit",
+            "device_thumbnail",
             "window_control",
             "host_notice",
             "host_action",

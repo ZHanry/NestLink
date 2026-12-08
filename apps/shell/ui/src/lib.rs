@@ -700,10 +700,27 @@ fn DeviceHome(
                             <For each=move || found.get() key=String::clone children=move |id| {
                                 let key = StoredValue::new(id.clone());
                                 let card = Memo::new(move |_| devices.with(|devices| devices.iter().find(|device| key.with_value(|id| id == &device.id)).cloned()));
+                                let image_key = Memo::new(move |_| {
+                                    let generation = model.with(|view| view.as_ref().map(|view| view.generation))?;
+                                    let timestamp = card.with(|card| card.as_ref()?.thumbnail_unix_ms)?;
+                                    Some((generation, timestamp))
+                                });
+                                let thumbnail = LocalResource::new(move || {
+                                    let image_key = image_key.get();
+                                    let id = key.get_value();
+                                    async move {
+                                        let (generation, timestamp) = image_key?;
+                                        let jpeg = NativeBackend::device_thumbnail(generation, id, timestamp).await?;
+                                        Some((generation, timestamp, jpeg))
+                                    }
+                                });
                                 view! {
                                     <DeviceCard
                                         row_id=format!("host-row-{id}")
                                         palette=id.bytes().map(usize::from).sum()
+                                        thumbnail=Signal::derive_local(move || thumbnail.get().flatten().and_then(|(generation, timestamp, jpeg)| {
+                                            (image_key.get() == Some((generation, timestamp))).then_some(jpeg)
+                                        }))
                                         name=Signal::derive(move || card.with(|card| card.as_ref().map(|card| card.name.clone()).unwrap_or_default()))
                                         status=Signal::derive(move || {
                                             language.track();

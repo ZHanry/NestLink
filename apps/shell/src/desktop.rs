@@ -12,7 +12,10 @@ use clap::Parser;
 use nestlink_app_core::{
     Action, ApprovedServer, Authentication, OperationStatus, Page, RemoteEffect, Snapshot,
 };
-use nestlink_app_ipc::wire::{Command, ExitResult};
+use nestlink_app_ipc::{
+    Client,
+    wire::{Command, ExitResult, Reply},
+};
 use nestlink_desktop_bridge::{Bridge, Notice, picker};
 use nestlink_local_ipc::maintenance::{self, DesktopInstance, DesktopLease, InstallationStartup};
 use nestlink_protocol::{api::RemotePasswordSettings, permissions::PermissionSet};
@@ -157,6 +160,7 @@ impl Desktop {
                     .any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY),
                 last_seen_unix_ms: view.last_seen_unix_ms,
                 connection_code: pages::connection_code(view),
+                thumbnail_unix_ms: view.thumbnail_unix_ms,
             })
             .collect();
         devices.sort_by(|left, right| {
@@ -195,6 +199,7 @@ impl Desktop {
                 Default::default()
             },
             devices,
+            share_device_thumbnail: signed_in && snapshot.share_device_thumbnail,
             viewer_available: signed_in && self.viewer.available(),
             connection: if signed_in {
                 self.viewer.view(&snapshot)
@@ -1115,15 +1120,86 @@ fn snapshot(state: tauri::State<'_, Mutex<Desktop>>) -> Result<Workspace, Proble
 }
 
 #[tauri::command]
-fn submit(
+async fn submit(
     state: tauri::State<'_, Mutex<Desktop>>,
     generation: u64,
     action: DesktopAction,
 ) -> Result<(), Problem> {
+    if let DesktopAction::ShareDeviceThumbnail { enabled } = action {
+        return match workspace_request(
+            &state,
+            generation,
+            Command::ShareDeviceThumbnail { enabled },
+        )
+        .await?
+        {
+            Reply::DeviceThumbnailPreferenceSaved => Ok(()),
+            _ => Err(Problem::LocalPreferencesUnavailable),
+        };
+    }
     state
         .lock()
         .map_err(|_| Problem::DaemonUnavailable)?
         .submit(generation, action)
+}
+
+async fn workspace_request(
+    state: &Mutex<Desktop>,
+    generation: u64,
+    command: Command,
+) -> Result<Reply, Problem> {
+    let (directory, runtime) = {
+        let desktop = state.lock().map_err(|_| Problem::DaemonUnavailable)?;
+        let snapshot = desktop.bridge.snapshot();
+        if generation != snapshot.generation {
+            return Err(Problem::StaleView);
+        }
+        if desktop.state(&snapshot) != SessionStatus::SignedIn || desktop.exiting.is_some() {
+            return Err(Problem::PleaseSignIn);
+        }
+        (
+            desktop.directory.clone(),
+            desktop
+                .bridge
+                .runtime_id()
+                .ok_or(Problem::DaemonUnavailable)?,
+        )
+    };
+    let mut client = Client::connect(&directory)
+        .await
+        .map_err(|_| Problem::DaemonUnavailable)?;
+    if client.runtime_id() != runtime {
+        return Err(Problem::StaleView);
+    }
+    let reply = client
+        .request(generation, command)
+        .await
+        .map_err(|_| Problem::OperationFailed)?;
+    if reply.snapshot.generation != generation {
+        return Err(Problem::StaleView);
+    }
+    Ok(reply.result)
+}
+
+#[tauri::command]
+async fn device_thumbnail(
+    state: tauri::State<'_, Mutex<Desktop>>,
+    generation: u64,
+    device_id: String,
+    captured_at_unix_ms: u64,
+) -> Result<Option<String>, Problem> {
+    match workspace_request(
+        &state,
+        generation,
+        Command::ReadDeviceThumbnail { device_id },
+    )
+    .await?
+    {
+        Reply::DeviceThumbnail { thumbnail } => Ok(thumbnail
+            .filter(|image| image.captured_at_unix_ms == captured_at_unix_ms)
+            .map(|image| image.jpeg_base64)),
+        _ => Err(Problem::OperationFailed),
+    }
 }
 
 #[tauri::command]
@@ -1285,6 +1361,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             submit,
+            device_thumbnail,
             window_control,
             host_notice,
             host_action,
