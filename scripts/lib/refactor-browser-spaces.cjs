@@ -53,18 +53,26 @@ async function responseToClick(page, method, pathname, trigger) {
   } finally { controller.abort(); }
 }
 async function action(page, text, method, pathname, status = 200) {
-  if (/invitation|role|member|Archive space|space audit/i.test(text) && text !== 'Accept invitation') {
-    const tab = await page.$('[data-space-tab="1"]');
-    if (tab) await tab.click();
-  }
-  if (/Join or rejoin device|Remove device/.test(text)) await page.locator('[data-space-tab="0"]').click();
-  const captured = status === 200 || status === 201 ? active.observers.get(page)?.expect(method + ' ' + pathname, status, 12000) : null;
+  let captured;
   try {
+    if (/invitation|role|member|Archive space|space audit/i.test(text) && text !== 'Accept invitation') {
+      const tab = await page.$('[data-space-tab="1"]:not([aria-selected="true"])');
+      if (tab) await tab.click();
+    }
+    if (/Join or rejoin device|Remove device/.test(text)) {
+      const tab = await page.$('[data-space-tab="0"]:not([aria-selected="true"])');
+      if (tab) await tab.click();
+    }
+    if (status === 200 || status === 201) {
+      captured = active.observers.get(page)?.expect(method + ' ' + pathname, status, 12000);
+    }
     const response = await responseToClick(page, method, pathname, () => click(page, PANEL + ' button', text));
     check(response.status() === status, text + ' returned unexpected status ' + response.status());
     const body = status !== 200 && status !== 201 ? null : captured ? await captured.promise : await response.json();
     await settled(page);
     return { response, body };
+  } catch (error) {
+    throw new Error('Spaces UI could not finish "' + text + '": ' + error.message, { cause: error });
   } finally { captured?.cancel(); }
 }
 async function read(page, name) {
@@ -136,7 +144,15 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
     const windowStarted = Date.now();
     const created = createdResponse.body;
     active.base = '/api/v3/network/spaces/' + created.space_id;
-    await page.select(field('device'), ready.host_device_id);
+    facts.stage = 'choose_registered_device';
+    await page.waitForFunction((selector, id) => {
+      const select = document.querySelector(selector);
+      return !document.querySelector('.task-dialog[open]') &&
+        select && !select.disabled && [...select.options].some(option => option.value === id);
+    }, { timeout: 12000 }, field('device'), ready.host_device_id);
+    check((await page.select(field('device'), ready.host_device_id)).includes(ready.host_device_id),
+      'The registered fixture device could not be selected');
+    facts.stage = 'join_registered_device';
     const joined = await action(page, 'Join or rejoin device', 'POST', active.base + '/devices');
     const joinBody = await requestJson(joined.response);
     check(joinBody.expected_revision === created.revision && joinBody.expected_membership_epoch === 0,
