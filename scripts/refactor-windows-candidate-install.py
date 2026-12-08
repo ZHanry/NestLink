@@ -78,8 +78,9 @@ def qualify(value, output, payload, installers, producer, execute):
         with tempfile.TemporaryDirectory(prefix="nestlink-candidate-install-") as temporary:
             for role in APP_IDS:
                 directory = Path(temporary) / role
+                roles = producer.NATIVE["windows-x64"][2]
                 expected = {"nestlink-" + name + ".exe": producer.digest(payload / ("nestlink-" + name + ".exe"))
-                            for name in (("desktop", "daemon", "privileged") if role == "privileged" else ("desktop", "daemon"))}
+                            for name in roles if name != "privileged" or role == "privileged"}
                 expected.update({path.name: producer.digest(path) for path in payload.glob("*.dll")})
                 expected_notices = {path.name: producer.digest(path) for path in (payload / "minirtc/licenses").iterdir()}
                 installer = installers[role]
@@ -93,6 +94,9 @@ def qualify(value, output, payload, installers, producer, execute):
                         actual = {path.name: producer.digest(path) for path in directory.glob("nestlink-*.exe")}
                         actual.update({path.name: producer.digest(path) for path in directory.glob("*.dll")})
                         installed_notices = {path.name: producer.digest(path) for path in (directory / "licenses/minirtc").iterdir()}
+                        notices = "THIRD-PARTY-NOTICES.zip"
+                        if producer.digest(directory / "licenses" / notices) != producer.digest(payload / notices):
+                            raise ValueError("installed third-party notices differ")
                         display_version = registered_version(role)
                         if display_version != value["version"]:
                             raise ValueError(f"Windows lists {role} as {display_version!r}, expected {value['version']!r}")

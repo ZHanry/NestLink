@@ -40,6 +40,7 @@ def module(name, path):
 TOOLS = module("candidate_release_utilities", "scripts/refactor-release-producer.py")
 NATIVE = {
     **TOOLS.NATIVE,
+    "windows-x64": ("x86_64-pc-windows-msvc", "windows-x86_64", ("desktop", "shell", "viewer", "daemon", "privileged")),
     "linux-x64": ("x86_64-unknown-linux-gnu", "linux-x86_64", ("server", "daemon")),
     "linux-arm64": ("aarch64-unknown-linux-gnu", "linux-aarch64", ("server", "daemon")),
 }
@@ -83,6 +84,7 @@ EVIDENCE["windows-x64"].add("windows-candidate-installation.json")
 MINIRTC_NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "UPSTREAM.json")
 MINIRTC_SOURCE = "minirtc-corresponding-source.tar.gz"
 MINIRTC_INTEROP = "minirtc-browser-interop.json"
+WEBVIEW2_BOOTSTRAPPER_SHA256 = "10fd2720374297d03886c70bb3ef26dcdf985d55b30ef885da05233037fa0375"
 EVIDENCE["windows-x64"].update({"minirtc-origin.json", MINIRTC_SOURCE, MINIRTC_INTEROP,
                                  *("minirtc-" + name for name in MINIRTC_NOTICES)})
 SIGNING = {"windows": "not-configured", "linux_update": "not-configured", "oci": "not-configured"}
@@ -460,6 +462,11 @@ def collect_native(args):
     evidence = args.output / "evidence"
     evidence.mkdir()
     if args.target == "windows-x64":
+        bootstrapper = args.webview2_bootstrapper
+        require(bootstrapper is not None and digest(bootstrapper) == WEBVIEW2_BOOTSTRAPPER_SHA256,
+                "The Windows candidate requires the fixed Microsoft WebView2 bootstrapper")
+        copy_fixed(bootstrapper, destination / "MicrosoftEdgeWebview2Setup.exe")
+        zip_tree(ROOT / "packaging/notices", destination / "THIRD-PARTY-NOTICES.zip", value["source_epoch"])
         for library in stage_minirtc(args.minirtc, destination, evidence, value):
             payload.append(record(args.output, library, "native-windows-x64-library-" + library.name, value["source_revision"]))
     (destination / "README.candidate.txt").write_text(candidate_readme(value), encoding="utf-8")
@@ -789,6 +796,7 @@ def parser():
             command.add_argument("--target", choices=NATIVE, required=True)
             command.add_argument("--codec-prefix", type=Path, required=True)
             command.add_argument("--minirtc", type=Path)
+            command.add_argument("--webview2-bootstrapper", type=Path)
             command.add_argument("--iscc", default="ISCC.exe")
         if name in ("oci-context", "collect-oci"):
             command.add_argument("--target", choices=("linux-x64", "linux-arm64"), required=True)

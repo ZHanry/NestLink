@@ -17,6 +17,7 @@ impl Target {
     pub(super) fn parse(url: &str) -> Result<Self, &'static str> {
         let host = url
             .strip_prefix("nestlink://connect/")
+            .or_else(|| url.strip_prefix("nestlink-rc://connect/"))
             .ok_or("Invalid NestLink connection link")?;
         if nestlink_protocol::valid_id(host) || short_code(host).is_some() {
             Ok(Self(host.into()))
@@ -107,11 +108,13 @@ mod tests {
 
     #[test]
     fn accepts_only_a_device_id_or_nine_digit_code_in_the_connection_path() {
-        for target in ["123456789", "5047a125-e1a6-45f3-901c-371d256870a3"] {
-            assert_eq!(
-                Target::parse(&format!("nestlink://connect/{target}")),
-                Ok(Target(target.into()))
-            );
+        for scheme in ["nestlink", "nestlink-rc"] {
+            for target in ["123456789", "5047a125-e1a6-45f3-901c-371d256870a3"] {
+                assert_eq!(
+                    Target::parse(&format!("{scheme}://connect/{target}")),
+                    Ok(Target(target.into()))
+                );
+            }
         }
         for url in [
             "https://connect/123456789",

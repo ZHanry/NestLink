@@ -181,12 +181,29 @@ jobs:
       - if: runner.os == 'Windows'
         name: Build and verify pinned MSVC native codecs
         run: python -B scripts/refactor-native-codecs.py build --target $env:RUST_TARGET --cache-dir "$env:RUNNER_TEMP/codec-sources" --work-dir "$env:RUNNER_TEMP/native-codecs" --msys-bin "${{ steps.msys.outputs.msys2-location }}/usr/bin" --nasm "${{ steps.msys.outputs.msys2-location }}/usr/bin/nasm.exe" --jobs 4
+      - if: runner.os == 'Windows'
+        name: Build the WebView2 workspace and verify its installer prerequisite
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked --version 0.2.129 wasm-bindgen-cli
+          pwsh -NoProfile -File apps/shell/build-ui.ps1 -Profile release
+          cargo build --locked --release --target $env:RUST_TARGET --manifest-path apps/shell/Cargo.toml -p nestlink-shell
+          $bootstrapper = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+          $source = 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/7f8d8b9e-ec50-49d5-8c71-dd24b007cb3e/MicrosoftEdgeWebview2Setup.exe'
+          Invoke-WebRequest -Uri $source -OutFile $bootstrapper
+          $signature = Get-AuthenticodeSignature -LiteralPath $bootstrapper
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') {
+              throw 'The WebView2 prerequisite must be signed by Microsoft.'
+          }
       - name: Build native executables and isolated candidate installers
         shell: python
         run: |
           import os, pathlib, subprocess
           scratch = pathlib.Path(os.environ["RUNNER_TEMP"])
-          packages = ["nestlink-desktop", "nestlink-daemon", "nestlink-privileged"] if os.name == "nt" else ["nestlink-server", "nestlink-daemon"]
+          packages = ["nestlink-desktop", "nestlink-viewer", "nestlink-daemon", "nestlink-privileged"] if os.name == "nt" else ["nestlink-server", "nestlink-daemon"]
           command = ["cargo", "build", "--release", "--locked", "--target", os.environ["RUST_TARGET"]]
           for package in packages:
               command.extend(["-p", package])
@@ -199,7 +216,8 @@ jobs:
           collect = ["python", "-B", "scripts/refactor-candidate-producer.py", "collect-native", "--cohort", str(scratch / "candidate-cohort/candidate-cohort.json"), "--input", str(scratch / "rust-build" / os.environ["RUST_TARGET"] / "release"), "--output", str(scratch / "part"), "--target", os.environ["CANDIDATE_PART"], "--codec-prefix", os.environ["NESTLINK_CODEC_PREFIX"]]
           if os.name == "nt":
               compiler = next(pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe" for key in ("ProgramFiles(x86)", "ProgramFiles") if (pathlib.Path(os.environ[key]) / "Inno Setup 6/ISCC.exe").is_file())
-              collect += ["--iscc", str(compiler), "--minirtc", str(scratch / "candidate-minirtc")]
+              collect += ["--iscc", str(compiler), "--minirtc", str(scratch / "candidate-minirtc"),
+                          "--webview2-bootstrapper", str(scratch / "MicrosoftEdgeWebview2Setup.exe")]
           subprocess.run(collect, check=True, timeout=900)
       - if: runner.os == 'Windows'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
