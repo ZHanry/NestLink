@@ -163,6 +163,71 @@ impl Sdk {
         }
         Ok(page)
     }
+
+    /// Discover routes for an already authorized consumer without reserving
+    /// capacity. The separate lease request still signs the exact selection.
+    pub async fn private_service_routes(
+        &self,
+        service_id: &str,
+        query: &PrivateServiceRouteQuery,
+    ) -> Result<PrivateServiceRouteOptions, SdkError> {
+        if !query.valid() {
+            return Err(SdkError::Invalid);
+        }
+        let routes: PrivateServiceRouteOptions = self
+            .required(
+                Method::POST,
+                &format!("{}/private-routes", resource("services", service_id)?),
+                Some(query),
+            )
+            .await?;
+        if routes.service_id != service_id
+            || routes.service_revision != query.expected_service_revision
+            || routes.exposure_revision != query.expected_exposure_revision
+        {
+            return Err(SdkError::Trust);
+        }
+        if query.relay_nodes.is_empty() {
+            if routes.selected.is_some()
+                || routes.relays.len() > MAX_PRIVATE_SERVICE_RELAY_NODES
+                || routes
+                    .relays
+                    .windows(2)
+                    .any(|pair| pair[0].node_id >= pair[1].node_id)
+                || routes.relays.iter().any(|relay| {
+                    !valid_id(&relay.node_id)
+                        || relay.name.is_empty()
+                        || relay.name.len() > 128
+                        || relay.name.chars().any(char::is_control)
+                        || relay.neighbors.len()
+                            > nestlink_protocol::network_topology::MAX_NEIGHBORS
+                        || relay.neighbors.windows(2).any(|pair| pair[0] >= pair[1])
+                        || relay.neighbors.iter().any(|id| {
+                            id == &relay.node_id
+                                || !routes.relays.iter().any(|other| {
+                                    other.node_id == *id && other.neighbors.contains(&relay.node_id)
+                                })
+                        })
+                })
+            {
+                return Err(SdkError::Trust);
+            }
+        } else if !routes.relays.is_empty()
+            || !routes.selected.as_ref().is_some_and(|selected| {
+                selected.node_ids == query.relay_nodes
+                    && selected.node_names.len() == query.relay_nodes.len()
+                    && selected.node_names.iter().all(|name| {
+                        !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+                    })
+                    && selected.topology_digests.len()
+                        == if query.relay_nodes.len() == 2 { 2 } else { 0 }
+                    && !selected.topology_digests.contains(&[0; 32])
+            })
+        {
+            return Err(SdkError::Trust);
+        }
+        Ok(routes)
+    }
     pub async fn register_private_service_host(
         &self,
         id: &str,

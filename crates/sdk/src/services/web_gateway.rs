@@ -595,19 +595,6 @@ async fn handle(
     Ok(result)
 }
 
-async fn admit(
-    context: &Context,
-) -> Result<nestlink_identity::services::private::VerifiedPrivateServiceLease, SdkError> {
-    let request = context.choice.access_request(&context.consumer)?;
-    let lease = context
-        .sdk
-        .request_private_service(&context.choice.selected_entry().service.id, request)
-        .await?;
-    if !context.choice.checks_lease(&lease) {
-        return Err(SdkError::Trust);
-    }
-    Ok(lease)
-}
 async fn forward(context: Arc<Context>, work: Forward) -> Result<(), WorkerError> {
     let mut stop = context.stopped.clone();
     let mut session_stop = work.session.stopped.subscribe();
@@ -615,7 +602,7 @@ async fn forward(context: Arc<Context>, work: Forward) -> Result<(), WorkerError
     let lease = tokio::select! {biased;
         _=stopped(&mut stop)=>return Ok(()),
         _=stopped(&mut session_stop)=>return Ok(()),
-        result=tokio::time::timeout_at(setup_deadline,admit(&context))=>match result {
+        result=tokio::time::timeout_at(setup_deadline,context.choice.admit(&context.sdk, &context.consumer))=>match result {
             Ok(Ok(lease))=>lease,
             _=>{let _=work.response.send(response(StatusCode::FORBIDDEN));return Ok(());}
         },

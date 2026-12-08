@@ -5,6 +5,8 @@ use crate::{
 };
 pub use crate::{NODE_CHALLENGE_MS, NODE_MESSAGE_BYTES};
 
+pub const MAX_ACTIVE_NODES: usize = 128;
+
 pub fn valid_roles(roles: &[i32]) -> bool {
     !roles.is_empty()
         && roles.len() <= 2

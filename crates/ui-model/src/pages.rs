@@ -286,6 +286,22 @@ pub struct PrivateTunnels {
     pub more: bool,
     pub later_page: bool,
     pub proxy: Option<TunnelProxy>,
+    pub route_state: LoadState,
+    pub routes: Option<PrivateTunnelRoutes>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PrivateTunnelRoutes {
+    pub key: PrivateTunnelKey,
+    pub direct: bool,
+    pub relays: Vec<TunnelRelay>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelRelay {
+    pub id: String,
+    pub name: String,
+    pub neighbors: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -316,6 +332,7 @@ pub enum PrivateTunnelAvailability {
 pub struct TunnelProxy {
     pub owner_id: String,
     pub service_name: String,
+    pub relay_names: Vec<String>,
     pub state: TunnelProxyState,
     pub connection: Option<TunnelProxyConnection>,
 }

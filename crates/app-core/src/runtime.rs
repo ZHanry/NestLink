@@ -3017,6 +3017,11 @@ impl Actor {
             .native
             .as_ref()
             .and_then(|config| config.private_service_usage_directory.clone());
+        let relay_prefixes = self
+            .native
+            .as_ref()
+            .map(|config| config.private_network_prefixes.clone())
+            .unwrap_or_default();
         let Client { sdk, server } = client;
         let operation_binding = binding.clone();
         self.active = Some(Active {
@@ -3036,6 +3041,7 @@ impl Actor {
                     identity,
                     preview,
                     usage_directory,
+                    relay_prefixes,
                     fence,
                     service_host_start_cancelled,
                 )

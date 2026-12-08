@@ -234,6 +234,59 @@ pub struct PrivateServicePage {
     pub next_id: Option<String>,
     pub more: bool,
 }
+
+pub const MAX_PRIVATE_SERVICE_RELAY_NODES: usize = crate::nodes::MAX_ACTIVE_NODES;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateServiceRouteQuery {
+    pub consumer_device_id: String,
+    pub expected_service_revision: u64,
+    pub expected_exposure_revision: u64,
+    /// An empty list reads choices. One or two ordered nodes resolve the
+    /// exact selected route without allocating a lease.
+    #[serde(default)]
+    pub relay_nodes: Vec<String>,
+}
+
+impl PrivateServiceRouteQuery {
+    pub fn valid(&self) -> bool {
+        crate::services::revision_valid(self.expected_service_revision)
+            && crate::services::revision_valid(self.expected_exposure_revision)
+            && valid_id(&self.consumer_device_id)
+            && self.relay_nodes.len() <= 2
+            && self.relay_nodes.iter().all(|id| valid_id(id))
+            && (self.relay_nodes.len() != 2 || self.relay_nodes[0] != self.relay_nodes[1])
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateServiceRouteOptions {
+    pub service_id: String,
+    pub service_revision: u64,
+    pub exposure_revision: u64,
+    pub direct: bool,
+    pub relays: Vec<PrivateServiceRelayOption>,
+    pub selected: Option<PrivateServiceRelaySelection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateServiceRelayOption {
+    pub node_id: String,
+    pub name: String,
+    /// Only mutually observed, currently authorized adjacencies.
+    pub neighbors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateServiceRelaySelection {
+    pub node_ids: Vec<String>,
+    pub node_names: Vec<String>,
+    pub topology_digests: Vec<[u8; 32]>,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PrivateServiceUsageClaims {

@@ -110,6 +110,33 @@ impl Actor {
         // Validation, invalidation and persistence have already succeeded.
         // Publication now has no fallible step that could split disk and view.
         let settings = config.network_settings();
+        if settings.private_network_prefixes != self.view.native_network.private_network_prefixes {
+            self.service_host_preview = None;
+            if self.service_host_start_cancel.is_some()
+                || self
+                    .service_host_owner
+                    .as_ref()
+                    .is_some_and(|owner| matches!(owner.runtime, ServiceHostRuntime::Private(_)))
+            {
+                self.stop_local_service_host_owner();
+            }
+            if self
+                .private_service_proxy_owner
+                .as_ref()
+                .is_some_and(|owner| !owner.view.relay_names.is_empty())
+            {
+                self.stop_private_service_proxy();
+            }
+            if let Some(id) = self
+                .active
+                .as_ref()
+                .and_then(|active| active.envelope.as_ref())
+                .filter(|envelope| envelope.kind == OperationKind::StartPrivateServiceProxy)
+                .map(|envelope| envelope.id)
+            {
+                self.cancel(id);
+            }
+        }
         self.native = Some(config);
         self.view.native_network = settings.clone();
         self.view.native_network_revision = revision;

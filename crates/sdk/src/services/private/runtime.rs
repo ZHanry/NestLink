@@ -291,8 +291,24 @@ impl Sdk {
         consent: LocalServiceTargetConsent,
         config: PrivateServiceHostConfig,
     ) -> Result<PrivateServiceHost, SdkError> {
+        self.start_private_service_host_with_local_relay_policy(
+            host,
+            consent,
+            config,
+            PrivateServiceRelayPolicy::default(),
+        )
+        .await
+    }
+
+    pub async fn start_private_service_host_with_local_relay_policy(
+        &self,
+        host: Arc<DeviceIdentity>,
+        consent: LocalServiceTargetConsent,
+        config: PrivateServiceHostConfig,
+        relay_policy: PrivateServiceRelayPolicy,
+    ) -> Result<PrivateServiceHost, SdkError> {
         self.private_service_worker()?
-            .start_private_service_host(host, consent, config)
+            .start_private_service_host_with_relay_policy(host, consent, config, relay_policy)
             .await
     }
 

@@ -114,12 +114,8 @@ pub(super) async fn run_udp_flow(
                 return Err(());
             }
         };
-        let request = choice.access_request(&consumer).map_err(|_| ())?;
-        let lease = match sdk
-            .request_private_service(&choice.entry.service.id, request)
-            .await
-        {
-            Ok(lease) if choice.checks_lease(&lease) => lease,
+        let lease = match choice.admit(&sdk, &consumer).await {
+            Ok(lease) => lease,
             _ => {
                 let _ = protocol
                     .reply_error(&ReplyError::ConnectionNotAllowed)

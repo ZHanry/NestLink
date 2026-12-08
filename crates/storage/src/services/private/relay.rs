@@ -1,7 +1,10 @@
 //! Private-purpose routes borrow the original relay capacity and service budget.
 use super::*;
 use crate::{
-    network_policy::{remote_chains::topology_continuity, remote_relays::relay_node},
+    network_policy::{
+        remote_chains::topology_continuity,
+        remote_relays::{RelayNode, relay_node},
+    },
     relay_reservations::RelayLifecycle,
 };
 use nestlink_identity::{
@@ -28,6 +31,165 @@ fn unavailable_authority(error: &StorageError) -> bool {
 }
 
 impl Store {
+    /// A private service's ACL and effective path policy govern discovery.
+    /// Reading candidates or resolving a pair never borrows relay capacity.
+    pub fn private_service_route_options(
+        &self,
+        actor: &Principal,
+        service: &str,
+        query: PrivateServiceRouteQuery,
+        now: u64,
+    ) -> Result<PrivateServiceRouteOptions, StorageError> {
+        if !query.valid() {
+            return Err(StorageError::Invalid(
+                "invalid private service route selection",
+            ));
+        }
+        let (record, _, exposure, claims, _) =
+            self.private_consumer(actor, service, &query.consumer_device_id, now)?;
+        if record.revision != query.expected_service_revision
+            || exposure.revision != query.expected_exposure_revision
+        {
+            return Err(StorageError::Conflict);
+        }
+        let paths = self.private_service_paths(
+            &actor.session_id,
+            &query.consumer_device_id,
+            &record.definition.host_device_id,
+            service,
+            now / 1000,
+        )?;
+        let is_distinct = |node: &RelayNode| {
+            node.key != claims.consumer_public_key && node.key != claims.host_public_key
+        };
+        let mut options = PrivateServiceRouteOptions {
+            service_id: service.into(),
+            service_revision: record.revision,
+            exposure_revision: exposure.revision,
+            direct: paths.contains(nestlink_protocol::Path::Direct),
+            relays: Vec::new(),
+            selected: None,
+        };
+        if !paths.contains(nestlink_protocol::Path::Relay) {
+            return if query.relay_nodes.is_empty() {
+                Ok(options)
+            } else {
+                Err(StorageError::Forbidden)
+            };
+        }
+        let observation =
+            || crate::network_policy::read_snapshot(&self.connection, &exposure.space_id, now);
+        if !query.relay_nodes.is_empty() {
+            let nodes = query
+                .relay_nodes
+                .iter()
+                .map(|id| relay_node(self, id, now))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !nodes.iter().all(is_distinct) || (nodes.len() == 2 && nodes[0].key == nodes[1].key)
+            {
+                return Err(StorageError::Forbidden);
+            }
+            let topology_digests = if let [first, second] = nodes.as_slice() {
+                let snapshot = observation()?;
+                let first_head = topology_continuity::current_relay_observation(
+                    self,
+                    &snapshot,
+                    &query.relay_nodes[0],
+                    now,
+                )?;
+                let second_head = topology_continuity::current_relay_observation(
+                    self,
+                    &snapshot,
+                    &query.relay_nodes[1],
+                    now,
+                )?;
+                if !topology_continuity::adjacent(&first_head.claims().report, first, second)
+                    || !topology_continuity::adjacent(&second_head.claims().report, second, first)
+                {
+                    return Err(StorageError::Forbidden);
+                }
+                vec![first_head.digest(), second_head.digest()]
+            } else {
+                Vec::new()
+            };
+            let node_names = query
+                .relay_nodes
+                .iter()
+                .map(|id| {
+                    self.connection.query_row(
+                        "SELECT name FROM data_nodes WHERE id=?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                })
+                .collect::<Result<Vec<String>, _>>()?;
+            options.selected = Some(PrivateServiceRelaySelection {
+                node_ids: query.relay_nodes,
+                node_names,
+                topology_digests,
+            });
+            return Ok(options);
+        }
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,name FROM data_nodes WHERE revoked=0 ORDER BY id LIMIT ?1")?;
+        let candidates = statement
+            .query_map([MAX_PRIVATE_SERVICE_RELAY_NODES + 1], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if candidates.len() > MAX_PRIVATE_SERVICE_RELAY_NODES {
+            return Err(StorageError::RateLimited);
+        }
+        let snapshot = observation()?;
+        let mut available = Vec::new();
+        for (id, name) in candidates {
+            let node = match relay_node(self, &id, now) {
+                Ok(node) if is_distinct(&node) => node,
+                Ok(_) => continue,
+                Err(error) if unavailable_authority(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            let head =
+                match topology_continuity::current_relay_observation(self, &snapshot, &id, now) {
+                    Ok(head) => Some(head),
+                    Err(error) if unavailable_authority(&error) => None,
+                    Err(error) => return Err(error),
+                };
+            available.push((id, name, node, head));
+        }
+        options.relays = available
+            .iter()
+            .map(|(id, name, node, head)| PrivateServiceRelayOption {
+                node_id: id.clone(),
+                name: name.clone(),
+                neighbors: head
+                    .iter()
+                    .flat_map(|head| {
+                        available
+                            .iter()
+                            .filter_map(|(other_id, _, other, other_head)| {
+                                let other_head = other_head.as_ref()?;
+                                (node.key != other.key
+                                    && topology_continuity::adjacent(
+                                        &head.claims().report,
+                                        node,
+                                        other,
+                                    )
+                                    && topology_continuity::adjacent(
+                                        &other_head.claims().report,
+                                        other,
+                                        node,
+                                    ))
+                                .then(|| other_id.clone())
+                            })
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(options)
+    }
+
     pub fn private_service_access_space(
         &self,
         actor: &Principal,

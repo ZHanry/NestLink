@@ -67,6 +67,7 @@ pub(crate) enum Patch {
     SelectedService(ServiceView),
     PrivateServiceAccess(crate::PrivateServiceAccessView),
     PrivateServiceDirectory(crate::PrivateServiceDirectory),
+    PrivateServiceRoutes(nestlink_protocol::services::private::PrivateServiceRouteOptions),
     ServiceEdgeNamespace(ServiceEdgeNamespaceView),
     Requests(Vec<RemoteView>),
     SelectedRequest(RemoteView),
@@ -111,6 +112,7 @@ impl Patch {
             Self::SelectedService(value) => view.selected_service.replace(value),
             Self::PrivateServiceAccess(value) => view.private_service_access.replace(value),
             Self::PrivateServiceDirectory(value) => view.private_service_directory.replace(value),
+            Self::PrivateServiceRoutes(value) => view.private_service_routes.replace(value),
             Self::ServiceEdgeNamespace(value) => view.service_edge_namespace.replace(value),
             Self::Requests(value) => view.requests.replace(value),
             Self::SelectedRequest(value) => {
@@ -325,6 +327,11 @@ async fn execute(
         Action::LoadPrivateServices { after_id } => patches.push(Patch::PrivateServiceDirectory(
             private_service_proxy::directory(sdk, local()?, after_id, fence).await?,
         )),
+        Action::LoadPrivateServiceRoutes { selection } => {
+            patches.push(Patch::PrivateServiceRoutes(
+                private_service_proxy::routes(sdk, local()?, &selection, fence).await?,
+            ))
+        }
         Action::StartPrivateServiceProxy { .. } | Action::StopPrivateServiceProxy { .. } => {
             return Err(Failure::local(FailureKind::Invalid));
         }

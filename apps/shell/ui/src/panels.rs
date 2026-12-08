@@ -728,7 +728,7 @@ fn LocalNetworkSettings(context: Context) -> impl IntoView {
                 <input id="shell-pcp-gateway" type="text" maxlength="15" placeholder="192.168.1.1"
                     prop:value=move || gateway.get()
                     on:input=move |event| { gateway.set(event_target_value(&event)); approved.set(false); complete.set(false); } />
-                <label for="shell-private-prefixes">{t("允许本机直连的私有网段（每行一项）", "Private subnets approved for direct connections (one per line)")}</label>
+                <label for="shell-private-prefixes">{t("允许本机访问的私有网段，用于直连和中继（每行一项）", "Private subnets approved for direct and relay connections (one per line)")}</label>
                 <textarea id="shell-private-prefixes" rows="3" maxlength="2048" placeholder="192.168.1.0/24"
                     prop:value=move || prefixes.get()
                     on:input=move |event| { prefixes.set(event_target_value(&event)); approved.set(false); complete.set(false); }></textarea>

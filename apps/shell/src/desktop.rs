@@ -389,13 +389,17 @@ impl Desktop {
             DesktopAction::LoadPrivateTunnels { next } if on_tunnels => Command::Submit {
                 action: private_proxy::load(&snapshot, next)?,
             },
+            DesktopAction::LoadPrivateTunnelRoutes { key } if on_tunnels => Command::Submit {
+                action: private_proxy::load_routes(&snapshot, key)?,
+            },
             DesktopAction::StartTunnelProxy {
                 attempt: token,
                 key,
+                relay_nodes,
             } if on_tunnels => {
                 attempt = Some(token);
                 Command::Submit {
-                    action: private_proxy::start(&snapshot, key)?,
+                    action: private_proxy::start(&snapshot, key, relay_nodes)?,
                 }
             }
             DesktopAction::StopTunnelProxy {

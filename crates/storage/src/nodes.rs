@@ -45,7 +45,7 @@ impl Store {
             tx.query_row("SELECT count(*) FROM data_nodes WHERE revoked=0", [], |r| {
                 r.get(0)
             })?;
-        if count >= 128 {
+        if count >= nestlink_protocol::nodes::MAX_ACTIVE_NODES as u64 {
             return Err(StorageError::RateLimited);
         }
         if tx.query_row("SELECT count(*) FROM data_nodes", [], |r| {

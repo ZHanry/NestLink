@@ -104,6 +104,9 @@ pub enum Action {
     LoadPrivateServices {
         after_id: Option<String>,
     },
+    LoadPrivateServiceRoutes {
+        selection: crate::PrivateServiceProxySelection,
+    },
     StartPrivateServiceProxy {
         selection: crate::PrivateServiceProxySelection,
     },
@@ -295,6 +298,7 @@ impl Action {
             Self::Load { .. }
             | Self::LoadServicesPage { .. }
             | Self::LoadPrivateServices { .. }
+            | Self::LoadPrivateServiceRoutes { .. }
             | Self::InspectService { .. }
             | Self::PrivateServiceAccess {
                 access: crate::PrivateServiceAccessAction::Read,
@@ -365,6 +369,7 @@ impl Action {
             self,
             Self::EnrollLocalDevice { .. }
                 | Self::LoadPrivateServices { .. }
+                | Self::LoadPrivateServiceRoutes { .. }
                 | Self::StartPrivateServiceProxy { .. }
                 | Self::PreviewNativeSpace { .. }
                 | Self::ConfirmNativeSpace { .. }
@@ -438,6 +443,9 @@ impl Action {
                 after_id.as_ref().is_none_or(|id| valid_id(id))
             }
             Self::StartPrivateServiceProxy { selection } => selection.valid(),
+            Self::LoadPrivateServiceRoutes { selection } => {
+                selection.relay_nodes.is_empty() && selection.valid()
+            }
             Self::StopPrivateServiceProxy { owner_id } => valid_id(owner_id),
             Self::PrivateServiceAccess {
                 service_id,
@@ -615,6 +623,7 @@ impl Action {
             Self::LoadServicesPage { .. } => SectionKey::Services,
             Self::PrivateServiceAccess { .. } => SectionKey::PrivateServiceAccess,
             Self::LoadPrivateServices { .. } => SectionKey::PrivateServiceDirectory,
+            Self::LoadPrivateServiceRoutes { .. } => SectionKey::PrivateServiceRoutes,
             Self::StartPrivateServiceProxy { .. } | Self::StopPrivateServiceProxy { .. } => {
                 SectionKey::PrivateServiceProxy
             }
@@ -669,6 +678,7 @@ pub(crate) enum SectionKey {
     SelectedService,
     PrivateServiceAccess,
     PrivateServiceDirectory,
+    PrivateServiceRoutes,
     PrivateServiceProxy,
     ServiceEdgeNamespace,
     Requests,
@@ -762,6 +772,12 @@ impl SectionKey {
                     view.private_service_directory.data = None;
                 }
                 set!(private_service_directory);
+            }
+            Self::PrivateServiceRoutes => {
+                if loading.is_some() || error.is_some() {
+                    view.private_service_routes.data = None;
+                }
+                set!(private_service_routes);
             }
             Self::PrivateServiceProxy => {}
             Self::ServiceEdgeNamespace => {

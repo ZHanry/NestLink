@@ -11,8 +11,8 @@ use nestlink_protocol::{
 use nestlink_sdk::{
     DeviceIdentity, Sdk,
     services::{
-        LocalServiceRuntime, PrivateServiceHost, PrivateServiceHostConfig, ServiceHostStopReport,
-        ServiceHostWait,
+        LocalServiceRuntime, PrivateServiceHost, PrivateServiceHostConfig,
+        PrivateServiceRelayPolicy, ServiceHostStopReport, ServiceHostWait,
     },
 };
 use std::{
@@ -139,6 +139,7 @@ pub(super) async fn start(
     identity: Arc<DeviceIdentity>,
     preview: PendingServiceHostPreview,
     usage_directory: Option<PathBuf>,
+    relay_prefixes: Vec<String>,
     fence: super::sdk_call::DispatchFence,
     cancelled: tokio::sync::watch::Receiver<bool>,
 ) -> (Option<ServiceView>, Result<ServiceHostRuntime, Failure>) {
@@ -219,7 +220,7 @@ pub(super) async fn start(
             }
             fence.check()?;
             let runtime = sdk
-                .start_private_service_host_for_current_login(
+                .start_private_service_host_with_local_relay_policy(
                     identity,
                     preview.consent,
                     PrivateServiceHostConfig {
@@ -227,6 +228,7 @@ pub(super) async fn start(
                         advertised_ip: choice.listen_ip,
                         usage_directory,
                     },
+                    PrivateServiceRelayPolicy::from_local_choice(&relay_prefixes, false)?,
                 )
                 .await?;
             Ok(ServiceHostRuntime::Private(runtime))

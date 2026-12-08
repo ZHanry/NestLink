@@ -294,6 +294,8 @@ pub fn document(root: &Path) -> Result<(Value, Value), Box<dyn std::error::Error
         PrivateServiceAclRevocation,
         PrivateServicePolicyView,
         PrivateServicePage,
+        PrivateServiceRouteQuery,
+        PrivateServiceRouteOptions,
         SignedPrivateServiceHost,
         SignedPrivateServiceHostWithdrawal,
         PrivateServiceAccessRequest,

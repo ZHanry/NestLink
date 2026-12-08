@@ -4192,6 +4192,30 @@
         "title": "PrivateServicePolicyView",
         "type": "object"
       },
+      "PrivateServiceRelayOption": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "neighbors": {
+            "description": "Only mutually observed, currently authorized adjacencies.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "node_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "name",
+          "neighbors"
+        ],
+        "type": "object"
+      },
       "PrivateServiceRelayRoute": {
         "additionalProperties": false,
         "properties": {
@@ -4256,6 +4280,122 @@
           "topology_digests",
           "signature"
         ],
+        "type": "object"
+      },
+      "PrivateServiceRelaySelection": {
+        "additionalProperties": false,
+        "properties": {
+          "node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "node_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "topology_digests": {
+            "items": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 32,
+              "minItems": 32,
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "node_ids",
+          "node_names",
+          "topology_digests"
+        ],
+        "type": "object"
+      },
+      "PrivateServiceRouteOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "direct": {
+            "type": "boolean"
+          },
+          "exposure_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "relays": {
+            "items": {
+              "$ref": "#/components/schemas/PrivateServiceRelayOption"
+            },
+            "type": "array"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateServiceRelaySelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "service_id": {
+            "type": "string"
+          },
+          "service_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "service_id",
+          "service_revision",
+          "exposure_revision",
+          "direct",
+          "relays"
+        ],
+        "title": "PrivateServiceRouteOptions",
+        "type": "object"
+      },
+      "PrivateServiceRouteQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "consumer_device_id": {
+            "type": "string"
+          },
+          "expected_exposure_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expected_service_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "relay_nodes": {
+            "default": [],
+            "description": "An empty list reads choices. One or two ordered nodes resolve the\nexact selected route without allocating a lease.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "consumer_device_id",
+          "expected_service_revision",
+          "expected_exposure_revision"
+        ],
+        "title": "PrivateServiceRouteQuery",
         "type": "object"
       },
       "PrivateServiceRouteRequest": {
@@ -29220,6 +29360,113 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PrivateServicePolicyView"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "accessCookie": []
+          }
+        ],
+        "x-server-role": "control"
+      }
+    },
+    "/services/{id}/private-routes": {
+      "post": {
+        "operationId": "private_services::route_options",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateServiceRouteQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivateServiceRouteOptions"
                 }
               }
             },

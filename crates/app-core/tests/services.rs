@@ -399,6 +399,7 @@ async fn verify_private_service_proxy(
         service_revision: entry.service_revision,
         exposure_revision: entry.exposure_revision,
         after_id: None,
+        relay_nodes: vec![],
     };
     let wrong = PrivateServiceProxySelection {
         service_revision: selection.service_revision + 1,

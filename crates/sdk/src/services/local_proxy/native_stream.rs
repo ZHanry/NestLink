@@ -190,19 +190,10 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let setup_deadline = (Instant::now() + SETUP_BUDGET).min(owner_deadline);
-    let request = match choice.access_request(&consumer) {
-        Ok(request) => request,
-        Err(_) => {
-            return FlowOutcome {
-                rejected: true,
-                ..FlowOutcome::default()
-            };
-        }
-    };
     let lease = tokio::select! { biased;
         _ = stopping(&mut stop) => return FlowOutcome::default(),
-        result = tokio::time::timeout_at(setup_deadline, sdk.request_private_service(&choice.entry.service.id, request)) => match result {
-            Ok(Ok(lease)) if choice.checks_lease(&lease) => lease,
+        result = tokio::time::timeout_at(setup_deadline, choice.admit(&sdk, &consumer)) => match result {
+            Ok(Ok(lease)) => lease,
             _ => return FlowOutcome { rejected: true, ..FlowOutcome::default() },
         }
     };

@@ -145,6 +145,28 @@ pub(crate) async fn directory(
         })
         .await
 }
+pub(crate) async fn route_options(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(query): Json<PrivateServiceRouteQuery>,
+) -> Result<Json<PrivateServiceRouteOptions>, ApiError> {
+    let token = access(&headers)?;
+    let actor = state
+        .db(move |store| store.authenticate(&token, now_ms()? / 1000))
+        .await?;
+    state.limit(&format!("private-service-routes/{}", actor.session_id))?;
+    state
+        .db(move |store| {
+            Ok(Json(store.private_service_route_options(
+                &actor,
+                &id,
+                query,
+                now_ms()?,
+            )?))
+        })
+        .await
+}
 pub(crate) async fn host(
     State(state): State<AppState>,
     headers: HeaderMap,

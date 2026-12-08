@@ -176,9 +176,14 @@ pub enum DesktopAction {
     LoadPrivateTunnels {
         next: bool,
     },
+    LoadPrivateTunnelRoutes {
+        key: PrivateTunnelKey,
+    },
     StartTunnelProxy {
         attempt: u32,
         key: PrivateTunnelKey,
+        #[serde(default)]
+        relay_nodes: Vec<String>,
     },
     StopTunnelProxy {
         attempt: u32,

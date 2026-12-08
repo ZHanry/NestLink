@@ -27,6 +27,8 @@ pub struct PrivateServiceProxySelection {
     pub service_revision: u64,
     pub exposure_revision: u64,
     pub after_id: Option<String>,
+    #[serde(default)]
+    pub relay_nodes: Vec<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +39,9 @@ impl PrivateServiceProxySelection {
             && revision_valid(self.service_revision)
             && revision_valid(self.exposure_revision)
             && self.after_id.as_ref().is_none_or(|id| valid_id(id))
+            && self.relay_nodes.len() <= 2
+            && self.relay_nodes.iter().all(|id| valid_id(id))
+            && (self.relay_nodes.len() != 2 || self.relay_nodes[0] != self.relay_nodes[1])
     }
 }
 
@@ -54,6 +59,8 @@ pub struct PrivateServiceProxyView {
     pub owner_id: String,
     pub service_id: String,
     pub service_name: String,
+    #[serde(default)]
+    pub relay_names: Vec<String>,
     pub state: PrivateServiceProxyState,
     pub connection: Option<PrivateServiceProxyConnection>,
 }

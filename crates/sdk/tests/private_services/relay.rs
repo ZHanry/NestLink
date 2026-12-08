@@ -637,6 +637,147 @@ async fn two_relay_tcp_uses_private_authority_and_acl_revoke_closes_original_bac
 async fn two_relay_tcp_keeps_original_consumer_login_and_signout_closes_backend() -> Result {
     tcp(2, End::Login).await
 }
+
+#[tokio::test]
+async fn private_socks_discovers_and_uses_the_selected_current_relay_pair() -> Result {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        use nestlink_protocol::services::private::PrivateServiceRouteQuery;
+
+        let backend = TcpListener::bind("127.0.0.1:0").await?;
+        let f = Fixture::configured("tcp", backend.local_addr()?, "relay_only", 60_000).await?;
+        let mut relays = Relays::start(&f, 2).await?;
+        let sdk = consumer_login(&f).await?;
+        let policy = PrivateServiceRelayPolicy::from_local_choice(&[], true)?;
+        let mut host = f
+            .sdk
+            .start_private_service_host_with_relay_policy(
+                f.host.clone(),
+                f.consent,
+                PrivateServiceHostConfig {
+                    listen: "127.0.0.1:0".parse()?,
+                    advertised_ip: "127.0.0.1".parse()?,
+                    usage_directory: f.usage.join("ledger"),
+                },
+                policy.clone(),
+            )
+            .await?;
+        let query = PrivateServiceRouteQuery {
+            consumer_device_id: f.consumer.device_id.clone(),
+            expected_service_revision: f.view.revision,
+            expected_exposure_revision: f.exposure.revision,
+            relay_nodes: Vec::new(),
+        };
+        let mut blocked = query.clone();
+        blocked.consumer_device_id.clone_from(&f.outsider.device_id);
+        assert!(
+            sdk.private_service_routes(&f.view.id, &blocked)
+                .await
+                .is_err()
+        );
+        let mut stale = query.clone();
+        stale.expected_exposure_revision += 1;
+        assert!(
+            sdk.private_service_routes(&f.view.id, &stale)
+                .await
+                .is_err()
+        );
+        let options = sdk.private_service_routes(&f.view.id, &query).await?;
+        assert!(!options.direct);
+        assert!(options.selected.is_none());
+        assert_eq!(options.relays.len(), 2);
+        for (index, node) in relays.nodes.iter().enumerate() {
+            let option = options
+                .relays
+                .iter()
+                .find(|option| option.node_id == node.id)
+                .ok_or("eligible relay missing")?;
+            assert_eq!(option.name, "real private-service relay");
+            assert_eq!(option.neighbors, [relays.nodes[1 - index].id.clone()]);
+        }
+        let ordered = relays
+            .nodes
+            .iter()
+            .rev()
+            .map(|node| node.id.clone())
+            .collect::<Vec<_>>();
+        let selected = sdk
+            .private_service_routes(
+                &f.view.id,
+                &PrivateServiceRouteQuery {
+                    relay_nodes: ordered.clone(),
+                    ..query
+                },
+            )
+            .await?
+            .selected
+            .ok_or("expected pair")?;
+        assert_eq!(selected.node_ids, ordered);
+        assert_eq!(selected.topology_digests.len(), 2);
+        let entry = sdk
+            .private_services(&f.consumer.device_id, None, 20)
+            .await?
+            .entries
+            .pop()
+            .ok_or("private service missing")?;
+        let choice = LocalProxyServiceChoice::from_local_choice(
+            &entry,
+            "relay.nestlink.internal",
+            29100,
+            4096,
+            Duration::from_secs(20),
+        )?
+        .with_current_relay_route(ordered, policy)?;
+        let credentials_directory = f.usage.join("relay-socks-credentials");
+        nestlink_platform_security::new_private_directory(&credentials_directory)?;
+        let mut proxy = Arc::new(sdk)
+            .start_private_service_socks(
+                Arc::new(f.consumer),
+                choice,
+                "127.0.0.1:0".parse()?,
+                &credentials_directory,
+            )
+            .await?;
+        let credential_path = proxy.credentials_path().to_path_buf();
+        let credentials: serde_json::Value = serde_json::from_slice(
+            &nestlink_platform_security::read_private(&credential_path, 4096)?,
+        )?;
+        let mut stream = fast_socks5::client::Socks5Stream::connect_with_password(
+            proxy.address(),
+            "relay.nestlink.internal".into(),
+            29100,
+            credentials["username"]
+                .as_str()
+                .ok_or("missing username")?
+                .to_owned(),
+            credentials["password"]
+                .as_str()
+                .ok_or("missing password")?
+                .to_owned(),
+            fast_socks5::client::Config::default(),
+        )
+        .await?;
+        let (mut target, _) = backend.accept().await?;
+        stream.write_all(b"relay request").await?;
+        let mut bytes = [0; 13];
+        target.read_exact(&mut bytes).await?;
+        assert_eq!(&bytes, b"relay request");
+        target.write_all(b"relay success").await?;
+        stream.read_exact(&mut bytes).await?;
+        assert_eq!(&bytes, b"relay success");
+        drop(stream);
+        assert!(matches!(
+            proxy.wait_stopped(Duration::from_secs(5)).await,
+            LocalProxyWait::Stopped(_)
+        ));
+        assert!(!credential_path.exists());
+        relays.assert_released().await?;
+        close_host(&mut host, &f.usage).await?;
+        relays.finish().await?;
+        Ok(())
+    })
+    .await?
+}
+
 #[tokio::test]
 async fn single_relay_tcp_fixed_target_expiry_closes_backend_without_a_local_stop() -> Result {
     tcp(1, End::Expiry).await

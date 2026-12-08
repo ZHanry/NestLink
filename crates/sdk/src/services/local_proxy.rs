@@ -9,7 +9,7 @@ use nestlink_auth::{token, token_hash};
 use nestlink_identity::services::private::VerifiedPrivateServiceLease;
 use nestlink_protocol::services::private::{
     PrivateServiceAccessRequest, PrivateServiceAvailability, PrivateServiceEntry,
-    PrivateServiceRouteRequest,
+    PrivateServiceRouteQuery, PrivateServiceRouteRequest,
 };
 use std::{
     io,
@@ -80,9 +80,21 @@ pub struct LocalProxyServiceChoice {
     port: u16,
     maximum_bytes: u64,
     lifetime: Duration,
-    relay_route: Option<(Vec<String>, Vec<[u8; 32]>)>,
+    relay_route: Option<LocalRelayRoute>,
     relay_policy: PrivateServiceRelayPolicy,
 }
+
+struct LocalRelayRoute {
+    node_ids: Vec<String>,
+    topology_digests: Option<Vec<[u8; 32]>>,
+}
+
+fn valid_relay_choice(node_ids: &[String]) -> bool {
+    (1..=2).contains(&node_ids.len())
+        && node_ids.iter().all(|id| valid_id(id))
+        && (node_ids.len() != 2 || node_ids[0] != node_ids[1])
+}
+
 impl LocalProxyServiceChoice {
     pub fn from_local_choice(
         entry: &PrivateServiceEntry,
@@ -147,49 +159,106 @@ impl LocalProxyServiceChoice {
         topology_digests: Vec<[u8; 32]>,
         policy: PrivateServiceRelayPolicy,
     ) -> Result<Self, LocalProxyError> {
-        if !(1..=2).contains(&node_ids.len())
-            || node_ids.iter().any(|id| !valid_id(id))
-            || node_ids.len() == 2 && node_ids[0] == node_ids[1]
+        if !valid_relay_choice(&node_ids)
             || topology_digests.len() != if node_ids.len() == 2 { 2 } else { 0 }
             || topology_digests.contains(&[0; 32])
         {
             return Err(LocalProxyError::Invalid);
         }
-        self.relay_route = Some((node_ids, topology_digests));
+        self.relay_route = Some(LocalRelayRoute {
+            node_ids,
+            topology_digests: Some(topology_digests),
+        });
         self.relay_policy = policy;
         Ok(self)
     }
 
-    pub(super) fn access_request(
+    /// Retain the ordered nodes the user selected. For a chain, authenticate
+    /// current topology for those same nodes before each new lease request.
+    pub fn with_current_relay_route(
+        mut self,
+        node_ids: Vec<String>,
+        policy: PrivateServiceRelayPolicy,
+    ) -> Result<Self, LocalProxyError> {
+        if !valid_relay_choice(&node_ids) {
+            return Err(LocalProxyError::Invalid);
+        }
+        self.relay_route = Some(LocalRelayRoute {
+            node_ids,
+            topology_digests: None,
+        });
+        self.relay_policy = policy;
+        Ok(self)
+    }
+
+    pub(super) async fn admit(
         &self,
+        sdk: &Sdk,
         consumer: &DeviceIdentity,
-    ) -> Result<PrivateServiceAccessRequest, SdkError> {
+    ) -> Result<VerifiedPrivateServiceLease, SdkError> {
+        let service_id = &self.entry.service.id;
         let mut request = PrivateServiceAccessRequest {
             request_id: random_id(),
             consumer_device_id: consumer.device_id.clone(),
             expected_service_revision: self.entry.service.revision,
             expected_exposure_revision: self.entry.exposure.revision,
             maximum_bytes: self.maximum_bytes,
-            route: match &self.relay_route {
-                None => PrivateServiceRouteRequest::Direct,
-                Some((node_ids, topology_digests)) => PrivateServiceRouteRequest::Relay {
-                    node_ids: node_ids.clone(),
-                    topology_digests: topology_digests.clone(),
-                    signature: String::new(),
-                },
-            },
+            route: PrivateServiceRouteRequest::Direct,
         };
-        if self.relay_route.is_some() {
-            let signed = URL_SAFE_NO_PAD.encode(
-                consumer
-                    .identity
-                    .sign_private_service_route(&self.entry.service.id, &request)?,
-            );
-            if let PrivateServiceRouteRequest::Relay { signature, .. } = &mut request.route {
-                *signature = signed;
+        let lease = if let Some(route) = &self.relay_route {
+            let current_pair = route.node_ids.len() == 2 && route.topology_digests.is_none();
+            let mut attempts_left = if current_pair { 3 } else { 1 };
+            loop {
+                let topology_digests = if current_pair {
+                    sdk.private_service_routes(
+                        service_id,
+                        &PrivateServiceRouteQuery {
+                            consumer_device_id: request.consumer_device_id.clone(),
+                            expected_service_revision: request.expected_service_revision,
+                            expected_exposure_revision: request.expected_exposure_revision,
+                            relay_nodes: route.node_ids.clone(),
+                        },
+                    )
+                    .await?
+                    .selected
+                    .ok_or(SdkError::Trust)?
+                    .topology_digests
+                } else {
+                    route.topology_digests.clone().unwrap_or_default()
+                };
+                request.route = PrivateServiceRouteRequest::Relay {
+                    node_ids: route.node_ids.clone(),
+                    topology_digests,
+                    signature: String::new(),
+                };
+                let signed = URL_SAFE_NO_PAD.encode(
+                    consumer
+                        .identity
+                        .sign_private_service_route(service_id, &request)?,
+                );
+                if let PrivateServiceRouteRequest::Relay { signature, .. } = &mut request.route {
+                    *signature = signed;
+                }
+                attempts_left -= 1;
+                match sdk
+                    .request_private_service(service_id, request.clone())
+                    .await
+                {
+                    Err(SdkError::Api(reqwest::StatusCode::CONFLICT, _)) if attempts_left > 0 => {
+                        // Issuance rolled back. A periodic report may have replaced
+                        // the head between discovery and issuance. Keep the same
+                        // request ID and ordered pair for the next observation.
+                    }
+                    result => break result?,
+                }
             }
+        } else {
+            sdk.request_private_service(service_id, request).await?
+        };
+        if !self.checks_lease(&lease) {
+            return Err(SdkError::Trust);
         }
-        Ok(request)
+        Ok(lease)
     }
 
     fn accepts(&self, target: &TargetAddr) -> bool {
@@ -643,12 +712,8 @@ async fn run_flow(
     let setup_deadline = (Instant::now() + SETUP_BUDGET).min(owner_deadline);
     let setup = async {
         let protocol = authenticate_target(socket, &credentials, &choice).await?;
-        let request = choice.access_request(&consumer).map_err(|_| ())?;
-        let lease = match sdk
-            .request_private_service(&choice.entry.service.id, request)
-            .await
-        {
-            Ok(lease) if choice.checks_lease(&lease) => lease,
+        let lease = match choice.admit(&sdk, &consumer).await {
+            Ok(lease) => lease,
             _ => {
                 let _ = protocol
                     .reply_error(&ReplyError::ConnectionNotAllowed)

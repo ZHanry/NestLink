@@ -6,11 +6,15 @@ use crate::{
 };
 use nestlink_protocol::{
     api::{Principal, ServiceIngress},
-    services::private::PrivateServiceAvailability,
+    services::private::{
+        PrivateServiceAvailability, PrivateServiceRouteOptions, PrivateServiceRouteQuery,
+    },
 };
 use nestlink_sdk::{
     DeviceIdentity, Sdk,
-    services::{LocalProxyError, LocalProxyServiceChoice, LocalServiceProxy},
+    services::{
+        LocalProxyError, LocalProxyServiceChoice, LocalServiceProxy, PrivateServiceRelayPolicy,
+    },
 };
 use std::{
     net::SocketAddr,
@@ -108,7 +112,7 @@ pub(super) async fn start(
         // independently against the reviewed backend.
         ServiceIngress::Http { .. } | ServiceIngress::Https { .. } => 80,
     };
-    let choice = LocalProxyServiceChoice::from_local_choice(
+    let mut choice = LocalProxyServiceChoice::from_local_choice(
         entry,
         TARGET_HOST,
         target_port,
@@ -116,6 +120,21 @@ pub(super) async fn start(
         Duration::from_millis(lifetime_ms),
     )
     .map_err(proxy_failure)?;
+    let relay_names = if selection.relay_nodes.is_empty() {
+        Vec::new()
+    } else {
+        let selected = routes(sdk, &identity, &selection, fence)
+            .await?
+            .selected
+            .ok_or_else(|| Failure::local(FailureKind::Trust))?;
+        let prefixes =
+            settings.map_or(&[][..], |config| config.private_network_prefixes.as_slice());
+        let policy = PrivateServiceRelayPolicy::from_local_choice(prefixes, false)?;
+        choice = choice
+            .with_current_relay_route(selected.node_ids, policy)
+            .map_err(proxy_failure)?;
+        selected.node_names
+    };
     fence.check()?;
     let runtime = sdk
         .start_private_service_socks_for_current_login(
@@ -131,6 +150,7 @@ pub(super) async fn start(
             owner_id: nestlink_auth::random_id(),
             service_id: entry.service.id.clone(),
             service_name: entry.service.definition.name.clone(),
+            relay_names,
             state: PrivateServiceProxyState::Running,
             connection: Some(PrivateServiceProxyConnection {
                 socks_address: runtime.address(),
@@ -143,6 +163,28 @@ pub(super) async fn start(
         generation: fence.expected,
         runtime,
     })
+}
+
+pub(super) async fn routes(
+    sdk: &Sdk,
+    identity: &DeviceIdentity,
+    selection: &PrivateServiceProxySelection,
+    fence: &DispatchFence,
+) -> Result<PrivateServiceRouteOptions, Failure> {
+    let result = read(
+        sdk.private_service_routes(
+            &selection.service_id,
+            &PrivateServiceRouteQuery {
+                consumer_device_id: identity.device_id.clone(),
+                expected_service_revision: selection.service_revision,
+                expected_exposure_revision: selection.exposure_revision,
+                relay_nodes: selection.relay_nodes.clone(),
+            },
+        ),
+        fence,
+    )
+    .await?;
+    bounded(result)
 }
 
 fn proxy_failure(error: LocalProxyError) -> Failure {

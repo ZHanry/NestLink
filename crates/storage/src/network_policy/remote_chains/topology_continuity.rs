@@ -9,7 +9,7 @@ pub(crate) struct InitialBinding {
     pub(crate) observed_until: u64,
 }
 
-fn adjacent(report: &TopologyReport, local: &RelayNode, remote: &RelayNode) -> bool {
+pub(crate) fn adjacent(report: &TopologyReport, local: &RelayNode, remote: &RelayNode) -> bool {
     report.incarnation.runtime_id == local.runtime
         && report.incarnation.runtime_generation == local.generation
         && report.peer == PeerId::from_public_key(&local.key)
@@ -20,6 +20,15 @@ fn adjacent(report: &TopologyReport, local: &RelayNode, remote: &RelayNode) -> b
                 && neighbor.local_endpoint_revision == local.endpoint_revision
                 && neighbor.remote_endpoint_revision == remote.endpoint_revision
         })
+}
+
+pub(crate) fn current_relay_observation(
+    store: &Store,
+    snapshot: &TrustedNetworkPolicySnapshot,
+    node_id: &str,
+    now: u64,
+) -> Result<nestlink_identity::network_topology::VerifiedTopologyAdvertisement, StorageError> {
+    topology::current_head(store, snapshot, node_id, now)
 }
 
 pub(crate) fn capture(

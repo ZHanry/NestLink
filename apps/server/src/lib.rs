@@ -706,6 +706,10 @@ pub fn router(state: AppState) -> Router {
             get(private_services::directory),
         )
         .route(
+            "/api/v3/services/{id}/private-routes",
+            post(private_services::route_options),
+        )
+        .route(
             "/api/v3/services/{id}/private-host",
             post(private_services::host).delete(private_services::withdraw_host),
         )
