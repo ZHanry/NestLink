@@ -20,6 +20,12 @@ use wasm_bindgen::prelude::*;
     export const host_listen = callback => window.__TAURI__.event.listen("host-notice-changed", callback);
     export const copy = value => navigator.clipboard.writeText(value);
     export const make_id = () => crypto.randomUUID();
+    export const new_temporary_password = () => {
+        const bytes = crypto.getRandomValues(new Uint8Array(18));
+        const password = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_");
+        bytes.fill(0);
+        return password;
+    };
     export const now = () => Date.now();
     export const short_time = (millis, english) => new Intl.DateTimeFormat(english ? "en" : "zh-CN", {
         dateStyle: "medium", timeStyle: "short"
@@ -53,6 +59,8 @@ unsafe extern "C" {
     #[wasm_bindgen(catch)]
     async fn copy(value: String) -> Result<JsValue, JsValue>;
     pub(super) fn make_id() -> String;
+    #[wasm_bindgen(catch)]
+    pub(super) fn new_temporary_password() -> Result<String, JsValue>;
     pub(super) fn now() -> f64;
     pub(super) fn short_time(millis: f64, english: bool) -> String;
 }

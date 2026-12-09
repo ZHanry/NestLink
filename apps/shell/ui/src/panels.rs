@@ -553,6 +553,7 @@ fn LocalPasswordEditor(context: Context, open: RwSignal<bool>) -> impl IntoView 
     let days = RwSignal::new(1u8);
     let attempt = RwSignal::new(None::<u32>);
     let showing = RwSignal::new(false);
+    let generation_failed = RwSignal::new(false);
     let active = move || {
         context.model.with(|model| {
             model
@@ -567,6 +568,7 @@ fn LocalPasswordEditor(context: Context, open: RwSignal<bool>) -> impl IntoView 
             input.set_value("");
         }
         showing.set(false);
+        generation_failed.set(false);
         confirming.set(false);
         days.set(1);
         attempt.set(None);
@@ -608,11 +610,29 @@ fn LocalPasswordEditor(context: Context, open: RwSignal<bool>) -> impl IntoView 
                     <label for="shell-host-password">{t("新密码（至少 12 个字符）", "New password (at least 12 characters)")}</label>
                     <div class="shell-password-input">
                         <input id="shell-host-password" node_ref=field type=move || if showing.get() { "text" } else { "password" }
-                            minlength="12" maxlength="256" required autocomplete="new-password" spellcheck="false" />
+                            minlength="12" maxlength="256" required autocomplete="new-password" spellcheck="false"
+                            on:input=move |_| generation_failed.set(false) />
                         <button class="reference-icon-button" type="button" aria-pressed=move || showing.get().to_string()
                             aria-label=t("显示输入的密码", "Show the entered password") on:click=move |_| showing.update(|shown| *shown = !*shown)>
                             <Glyph icon=Icon::Eye />
                         </button>
+                    </div>
+                    <div class="host-preference-actions">
+                        <button type="button" class="secondary" on:click=move |_| {
+                            let Some(input) = field.get_untracked() else { return };
+                            match native::new_temporary_password() {
+                                Ok(value) => {
+                                    let value = Zeroizing::new(value);
+                                    input.set_value(&value);
+                                    showing.set(false);
+                                    generation_failed.set(false);
+                                }
+                                Err(_) => generation_failed.set(true),
+                            }
+                        }>{t("生成密码", "Generate password")}</button>
+                        <Show when=move || generation_failed.get()>
+                            <span role="status">{t("无法生成密码，请手动输入。", "Could not generate a password. Enter one to continue.")}</span>
+                        </Show>
                     </div>
                     <label for="shell-password-expiry">{t("有效期", "Expires after")}</label>
                     <select id="shell-password-expiry" prop:value=move || days.get().to_string()

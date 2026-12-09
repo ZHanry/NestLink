@@ -1,7 +1,15 @@
-use crate::t;
-use leptos::prelude::*;
-use nestlink_ui_model::{ConnectionPath, DesktopAction, DeviceConnectionOptions, Workspace};
+use crate::{native::NativeBackend, t};
+use leptos::{prelude::*, task::spawn_local};
+use nestlink_ui_model::{
+    ConnectionPath, DesktopAction, Device, DeviceConnectionOptions, Workspace,
+};
 use nestlink_web_ui::{Glyph, Icon};
+
+type PermissionChoice = (
+    &'static str,
+    &'static str,
+    fn(&mut DeviceConnectionOptions) -> &mut bool,
+);
 
 #[component]
 pub(super) fn DeviceDetail(
@@ -9,6 +17,8 @@ pub(super) fn DeviceDetail(
     model: RwSignal<Option<Workspace>>,
     selected: RwSignal<Option<String>>,
     submit: UnsyncCallback<DesktopAction>,
+    connection_ready: Signal<bool>,
+    connect: UnsyncCallback<(Device, bool)>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
     let device = Memo::new(move |_| {
@@ -35,6 +45,15 @@ pub(super) fn DeviceDetail(
     Effect::new(move |_| draft.set(saved.get()));
     let file_access =
         move || device.with(|device| device.as_ref().is_some_and(|device| device.file_access));
+    let can_connect = move || {
+        connection_ready.get()
+            && device.with(|device| device.as_ref().is_some_and(|device| device.online))
+    };
+    let launch = move |files| {
+        if let Some(device) = device.get_untracked() {
+            connect.run((device, files));
+        }
+    };
     let pinned = move || {
         device.with(|device| {
             device
@@ -56,7 +75,8 @@ pub(super) fn DeviceDetail(
                 .then_some(code)
         })
     });
-    let choices: [(&str, &str, fn(&mut DeviceConnectionOptions) -> &mut bool); 6] = [
+    let copied = RwSignal::new(None::<bool>);
+    let choices: [PermissionChoice; 6] = [
         ("键盘和鼠标", "Keyboard and mouse", |options| {
             &mut options.desktop.input
         }),
@@ -83,7 +103,25 @@ pub(super) fn DeviceDetail(
         </header>
         <div class="desktop-detail-body">
             <p>{move || device.with(|device| device.as_ref().map(crate::device_status))}</p>
-            {move || code.get().map(|value| view! { <code>{nestlink_ui_model::format_device_code(value)}</code> })}
+            <Show when=move || code.get().is_some()>
+                <div class="host-preference-actions">
+                    <code>{move || code.get().map(nestlink_ui_model::format_device_code)}</code>
+                    <button type="button" class="reference-icon-button" aria-label=t("复制识别码", "Copy device code")
+                        title=t("复制识别码", "Copy device code") on:click=move |_| {
+                            if let Some(value) = code.get_untracked() {
+                                spawn_local(async move {
+                                    let success = NativeBackend::copy(nestlink_ui_model::format_device_code(value)).await.is_ok();
+                                    let _ = copied.try_set(Some(success));
+                                });
+                            }
+                        }><Glyph icon=Icon::Copy /></button>
+                    <span role="status">{move || match copied.get() {
+                        Some(true) => t("已复制", "Copied"),
+                        Some(false) => t("复制失败", "Copy failed"),
+                        None => "",
+                    }}</span>
+                </div>
+            </Show>
             <div class="host-preference-actions">
                 <button type="button" class="secondary" aria-pressed=move || pinned().to_string()
                     on:click=move |_| submit.run(DesktopAction::PinDevice { device_id: id.get_value(), pinned: !pinned() })>
@@ -133,7 +171,7 @@ pub(super) fn DeviceDetail(
                         <small hidden=move || draft.with(|options| options.valid()) role="status">{t("请选择至少一个传输方向。", "Choose at least one transfer direction.")}</small>
                     </fieldset>
                     <div class="host-preference-actions">
-                        <button type="submit" class="primary" disabled=move || draft.with(|options| !options.valid() || *options == saved.get())>
+                        <button type="submit" class="secondary" disabled=move || draft.with(|options| !options.valid() || *options == saved.get())>
                             {t("保存连接选项", "Save connection options")}
                         </button>
                         <button type="button" class="text-button" on:click=move |_| draft.set(DeviceConnectionOptions::default())>
@@ -143,5 +181,15 @@ pub(super) fn DeviceDetail(
                 </form>
             </details>
         </div>
+        <footer class="desktop-detail-actions">
+            <button type="button" class="primary" disabled=move || !can_connect() on:click=move |_| launch(false)>
+                <Glyph icon=Icon::Monitor />{t("远程桌面", "Remote desktop")}
+            </button>
+            <Show when=file_access>
+                <button type="button" class="secondary" disabled=move || !can_connect() on:click=move |_| launch(true)>
+                    <Glyph icon=Icon::Folder />{t("文件传输", "Transfer files")}
+                </button>
+            </Show>
+        </footer>
     }
 }

@@ -776,7 +776,11 @@ fn DeviceHome(
                             let generation = model.with(|view| view.as_ref().map(|view| view.generation));
                             selected_device().zip(generation).map(|(device, generation)| (generation, device.id))
                         } key=Clone::clone
-                            children=move |(_, id)| view! { <device_options::DeviceDetail id model selected submit /> } />
+                            children=move |(_, id)| view! {
+                                <device_options::DeviceDetail id model selected submit
+                                    connection_ready=Signal::derive(connection_ready)
+                                    connect=UnsyncCallback::new(move |(device, files)| connect(&device, files)) />
+                            } />
                     </section>
                 </div>
                 <panels::DeviceCodePrompt selection=code_prompt submit />
