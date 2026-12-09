@@ -29,6 +29,37 @@ async fn headless_session_owner_and_daemon_share_one_singleton_without_fake_endp
 }
 
 #[tokio::test]
+async fn oversized_optional_data_is_reduced_before_any_bytes_are_written() -> TestResult {
+    let temporary = tempfile::tempdir()?;
+    let directory = temporary.path().join("state");
+    let daemon = LocalServer::bind(&directory).await?;
+    let (mut client, mut accepted) = pair(&daemon, &directory).await?;
+
+    let mut frame = json!({"revision": 17, "history": "x".repeat(FRAME_BYTES)});
+    accepted
+        .send_with_reduction(&mut frame, |frame| {
+            frame["history"] = serde_json::Value::Null;
+        })
+        .await?;
+    assert_eq!(
+        client.receive::<serde_json::Value>().await?,
+        json!({"revision": 17, "history": null})
+    );
+
+    let mut frame = json!({"revision": 18, "history": [1, 2, 4]});
+    accepted
+        .send_with_reduction(&mut frame, |frame| {
+            frame["history"] = serde_json::Value::Null;
+        })
+        .await?;
+    assert_eq!(
+        client.receive::<serde_json::Value>().await?,
+        json!({"revision": 18, "history": [1, 2, 4]})
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn duplex_partial_prefix_cancel_poison_is_shared_with_writer() -> TestResult {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("state");

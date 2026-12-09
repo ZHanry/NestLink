@@ -405,11 +405,7 @@ fn tunnel(snapshot: &Snapshot, service: &ServiceView) -> Tunnel {
             observed_at_unix_ms: traffic.observed_at_unix_ms,
             coverage_start_unix_ms: traffic.coverage_start_unix_ms,
             bucket_width_ms: traffic.bucket_width_ms,
-            buckets: series
-                .buckets
-                .iter()
-                .map(|bucket| (bucket.starts_at_unix_ms, bucket.admitted_bytes))
-                .collect(),
+            buckets: series.buckets.clone(),
         })
     });
     Tunnel {

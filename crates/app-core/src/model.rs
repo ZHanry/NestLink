@@ -596,6 +596,45 @@ pub struct ManagementUpdates {
     pub requests_changed: u64,
 }
 
+/// The local UI needs the same timestamps and counts as the SDK. Serialize the
+/// repeated bucket values as pairs to keep them compact on the daemon connection.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ServiceTrafficWindow {
+    pub observed_at_unix_ms: u64,
+    pub coverage_start_unix_ms: u64,
+    pub bucket_width_ms: u64,
+    pub series: Vec<ServiceTrafficWindowSeries>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ServiceTrafficWindowSeries {
+    pub service_id: String,
+    /// Interval start in Unix milliseconds and confirmed bytes.
+    pub buckets: Vec<(u64, u64)>,
+}
+
+impl From<ServiceTraffic> for ServiceTrafficWindow {
+    fn from(traffic: ServiceTraffic) -> Self {
+        Self {
+            observed_at_unix_ms: traffic.observed_at_unix_ms,
+            coverage_start_unix_ms: traffic.coverage_start_unix_ms,
+            bucket_width_ms: traffic.bucket_width_ms,
+            series: traffic
+                .series
+                .into_iter()
+                .map(|series| ServiceTrafficWindowSeries {
+                    service_id: series.service_id,
+                    buckets: series
+                        .buckets
+                        .into_iter()
+                        .map(|bucket| (bucket.starts_at_unix_ms, bucket.admitted_bytes))
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Each update is a new immutable snapshot. All lists are actual SDK responses;
 /// `None` means not loaded, while an empty loaded list means the server returned none.
 #[derive(Clone, Serialize, Deserialize)]
@@ -617,7 +656,7 @@ pub struct Snapshot {
     pub remote_control_paused: bool,
     pub services: Section<ServicePage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub service_traffic: Vec<Arc<ServiceTraffic>>,
+    pub service_traffic: Vec<Arc<ServiceTrafficWindow>>,
     #[serde(default)]
     pub spaces: Section<Vec<nestlink_protocol::spaces::SpaceView>>,
     #[serde(default)]

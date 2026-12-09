@@ -311,6 +311,28 @@ impl LocalStream {
         }
         // JSON is a transient private transport buffer: never Debugged/logged.
         let bytes = Zeroizing::new(serde_json::to_vec(value).map_err(|_| Error::Protocol)?);
+        self.send_frame(bytes).await
+    }
+
+    /// Drop optional data and retry encoding if the original value exceeds the
+    /// frame budget. No bytes are written before the frame has been validated.
+    pub async fn send_with_reduction<T: Serialize>(
+        &mut self,
+        value: &mut T,
+        reduce: impl FnOnce(&mut T),
+    ) -> Result<()> {
+        if self.failed || self.binary_mode {
+            return Err(Error::Stopped);
+        }
+        let mut bytes = Zeroizing::new(serde_json::to_vec(&*value).map_err(|_| Error::Protocol)?);
+        if bytes.len() > FRAME_BYTES {
+            reduce(value);
+            bytes = Zeroizing::new(serde_json::to_vec(&*value).map_err(|_| Error::Protocol)?);
+        }
+        self.send_frame(bytes).await
+    }
+
+    async fn send_frame(&mut self, bytes: Zeroizing<Vec<u8>>) -> Result<()> {
         if bytes.is_empty() || bytes.len() > FRAME_BYTES {
             return Err(Error::Protocol);
         }

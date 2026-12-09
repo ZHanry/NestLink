@@ -97,7 +97,11 @@ impl Patch {
             Self::Devices(value) => view.devices.replace(value),
             Self::Services(value) => {
                 view.services.replace(value.page);
-                view.service_traffic = value.traffic.into_iter().map(Arc::new).collect();
+                view.service_traffic = value
+                    .traffic
+                    .into_iter()
+                    .map(|traffic| Arc::new(traffic.into()))
+                    .collect();
             }
             Self::Spaces(value) => view.spaces.replace(value),
             Self::SpaceDetails { context, value } if view.space_context == context => {

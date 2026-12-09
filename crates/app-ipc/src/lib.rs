@@ -1069,14 +1069,14 @@ async fn serve_requests(
         {
             sensitive.take();
         }
-        let response = Response {
+        let mut response = Response {
             version: nestlink_local_ipc::VERSION,
             runtime_id: connection.runtime_id().to_owned(),
             sequence: request.sequence,
             snapshot,
             result,
         };
-        let sent = connection.send(&response).await;
+        let sent = send_response(&mut connection, &mut response).await;
         if let Some(delivered) = exit_delivery {
             let _ = delivered.send(());
         }
@@ -1095,6 +1095,39 @@ async fn serve_requests(
         if let Some(binding) = video_stream {
             return video::serve_video_stream(connection, core, binding).await;
         }
+    }
+}
+
+async fn send_response(
+    connection: &mut LocalStream,
+    response: &mut Response,
+) -> Result<(), nestlink_local_ipc::Error> {
+    if !response.snapshot.service_traffic.is_empty()
+        && !matches!(
+            &response.result,
+            Reply::Snapshot
+                | Reply::Accepted { .. }
+                | Reply::Pending { .. }
+                | Reply::Completed { .. }
+                | Reply::Cancelled { .. }
+                | Reply::Rejected { .. }
+        )
+    {
+        // Dedicated input, media and file replies do not render tunnel cards.
+        Arc::make_mut(&mut response.snapshot)
+            .service_traffic
+            .clear();
+    }
+    if response.snapshot.service_traffic.is_empty() {
+        connection.send(response).await
+    } else {
+        connection
+            .send_with_reduction(response, |response| {
+                Arc::make_mut(&mut response.snapshot)
+                    .service_traffic
+                    .clear();
+            })
+            .await
     }
 }
 
