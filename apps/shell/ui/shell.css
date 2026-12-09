@@ -385,10 +385,9 @@
 .shell-surface dd { margin: 0; overflow-wrap: anywhere; color: var(--subtle); }
 .shell-setting-row { padding: 10px 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--line); }
 .shell-setting-row p { margin: 0; }
-.shell-admin-table { width: 100%; text-align: start; border-collapse: collapse; }
-.shell-admin-table th, .shell-admin-table td { text-align: start; padding: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.shell-admin-table th { color: var(--subtle); font-size: var(--text-small); }
-.shell-admin-table + button { margin-top: 12px; }
+.admin-table + button {
+  margin-top: 12px;
+}
 
 #shell-private-tunnels { margin-top: 24px; }
 .shell-private-tunnels-header,

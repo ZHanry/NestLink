@@ -1,11 +1,13 @@
 //! Shared presentation for the browser and the Windows shell.
 
+mod administration;
 mod device_card;
 mod host_notice;
 mod reference;
 mod session_history;
 mod sign_in;
 mod tunnel_card;
+pub use administration::AdminTable;
 pub use device_card::DeviceCard;
 pub use host_notice::{HostRequestCard, HostSessionBar};
 pub use nestlink_ui_model::{

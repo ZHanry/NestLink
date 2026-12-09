@@ -34,6 +34,7 @@ $assets = @{
     'apps/web/static/tunnels.css' = 'tunnels.css'
     'crates/web-ui/static/sign-in.css' = 'sign-in.css'
     'crates/web-ui/static/devices.css' = 'devices.css'
+    'crates/web-ui/static/administration.css' = 'administration.css'
     'crates/web-ui/static/host-notice.css' = 'host-notice.css'
 }
 foreach ($hostView in @('host-request.html', 'host-session.html')) {

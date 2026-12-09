@@ -21,6 +21,7 @@ mod remote_panel;
 use nestlink_web::{browser_clipboard, browser_files, browser_rpc};
 
 mod account_security_panel;
+mod admin_records;
 mod audit_view;
 mod device_activity;
 mod devices_page;
@@ -1348,7 +1349,10 @@ fn App() -> impl IntoView {
                                         })}
                                     </div>
                                     <label class="directory-filter" for="record-filter">{move || t("筛选已加载的记录", "Filter loaded records")}
-                                        <input id="record-filter" type="search" autocomplete="off" placeholder=move || t("名称、标识或状态", "Name, identifier or status") prop:value=move || record_query.get() on:input=move |ev| {
+                                        <input id="record-filter" type="search" autocomplete="off" placeholder=move || {
+                                            if section.get() == Section::Audit { t("事件、操作者或时间", "Event, actor or time") }
+                                            else { t("名称、标识或状态", "Name, identifier or status") }
+                                        } prop:value=move || record_query.get() on:input=move |ev| {
                                             let value = event_target_value(&ev);
                                             let query = value.trim().to_lowercase();
                                             if selected.with_untracked(|record| record.as_ref().is_some_and(|record| !record.matches_filter(&query))) {
@@ -1359,6 +1363,10 @@ fn App() -> impl IntoView {
                                     </label>
                                     <div class="records" aria-live="polite">
                                         <Show when=move || visible_records.with(Vec::is_empty)><p class="empty-state">{move || if rows.with(Vec::is_empty) { empty_text.get().current() } else { t("没有匹配的记录。", "No matching records.").to_owned() }}</p></Show>
+                                        <Show when=move || matches!(section.get(), Section::Accounts | Section::Nodes | Section::Audit)>
+                                            <admin_records::AdminRecords section=section rows=visible_records selected=selected />
+                                        </Show>
+                                        <Show when=move || !matches!(section.get(), Section::Accounts | Section::Nodes | Section::Audit)>
                                         <For each=move || visible_records.get() key=|item| item.key.clone() children=move |item| {
                                             let row = item.clone();
                                             let active_key = item.key.clone();
@@ -1374,6 +1382,7 @@ fn App() -> impl IntoView {
                                                 </button>
                                             }
                                         } />
+                                        </Show>
                                     </div>
                                     {move || (section.get() == Section::Audit).then(|| view! {
                                         <div class="audit-pagination" aria-live="polite">
@@ -1776,43 +1785,47 @@ async fn load_records(
             PanelData {
                 rows: result
                     .into_iter()
-                    .map(|view| Record {
-                        connection_code: None,
-                        thumbnail_unix_ms: None,
-                        id: view.node.id.clone(),
-                        key: view.node.id.clone(),
-                        title: view.node.name,
-                        detail: UiCopy::new(
-                            format!(
-                                "{} 个连接上限 / {} B/s",
-                                view.node.max_connections, view.node.bytes_per_second
-                            ),
-                            format!(
-                                "Up to {} connections / {} B/s",
-                                view.node.max_connections, view.node.bytes_per_second
-                            ),
-                        ),
-                        status: if view.revoked {
-                            UiCopy::new("已撤销", "Revoked")
-                        } else if view.runtime_id.is_some() {
-                            UiCopy::new("已登记运行实例", "Runtime registered")
+                    .map(|view| {
+                        let limit = view.node.bytes_per_second;
+                        let rate = if limit >= 1_048_576 {
+                            format!("{:.1} MiB/s", limit as f64 / 1_048_576.)
+                        } else if limit >= 1024 {
+                            format!("{:.1} KiB/s", limit as f64 / 1024.)
                         } else {
-                            UiCopy::new("等待节点", "Waiting for node")
-                        },
-                        kind: "node",
-                        online: None,
-                        is_relay_node: !view.revoked
-                            && view
-                                .node
-                                .roles
-                                .contains(&(nestlink_protocol::NodeRole::NodeRelay as i32)),
-                        is_edge_node: !view.revoked
-                            && view
-                                .node
-                                .roles
-                                .contains(&(nestlink_protocol::NodeRole::NodeEdge as i32)),
-                        connectable: false,
-                        file_session: false,
+                            "<1 KiB/s".to_owned()
+                        };
+                        Record {
+                            connection_code: None,
+                            thumbnail_unix_ms: None,
+                            id: view.node.id.clone(),
+                            key: view.node.id.clone(),
+                            title: view.node.name,
+                            detail: UiCopy::new(
+                                format!("最多 {} 个连接 · {rate}", view.node.max_connections),
+                                format!("Up to {} connections · {rate}", view.node.max_connections),
+                            ),
+                            status: if view.revoked {
+                                UiCopy::new("已撤销", "Revoked")
+                            } else if view.runtime_id.is_some() {
+                                UiCopy::new("已登记运行实例", "Runtime registered")
+                            } else {
+                                UiCopy::new("等待节点", "Waiting for node")
+                            },
+                            kind: "node",
+                            online: None,
+                            is_relay_node: !view.revoked
+                                && view
+                                    .node
+                                    .roles
+                                    .contains(&(nestlink_protocol::NodeRole::NodeRelay as i32)),
+                            is_edge_node: !view.revoked
+                                && view
+                                    .node
+                                    .roles
+                                    .contains(&(nestlink_protocol::NodeRole::NodeEdge as i32)),
+                            connectable: false,
+                            file_session: false,
+                        }
                     })
                     .collect(),
                 empty: UiCopy::new(

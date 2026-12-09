@@ -1,0 +1,46 @@
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--paper);
+  text-align: start;
+}
+
+.admin-table th,
+.admin-table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--divider);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.admin-table thead th {
+  color: var(--subtle);
+  font-size: var(--text-small);
+}
+
+.admin-table tbody th {
+  font-weight: normal;
+}
+
+.admin-table tbody tr:has(.admin-record-button:hover) {
+  background: var(--canvas);
+}
+
+.admin-table tbody tr:has(.admin-record-button[aria-pressed="true"]) {
+  background: var(--selection);
+}
+
+.admin-table .admin-record-button {
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--plum-ink);
+  font-weight: 600;
+  text-align: start;
+}
+
+.admin-table .admin-record-status {
+  color: var(--subtle);
+  font-size: var(--text-small);
+}

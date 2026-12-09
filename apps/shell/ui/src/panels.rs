@@ -6,7 +6,7 @@ use nestlink_ui_model::{
     ActivityState, ConnectionPasswordStatus, ConnectionStage, DesktopAction, LoadState,
     LocalDeviceState, LocalNetwork, PageView, Problem, Workspace, WorkspacePage,
 };
-use nestlink_web_ui::{Glyph, Icon, ScreenArt, SessionHistoryRow};
+use nestlink_web_ui::{AdminTable, Glyph, Icon, ScreenArt, SessionHistoryRow};
 use std::cell::Cell;
 use zeroize::Zeroizing;
 
@@ -904,9 +904,9 @@ fn Administration(context: Context) -> impl IntoView {
                 1 => (relays_state, [t("节点", "Node"), t("状态", "Status"), ""],
                     relays.into_iter().map(|row| [row.name,
                         if row.revoked { t("已撤销", "Revoked") } else { t("已登记", "Registered") }.into(), String::new()]).collect::<Vec<_>>()),
-                _ => (audit_state, [t("时间", "Time"), t("操作者", "Actor"), t("事件", "Event")],
-                    audit.into_iter().map(|row| [local_time(context, row.at_unix_ms),
-                         row.actor.unwrap_or_else(|| "—".into()), row.event]).collect::<Vec<_>>()),
+                _ => (audit_state, [t("事件", "Event"), t("操作者", "Actor"), t("时间", "Time")],
+                    audit.into_iter().map(|row| [row.event, row.actor.unwrap_or_else(|| "—".into()),
+                         local_time(context, row.at_unix_ms)]).collect::<Vec<_>>()),
             };
             Some(view! {
                 <section class="detail-pane shell-surface">
@@ -914,14 +914,12 @@ fn Administration(context: Context) -> impl IntoView {
                     {if rows.is_empty() && state == LoadState::Ready {
                         view! { <div class="empty-state"><Glyph icon=Icon::List /><p>{t("暂无记录", "No entries")}</p></div> }.into_any()
                     } else { view! {
-                        <table class="shell-admin-table"><thead><tr>
-                            {labels.into_iter().filter(|label| !label.is_empty()).map(|label| view! { <th scope="col">{label}</th> }).collect_view()}
-                        </tr></thead><tbody>
+                        <AdminTable headings=Signal::derive(move || labels)>
                             {rows.into_iter().map(|row| view! { <tr>
                                 {row.into_iter().zip(labels).filter(|(_, heading)| !heading.is_empty())
                                     .map(|(cell, _)| view! { <td>{cell}</td> }).collect_view()}
                             </tr> }).collect_view()}
-                        </tbody></table>
+                        </AdminTable>
                     }.into_any() }}
                     {if tab.get() == 2 && more_audit {
                         view! { <button class="secondary" type="button" disabled=state == LoadState::Loading
