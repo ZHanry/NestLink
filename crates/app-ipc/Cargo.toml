@@ -25,7 +25,7 @@ futures-util.workspace = true
 nestlink-identity.workspace = true
 nestlink-media-codec.workspace = true
 nestlink-sdk.workspace = true
-nestlink-server = { path = "../../apps/server", version = "=1.0.4" }
+nestlink-server = { path = "../../apps/server", version = "=1.0.5" }
 nestlink-storage.workspace = true
 tower.workspace = true
 

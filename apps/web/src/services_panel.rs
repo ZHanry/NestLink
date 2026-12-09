@@ -14,6 +14,48 @@ use std::sync::{
 mod exposure;
 mod private_web;
 
+const MIB: u64 = 1_048_576;
+const GIB: u64 = 1_073_741_824;
+
+fn traffic_amount(bytes: u64, unit: u64) -> String {
+    (bytes as f64 / unit as f64).to_string()
+}
+
+fn traffic_bytes(input: &str, unit: u64) -> Option<u64> {
+    let value = input.trim().parse::<f64>().ok()? * unit as f64;
+    // The server allows up to 1 TiB. Binary units preserve byte-sized
+    // increments in that range, including values entered by older clients.
+    if !value.is_finite() || !(0.0..=(1024 * GIB) as f64).contains(&value) {
+        return None;
+    }
+    Some(value.round() as u64)
+}
+
+#[cfg(test)]
+mod traffic_tests {
+    use super::{GIB, MIB, traffic_amount, traffic_bytes};
+
+    #[test]
+    fn existing_byte_limits_round_trip_through_the_display_units() {
+        for unit in [MIB, GIB] {
+            for bytes in [0, 1, 1_048_577, 1_073_741_823, 1024 * GIB] {
+                assert_eq!(
+                    traffic_bytes(&traffic_amount(bytes, unit), unit),
+                    Some(bytes)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_amounts_respect_the_server_limit() {
+        assert_eq!(traffic_bytes("512.5", MIB), Some(537_395_200));
+        for input in ["-1", "NaN", "inf", "1024.1"] {
+            assert_eq!(traffic_bytes(input, GIB), None);
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Editor {
     id: String,
@@ -60,8 +102,8 @@ impl Editor {
             ingress: "29100".into(),
             sources: String::new(),
             connections: "8".into(),
-            rate: "1048576".into(),
-            bytes: "1073741824".into(),
+            rate: "1".into(),
+            bytes: "1".into(),
             idle: "60".into(),
             saved: None,
         }
@@ -89,16 +131,16 @@ impl Editor {
                 .collect::<Vec<_>>()
                 .join("\n"),
             connections: view.definition.limits.maximum_connections.to_string(),
-            rate: view.definition.limits.bytes_per_second.to_string(),
-            bytes: view.definition.limits.maximum_bytes.to_string(),
+            rate: traffic_amount(view.definition.limits.bytes_per_second, MIB),
+            bytes: traffic_amount(view.definition.limits.maximum_bytes, GIB),
             idle: view.definition.limits.idle_timeout_seconds.to_string(),
             saved: Some(view.definition.clone()),
         }
     }
     fn definition(&self) -> Result<ServiceDefinition, &'static str> {
         let invalid = t(
-            "请检查主机和节点 ID、域名或端口、规范 CIDR 网络地址及配额。",
-            "Check host and node IDs, domain or port, canonical CIDR networks, and quotas.",
+            "请检查设备、访问入口、允许访问的网络及配额。",
+            "Check the device, ingress, allowed networks, and quotas.",
         );
         if !nestlink_protocol::valid_id(&self.host) {
             return Err(t(
@@ -114,8 +156,8 @@ impl Editor {
         }
         let port_error = t("入口端口：请输入 1–65535。", "Ingress port: enter 1–65535.");
         let quota_error = t(
-            "服务配额：请检查连接数、速率、累计字节数和超时。",
-            "Service limits: check connections, rate, total bytes and timeout.",
+            "请检查连接数、速率、累计流量和超时。",
+            "Check the connection count, rate, total traffic, and timeout.",
         );
         let cidr_error = t(
             "访问来源：每行必须是规范 CIDR 网络地址。",
@@ -170,8 +212,8 @@ impl Editor {
             allowed_sources,
             limits: ServiceLimits {
                 maximum_connections: self.connections.parse().map_err(|_| quota_error)?,
-                bytes_per_second: self.rate.parse().map_err(|_| quota_error)?,
-                maximum_bytes: self.bytes.parse().map_err(|_| quota_error)?,
+                bytes_per_second: traffic_bytes(&self.rate, MIB).ok_or(quota_error)?,
+                maximum_bytes: traffic_bytes(&self.bytes, GIB).ok_or(quota_error)?,
                 idle_timeout_seconds: self.idle.parse().map_err(|_| quota_error)?,
             },
         };
@@ -312,6 +354,8 @@ pub(super) fn ServicesPanel(
     let page = RwSignal::new(None::<ServicePage>);
     let hosts = RwSignal::new(Vec::<TunnelHost>::new());
     let filter = RwSignal::new(TunnelFilter::All);
+    let sharing_service = RwSignal::new(String::new());
+    let sharing_open = move || active.get() && sharing_service.with(|id| !id.is_empty());
     let totals = Memo::new(move |_| {
         page.with(|page| {
             page.as_ref().map_or((0, 0, 0), |page| {
@@ -459,6 +503,7 @@ pub(super) fn ServicesPanel(
     let loaded_refresh = StoredValue::new(None::<u64>);
     Effect::new(move |_| {
         if !active.get() {
+            sharing_service.set(String::new());
             return;
         }
         let requested = refresh.get();
@@ -533,6 +578,10 @@ pub(super) fn ServicesPanel(
                             let host = hosts.with(|hosts| hosts.iter().find(|host| host.id == service.definition.host_device_id).cloned());
                             let host_name = host.as_ref().map(|host| host.name.clone()).unwrap_or_else(|| t("设备不可用", "Device unavailable").into());
                             let revoked = service.approval == ServiceApprovalState::Revoked;
+                            let sharing_id = service.id.clone();
+                            let can_share = service.approval == ServiceApprovalState::ApprovedTarget
+                                && service.target_sha256.is_some();
+                            let menu = NodeRef::<leptos::html::Details>::new();
                             let running = service.publication == ServicePublicationStatus::Published;
                             let stopping = service.publication == ServicePublicationStatus::Stopping;
                             let waiting = service.approval == ServiceApprovalState::Pending;
@@ -581,7 +630,7 @@ pub(super) fn ServicesPanel(
                                             let (id, revision) = stop_publication.get_value();
                                             submit.run(Command::StopPublication { id, revision });
                                         }><span></span></button>
-                                    <details class="tunnel-more">
+                                    <details class="tunnel-more" node_ref=menu>
                                         <summary class="reference-icon-button" aria-label=move || t("隧道选项", "Tunnel options")><Glyph icon=Icon::More /></summary>
                                         <div>
                                             <button class="text-button" type="button" disabled=move || busy.get() || revoked on:click=move |_| {
@@ -590,6 +639,13 @@ pub(super) fn ServicesPanel(
                                                 editor.set(Some(draft));
                                                 confirmation.set(None);
                                             }>{move || t("编辑配置", "Edit configuration")}</button>
+                                            <button class="text-button" type="button" disabled=move || busy.get() || !can_share
+                                                on:click=move |_| {
+                                                    sharing_service.set(sharing_id.clone());
+                                                    if let Some(menu) = menu.get_untracked() {
+                                                        menu.set_open(false);
+                                                    }
+                                                }>{move || t("访问和共享", "Access and sharing")}</button>
                                             <button class="text-button" type="button" disabled=move || busy.get() || revoked on:click=move |_| confirmation.set(Some(revoke.clone()))>{move || t("撤销", "Revoke")}</button>
                                         </div>
                                     </details>
@@ -621,10 +677,13 @@ pub(super) fn ServicesPanel(
                     </super::TaskDialog>
                 </Show>
             </section>
-            <details class="tunnel-experimental">
-                <summary>{move || t("访问和共享", "Access and sharing")}</summary>
-                <exposure::ServiceExposurePanel api page session_revision auth_failure />
-            </details>
+            <super::TaskDialog open=Signal::derive(sharing_open) drawer=true
+                label=Signal::derive(move || t("访问和共享", "Access and sharing").to_owned())
+                on_close=Callback::new(move |()| sharing_service.set(String::new()))>
+                <Show when=sharing_open>
+                    <exposure::ServiceExposurePanel api page selected=sharing_service session_revision auth_failure />
+                </Show>
+            </super::TaskDialog>
             <details class="tunnel-experimental">
                 <summary>{move || t("实验功能", "Experimental features")}</summary>
                 <private_web::PrivateWebPanel api session_revision auth_failure active />
@@ -683,15 +742,10 @@ pub(super) fn ServicesPanel(
                             </label>
                             <div class="form-columns">
                             {field(editor, Field::Connections, "最大连接数", "Maximum connections", 3)}
-                            {field(editor, Field::Rate, "速率上限（字节/秒）", "Rate limit (bytes/second)", 10)}
-                            {field(editor, Field::Bytes, "累计流量上限（字节）", "Total traffic limit (bytes)", 13)}
+                            {field(editor, Field::Rate, "速率上限（MiB/s）", "Rate limit (MiB/s)", 24)}
+                            {field(editor, Field::Bytes, "累计流量上限（GiB）", "Total traffic limit (GiB)", 24)}
                             {field(editor, Field::Idle, "空闲超时（秒）", "Idle timeout (seconds)", 3)}
                             </div>
-                            <p class="muted">{move || editor.with(|v| v.as_ref().map(|v| {
-                                let rate = v.rate.parse::<u64>().unwrap_or_default();
-                                let bytes = v.bytes.parse::<u64>().unwrap_or_default();
-                                localized_format!("速率约 {:.3} MiB/s；累计流量约 {:.3} GiB（1 MiB = 1048576 字节；1 GiB = 1073741824 字节）。", "Rate: {:.3} MiB/s; total: {:.3} GiB (1 MiB = 1048576 bytes; 1 GiB = 1073741824 bytes).", rate as f64 / 1048576., bytes as f64 / 1073741824.)
-                            }).unwrap_or_default())}</p>
                             </details>
                         </fieldset>
                         </div>
@@ -745,28 +799,39 @@ fn field(
     maximum: u16,
 ) -> impl IntoView {
     let bounds = match field {
-        Field::Connections => Some((1_u64, 128_u64)),
-        Field::Rate => Some((1, 1_073_741_824)),
-        Field::Bytes => Some((1, 1_099_511_627_776)),
-        Field::Idle => Some((1, 300)),
+        Field::Connections => Some((1.0, 128.0)),
+        Field::Rate => Some((1.0 / MIB as f64, 1024.0)),
+        Field::Bytes => Some((1.0 / GIB as f64, 1024.0)),
+        Field::Idle => Some((1.0, 300.0)),
         _ => None,
     };
+    let decimal = matches!(field, Field::Rate | Field::Bytes);
     let invalid = move || {
         editor.with(|value| {
             value.as_ref().is_some_and(|value| {
                 bounds.is_some_and(|(min, max)| {
                     field
                         .value(&mut value.clone())
-                        .parse::<u64>()
-                        .map_or(true, |number| number < min || number > max)
+                        .parse::<f64>()
+                        .map_or(true, |number| {
+                            !(min..=max).contains(&number) || (!decimal && number.fract() != 0.0)
+                        })
                 })
             })
         })
     };
-    view! { <label>{move || t(label, english_label)}<input type=match field { Field::Connections | Field::Rate | Field::Bytes | Field::Idle => "number", _ => "text" } min=bounds.map(|v| v.0) max=bounds.map(|v| v.1) step="1" aria-invalid=move || invalid().to_string() maxlength=maximum autocomplete="off" required=true
+    view! { <label>{move || t(label, english_label)}<input type=if bounds.is_some() { "number" } else { "text" }
+    min=bounds.map(|(min, _)| min.to_string()) max=bounds.map(|(_, max)| max.to_string())
+    step=if decimal { "any" } else { "1" } aria-invalid=move || invalid().to_string() maxlength=maximum autocomplete="off" required=true
     prop:value=move || editor.with(|editor| editor.as_ref().map(|value| field.value(&mut value.clone()).clone()).unwrap_or_default())
     on:input=move |event| editor.update(|editor| if let Some(editor) = editor { *field.value(editor) = event_target_value(&event); }) />
-    <span class="form-error">{move || if invalid() { bounds.map(|(min,max)| localized_format!("请输入 {}–{} 的整数。", "Enter an integer from {} to {}.", min, max)).unwrap_or_default() } else { String::new() }}</span>
+    <span class="form-error">{move || if invalid() {
+        bounds.map(|(min, max)| if decimal {
+            localized_format!("请输入大于 0 且不超过 {} 的数值。", "Enter an amount above 0 and at most {}.", max)
+        } else {
+            localized_format!("请输入 {}–{} 的整数。", "Enter an integer from {} to {}.", min, max)
+        }).unwrap_or_default()
+    } else { String::new() }}</span>
     </label> }
 }
 fn approval_label(state: ServiceApprovalState) -> &'static str {
