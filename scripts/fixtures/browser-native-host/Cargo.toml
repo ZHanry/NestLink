@@ -9,18 +9,18 @@ publish = false
 resolver = "2"
 
 [dependencies]
-nestlink-app-core = { version = "=1.0.6", path = "../../../crates/app-core" }
-nestlink-sdk = { version = "=1.0.6", path = "../../../crates/sdk" }
-nestlink-server = { version = "=1.0.6", path = "../../../apps/server" }
-nestlink-storage = { version = "=1.0.6", path = "../../../crates/storage" }
-nestlink-auth = { version = "=1.0.6", path = "../../../crates/auth" }
-nestlink-identity = { version = "=1.0.6", path = "../../../crates/identity" }
-nestlink-protocol = { version = "=1.0.6", path = "../../../crates/protocol" }
-nestlink-remote = { version = "=1.0.6", path = "../../../crates/remote" }
-nestlink-media-codec = { version = "=1.0.6", path = "../../../crates/media-codec" }
-nestlink-platform-files = { version = "=1.0.6", path = "../../../crates/platform-files" }
-nestlink-platform-security = { version = "=1.0.6", path = "../../../crates/platform-security" }
-nestlink-session = { version = "=1.0.6", path = "../../../crates/session" }
+nestlink-app-core = { version = "=1.0.7", path = "../../../crates/app-core" }
+nestlink-sdk = { version = "=1.0.7", path = "../../../crates/sdk" }
+nestlink-server = { version = "=1.0.7", path = "../../../apps/server" }
+nestlink-storage = { version = "=1.0.7", path = "../../../crates/storage" }
+nestlink-auth = { version = "=1.0.7", path = "../../../crates/auth" }
+nestlink-identity = { version = "=1.0.7", path = "../../../crates/identity" }
+nestlink-protocol = { version = "=1.0.7", path = "../../../crates/protocol" }
+nestlink-remote = { version = "=1.0.7", path = "../../../crates/remote" }
+nestlink-media-codec = { version = "=1.0.7", path = "../../../crates/media-codec" }
+nestlink-platform-files = { version = "=1.0.7", path = "../../../crates/platform-files" }
+nestlink-platform-security = { version = "=1.0.7", path = "../../../crates/platform-security" }
+nestlink-session = { version = "=1.0.7", path = "../../../crates/session" }
 axum = "=0.8.9"
 base64 = "=0.22.1"
 log = "=0.4.34"

@@ -16,7 +16,7 @@ Sign in with the server address, account and password. Server configuration is v
 
 Remote desktop automatically prefers the physical network interface for direct connections. Authorized relay remains available when network conditions require it; the actual connection path must be reported honestly. Service publication includes source ACLs, quotas and revocation. See [server deployment](docs/refactor/SERVER.md) and [cross-network setup](docs/REMOTE-CONNECTION.md).
 
-The current source version is **1.0.6**. The Windows installer opens the WebView2 workspace by default and preserves local data from the 1.0 RC installer. See [GitHub Releases](https://github.com/ZHanry/NestLink/releases) for Windows, Linux and Web downloads, checksums and verification status.
+The current source version is **1.0.7**. The Windows installer opens the WebView2 workspace by default and preserves local data from the 1.0 RC installer. See [GitHub Releases](https://github.com/ZHanry/NestLink/releases) for Windows, Linux and Web downloads, checksums and verification status.
 
 All distribution builds and packaging run on GitHub Actions. User computers and deployment servers consume verified artifacts. One clean commit produces Windows, Web, backend, source, SBOM, licenses and build materials. [product-scope.json](config/product-scope.json) defines the current scope. Android sources, JNI, APK production and CI have been removed; old platform evidence remains historical.
 

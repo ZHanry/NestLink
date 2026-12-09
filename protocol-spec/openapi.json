@@ -9692,7 +9692,7 @@
   "info": {
     "description": "Generated from protocol-spec/management.rs and management-routes.json.",
     "title": "NestLink management contract",
-    "version": "1.0.6"
+    "version": "1.0.7"
   },
   "openapi": "3.1.0",
   "paths": {
