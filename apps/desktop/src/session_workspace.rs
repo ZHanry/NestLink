@@ -346,7 +346,7 @@ impl DesktopApp {
                             self.session_tool(
                                 ui,
                                 icons::Icon::Keyboard,
-                                self.t("键鼠控制", "Keyboard and mouse"),
+                                self.t("键盘快捷键", "Keyboard shortcuts"),
                                 4,
                             );
                             self.session_tool(
@@ -447,7 +447,7 @@ impl DesktopApp {
                     1 => self.t("文件传输", "File transfer"),
                     2 => self.t("剪贴板", "Clipboard"),
                     3 => self.t("显示器", "Displays"),
-                    4 => self.t("键鼠控制", "Keyboard and mouse"),
+                    4 => self.t("键盘快捷键", "Keyboard shortcuts"),
                     6 => self.t("画质", "Video quality"),
                     7 => self.t("连接详情", "Connection details"),
                     _ => self.t("会话设置", "Session settings"),
@@ -472,6 +472,7 @@ impl DesktopApp {
                         }
                         3 => self.native_display_panel(ui, snapshot),
                         4 => {
+                            let ready = self.session_input_ready(input);
                             let label = if self.native_control_enabled {
                                 self.t("停止控制", "Stop control")
                             } else {
@@ -481,6 +482,18 @@ impl DesktopApp {
                                 self.toggle_session_input(input);
                             }
                             ui.small(self.t("点击画面后使用键鼠。失去焦点会释放按键。", "Click the screen to use keyboard and mouse. Losing focus releases held inputs."));
+                            ui.separator();
+                            for (label, keys) in nestlink_protocol::input::SESSION_SHORTCUTS {
+                                if ui.add_enabled(ready, egui::Button::new(label)).clicked()
+                                    && let Some(input) = input
+                                    && self.release_native_inputs_for_text(input.ui_generation, &input.layout.binding)
+                                    && !self.bridge.send_native_key_chord(input.ui_generation, &input.layout.binding, keys)
+                                {
+                                    self.set_message(self.t("快捷键未发送，请重试。", "Shortcut could not be sent. Try again.").into(), crate::MessageTone::Danger);
+                                }
+                            }
+                            ui.add_enabled(false, egui::Button::new("Ctrl+Alt+Del"))
+                                .on_disabled_hover_text(self.t("Windows 仅允许通过安全通道触发此组合键。", "Windows requires a secure attention channel for this shortcut."));
                         }
                         6 => {
                             if let Some(state) = self.bridge.native_displays() {

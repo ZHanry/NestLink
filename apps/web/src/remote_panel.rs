@@ -2,6 +2,7 @@
 //! installation. Access methods retain their explicit authorization boundaries.
 use crate::{
     Api, RemoteDestination, RemoteTarget, SdkHandle,
+    device_activity::DeviceActivity,
     remote_access::{AccessFields, RequestedPermissions, SessionOptions},
 };
 use gloo_timers::{
@@ -21,11 +22,11 @@ use nestlink_web::browser_data::{LocalDataApproval, LocalDataConsent};
 use nestlink_web::browser_diagnostics::BrowserConnectionDiagnostics;
 use nestlink_web::browser_files::BrowserFiles;
 use nestlink_web::browser_identity::{self, BrowserIdentityError};
-use nestlink_web::browser_input::{BrowserInputCapture, BrowserInputLayout};
+use nestlink_web::browser_input::{BrowserInputCapture, BrowserInputEvent, BrowserInputLayout};
 use nestlink_web::browser_metrics::MediaStatistics;
 use nestlink_web::browser_peer::{
-    BrowserPeer, PeerCancellation, PeerDisplaySnapshot, PeerError, PeerPathMode, SelectedPath,
-    network_event_requires_ice_restart,
+    BrowserPeer, PeerCancellation, PeerDisplaySnapshot, PeerError, PeerInputSender, PeerPathMode,
+    SelectedPath, network_event_requires_ice_restart,
 };
 use nestlink_web::browser_rpc::BrowserRpc;
 use nestlink_web::{
@@ -177,6 +178,8 @@ struct SessionUi {
     password_offer: RwSignal<Option<PasswordOffer>>,
     statistics: RwSignal<Option<MediaStatistics>>,
     quality: RwSignal<QualitySnapshot>,
+    record_recent: UnsyncCallback<()>,
+    shortcuts_ready: RwSignal<bool>,
 }
 impl SessionUi {
     fn status(self, message: impl Into<String>) {
@@ -203,6 +206,7 @@ struct RemoteRun {
     display_request: Cell<Option<u32>>,
     quality_request: Cell<Option<QualityOperation>>,
     input_paused: Rc<Cell<bool>>,
+    shortcut_sender: RefCell<Option<PeerInputSender>>,
     stream: MediaStream,
     video: HtmlVideoElement,
     files: RefCell<Option<BrowserFiles>>,
@@ -476,6 +480,7 @@ pub fn RemotePanel(
     session_revision: RwSignal<u64>,
     live_connected: RwSignal<bool>,
     approval_change: RwSignal<u64>,
+    activity: DeviceActivity,
 ) -> impl IntoView {
     let options = RwSignal::new(SessionOptions::default());
     let files_only = move || options.with(|draft| draft.permissions.files_only);
@@ -500,6 +505,7 @@ pub fn RemotePanel(
     let picture = RwSignal::new(false);
     let approved_paths = RwSignal::new(Vec::<i32>::new());
     let data_ready = RwSignal::new(false);
+    let shortcuts_ready = RwSignal::new(false);
     let audio_ready = RwSignal::new(false);
     let muted = RwSignal::new(true);
     let playing = RwSignal::new(false);
@@ -549,6 +555,7 @@ pub fn RemotePanel(
         picture.set(false);
         approved_paths.set(Vec::new());
         data_ready.set(false);
+        shortcuts_ready.set(false);
         audio_ready.set(false);
         muted.set(true);
         playing.set(false);
@@ -650,6 +657,9 @@ pub fn RemotePanel(
             SessionTarget::Device { id, .. } => Some(id.as_str()),
             SessionTarget::Code { .. } => None,
         };
+        let recent_device = remote_id.map(str::to_owned);
+        let activity_scope = activity.scope.get_untracked();
+        let account_session = session_revision.get_untracked();
         let diagnostics = BrowserConnectionDiagnostics::preflight(&request_id, remote_id);
         diagnostics.mark(ConnectionStage::RequestStarted);
         let run = Rc::new(RemoteRun {
@@ -668,6 +678,7 @@ pub fn RemotePanel(
             display_request: Cell::new(None),
             quality_request: Cell::new(None),
             input_paused: Rc::new(Cell::new(true)),
+            shortcut_sender: RefCell::new(None),
             stream,
             video,
             files: RefCell::new(None),
@@ -683,6 +694,7 @@ pub fn RemotePanel(
         last_diagnostic.set_value(None);
         active.set(true);
         picture.set(false);
+        shortcuts_ready.set(false);
         problem.set(String::new());
         let requested = selected.permissions;
         let requested_path = selected.path_mode;
@@ -714,6 +726,19 @@ pub fn RemotePanel(
                     password_offer,
                     statistics,
                     quality,
+                    record_recent: UnsyncCallback::new(move |()| {
+                        if generation.try_get_untracked() == Some(revision)
+                            && session_revision.try_get_untracked() == Some(account_session)
+                            && activity.scope.try_get_untracked() == Some(activity_scope.clone())
+                            && let Some(device) = &recent_device
+                        {
+                            let _ = activity.update(device, |value| {
+                                value.activity.last_connected_unix_ms =
+                                    Some(js_sys::Date::now() as u64);
+                            });
+                        }
+                    }),
+                    shortcuts_ready,
                 },
             )
             .await;
@@ -744,6 +769,7 @@ pub fn RemotePanel(
                 let _ = picture.try_set(false);
                 let _ = approved_paths.try_set(Vec::new());
                 let _ = data_ready.try_set(false);
+                let _ = shortcuts_ready.try_set(false);
                 let _ = audio_ready.try_set(false);
                 let _ = displays.try_set(None);
                 let _ = display_switching.try_set(false);
@@ -1122,6 +1148,29 @@ pub fn RemotePanel(
             }
         });
     };
+    let can_send_shortcut =
+        move || picture.get() && shortcuts_ready.get() && !display_switching.get();
+    let send_shortcut = move |keys: &'static [u16]| {
+        if !untrack(can_send_shortcut) {
+            return;
+        }
+        let Some(run) = owner
+            .get_value()
+            .filter(|run| !run.cancelled.get() && !run.input_paused.get())
+        else {
+            return;
+        };
+        if let Some(sender) = run.shortcut_sender.borrow().as_ref() {
+            let result = sender.send(BrowserInputEvent::ReleaseAll).and_then(|()| {
+                nestlink_protocol::input::key_chord(keys).try_for_each(|(usage, down)| {
+                    sender.send(BrowserInputEvent::Key { usage, down })
+                })
+            });
+            if result.is_err() {
+                problem.set(t("快捷键未能发送。", "Could not send shortcut.").into());
+            }
+        }
+    };
     view! {
         <Show when=move || target.get().is_some()>
             <dialog id="remote-code-password" node_ref=code_dialog class="task-dialog"
@@ -1196,6 +1245,9 @@ pub fn RemotePanel(
                             <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=move || if fullscreen.get() { "M3 9h6V3 M21 9h-6V3 M3 15h6v6 M21 15h-6v6" } else { "M9 3H3v6 M15 3h6v6 M3 15v6h6 M21 15v6h-6" } /></svg>
                             <span class="visually-hidden">{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</span>
                         </button>
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
+                            aria-label=move || t("键盘快捷键", "Keyboard shortcuts") title=move || t("键盘快捷键", "Keyboard shortcuts")
+                            on:click=move |_| open_tool("remote-shortcuts-title", false)><Glyph icon=Icon::Keyboard /></button>
                         <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
                             aria-label=move || t("剪贴板", "Clipboard") title=move || t("剪贴板", "Clipboard")
                             on:click=move |_| open_tool("remote-clipboard-title", true)><Glyph icon=Icon::Copy /></button>
@@ -1276,6 +1328,18 @@ pub fn RemotePanel(
                             </select></label>
                             <label><input type="checkbox" prop:checked=move || muted.get() disabled=move || !active.get() || !audio_ready.get() on:change=move |ev| set_playback_muted.run(event_target_checked(&ev)) />{move || t("本机静音", "Mute playback")}</label>
                         </div>
+                        </section>
+                        <section class="operation-section" aria-labelledby="remote-shortcuts-title">
+                            <h3 id="remote-shortcuts-title">{move || t("键盘快捷键", "Keyboard shortcuts")}</h3>
+                            <div class="host-preference-actions">
+                                {nestlink_protocol::input::SESSION_SHORTCUTS.into_iter().map(|(name, keys)| view! {
+                                    <button class="secondary" type="button" disabled=move || !can_send_shortcut()
+                                        on:click=move |_| send_shortcut(keys)>{name}</button>
+                                }).collect_view()}
+                                <span tabindex="0" title=move || t("Windows 仅允许通过安全通道触发此组合键。", "Windows requires a secure attention channel for this shortcut.")>
+                                    <button class="secondary" type="button" disabled>"Ctrl+Alt+Del"</button>
+                                </span>
+                            </div>
                         </section>
                         <RemoteVideoSettings snapshot=quality submit=submit_video_settings />
                         <RemoteDataPanel owner=owner ready=data_ready />
@@ -1706,6 +1770,7 @@ async fn run_session(
     let mut last_control_check = performance_ms()?;
     let mut last_media_time = run.video.current_time();
     let mut previous_media_sample = None;
+    let mut recent_recorded = false;
     loop {
         if peer.host_is_offerer()
             && network.generation.get() != observed_network
@@ -1837,6 +1902,10 @@ async fn run_session(
             let _ = ui.data_ready.try_set(true);
             let _ = ui.phase.try_set(3);
             ui.status(session_status(path, false, true));
+            if !recent_recorded {
+                ui.record_recent.run(());
+                recent_recorded = true;
+            }
         }
         let now = performance_ms()?;
         if now - last_control_check >= 1_000.0 {
@@ -1868,14 +1937,19 @@ async fn run_session(
             if let Some(cancel) = run.peer.borrow().as_ref() {
                 cancel.observe_video_progress();
             }
-            if input_capture.is_some()
-                && !run.input_paused.get()
-                && peer.input_sender().is_ok()
-                && let Some(attempt) = run.control_attempt.borrow_mut().as_mut()
-            {
+            let input_ready =
+                input_capture.is_some() && !run.input_paused.get() && peer.input_sender().is_ok();
+            if input_ready && let Some(attempt) = run.control_attempt.borrow_mut().as_mut() {
                 attempt.interactive_ready = true;
             }
+            if ui.shortcuts_ready.try_get_untracked() != Some(input_ready) {
+                let _ = ui.shortcuts_ready.try_set(input_ready);
+            }
             ui.picture(true);
+            if !recent_recorded {
+                ui.record_recent.run(());
+                recent_recorded = true;
+            }
             ui.status(session_status(path, true, requested.files_only));
             last_media_time = media_time;
         }
@@ -2030,15 +2104,11 @@ fn attach_input_capture(
     let sender = peer
         .input_sender()
         .map_err(|problem| i18n::peer_error(&problem))?;
+    *run.shortcut_sender.borrow_mut() = Some(sender.clone());
     let paused = run.input_paused.clone();
     let capture =
         BrowserInputCapture::attach(run.video.clone(), text, input_layout, move |event| {
-            if !paused.get()
-                || matches!(
-                    &event,
-                    nestlink_web::browser_input::BrowserInputEvent::ReleaseAll
-                )
-            {
+            if !paused.get() || matches!(&event, BrowserInputEvent::ReleaseAll) {
                 let _ = sender.send(event);
             }
         })

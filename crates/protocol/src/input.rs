@@ -4,6 +4,22 @@ use crate::{
     input_command::Action,
 };
 use prost::Message;
+
+/// Shortcuts delivered through the regular, authorized remote keyboard channel.
+pub const SESSION_SHORTCUTS: [(&str, &[u16]); 4] = [
+    ("Win", &[0xe3]),
+    ("Alt+Tab", &[0xe2, 0x2b]),
+    ("Win+R", &[0xe3, 0x15]),
+    ("Ctrl+Shift+Esc", &[0xe0, 0xe1, 0x29]),
+];
+
+pub fn key_chord(keys: &[u16]) -> impl Iterator<Item = (u16, bool)> + '_ {
+    keys.iter()
+        .copied()
+        .map(|usage| (usage, true))
+        .chain(keys.iter().rev().copied().map(|usage| (usage, false)))
+}
+
 /// Bounded relative wheel motion, independent of display coordinates.
 pub fn valid_scroll(x: i32, y: i32) -> bool {
     (-12000..=12000).contains(&x) && (-12000..=12000).contains(&y) && (x != 0 || y != 0)
@@ -86,5 +102,25 @@ impl NativeInputLayout {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_releases_keys_in_reverse_order() {
+        assert_eq!(
+            key_chord(SESSION_SHORTCUTS[3].1).collect::<Vec<_>>(),
+            [
+                (0xe0, true),
+                (0xe1, true),
+                (0x29, true),
+                (0x29, false),
+                (0xe1, false),
+                (0xe0, false)
+            ]
+        );
     }
 }

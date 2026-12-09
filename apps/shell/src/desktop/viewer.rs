@@ -10,8 +10,8 @@ use nestlink_protocol::{
     permissions::PermissionSet,
 };
 use nestlink_ui_model::{
-    ConnectionPasswordStatus, ConnectionStage, ConnectionView, LocalDeviceState, Problem,
-    format_device_code,
+    ConnectionPasswordStatus, ConnectionStage, ConnectionView, DeviceConnectionOptions,
+    LocalDeviceState, Problem, format_device_code,
 };
 use std::{
     io::{self, BufRead, BufReader, Read},
@@ -30,6 +30,7 @@ struct Connection {
     runtime: String,
     generation: u64,
     name: String,
+    directory_device_id: Option<String>,
     started: Instant,
     files: bool,
     by_code: bool,
@@ -163,6 +164,7 @@ impl Viewer {
         snapshot: &Snapshot,
         id: &str,
         files: bool,
+        options: DeviceConnectionOptions,
     ) -> Result<(), Problem> {
         let runtime = self.connection_runtime(bridge, snapshot)?;
         let local = snapshot
@@ -198,8 +200,8 @@ impl Viewer {
             snapshot,
             ConnectionOptions {
                 device_id: host.device.id.clone(),
-                permissions: permissions(files),
-                path_mode: "direct_preferred".into(),
+                permissions: permissions(files, options),
+                path_mode: options.path.as_str().into(),
                 access: RemoteAccess::LocalApproval,
                 relay_node_id: None,
             },
@@ -208,6 +210,7 @@ impl Viewer {
             runtime,
             generation: snapshot.generation,
             name: host.device.name.clone(),
+            directory_device_id: Some(host.device.id.clone()),
             started: Instant::now(),
             files,
             by_code: false,
@@ -235,7 +238,7 @@ impl Viewer {
             snapshot,
             Action::RequestRemoteByCode {
                 code,
-                permissions: permissions(files),
+                permissions: permissions(files, DeviceConnectionOptions::default()),
                 path_mode: "direct_preferred".into(),
                 password,
             },
@@ -245,6 +248,7 @@ impl Viewer {
             runtime,
             generation: snapshot.generation,
             name: format_device_code(code),
+            directory_device_id: None,
             started: Instant::now(),
             files,
             by_code: true,
@@ -314,22 +318,27 @@ impl Viewer {
         }
     }
 
-    pub(super) fn update(&mut self, bridge: &Bridge, snapshot: &Snapshot, directory: &Path) {
-        let Some(connection) = &mut self.active else {
-            return;
-        };
+    pub(super) fn update(
+        &mut self,
+        bridge: &Bridge,
+        snapshot: &Snapshot,
+        directory: &Path,
+    ) -> Option<String> {
+        let connection = self.active.as_mut()?;
         if snapshot.generation != connection.generation
             || bridge.runtime_id().as_deref() != Some(connection.runtime.as_str())
         {
             self.active = None;
-            return;
+            return None;
         }
         if connection.terminal.is_some() {
-            return;
+            return None;
         }
         if let Some(process) = &mut connection.process {
+            let mut attached = None;
             if process.ready.try_recv() == Ok(true) {
                 process.attached = true;
+                attached = connection.directory_device_id.take();
             }
             match process.child.try_wait() {
                 Ok(Some(status)) if status.success() => {
@@ -347,7 +356,7 @@ impl Viewer {
                 }
                 Ok(None) => {}
             }
-            return;
+            return attached;
         }
         if let Some(ready) = connection.flow.advance(bridge, snapshot) {
             let process = self.executable.as_deref().and_then(|executable| {
@@ -366,6 +375,7 @@ impl Viewer {
             }
             connection.process = process;
         }
+        None
     }
 
     pub(super) fn clear(&mut self) {
@@ -373,15 +383,31 @@ impl Viewer {
     }
 }
 
-fn permissions(files: bool) -> Vec<i32> {
+fn permissions(files: bool, options: DeviceConnectionOptions) -> Vec<i32> {
     if files {
+        let scope = if options.valid() {
+            options.files
+        } else {
+            Default::default()
+        };
         PermissionSet {
-            file_read: true,
+            file_read: scope.read,
+            file_write: scope.write,
             ..PermissionSet::default()
         }
         .wire()
     } else {
-        PermissionSet::DESKTOP.wire()
+        let options = options.desktop;
+        PermissionSet {
+            view: true,
+            input: options.input,
+            audio: options.audio,
+            file_read: options.file_read,
+            file_write: options.file_write,
+            clipboard_read: options.clipboard_read,
+            clipboard_write: options.clipboard_write,
+        }
+        .wire()
     }
 }
 
@@ -458,6 +484,31 @@ mod tests {
     use super::*;
     use nestlink_app_core::RemotePasswordOffer;
     use std::sync::Arc;
+
+    #[test]
+    fn saved_desktop_and_file_permissions_produce_separate_wire_scopes() {
+        use nestlink_protocol::Permission;
+        use nestlink_ui_model::FilePermissions;
+
+        let mut options = DeviceConnectionOptions::default();
+        assert_eq!(permissions(false, options), PermissionSet::DESKTOP.wire());
+        options.desktop.input = false;
+        options.desktop.clipboard_write = false;
+        options.desktop.file_read = true;
+        options.files = FilePermissions {
+            read: false,
+            write: true,
+        };
+        let desktop = permissions(false, options);
+        assert!(desktop.contains(&(Permission::View as i32)));
+        assert!(desktop.contains(&(Permission::Audio as i32)));
+        assert!(desktop.contains(&(Permission::ClipboardRead as i32)));
+        assert!(desktop.contains(&(Permission::FileRead as i32)));
+        assert!(!desktop.contains(&(Permission::Input as i32)));
+        assert!(!desktop.contains(&(Permission::ClipboardWrite as i32)));
+        assert!(!desktop.contains(&(Permission::FileWrite as i32)));
+        assert_eq!(permissions(true, options), [Permission::FileWrite as i32]);
+    }
 
     #[test]
     fn password_offer_must_cover_the_current_request() {

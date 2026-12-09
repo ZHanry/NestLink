@@ -121,6 +121,15 @@ fn export_synthetic_desktop_review_frames() {
             workspace.last_output.as_ref().expect("session output"),
             &directory.join(format!("session-{mode}.json")),
         );
+        workspace.click(size, "键盘快捷键");
+        for _ in 0..3 {
+            workspace.frame(size, vec![]);
+        }
+        workspace.review.write(
+            &workspace.context,
+            workspace.last_output.as_ref().expect("shortcuts output"),
+            &directory.join(format!("session-shortcuts-{mode}.json")),
+        );
     }
     for (name, dialog) in [
         ("quota", 0),
@@ -562,7 +571,7 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
                     ("会话文件", "Session files", 1),
                     ("会话剪贴板", "Session clipboard", 2),
                     ("选择显示器", "Choose display", 3),
-                    ("键鼠控制", "Keyboard and mouse", 4),
+                    ("键盘快捷键", "Keyboard shortcuts", 4),
                     ("画质", "Quality", 6),
                     ("会话设置", "Session settings", 0),
                 ] {
@@ -577,6 +586,12 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
                     let moved = workspace.bounds(disconnect);
                     assert_eq!(moved.len(), 1);
                     assert!(moved[0].right() < baseline[0].right());
+                    if tool == 4 {
+                        for (shortcut, _) in nestlink_protocol::input::SESSION_SHORTCUTS {
+                            assert_eq!(workspace.bounds(shortcut).len(), 1);
+                        }
+                        assert_eq!(workspace.bounds("Ctrl+Alt+Del").len(), 1);
+                    }
                 }
                 assert!(
                     workspace.app.bridge.layout_submission().is_none(),

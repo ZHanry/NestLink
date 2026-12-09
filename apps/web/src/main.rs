@@ -21,6 +21,7 @@ mod remote_panel;
 use nestlink_web::{browser_clipboard, browser_files, browser_rpc};
 
 mod account_security_panel;
+mod device_activity;
 mod devices_page;
 use devices_page::DesktopWorkspace;
 mod edge_namespace_panel;
@@ -402,6 +403,11 @@ fn App() -> impl IntoView {
     });
     let load_revision = RwSignal::new(0_u64);
     let session_revision = RwSignal::new(0_u64);
+    let deployment_id = RwSignal::new(None::<String>);
+    let activity = device_activity::DeviceActivity::new(Memo::new(move |_| {
+        let deployment = deployment_id.get()?;
+        principal.with(|principal| Some(format!("{deployment}.{}", principal.as_ref()?.account_id)))
+    }));
     let remote_target = RwSignal::new(None::<RemoteTarget>);
     let live = live_events::LiveSignals::new();
     live.observe(api, session_revision, screen, section);
@@ -766,6 +772,7 @@ fn App() -> impl IntoView {
         session_revision.set(session);
         load_revision.set(load_revision.get_untracked().saturating_add(1));
         api.set_value(None);
+        deployment_id.set(None);
         server_ready.set(false);
         busy.set(true);
         let server_origin = verify_origin.clone();
@@ -780,6 +787,7 @@ fn App() -> impl IntoView {
                         }
                         match restored {
                             Ok(()) => {
+                                deployment_id.set(Some(sdk.health().deployment_id.clone()));
                                 principal.set(sdk.principal().cloned());
                                 api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
                                 server_ready.set(true);
@@ -807,6 +815,7 @@ fn App() -> impl IntoView {
                     if session_revision.get_untracked() != session {
                         return;
                     }
+                    deployment_id.set(Some(sdk.health().deployment_id.clone()));
                     api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
                     server_ready.set(true);
                 }
@@ -1268,7 +1277,7 @@ fn App() -> impl IntoView {
                                 <spaces_panel::SpacesPanel api session_revision auth_failure is_admin active=Signal::derive(move || section.get() == Section::Spaces) />
                             </Show>
                             <Show when=move || section.get() == Section::Desktop>
-                                <DesktopWorkspace rows selected loading=loading_records remote_target connected=live.connected load api session_revision />
+                                <DesktopWorkspace rows selected loading=loading_records remote_target connected=live.connected load api session_revision activity />
                             </Show>
                             <div hidden=move || section.get() != Section::Services>
                                 <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure />
@@ -1422,7 +1431,7 @@ fn App() -> impl IntoView {
                 <div class="confirmation-actions"><button class="secondary" type="button" on:click=move |_| pending_revoke.set(None)>{move || t("取消", "Cancel")}</button><button class="danger" type="button" disabled=move || busy.get() on:click=revoke_selected>{move || t("确认撤销", "Confirm revocation")}</button></div>
             </TaskDialog>
         </Show>
-        {remote_panel_view(api, remote_target, session_revision, live)}
+        {remote_panel_view(api, remote_target, session_revision, live, activity)}
     }
 }
 
@@ -1431,14 +1440,22 @@ fn remote_panel_view(
     target: RwSignal<Option<RemoteTarget>>,
     session_revision: RwSignal<u64>,
     live: live_events::LiveSignals,
+    activity: device_activity::DeviceActivity,
 ) -> AnyView {
     #[cfg(target_arch = "wasm32")]
     {
-        view! { <remote_panel::RemotePanel api target session_revision live_connected=live.connected approval_change=live.approval /> }.into_any()
+        view! { <remote_panel::RemotePanel api target session_revision live_connected=live.connected approval_change=live.approval activity /> }.into_any()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (api, target, session_revision, live.connected, live.approval);
+        let _ = (
+            api,
+            target,
+            session_revision,
+            live.connected,
+            live.approval,
+            activity,
+        );
         ().into_any()
     }
 }

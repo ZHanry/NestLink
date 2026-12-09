@@ -14,12 +14,14 @@ pub enum Icon {
     Grid,
     List,
     More,
+    Pin,
     Copy,
     External,
     Minus,
     Square,
     Close,
     Clipboard,
+    Keyboard,
     Pointer,
     Mouse,
     Volume,
@@ -55,6 +57,10 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
         Icon::List => r#"<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>"#,
         Icon::More => {
             r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#
+        }
+        Icon::Pin => r#"<path d="M16 9V4l1-1H7l1 1v5L5 14v1h14v-1l-3-5ZM12 15v7"/>"#,
+        Icon::Keyboard => {
+            r#"<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/>"#
         }
         Icon::Copy => {
             r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>"#

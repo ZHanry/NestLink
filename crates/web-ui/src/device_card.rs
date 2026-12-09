@@ -11,6 +11,7 @@ pub fn DeviceCard(
     selected: Signal<bool>,
     can_transfer: Signal<bool>,
     #[prop(optional)] can_connect: Option<Signal<bool>>,
+    #[prop(optional)] pinned: Option<Signal<bool>>,
     #[prop(optional)] thumbnail: Option<Signal<Option<String>, LocalStorage>>,
     translate: Translate,
     details: Callback<()>,
@@ -50,6 +51,10 @@ pub fn DeviceCard(
                         {move || status.get()}
                     </small>
                 </button>
+                <Show when=move || pinned.is_some_and(|value| value.get())>
+                    <span class="host-pinned" role="img" aria-label=move || translate("已置顶", "Pinned")
+                        title=move || translate("已置顶", "Pinned")><Glyph icon=Icon::Pin /></span>
+                </Show>
                 <button class="reference-icon-button" type="button" aria-label=move || translate("设备选项", "Device options")
                     title=move || translate("设备选项", "Device options") on:click=move |_| details.run(())>
                     <Glyph icon=Icon::More />

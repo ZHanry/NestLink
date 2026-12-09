@@ -1,3 +1,4 @@
+mod device_options;
 mod host;
 mod native;
 mod palette;
@@ -6,8 +7,8 @@ mod panels;
 use leptos::{html, mount::mount_to_body, prelude::*, task::spawn_local};
 use native::NativeBackend;
 use nestlink_ui_model::{
-    DesktopAction, Device, LocalDeviceState, Problem, SessionStatus, WindowControl, Workspace,
-    WorkspacePage, format_device_code, parse_device_code,
+    DesktopAction, Device, DeviceFilter, LocalDeviceState, Problem, SessionStatus, WindowControl,
+    Workspace, WorkspacePage, format_device_code, parse_device_code,
 };
 use nestlink_web_ui::{DeviceCard, Glyph, Icon, SignInPage, SignInState, WorkspaceBackend};
 use std::{cell::Cell, rc::Rc};
@@ -384,7 +385,7 @@ fn DeviceHome(
     let query = RwSignal::new(String::new());
     let directory_query = RwSignal::new(String::new());
     let filtering = RwSignal::new(false);
-    let online = RwSignal::new(None::<bool>);
+    let directory_filter = RwSignal::new(DeviceFilter::All);
     let selected = RwSignal::new(None::<String>);
     let copying = RwSignal::new(false);
     let list = RwSignal::new(false);
@@ -434,17 +435,25 @@ fn DeviceHome(
     let found = Memo::new(move |_| {
         let query = directory_query.get().trim().to_lowercase();
         let short_code = parse_device_code(&query);
-        let online = online.get();
+        let filter = directory_filter.get();
         devices.with(|devices| {
-            devices
+            let mut matching = devices
                 .iter()
                 .filter(|device| {
-                    online.is_none_or(|filter| filter == device.online)
+                    filter.includes(Some(device.online), device.preferences)
                         && (device.name.to_lowercase().contains(&query)
                             || short_code.is_some_and(|code| device.connection_code == Some(code)))
                 })
+                .collect::<Vec<_>>();
+            if filter == DeviceFilter::Recent {
+                matching.sort_by_key(|device| {
+                    std::cmp::Reverse(device.preferences.last_connected_unix_ms)
+                });
+            }
+            matching
+                .into_iter()
                 .map(|device| device.id.clone())
-                .collect::<Vec<_>>()
+                .collect()
         })
     });
     let local_device = Memo::new(move |_| {
@@ -660,17 +669,21 @@ fn DeviceHome(
                         <header class="directory-head">
                             <h2>{t("我的设备", "My devices")}</h2>
                             <span class="directory-count">{move || counts.get().0}</span>
-                            <div class="host-filters" role="group" aria-label=t("设备状态", "Device status")>
-                                {[(None, "全部", "All"), (Some(true), "在线", "Online"), (Some(false), "离线", "Offline")].into_iter()
+                            <div class="host-filters" role="group" aria-label=t("设备筛选", "Device filters")>
+                                {[(DeviceFilter::All, "全部", "All"),
+                                    (DeviceFilter::Online, "在线", "Online"),
+                                    (DeviceFilter::Offline, "离线", "Offline"),
+                                    (DeviceFilter::Pinned, "已置顶", "Pinned"),
+                                    (DeviceFilter::Recent, "最近连接", "Recent")].into_iter()
                                     .map(|(value, zh, en)| view! {
-                                        <button type="button" aria-pressed=move || (online.get() == value).to_string()
-                                            on:click=move |_| online.set(value)>
+                                        <button type="button" aria-pressed=move || (directory_filter.get() == value).to_string()
+                                            on:click=move |_| directory_filter.set(value)>
                                             {move || {
                                                 let (total, connected) = counts.get();
                                                 match value {
-                                                    None => t(zh, en).into(),
-                                                    Some(true) => format!("{} {connected}", t(zh, en)),
-                                                    Some(false) => format!("{} {}", t(zh, en), total - connected),
+                                                    DeviceFilter::Online => format!("{} {connected}", t(zh, en)),
+                                                    DeviceFilter::Offline => format!("{} {}", t(zh, en), total - connected),
+                                                    _ => t(zh, en).into(),
                                                 }
                                             }}
                                         </button>
@@ -741,6 +754,7 @@ fn DeviceHome(
                                             card.with(|card| card.as_ref().map(device_status).unwrap_or_default())
                                         })
                                         online=Signal::derive(move || card.with(|card| card.as_ref().is_some_and(|device| device.online)))
+                                        pinned=Signal::derive(move || card.with(|card| card.as_ref().is_some_and(|device| device.preferences.pinned)))
                                         selected=Signal::derive(move || selected.with(|selected| key.with_value(|id| selected.as_ref() == Some(id))))
                                         can_connect=Signal::derive(move || connection_ready() && card.with(|card| card.as_ref().is_some_and(|device| device.online)))
                                         can_transfer=Signal::derive(move || card.with(|card| card.as_ref().is_some_and(|device| device.file_access)))
@@ -758,19 +772,11 @@ fn DeviceHome(
                     </section>
                     <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected_device().is_none()
                         aria-label=t("设备详情", "Device details")>
-                        {move || selected_device().map(|device| {
-                            let status = device_status(&device);
-                            let code = device.connection_code.filter(|code| {
-                                devices.with(|rows| only_device(rows.iter().filter(|row| row.connection_code == Some(*code))).is_some())
-                            });
-                            view! {
-                                <header class="desktop-detail-head"><h2>{device.name}</h2>
-                                    <button type="button" class="text-button" on:click=move |_| selected.set(None)>{t("关闭", "Close")}</button>
-                                </header>
-                                <p>{status}</p>
-                                {code.map(|value| view! { <code>{format_device_code(value)}</code> })}
-                            }
-                        })}
+                        <For each=move || {
+                            let generation = model.with(|view| view.as_ref().map(|view| view.generation));
+                            selected_device().zip(generation).map(|(device, generation)| (generation, device.id))
+                        } key=Clone::clone
+                            children=move |(_, id)| view! { <device_options::DeviceDetail id model selected submit /> } />
                     </section>
                 </div>
                 <panels::DeviceCodePrompt selection=code_prompt submit />

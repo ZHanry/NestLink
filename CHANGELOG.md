@@ -1,5 +1,11 @@
 # 更新记录 / Changelog
 
+## 1.0.2
+
+- Windows 和 Web 的设备目录支持置顶与最近连接筛选。最近列表只记录会话成功建立的已知设备。
+- 可分别记住设备连接方式、远程桌面权限、仅传文件权限。
+- Windows 和 Web 会话工具栏支持 Win、Alt+Tab、Win+R 和 Ctrl+Shift+Esc。Ctrl+Alt+Del 仍须 Windows 安全注意通道。
+
 ## 1.0.1
 
 - Windows 远程会话采用全幅画面与居中的浮动工具栏。全屏空闲时自动收起，文件面板打开时工具栏移到画面上方。

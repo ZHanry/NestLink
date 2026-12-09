@@ -3,11 +3,12 @@ use super::{
     WorkspaceIcon, format_device_code, i18n, open_remote_target, parse_device_code,
     permission_summary, remote_access, t,
 };
+use crate::device_activity::DeviceActivity;
 use leptos::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use leptos::task::spawn_local;
 use nestlink_web::localized_format;
-use nestlink_web_ui::{DeviceCard, Glyph, Icon};
+use nestlink_web_ui::{ConnectionPath, DeviceCard, DeviceFilter, Glyph, Icon};
 
 // Pointer selection transfers focus if the responsive layout hides the list.
 fn focus_device_pane(previous: Option<&'static str>, destination: String) {
@@ -45,6 +46,7 @@ pub(super) fn DesktopWorkspace(
     load: Callback<String>,
     api: Api,
     session_revision: RwSignal<u64>,
+    activity: DeviceActivity,
 ) -> impl IntoView {
     let device = Memo::new(move |_| {
         selected.with(|selection| {
@@ -80,7 +82,7 @@ pub(super) fn DesktopWorkspace(
     let file_mode = RwSignal::new(false);
     let list_mode = RwSignal::new(false);
     let searching = RwSignal::new(false);
-    let online_filter = RwSignal::new(None::<bool>);
+    let device_filter = RwSignal::new(DeviceFilter::All);
     let counts = Memo::new(move |_| {
         rows.with(|rows| {
             let total = rows.iter().filter(|row| row.connectable).count();
@@ -93,20 +95,30 @@ pub(super) fn DesktopWorkspace(
     });
     let hosts = Memo::new(move |_| {
         let query = directory_query.get().trim().to_lowercase();
-        let filter = online_filter.get();
+        let filter = device_filter.get();
         rows.with(|rows| {
             let mut eligible = rows
                 .iter()
-                .filter(|row| {
-                    row.connectable
-                        && filter.is_none_or(|online| row.online == Some(online))
-                        && row.matches_device_query(&query)
+                .filter(|row| row.connectable && row.matches_device_query(&query))
+                .filter_map(|row| {
+                    let preferences = activity.read(&row.id).activity;
+                    filter
+                        .includes(row.online, preferences)
+                        .then_some((row, preferences))
                 })
                 .collect::<Vec<_>>();
-            eligible.sort_by_key(|row| row.online != Some(true));
+            if filter == DeviceFilter::Recent {
+                eligible.sort_by_key(|(_, preferences)| {
+                    std::cmp::Reverse(preferences.last_connected_unix_ms)
+                });
+            } else {
+                eligible.sort_by_key(|(row, preferences)| {
+                    (row.online != Some(true), !preferences.pinned)
+                });
+            }
             eligible
                 .into_iter()
-                .map(|row| row.key.clone())
+                .map(|(row, _)| row.key.clone())
                 .collect::<Vec<_>>()
         })
     });
@@ -160,17 +172,34 @@ pub(super) fn DesktopWorkspace(
         }
         focus_device_pane(previous, "selected-device-title".into());
     };
+    let device_options = move |id: &str, files_only| {
+        let saved = untrack(|| activity.read(id));
+        let permissions = if files_only {
+            saved.files
+        } else {
+            saved.desktop
+        };
+        SessionOptions {
+            path_mode: saved.activity.connection.path.as_str().into(),
+            permissions: permissions
+                .unwrap_or_else(|| remote_access::RequestedPermissions::for_device(id, files_only)),
+            access_method: saved
+                .access_method
+                .unwrap_or_else(|| "local_approval".into()),
+        }
+    };
     let connect_device = move |row: &Record, files_only| {
         if row.online == Some(false) || files_only && !row.file_session {
             file_mode.set(files_only);
             open_device(row, None);
             return;
         }
-        let mut options = SessionOptions::for_device(&row.id);
-        if files_only {
-            options.permissions = remote_access::RequestedPermissions::for_device(&row.id, true);
-        }
-        open_remote_target(remote_target, &row.id, &row.title, options);
+        open_remote_target(
+            remote_target,
+            &row.id,
+            &row.title,
+            device_options(&row.id, files_only),
+        );
     };
     view! {
         <div class="desktop-workspace" class:has-selection=move || selected.with(Option::is_some)>
@@ -243,17 +272,19 @@ pub(super) fn DesktopWorkspace(
                 <header class="directory-head">
                     <h2>{move || t("我的设备", "My devices")}</h2>
                     <span class="directory-count" aria-live="polite">{move || counts.get().0}<span class="visually-hidden">{move || t(" 台设备", " devices")}</span></span>
-                    <div class="host-filters" role="group" aria-label=move || t("设备状态", "Device status")>
-                        <button type="button" aria-pressed=move || online_filter.get().is_none().to_string()
-                            on:click=move |_| online_filter.set(None)>{move || t("全部", "All")}</button>
-                        <button type="button" aria-pressed=move || (online_filter.get() == Some(true)).to_string()
-                            on:click=move |_| online_filter.set(Some(true))>
-                            {move || localized_format!("在线 {}", "Online {}", counts.get().1)}
-                        </button>
-                        <button type="button" aria-pressed=move || (online_filter.get() == Some(false)).to_string()
-                            on:click=move |_| online_filter.set(Some(false))>
-                            {move || { let (total, online) = counts.get(); localized_format!("离线 {}", "Offline {}", total - online) }}
-                        </button>
+                    <div class="host-filters" role="group" aria-label=move || t("设备筛选", "Device filters")>
+                        {[(DeviceFilter::All, "全部", "All"), (DeviceFilter::Online, "在线", "Online"),
+                            (DeviceFilter::Offline, "离线", "Offline"), (DeviceFilter::Pinned, "已置顶", "Pinned"),
+                            (DeviceFilter::Recent, "最近连接", "Recent")].into_iter().map(|(filter, zh, en)| view! {
+                            <button type="button" aria-pressed=move || (device_filter.get() == filter).to_string()
+                                on:click=move |_| device_filter.set(filter)>
+                                {move || match filter {
+                                    DeviceFilter::Online => localized_format!("在线 {}", "Online {}", counts.get().1),
+                                    DeviceFilter::Offline => { let (total, online) = counts.get(); localized_format!("离线 {}", "Offline {}", total - online) },
+                                    _ => t(zh, en).into(),
+                                }}
+                            </button>
+                        }).collect_view()}
                     </div>
                     <div class="directory-controls">
                         <button class="reference-icon-button refresh-button" type="button" disabled=move || loading.get()
@@ -326,6 +357,7 @@ pub(super) fn DesktopWorkspace(
                                 name=Signal::derive(move || row.with(|row| row.as_ref().map(|row| row.title.clone()).unwrap_or_default()))
                                 status=Signal::derive(move || row.with(|row| row.as_ref().map(|row| row.status.current()).unwrap_or_default()))
                                 online=Signal::derive(move || row.with(|row| row.as_ref().is_some_and(|row| row.online == Some(true))))
+                                pinned=Signal::derive(move || row.with(|row| row.as_ref().is_some_and(|row| activity.read(&row.id).activity.pinned)))
                                 can_transfer=Signal::derive(move || row.with(|row| row.as_ref().is_some_and(|row| row.file_session)))
                                 selected=Signal::derive(move || row.with(|row| selected.with(|value| {
                                     row.as_ref().zip(value.as_ref()).is_some_and(|(row, value)| row.key == value.key)
@@ -349,17 +381,47 @@ pub(super) fn DesktopWorkspace(
                     }
                 }>
                 {move || if let Some((id, name, file_session, key, detail, device_code)) = device.get() {
-                    let mut draft = SessionOptions::for_device(&id);
-                    if file_session && file_mode.get_untracked() {
-                        draft.permissions = remote_access::RequestedPermissions::for_device(&id, true);
-                    }
-                    let options = RwSignal::new(draft);
+                    let options = RwSignal::new(untrack(|| device_options(&id, file_session && file_mode.get_untracked())));
                     let files_only = move || options.with(|v| v.permissions.files_only);
+                    let saved = RwSignal::new(false);
+                    let save_failed = RwSignal::new(false);
+                    let pin_id = StoredValue::new(id.clone());
+                    let pinned = move || pin_id.with_value(|id| activity.read(id).activity.pinned);
+                    let toggle_pin = move |_| {
+                        let changed = pin_id.with_value(|id| {
+                            rows.with_untracked(|rows| rows.iter().any(|row| row.connectable && &row.id == id))
+                                && activity.update(id, |value| value.activity.pinned = !value.activity.pinned)
+                        });
+                        save_failed.set(!changed);
+                    };
+                    let save = move |_| {
+                        let draft = options.get_untracked();
+                        let path = match draft.path_mode.as_str() {
+                            "direct_only" => ConnectionPath::DirectOnly,
+                            "relay_only" => ConnectionPath::RelayOnly,
+                            _ => ConnectionPath::DirectPreferred,
+                        };
+                        let stored = pin_id.with_value(|id| {
+                            rows.with_untracked(|rows| rows.iter().any(|row| row.connectable && &row.id == id))
+                                && activity.update(id, |value| {
+                                    value.activity.connection.path = path;
+                                    value.access_method = Some(draft.access_method);
+                                    if draft.permissions.files_only {
+                                        value.files = Some(draft.permissions);
+                                    } else {
+                                        value.desktop = Some(draft.permissions);
+                                    }
+                                })
+                        });
+                        saved.set(stored);
+                        save_failed.set(!stored);
+                    };
+                    Effect::new(move |_| { options.track(); saved.set(false); });
                     let mode_device = id.clone();
                     let set_mode = move |files_only| {
                         options.update(|draft| {
                             if draft.permissions.files_only != files_only {
-                                draft.permissions = remote_access::RequestedPermissions::for_device(&mode_device, files_only);
+                                draft.permissions = device_options(&mode_device, files_only).permissions;
                             }
                         });
                     };
@@ -384,12 +446,26 @@ pub(super) fn DesktopWorkspace(
                         </header>
                         <div class="desktop-detail-body">
                             <Show when=offline><p class="connection-note">{move || t("设备似乎离线，仍要尝试连接吗？", "Device appears offline. Try connecting anyway?")}</p></Show>
+                            <div class="host-preference-actions">
+                                <button type="button" class="secondary" aria-pressed=move || pinned().to_string() on:click=toggle_pin>
+                                    <Glyph icon=Icon::Pin />
+                                    {move || if pinned() { t("取消置顶", "Unpin device") } else { t("置顶设备", "Pin device") }}
+                                </button>
+                            </div>
                             <div class="session-mode" role="group" aria-label=move || t("会话类型", "Session type")>
                                 <button type="button" aria-pressed=move || (!files_only()).to_string() on:click=move |_| desktop_mode(false)><WorkspaceIcon kind=Section::Desktop /><span>{move || t("远程桌面", "Remote desktop")}</span></button>
                                 <button type="button" disabled=!file_session aria-pressed=move || files_only().to_string() on:click=move |_| set_mode(true)><svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 6h7l2 2h9v11H3z" /></svg><span>{move || t("仅传文件", "Files only")}</span></button>
                             </div>
                             <Show when=move || !file_session><p class="connection-note">{move || t("此主机暂不支持仅传文件", "File-only sessions unavailable on this host")}</p></Show>
                             <AccessFields options disabled=Signal::derive(move || loading.get()) />
+                            <div class="host-preference-actions">
+                                <button type="button" class="secondary" disabled=move || loading.get() || !options.with(|options| options.permissions.valid()) on:click=save>
+                                    {move || t("保存连接选项", "Save connection options")}
+                                </button>
+                                <span role="status">{move || if save_failed.get() {
+                                    t("无法保存设备设置。", "Could not save device preferences.")
+                                } else if saved.get() { t("已保存", "Saved") } else { "" }}</span>
+                            </div>
                             <details class="connection-facts">
                                 <summary>{move || t("设备信息", "Device details")}</summary>
                                 <dl class="device-facts">

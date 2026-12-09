@@ -45,47 +45,47 @@ exclude = ["apps/shell", "third-party/fast-socks5", "third-party/mdns-sd", "thir
 resolver = "3"
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
 repository = "https://github.com/ZHanry/NestLink"
 
 [workspace.dependencies]
-nestlink-protocol = { version = "=1.0.1", path = "crates/protocol" }
-nestlink-identity = { version = "=1.0.1", path = "crates/identity" }
-nestlink-policy = { version = "=1.0.1", path = "crates/policy" }
-nestlink-session = { version = "=1.0.1", path = "crates/session" }
-nestlink-storage = { version = "=1.0.1", path = "crates/storage" }
-nestlink-operations = { version = "=1.0.1", path = "crates/operations" }
-nestlink-node = { version = "=1.0.1", path = "crates/node" }
-nestlink-auth = { version = "=1.0.1", path = "crates/auth" }
-nestlink-platform-security = { version = "=1.0.1", path = "crates/platform-security" }
-nestlink-platform-files = { version = "=1.0.1", path = "crates/platform-files" }
-nestlink-platform-clipboard = { version = "=1.0.1", path = "crates/platform-clipboard" }
-nestlink-platform-tray = { version = "=1.0.1", path = "crates/platform-tray" }
-nestlink-platform-network = { version = "=1.0.1", path = "crates/platform-network" }
-nestlink-platform-input = { version = "=1.0.1", path = "crates/platform-input" }
-nestlink-platform-capture = { version = "=1.0.1", path = "crates/platform-capture" }
-nestlink-platform-session = { version = "=1.0.1", path = "crates/platform-session" }
-nestlink-platform-audio = { version = "=1.0.1", path = "crates/platform-audio" }
-nestlink-media-codec = { version = "=1.0.1", path = "crates/media-codec" }
-nestlink-media-session = { version = "=1.0.1", path = "crates/media-session" }
-nestlink-transport-stream = { version = "=1.0.1", path = "crates/transport-stream" }
-nestlink-transport-quic = { version = "=1.0.1", path = "crates/transport-quic" }
-nestlink-transport-wss = { version = "=1.0.1", path = "crates/transport-wss" }
-nestlink-traversal = { version = "=1.0.1", path = "crates/traversal" }
-nestlink-turn-service = { version = "=1.0.1", path = "crates/turn-service" }
-nestlink-remote = { version = "=1.0.1", path = "crates/remote" }
-nestlink-connectivity = { version = "=1.0.1", path = "crates/connectivity" }
-nestlink-sdk = { version = "=1.0.1", path = "crates/sdk" }
-nestlink-app-core = { version = "=1.0.1", path = "crates/app-core" }
-nestlink-local-ipc = { version = "=1.0.1", path = "crates/local-ipc" }
-nestlink-app-ipc = { version = "=1.0.1", path = "crates/app-ipc" }
-nestlink-desktop-bridge = { version = "=1.0.1", path = "crates/desktop-bridge" }
-nestlink-web-ui = { version = "=1.0.1", path = "crates/web-ui" }
-nestlink-ui-model = { version = "=1.0.1", path = "crates/ui-model" }
-nestlink-privileged = { version = "=1.0.1", path = "apps/privileged" }
+nestlink-protocol = { version = "=1.0.2", path = "crates/protocol" }
+nestlink-identity = { version = "=1.0.2", path = "crates/identity" }
+nestlink-policy = { version = "=1.0.2", path = "crates/policy" }
+nestlink-session = { version = "=1.0.2", path = "crates/session" }
+nestlink-storage = { version = "=1.0.2", path = "crates/storage" }
+nestlink-operations = { version = "=1.0.2", path = "crates/operations" }
+nestlink-node = { version = "=1.0.2", path = "crates/node" }
+nestlink-auth = { version = "=1.0.2", path = "crates/auth" }
+nestlink-platform-security = { version = "=1.0.2", path = "crates/platform-security" }
+nestlink-platform-files = { version = "=1.0.2", path = "crates/platform-files" }
+nestlink-platform-clipboard = { version = "=1.0.2", path = "crates/platform-clipboard" }
+nestlink-platform-tray = { version = "=1.0.2", path = "crates/platform-tray" }
+nestlink-platform-network = { version = "=1.0.2", path = "crates/platform-network" }
+nestlink-platform-input = { version = "=1.0.2", path = "crates/platform-input" }
+nestlink-platform-capture = { version = "=1.0.2", path = "crates/platform-capture" }
+nestlink-platform-session = { version = "=1.0.2", path = "crates/platform-session" }
+nestlink-platform-audio = { version = "=1.0.2", path = "crates/platform-audio" }
+nestlink-media-codec = { version = "=1.0.2", path = "crates/media-codec" }
+nestlink-media-session = { version = "=1.0.2", path = "crates/media-session" }
+nestlink-transport-stream = { version = "=1.0.2", path = "crates/transport-stream" }
+nestlink-transport-quic = { version = "=1.0.2", path = "crates/transport-quic" }
+nestlink-transport-wss = { version = "=1.0.2", path = "crates/transport-wss" }
+nestlink-traversal = { version = "=1.0.2", path = "crates/traversal" }
+nestlink-turn-service = { version = "=1.0.2", path = "crates/turn-service" }
+nestlink-remote = { version = "=1.0.2", path = "crates/remote" }
+nestlink-connectivity = { version = "=1.0.2", path = "crates/connectivity" }
+nestlink-sdk = { version = "=1.0.2", path = "crates/sdk" }
+nestlink-app-core = { version = "=1.0.2", path = "crates/app-core" }
+nestlink-local-ipc = { version = "=1.0.2", path = "crates/local-ipc" }
+nestlink-app-ipc = { version = "=1.0.2", path = "crates/app-ipc" }
+nestlink-desktop-bridge = { version = "=1.0.2", path = "crates/desktop-bridge" }
+nestlink-web-ui = { version = "=1.0.2", path = "crates/web-ui" }
+nestlink-ui-model = { version = "=1.0.2", path = "crates/ui-model" }
+nestlink-privileged = { version = "=1.0.2", path = "apps/privileged" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 schemars = "1.2.1"

@@ -5,6 +5,8 @@ mod pages;
 pub use pages::*;
 mod host;
 pub use host::*;
+mod device_preferences;
+pub use device_preferences::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +57,8 @@ pub struct Device {
     pub connection_code: Option<u32>,
     #[serde(default)]
     pub thumbnail_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub preferences: DevicePreferences,
 }
 
 /// A short alias for looking up a device in the current account's directory.
@@ -308,6 +312,14 @@ pub enum DesktopAction {
     ConnectDevice {
         device_id: String,
         files: bool,
+    },
+    PinDevice {
+        device_id: String,
+        pinned: bool,
+    },
+    SaveDeviceConnectionOptions {
+        device_id: String,
+        options: DeviceConnectionOptions,
     },
     ConnectDeviceCode {
         code: u32,

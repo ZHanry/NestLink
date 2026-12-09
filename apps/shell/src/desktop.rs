@@ -1,4 +1,5 @@
 mod deep_link;
+mod device_preferences;
 mod host;
 mod host_windows;
 mod pages;
@@ -66,6 +67,7 @@ struct Desktop {
     next_requests_poll: Instant,
     next_tunnels_poll: Instant,
     autostart: Autostart,
+    device_preferences: device_preferences::Preferences,
     viewer: viewer::Viewer,
     pending_link: Option<deep_link::Pending>,
     host: host::Host,
@@ -80,6 +82,7 @@ impl Desktop {
         let bridge = Bridge::start(directory.clone(), Arc::new(|| {}));
         Self {
             autostart: Autostart::read(directory.clone()),
+            device_preferences: device_preferences::Preferences::load(&directory),
             viewer: viewer::Viewer::new(),
             pending_link: None,
             directory,
@@ -161,12 +164,16 @@ impl Desktop {
                 last_seen_unix_ms: view.last_seen_unix_ms,
                 connection_code: pages::connection_code(view),
                 thumbnail_unix_ms: view.thumbnail_unix_ms,
+                preferences: self
+                    .device_preferences
+                    .for_device(&snapshot, &view.device.id),
             })
             .collect();
         devices.sort_by(|left, right| {
             right
                 .online
                 .cmp(&left.online)
+                .then_with(|| right.preferences.pinned.cmp(&left.preferences.pinned))
                 .then_with(|| left.name.cmp(&right.name))
                 .then_with(|| left.id.cmp(&right.id))
         });
@@ -286,8 +293,28 @@ impl Desktop {
             DesktopAction::ConnectDevice { device_id, files }
                 if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
             {
-                self.viewer
-                    .connect(&self.bridge, &snapshot, &device_id, files)?;
+                self.connect_device(&snapshot, &device_id, files)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::PinDevice { device_id, pinned }
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
+            {
+                self.check_directory_device(&snapshot, &device_id)?;
+                self.device_preferences
+                    .update(&snapshot, device_id, |value| value.pinned = pinned)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::SaveDeviceConnectionOptions { device_id, options }
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
+            {
+                self.check_directory_device(&snapshot, &device_id)?;
+                if !options.valid() {
+                    return Err(Problem::DeviceUnavailable);
+                }
+                self.device_preferences
+                    .update(&snapshot, device_id, |value| value.connection = options)?;
                 self.problem = None;
                 return Ok(());
             }
@@ -883,7 +910,19 @@ impl Desktop {
             self.page = WorkspacePage::Devices;
             return;
         }
-        self.viewer.update(&self.bridge, &snapshot, &self.directory);
+        if let Some(id) = self.viewer.update(&self.bridge, &snapshot, &self.directory)
+            && self.check_directory_device(&snapshot, &id).is_ok()
+        {
+            let now = pages::now_ms();
+            if now > 0 {
+                self.problem = self
+                    .device_preferences
+                    .update(&snapshot, id, |value| {
+                        value.last_connected_unix_ms = Some(now);
+                    })
+                    .err();
+            }
+        }
         self.host.update(&self.bridge, &snapshot);
         self.publication.update(&self.bridge, &snapshot);
         if self.page == WorkspacePage::Tunnels
@@ -973,10 +1012,40 @@ impl Desktop {
             return Err(Problem::Busy);
         }
         let device_id = target.resolve(snapshot)?;
-        self.viewer
-            .connect(&self.bridge, snapshot, &device_id, false)?;
+        self.connect_device(snapshot, &device_id, false)?;
         self.page = WorkspacePage::Devices;
         Ok(())
+    }
+
+    fn connect_device(
+        &mut self,
+        snapshot: &Snapshot,
+        id: &str,
+        files: bool,
+    ) -> Result<(), Problem> {
+        let options = self.device_preferences.for_device(snapshot, id).connection;
+        self.viewer
+            .connect(&self.bridge, snapshot, id, files, options)
+    }
+
+    fn check_directory_device(&self, snapshot: &Snapshot, id: &str) -> Result<(), Problem> {
+        let local = snapshot
+            .installation
+            .as_ref()
+            .map(|install| install.device_id.as_str());
+        if Some(id) != local
+            && snapshot.devices.data.as_ref().is_some_and(|devices| {
+                devices.iter().any(|view| {
+                    view.device.id == id
+                        && !view.revoked
+                        && view.device.capabilities.iter().any(|value| value == "host")
+                })
+            })
+        {
+            Ok(())
+        } else {
+            Err(Problem::DeviceUnavailable)
+        }
     }
 
     fn tray_device_code(&self) -> Option<u32> {

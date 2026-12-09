@@ -711,6 +711,25 @@ impl Bridge {
             binding,
         }));
     }
+
+    pub fn send_native_key_chord(
+        &self,
+        generation: u64,
+        binding: &NativeInputBinding,
+        keys: &[u16],
+    ) -> bool {
+        let Ok(slots) = self.input_commands.try_reserve_many(keys.len() * 2) else {
+            return false;
+        };
+        for (slot, (code, down)) in slots.zip(nestlink_protocol::input::key_chord(keys)) {
+            slot.send(QueuedInput {
+                generation,
+                binding: binding.clone(),
+                action: NativeInputAction::Key { code, down },
+            });
+        }
+        true
+    }
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
@@ -1792,7 +1811,11 @@ async fn run_input(
             biased;
             changed = stopped.changed() => { let _ = changed; },
             changed = interested.changed() => if changed.is_err() { return; },
-            changed = releases.changed() => { let _ = changed; },
+            changed = releases.changed() => {
+                if changed.is_ok() {
+                    releases.mark_changed();
+                }
+            },
             command = commands.recv() => {
                 let Some(command) = command else {
                     clear_input_layout(&layout_state, &context);
@@ -1818,6 +1841,7 @@ async fn run_input(
                     // Closing the authenticated connection makes app-ipc::serve
                     // release the exact last binding if this send stalled.
                     client.take();
+                    while commands.try_recv().is_ok() {}
                     layout = None;
                     clear_input_layout(&layout_state, &context);
                 }
@@ -1948,6 +1972,42 @@ fn publish_input_layout(
 
 fn clear_input_layout(layouts: &Arc<Mutex<Option<InputLayoutUpdate>>>, context: &Wake) {
     publish_input_layout(layouts, context, None);
+}
+
+#[cfg(test)]
+mod input_queue_tests {
+    use super::*;
+
+    #[test]
+    fn entire_chord_fits_the_queue_or_none_of_it_is_enqueued() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        let mut bridge = Bridge::for_layout(Snapshot::default());
+        bridge.input_commands = sender;
+        let binding = NativeInputBinding {
+            request_id: "test-request".into(),
+            connection_generation: 1,
+            source: 2,
+            input_epoch: 3,
+            layout_epoch: 4,
+        };
+        let existing = NativeInputAction::Key {
+            code: 4,
+            down: false,
+        };
+        assert!(bridge.send_native_input(3, binding.clone(), existing.clone()));
+        let (_, keys) = nestlink_protocol::input::SESSION_SHORTCUTS[1];
+        assert!(!bridge.send_native_key_chord(3, &binding, keys));
+        assert_eq!(receiver.try_recv().unwrap().action, existing);
+        assert!(receiver.try_recv().is_err());
+        assert!(bridge.send_native_key_chord(3, &binding, keys));
+        for (code, down) in nestlink_protocol::input::key_chord(keys) {
+            let entry = receiver.try_recv().unwrap();
+            assert_eq!(entry.generation, 3);
+            assert_eq!(entry.binding, binding);
+            assert_eq!(entry.action, NativeInputAction::Key { code, down });
+        }
+        assert!(receiver.try_recv().is_err());
+    }
 }
 
 #[cfg(test)]
