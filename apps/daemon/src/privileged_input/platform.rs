@@ -154,7 +154,17 @@ impl PrivilegedInput {
                 _ => return Err(unavailable()),
             }
         };
-        let permits = lease.subscribe_input_permits().map_err(io::Error::other)?;
+        let permits = match lease.subscribe_input_permits() {
+            Ok(permits) => permits,
+            Err(_)
+                if lease.host_permission_revoked(
+                    nestlink_protocol::permissions::HostPermissionGroup::Input,
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        };
         RenewingBrokerInput::open(client, permits, epoch, layout).map(Some)
     }
     fn observed(&self) -> PrivilegedInputResult {

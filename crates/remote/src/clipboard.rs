@@ -645,6 +645,9 @@ impl ClipboardConsent for SelectedDirectionConsent {
 impl DispatchGuard {
     fn check(&self) -> io::Result<()> {
         deadline_check(self.deadline)?;
+        self.lease.check_host_permission(
+            nestlink_protocol::permissions::HostPermissionGroup::Clipboard,
+        )?;
         if self.cancelled.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,

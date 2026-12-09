@@ -1,7 +1,8 @@
 use crate::{Glyph, Icon, Translate};
 use leptos::prelude::*;
 use nestlink_ui_model::{
-    HostAction, HostPermission, HostRequestView, HostSessionPhase, HostSessionView, Problem,
+    HostAction, HostPermission, HostRequestView, HostSessionPermission, HostSessionPhase,
+    HostSessionView, Problem, format_device_code,
 };
 
 #[component]
@@ -51,7 +52,18 @@ pub fn HostRequestCard(
                                 format!("{from} requests remote access")
                             }
                         }}</h1>
-                        <p>{translate("选择对方可以使用的权限", "Choose what this device may do")}</p>
+                        <p>{move || {
+                            let from = peer();
+                            let source = if translate("zh", "en") == "zh" {
+                                format!("来自 {from}")
+                            } else {
+                                format!("From {from}")
+                            };
+                            view.with(|request| request.peer_code).map_or(source.clone(), |code| {
+                                let label = translate("识别码", "Device ID");
+                                format!("{source} · {label} {}", format_device_code(code))
+                            })
+                        }}</p>
                     </div>
                 </header>
                 <div class="host-permissions" role="group"
@@ -159,20 +171,25 @@ pub fn HostSessionBar(
             </time>
             <div class="host-session-permissions" aria-label=translate("本次会话权限", "Current session permissions")>
                 {[
-                    (Icon::Pointer, HostPermission::Input, None, "键鼠控制", "Keyboard and mouse"),
-                    (Icon::Clipboard, HostPermission::ReadClipboard, Some(HostPermission::WriteClipboard), "剪贴板", "Clipboard"),
-                    (Icon::Folder, HostPermission::ReadFiles, Some(HostPermission::WriteFiles), "文件传输", "File transfer"),
-                ].into_iter().map(|(icon, first, second, zh, en)| {
-                    let enabled = move || view.with(|session| {
-                       session.permissions.contains(&first) || second.is_some_and(|permission| session.permissions.contains(&permission))
-                    });
+                    (Icon::Mouse, HostSessionPermission::Input, "键鼠控制", "Keyboard and mouse"),
+                    (Icon::Clipboard, HostSessionPermission::Clipboard, "剪贴板", "Clipboard"),
+                    (Icon::Folder, HostSessionPermission::Files, "文件传输", "File transfer"),
+                ].into_iter().map(|(icon, permission, zh, en)| {
+                    let enabled = move || view.with(|session| permission.granted(&session.permissions));
+                    let tooltip = move || format!("{} · {}", translate(zh, en), if enabled() {
+                        translate("点击收回", "Click to revoke")
+                    } else { translate("已关闭", "Off") });
                     view! {
-                        <span class="host-session-permission" class:granted=enabled
-                            title=move || format!("{} · {}", translate(zh, en), if enabled() {
-                                translate("已获准", "Granted")
-                            } else { translate("未获准", "Not granted") })>
+                        <button type="button" class="host-session-permission" class:granted=enabled
+                            title=tooltip aria-label=tooltip
+                            disabled=move || !enabled() || busy.get() || phase() != HostSessionPhase::Sharing
+                                || view.with(|session| session.busy)
+                            on:click=move |_| submit.run(HostAction::Revoke {
+                                ticket: view.with_untracked(|session| session.ticket),
+                                permission,
+                            })>
                             <Glyph icon />
-                        </span>
+                        </button>
                     }
                 }).collect_view()}
             </div>
@@ -199,7 +216,7 @@ fn peer_name(peer: &str, translate: Translate) -> String {
 fn permission_display(permission: HostPermission, translate: Translate) -> (Icon, &'static str) {
     match permission {
         HostPermission::Screen => (Icon::Monitor, translate("查看屏幕", "View screen")),
-        HostPermission::Input => (Icon::Pointer, translate("键鼠控制", "Keyboard and mouse")),
+        HostPermission::Input => (Icon::Mouse, translate("键鼠控制", "Keyboard and mouse")),
         HostPermission::Audio => (Icon::Volume, translate("声音", "Audio")),
         HostPermission::ReadFiles => (Icon::Folder, translate("读取文件", "Read files")),
         HostPermission::WriteFiles => (Icon::Folder, translate("写入文件", "Write files")),

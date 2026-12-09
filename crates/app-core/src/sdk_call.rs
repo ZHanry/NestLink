@@ -943,6 +943,7 @@ async fn execute(
         // through the ordinary management-operation executor.
         Action::StartNativeSession { .. }
         | Action::StopNativeSession { .. }
+        | Action::RevokeHostPermission { .. }
         | Action::StartBrowserHost { .. }
         | Action::StopBrowserHost { .. } => {
             return Err(Failure::local(FailureKind::Invalid));

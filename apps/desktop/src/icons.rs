@@ -25,6 +25,9 @@ pub enum Icon {
     Theme,
     Minimize,
     Maximize,
+    Fullscreen,
+    ChevronUp,
+    More,
 }
 
 pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
@@ -199,6 +202,23 @@ pub fn paint(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32)
         }
         Icon::Maximize => {
             rect((5., 5.), (19., 19.), 1.);
+        }
+        Icon::Fullscreen => {
+            for (x, dx) in [(3., 5.), (21., -5.)] {
+                for (y, dy) in [(3., 5.), (21., -5.)] {
+                    line((x + dx, y), (x, y));
+                    line((x, y), (x, y + dy));
+                }
+            }
+        }
+        Icon::ChevronUp => {
+            line((6., 15.), (12., 9.));
+            line((12., 9.), (18., 15.));
+        }
+        Icon::More => {
+            for x in [5., 12., 19.] {
+                ui.painter().circle_filled(p(x, 12.), 1.6 * scale, color);
+            }
         }
         Icon::Spaces | Icon::Network => {
             rect((8., 2.), (16., 8.), 1.);

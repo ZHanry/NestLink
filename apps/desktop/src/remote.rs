@@ -1664,7 +1664,7 @@ impl DesktopApp {
         });
     }
 
-    fn native_path_quality_panel(
+    pub(crate) fn native_path_quality_panel(
         &self,
         ui: &mut egui::Ui,
         session: &nestlink_app_core::NativeSessionView,

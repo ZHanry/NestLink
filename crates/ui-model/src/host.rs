@@ -17,6 +17,8 @@ pub enum HostPermission {
 pub struct HostRequestView {
     pub ticket: u32,
     pub peer: String,
+    #[serde(default)]
+    pub peer_code: Option<u32>,
     pub permissions: Vec<HostPermission>,
     pub media_formats: Vec<String>,
     pub expires_at_ms: u64,
@@ -51,6 +53,30 @@ pub enum HostNotice {
     Session(HostSessionView),
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostSessionPermission {
+    Input,
+    Clipboard,
+    Files,
+}
+
+impl HostSessionPermission {
+    pub fn granted(self, permissions: &[HostPermission]) -> bool {
+        permissions.iter().any(|permission| match self {
+            Self::Input => *permission == HostPermission::Input,
+            Self::Clipboard => matches!(
+                permission,
+                HostPermission::ReadClipboard | HostPermission::WriteClipboard
+            ),
+            Self::Files => matches!(
+                permission,
+                HostPermission::ReadFiles | HostPermission::WriteFiles
+            ),
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostAction {
@@ -64,5 +90,9 @@ pub enum HostAction {
     },
     End {
         ticket: u32,
+    },
+    Revoke {
+        ticket: u32,
+        permission: HostSessionPermission,
     },
 }

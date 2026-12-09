@@ -2,6 +2,7 @@ use nestlink_auth::random_id;
 use nestlink_identity::{InstallationIdentity, PermitSigner, verify_permit};
 use nestlink_platform_network::{NetworkState, Reason};
 use nestlink_policy::PathSet;
+use nestlink_protocol::permissions::HostPermissionGroup;
 use nestlink_protocol::{Path, Permission, PermitClaims};
 use nestlink_remote::{
     AuthorizedConnection, CleanupStatus, LeaseControl, NetworkBinding, RemoteError, RuntimeClock,
@@ -1087,6 +1088,85 @@ fn layout() -> InputLayout {
         width: 1920,
         height: 1080,
     }
+}
+
+#[tokio::test]
+async fn host_withdraws_input_and_releases_held_buttons_without_stopping_video() -> Result {
+    let (session, clock, signer, mut claims) = active(15_000)?;
+    let (_stop, receiver) = watch::channel(None);
+    let lease = LeaseControl::from_proved_session(
+        session,
+        Path::Direct,
+        clock.clone(),
+        SessionLifecycle::new(receiver),
+    )?;
+    let permits = lease.subscribe_input_permits()?;
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let input = InputController::attach(
+        lease.clone(),
+        SwitchingDevice(Device {
+            log: log.clone(),
+            fail_release: false,
+            fail_press: false,
+        }),
+        epoch(),
+        layout(),
+    )?;
+    let mut press = InputEvent {
+        epoch: epoch(),
+        sequence: 1,
+        action: InputAction::Key {
+            code: 4,
+            down: true,
+        },
+    };
+    assert!(input.apply(&press)?);
+    assert!(
+        lease
+            .revoke_host_permission(10, HostPermissionGroup::Input)
+            .is_err()
+    );
+    assert!(permits.borrow().is_some());
+    lease.revoke_host_permission(9, HostPermissionGroup::Input)?;
+    assert!(permits.borrow().is_none());
+    assert!(lease.subscribe_input_permits().is_err());
+    assert_eq!(
+        &*log.lock().map_err(|_| "input fixture log poisoned")?,
+        &[
+            "action:Key { code: 4, down: true }",
+            "release:Key(4)",
+            "reset"
+        ],
+    );
+    press.sequence = 2;
+    assert!(!input.apply(&press)?);
+    assert_eq!(input.select_source(2, layout())?.input, 2);
+    assert_eq!(
+        log.lock().map_err(|_| "input fixture log poisoned")?.len(),
+        3
+    );
+    tokio::time::sleep(Duration::from_millis(3)).await;
+    claims.lease_sequence += 1;
+    claims.issued_at_unix_ms = clock.sample()?.unix_ms;
+    claims.expires_at_unix_ms = claims.issued_at_unix_ms + 15_000;
+    let renewed = signer.sign(&claims)?.encode_to_vec();
+    lease.renew(
+        verify_permit(&renewed, &signer.public_key())?,
+        clock.monotonic_ms(),
+    )?;
+    assert!(permits.borrow().is_none());
+    let effective = lease.active_host_permissions()?;
+    assert!(!effective.contains(&(Permission::Input as i32)));
+    for permission in [
+        Permission::View,
+        Permission::ClipboardRead,
+        Permission::FileWrite,
+    ] {
+        assert!(effective.contains(&(permission as i32)));
+    }
+    lease.check_media_binding(Channel::Video, 9)?;
+    lease.check_channel_binding(Channel::Input, 9)?;
+    Ok(())
 }
 
 #[tokio::test]

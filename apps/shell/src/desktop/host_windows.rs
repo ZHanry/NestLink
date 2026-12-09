@@ -25,7 +25,7 @@ pub(super) fn install(app: &AppHandle, state_dir: &Path) -> tauri::Result<()> {
         let (width, height, title) = if i == 0 {
             (392., 318., "NestLink · 远程控制请求")
         } else {
-            (665., 72., "NestLink · 远程控制提示")
+            (600., 64., "NestLink · 远程控制提示")
         };
         let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(asset.into()))
             .title(title)

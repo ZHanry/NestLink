@@ -151,6 +151,55 @@ async fn file_read_permission_does_not_authorize_the_write_channel() -> Result {
 }
 
 #[tokio::test]
+async fn host_withdraws_file_access_and_discards_an_uncommitted_upload() -> Result {
+    use nestlink_protocol::permissions::HostPermissionGroup;
+    let temporary = tempfile::tempdir()?;
+    let area = temporary.path().join("received");
+    let (root, roots, _keep) = writable(&area, 4, 4)?;
+    let mut sessions = Sessions::new(false, vec![Permission::View, Permission::FileWrite]).await?;
+    let mut server = FileWriteServer::start(&mut sessions.h, 9, roots)?;
+    let monitor = server.monitor();
+    let mut client = FileWriteClient::attach(&mut sessions.c, 9)?;
+    let id = random_id();
+    let mut upload = client.open(&id, &root, "done", 4, digest(b"data")).await?;
+    client.write_chunk(&mut upload, chunk(0, b"data")).await?;
+    sessions
+        .h
+        .lease_control()
+        .revoke_host_permission(9, HostPermissionGroup::Files)?;
+    let state = written(&monitor, &id, |state| {
+        state.file_closed && state.temporary_removed
+    })
+    .await?;
+    assert!(!state.published);
+    assert_eq!(
+        code(
+            client
+                .commit(&mut upload)
+                .await
+                .err()
+                .ok_or("withdrawn upload committed")?
+        )?,
+        FileWriteErrorCode::FileWriteDenied
+    );
+    assert!(!area.join("done").exists());
+    no_partial(&area)?;
+    client.retire()?;
+    sessions
+        .c
+        .send(Channel::Video, b"view remains available")
+        .await?;
+    assert_eq!(
+        sessions.h.receive().await?.payload,
+        b"view remains available"
+    );
+    server.shutdown(StopReason::ExplicitExit).await?;
+    sessions.c.shutdown(StopReason::ExplicitExit).await?;
+    sessions.h.shutdown(StopReason::ExplicitExit).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancellation_and_independent_root_revocation_clean_real_partial_files() -> Result {
     for revoked in [false, true] {
         let temporary = tempfile::tempdir()?;

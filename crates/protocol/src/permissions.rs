@@ -1,6 +1,28 @@
 use crate::Permission;
 use serde::{Deserialize, Serialize};
 
+/// A group the receiving device can withdraw from a live hosted session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostPermissionGroup {
+    Input,
+    Clipboard,
+    Files,
+}
+
+impl HostPermissionGroup {
+    pub const ALL: [Self; 3] = [Self::Input, Self::Clipboard, Self::Files];
+
+    pub fn for_permission(permission: Permission) -> Option<Self> {
+        match permission {
+            Permission::Input => Some(Self::Input),
+            Permission::ClipboardRead | Permission::ClipboardWrite => Some(Self::Clipboard),
+            Permission::FileRead | Permission::FileWrite => Some(Self::Files),
+            _ => None,
+        }
+    }
+}
+
 /// A form's selected capabilities. Decisions to authorize these capabilities
 /// are still made by the signed remote-access protocol.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

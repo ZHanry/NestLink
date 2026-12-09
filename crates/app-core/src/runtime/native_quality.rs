@@ -210,6 +210,7 @@ mod tests {
             recovery_chain_origin_generation: None,
             status: NativeSessionStatus::Connected,
             host_view_authorized: false,
+            host_permissions: Vec::new(),
             path: Some(Path::Direct as i32),
             quality: Some(selected_carrier(
                 &Candidate {

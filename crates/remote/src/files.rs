@@ -2,6 +2,7 @@
 //! outside the lease lock. No file path is an ambient filesystem authority.
 use crate::{ChannelReceiver, ChannelRuntime, ChannelSender, LeaseControl, RemoteError};
 use nestlink_identity::digest;
+use nestlink_protocol::permissions::HostPermissionGroup;
 use nestlink_protocol::{
     FILE_OPERATION_MS, FILE_PAYLOAD_BYTES, FILE_READ_ACTIVE, FILE_READ_TRANSFERS,
     FILE_WORKER_CLEANUP_MS, FileReadChunk, FileReadEnd, FileReadErrorCode, FileReadFailure,
@@ -182,6 +183,19 @@ struct WorkerReply {
     message: NativeFileRead,
     disclosure: Option<Arc<dyn FileReadConsent>>,
 }
+struct ReadDisclosure {
+    lease: LeaseControl,
+    consent: Option<Arc<dyn FileReadConsent>>,
+}
+impl FileReadConsent for ReadDisclosure {
+    fn check(&self) -> io::Result<()> {
+        self.lease
+            .check_host_permission(HostPermissionGroup::Files)?;
+        self.consent
+            .as_ref()
+            .map_or(Ok(()), |consent| consent.check())
+    }
+}
 struct ReadTransfer {
     source: Box<dyn FileReadSource>,
     manifest: FileReadManifest,
@@ -239,6 +253,16 @@ fn failure(error: io::Error) -> Action {
     Action::Failure(FileReadFailure { code: code as i32 })
 }
 impl<D: FileReadDevice> Reader<D> {
+    fn withdraw(&mut self) {
+        self.transfers.clear();
+        self.consents.clear();
+        self.revoked.clear();
+        self.expired.clear();
+        if let Some((_, reply)) = &mut self.previous {
+            reply.message.action = Some(file_access_withdrawn());
+            reply.disclosure = None;
+        }
+    }
     fn retire_revoked(&mut self) {
         self.device.retire_revoked();
         for (id, consent) in &self.consents {
@@ -274,9 +298,16 @@ impl<D: FileReadDevice> Reader<D> {
         &mut self,
         request: NativeFileRead,
         started: Instant,
-        check: &mut dyn FnMut() -> io::Result<()>,
+        transport_check: &mut dyn FnMut() -> io::Result<()>,
+        lease: &LeaseControl,
     ) -> io::Result<WorkerReply> {
-        check()?;
+        transport_check()?;
+        let withdrawn = || lease.host_permission_revoked(HostPermissionGroup::Files);
+        let mut operation_check = || {
+            transport_check()?;
+            lease.check_host_permission(HostPermissionGroup::Files)
+        };
+        let check: &mut dyn FnMut() -> io::Result<()> = &mut operation_check;
         self.retire_revoked();
         if request.sequence == self.sequence {
             let mut reply = self
@@ -285,7 +316,7 @@ impl<D: FileReadDevice> Reader<D> {
                 .filter(|(old, _)| old == &request)
                 .map(|(_, reply)| reply.clone())
                 .ok_or_else(|| rejected("file retry differs from the original request"))?;
-            let error = if self.revoked.contains(&request.transfer_id) {
+            let error = if withdrawn() || self.revoked.contains(&request.transfer_id) {
                 Some(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "local root consent revoked",
@@ -317,6 +348,48 @@ impl<D: FileReadDevice> Reader<D> {
         }
         let mut reply = request.clone();
         let mut disclosure = None;
+        let action = if withdrawn() {
+            Ok(file_access_withdrawn())
+        } else {
+            self.perform(&request, started, check, &mut disclosure)
+        };
+        transport_check()?;
+        let action = if withdrawn() {
+            self.withdraw();
+            disclosure = None;
+            file_access_withdrawn()
+        } else {
+            action?
+        };
+        reply.action = Some(action);
+        if let Some(guard) = &disclosure
+            && let Err(error) = guard.check()
+        {
+            self.transfers
+                .get_mut(&request.transfer_id)
+                .and_then(Option::take);
+            reply.action = Some(failure(error));
+            disclosure = None;
+        }
+        reply
+            .validate()
+            .map_err(|_| io::Error::other("invalid file worker reply"))?;
+        self.sequence = request.sequence;
+        let reply = WorkerReply {
+            message: reply,
+            disclosure,
+        };
+        self.previous = Some((request, reply.clone()));
+        Ok(reply)
+    }
+
+    fn perform(
+        &mut self,
+        request: &NativeFileRead,
+        started: Instant,
+        check: &mut dyn FnMut() -> io::Result<()>,
+        disclosure: &mut Option<Arc<dyn FileReadConsent>>,
+    ) -> io::Result<Action> {
         let action = match request.action.as_ref() {
             Some(Action::Open(open)) => {
                 if !self.reserve(&request.transfer_id)? {
@@ -341,7 +414,7 @@ impl<D: FileReadDevice> Reader<D> {
                             }));
                         }
                         // Validate adapter output before accepting it into state.
-                        let mut probe = reply.clone();
+                        let mut probe = request.clone();
                         probe.action = Some(Action::Manifest(manifest.clone()));
                         probe
                             .validate()
@@ -360,19 +433,10 @@ impl<D: FileReadDevice> Reader<D> {
                     opened.unwrap_or_else(failure)
                 }
             }
+            Some(Action::Next(_)) if self.revoked.contains(&request.transfer_id) => {
+                file_access_withdrawn()
+            }
             Some(Action::Next(next)) => {
-                if self.revoked.contains(&request.transfer_id) {
-                    reply.action = Some(Action::Failure(FileReadFailure {
-                        code: FileReadErrorCode::FileReadDenied as i32,
-                    }));
-                    self.sequence = request.sequence;
-                    let reply = WorkerReply {
-                        message: reply,
-                        disclosure: None,
-                    };
-                    self.previous = Some((request, reply.clone()));
-                    return Ok(reply);
-                }
                 let slot = self
                     .transfers
                     .get_mut(&request.transfer_id)
@@ -436,7 +500,7 @@ impl<D: FileReadDevice> Reader<D> {
                                     Some(Transfer::Browse(transfer)),
                                 );
                             }
-                            disclosure = Some(guard);
+                            *disclosure = Some(guard);
                             Action::BrowsePage(page)
                         }
                         Err(error) => failure(error),
@@ -468,7 +532,7 @@ impl<D: FileReadDevice> Reader<D> {
                             if !page.next_cursor.is_empty() {
                                 *slot = Some(Transfer::Browse(transfer));
                             }
-                            disclosure = Some(guard);
+                            *disclosure = Some(guard);
                             Action::BrowsePage(page)
                         }
                         Err(error) => failure(error),
@@ -476,6 +540,7 @@ impl<D: FileReadDevice> Reader<D> {
                 }
             }
             Some(Action::RootsRequest(_)) => {
+                check()?;
                 let listing = self.device.list_roots(check)?;
                 check()?;
                 listing.consent.check()?;
@@ -485,7 +550,7 @@ impl<D: FileReadDevice> Reader<D> {
                 roots
                     .validate_file_read()
                     .map_err(|_| io::Error::other("file root listing violates wire bounds"))?;
-                disclosure = Some(listing.consent);
+                *disclosure = Some(listing.consent);
                 Action::Roots(roots)
             }
             Some(Action::Cancel(true)) => {
@@ -501,27 +566,7 @@ impl<D: FileReadDevice> Reader<D> {
                 ));
             }
         };
-        check()?;
-        reply.action = Some(action);
-        if let Some(guard) = &disclosure
-            && let Err(error) = guard.check()
-        {
-            self.transfers
-                .get_mut(&request.transfer_id)
-                .and_then(Option::take);
-            reply.action = Some(failure(error));
-            disclosure = None;
-        }
-        reply
-            .validate()
-            .map_err(|_| io::Error::other("invalid file worker reply"))?;
-        self.sequence = request.sequence;
-        let reply = WorkerReply {
-            message: reply,
-            disclosure,
-        };
-        self.previous = Some((request, reply.clone()));
-        Ok(reply)
+        Ok(action)
     }
 }
 impl FileReadServer {
@@ -584,7 +629,11 @@ impl FileReadServer {
                             })
                     };
                     loop {
-                        reader.retire_revoked();
+                        if worker_lease.host_permission_revoked(HostPermissionGroup::Files) {
+                            reader.withdraw();
+                        } else {
+                            reader.retire_revoked();
+                        }
                         if check().is_err() {
                             return Ok::<_, io::Error>(());
                         }
@@ -593,7 +642,8 @@ impl FileReadServer {
                             Err(mpsc::RecvTimeoutError::Timeout) => continue,
                             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                         };
-                        let result = reader.handle(work.request, work.submitted, &mut check);
+                        let result =
+                            reader.handle(work.request, work.submitted, &mut check, &worker_lease);
                         let terminal = result.is_err();
                         if work.reply.send(result).is_err() || terminal {
                             return Ok(());
@@ -731,7 +781,10 @@ async fn serve(
         };
         lease.check_channel_binding(Channel::FileRead, generation)?;
         let bytes = file_operation(deadline, || Ok(reply.message.encode_validated()?))?;
-        let fallback = if reply.disclosure.is_some() {
+        let fallback = if !matches!(
+            reply.message.action,
+            Some(Action::Failure(_) | Action::Cancelled(_))
+        ) {
             Some(file_operation(deadline, || {
                 let mut denied = reply.message.clone();
                 denied.action = Some(Action::Failure(FileReadFailure {
@@ -747,7 +800,11 @@ async fn serve(
             None
         };
         let send = async {
-            if let (Some(disclosure), Some((denied, expired))) = (reply.disclosure, fallback) {
+            if let Some((denied, expired)) = fallback {
+                let disclosure = Arc::new(ReadDisclosure {
+                    lease: lease.clone(),
+                    consent: reply.disclosure,
+                });
                 sender
                     .send_checked_file_read(&bytes, disclosure, denied, expired)
                     .await
@@ -762,4 +819,10 @@ async fn serve(
             })??;
         file_deadline(deadline)?;
     }
+}
+
+fn file_access_withdrawn() -> Action {
+    Action::Failure(FileReadFailure {
+        code: FileReadErrorCode::FileReadDenied as i32,
+    })
 }

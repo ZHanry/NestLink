@@ -85,7 +85,12 @@ impl DesktopApp {
         }
     }
 
-    fn native_quality_panel(&self, ui: &mut egui::Ui, generation: u64, state: &NativeDisplayState) {
+    pub(crate) fn native_quality_panel(
+        &self,
+        ui: &mut egui::Ui,
+        generation: u64,
+        state: &NativeDisplayState,
+    ) {
         let Some(quality) = state.video_settings.as_ref() else {
             return;
         };

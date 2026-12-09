@@ -1262,6 +1262,12 @@ impl WebRtcHostPeer {
         ))
     }
 
+    pub fn proved_lease_control(&self) -> Option<LeaseControl> {
+        self.lease
+            .clone()
+            .filter(|_| self.proof_complete.load(Ordering::Acquire))
+    }
+
     /// Maintains the proved lease, reads the current signed controller signal
     /// and publishes its answer. Call regularly even while signaling is idle.
     /// Returns `false` when no new offer is waiting.

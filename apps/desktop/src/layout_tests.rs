@@ -546,35 +546,37 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
                 assert!(workspace.app.bridge.layout_submission().is_none());
                 let disconnect = if english { "Disconnect" } else { "断开" };
                 let route = if english {
-                    "Connected · Direct"
+                    "●  Direct"
                 } else {
-                    "已连接 · 直连"
+                    "●  直连"
                 };
-                assert_eq!(workspace.label_bounds(route).len(), 1);
+                assert_eq!(workspace.bounds(route).len(), 1);
                 let baseline = workspace.bounds(disconnect);
                 assert_eq!(baseline.len(), 1);
                 assert!(
                     egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(baseline[0])
                 );
-                assert!(baseline[0].right() > size.x - 32.);
-                assert!(baseline[0].bottom() < 72.);
+                assert!(baseline[0].right() < size.x - 16.);
+                assert!(baseline[0].bottom() < 110.);
                 for (zh, en, tool) in [
                     ("会话文件", "Session files", 1),
                     ("会话剪贴板", "Session clipboard", 2),
                     ("选择显示器", "Choose display", 3),
                     ("键鼠控制", "Keyboard and mouse", 4),
-                    ("会话音频", "Session audio", 5),
+                    ("画质", "Quality", 6),
                     ("会话设置", "Session settings", 0),
                 ] {
                     workspace.click(size, if english { en } else { zh });
                     assert!(workspace.app.remote_tools_open);
                     assert_eq!(workspace.app.workspace.remote_session_tool, tool);
                     assert!(!workspace.app.native_control_enabled);
-                    assert_eq!(
-                        workspace.bounds(disconnect),
-                        baseline,
-                        "opening tools moved disconnect"
-                    );
+                    // The drawer changes the canvas on the layout following the click.
+                    for _ in 0..3 {
+                        workspace.frame(size, vec![]);
+                    }
+                    let moved = workspace.bounds(disconnect);
+                    assert_eq!(moved.len(), 1);
+                    assert!(moved[0].right() < baseline[0].right());
                 }
                 assert!(
                     workspace.app.bridge.layout_submission().is_none(),
@@ -590,6 +592,35 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
     }
 }
 
+#[test]
+fn fullscreen_session_toolbar_hides_on_idle_and_returns_at_the_top() {
+    let mut workspace = session_workspace();
+    let size = egui::vec2(980., 660.);
+    let frame = |time, events| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .fullscreen = Some(true);
+        raw
+    };
+    workspace.raw_frame(frame(1., Vec::new()));
+    workspace.raw_frame(frame(2., Vec::new()));
+    assert!(!workspace.app.remote_toolbar_hidden);
+    workspace.raw_frame(frame(4.1, Vec::new()));
+    assert!(workspace.app.remote_toolbar_hidden);
+    workspace.raw_frame(frame(
+        4.2,
+        vec![egui::Event::PointerMoved(egui::pos2(420., 2.))],
+    ));
+    assert!(!workspace.app.remote_toolbar_hidden);
+}
+
 fn independent_offline_snapshot() -> Snapshot {
     let mut snapshot = Snapshot::default();
     let request_id = "00000000-0000-4000-8000-000000000030".to_owned();
@@ -599,6 +630,7 @@ fn independent_offline_snapshot() -> Snapshot {
         lease_sequence: 2,
         status: NativeSessionStatus::Connected,
         host_view_authorized: false,
+        host_permissions: Vec::new(),
         path: Some(1),
         quality: None,
         recovery_chain_origin_generation: None,
@@ -1525,27 +1557,30 @@ impl Workspace {
     }
 
     fn frame(&mut self, size: egui::Vec2, events: Vec<egui::Event>) {
+        self.raw_frame(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        });
+    }
+
+    fn raw_frame(&mut self, raw: egui::RawInput) {
         // The native runner drains bridge replies in App::logic before ui.
         // Exercise that same state transition without maintenance/tray work.
         self.app.notices(&self.context);
-        let mut output = self.context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                if self.session_surface {
-                    let snapshot = self.app.bridge.snapshot();
-                    // Match the production independent viewport's central frame and background.
-                    egui::CentralPanel::default().show_inside(ui, |ui| {
+        let mut output = self.context.run_ui(raw, |ui| {
+            if self.session_surface {
+                let snapshot = self.app.bridge.snapshot();
+                // Match the production independent viewport's central frame and background.
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show_inside(ui, |ui| {
                         self.session_action = self.app.remote_viewport_contents(ui, &snapshot);
                     });
-                } else {
-                    self.app.ui(ui, &mut eframe::Frame::_new_kittest());
-                }
-            },
-        );
+            } else {
+                self.app.ui(ui, &mut eframe::Frame::_new_kittest());
+            }
+        });
         let update = output
             .platform_output
             .accesskit_update
@@ -1926,6 +1961,7 @@ fn incoming_requests_and_browser_host_lifecycle_do_not_push_device_controls() {
                 lease_sequence: 0,
                 status: BrowserHostStatus::Establishing,
                 host_view_authorized: false,
+                host_permissions: Vec::new(),
                 binding: None,
                 displays: nestlink_app_core::BrowserHostDisplayView {
                     approval_required: true,
@@ -1979,6 +2015,7 @@ fn browser_popup_snapshot() -> Snapshot {
         lease_sequence: 1,
         status: BrowserHostStatus::Connected,
         host_view_authorized: true,
+        host_permissions: Vec::new(),
         binding: None,
         displays: Default::default(),
         data: Default::default(),

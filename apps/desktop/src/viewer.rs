@@ -125,17 +125,19 @@ impl eframe::App for Viewer {
                 focused,
                 egui::ViewportClass::Root,
             );
-            egui::CentralPanel::default().show_inside(parent, |ui| {
-                match self.desktop.remote_viewport_contents(ui, &snapshot) {
-                    RemoteViewportAction::Close => {
-                        self.desktop.begin_remote_viewport_close(&snapshot)
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show_inside(parent, |ui| {
+                    match self.desktop.remote_viewport_contents(ui, &snapshot) {
+                        RemoteViewportAction::Close => {
+                            self.desktop.begin_remote_viewport_close(&snapshot)
+                        }
+                        RemoteViewportAction::Retry => {
+                            self.desktop.retry_remote_viewport_close(&snapshot)
+                        }
+                        RemoteViewportAction::None => {}
                     }
-                    RemoteViewportAction::Retry => {
-                        self.desktop.retry_remote_viewport_close(&snapshot)
-                    }
-                    RemoteViewportAction::None => {}
-                }
-            });
+                });
             self.desktop.confirmations(&context, &snapshot);
         } else {
             egui::CentralPanel::default().show_inside(parent, |ui| {

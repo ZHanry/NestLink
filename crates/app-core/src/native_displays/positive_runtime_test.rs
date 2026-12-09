@@ -76,6 +76,7 @@ fn core_handle(core: &AppCore, host: bool) -> (CoreHandle, watch::Sender<Arc<Sna
         lease_sequence: 1,
         status: NativeSessionStatus::Connected,
         host_view_authorized: host,
+        host_permissions: Vec::new(),
         path: Some(nestlink_protocol::Path::Direct as i32),
         quality: None,
         recovery_chain_origin_generation: None,

@@ -182,6 +182,7 @@ pub struct BrowserHostChannels {
     pub display_offer: oneshot::Sender<BrowserHostDisplayOffer>,
     pub display_approval: watch::Receiver<Option<BrowserHostDisplayApproval>>,
     pub ready: oneshot::Sender<Result<BrowserHostReady, BrowserHostFailure>>,
+    pub lease: watch::Sender<Option<nestlink_remote::LeaseControl>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,6 +330,7 @@ pub async fn run_browser_host(
         display_offer,
         mut display_approval,
         ready: ready_sender,
+        lease,
     } = channels;
     let started = Instant::now();
     let request_sha256 = nestlink_identity::digest(request_id.as_bytes());
@@ -762,6 +764,7 @@ pub async fn run_browser_host(
             }
             if answered && !connected {
                 connected = true;
+                lease.send_replace(peer.as_ref().and_then(WebRtcHostPeer::proved_lease_control));
                 if let Some((_connection_generation, lease_sequence, path)) =
                     peer.as_ref().and_then(WebRtcHostPeer::proved_session_info)
                     && let Some(ready_info) = ready_info.as_mut()

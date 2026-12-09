@@ -252,6 +252,8 @@ pub struct NativeSessionView {
     /// True only for a connected, locally hosted session whose validated
     /// permit grants View. UI capture sources use this as their authorization gate.
     pub host_view_authorized: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_permissions: Vec<i32>,
     pub path: Option<i32>,
     /// Local observations of this exact proved session. Old IPC snapshots may
     /// omit this field; unknown/expired measurements remain `None`.
@@ -337,6 +339,8 @@ pub struct BrowserHostView {
     pub lease_sequence: u64,
     pub status: BrowserHostStatus,
     pub host_view_authorized: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_permissions: Vec<i32>,
     /// Exact permit/proof identity for this browser endpoint. The Core
     /// generation used by IPC is deliberately separate from this stable
     /// session binding, so ordinary UI actions do not invalidate it.
@@ -511,6 +515,7 @@ pub enum OperationKind {
     IssueRemotePermit,
     StartNativeSession,
     StopNativeSession,
+    RevokeHostPermission,
     StartBrowserHost,
     StopBrowserHost,
     StartLocalServiceHost,

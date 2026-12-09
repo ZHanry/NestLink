@@ -1053,7 +1053,7 @@ fn host_action(
 ) -> Result<(), Problem> {
     let expected = match action {
         HostAction::Accept { .. } | HostAction::Reject { .. } => 0,
-        HostAction::End { .. } => 1,
+        HostAction::End { .. } | HostAction::Revoke { .. } => 1,
     };
     if host_windows::index(window.label()) != Some(expected) {
         return Err(Problem::AccessDenied);

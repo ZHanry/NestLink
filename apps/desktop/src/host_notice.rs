@@ -670,6 +670,7 @@ mod tests {
                     lease_sequence: 1,
                     status: BrowserHostStatus::Connected,
                     host_view_authorized: true,
+                    host_permissions: Vec::new(),
                     binding: None,
                     displays: Default::default(),
                     data: Default::default(),

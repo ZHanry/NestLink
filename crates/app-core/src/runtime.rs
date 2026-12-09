@@ -2326,6 +2326,7 @@ struct NativeRecoveryContext {
     core_generation: u64,
     server: ApprovedServer,
     deadline: Option<Instant>,
+    withdrawn_permissions: Vec<nestlink_protocol::permissions::HostPermissionGroup>,
 }
 struct NativeRecoverySource {
     key: NativeSessionKey,
@@ -2392,6 +2393,7 @@ struct BrowserHostRuntime {
     server: ApprovedServer,
     cancel: watch::Sender<bool>,
     display_approval: watch::Sender<Option<BrowserHostDisplayApproval>>,
+    lease: watch::Receiver<Option<nestlink_remote::LeaseControl>>,
     events: mpsc::Receiver<BrowserHostEvent>,
     start_envelope: Option<Envelope>,
 }
@@ -2925,6 +2927,30 @@ impl Actor {
                     None,
                 );
                 self.publish();
+                return;
+            }
+            if let Some(Action::RevokeHostPermission {
+                request_id,
+                connection_generation,
+                browser,
+                group,
+            }) = envelope.action.as_ref()
+            {
+                let failure = self
+                    .revoke_host_permission(request_id, *connection_generation, *browser, *group)
+                    .err();
+                self.deliver(
+                    envelope,
+                    if failure.is_some() {
+                        OperationStatus::Failed
+                    } else {
+                        OperationStatus::Succeeded
+                    },
+                    RemoteEffect::None,
+                    failure,
+                    PublicOutput::None,
+                    None,
+                );
                 return;
             }
             self.record(envelope.result(
@@ -4441,6 +4467,7 @@ impl Actor {
                 recovery_chain_origin_generation: None,
                 status: NativeSessionStatus::Establishing,
                 host_view_authorized: false,
+                host_permissions: Vec::new(),
                 path: None,
                 quality: None,
                 stop_reason: None,
@@ -4599,6 +4626,7 @@ impl Actor {
         let server = client.server.clone();
         let (cancel, cancel_rx) = watch::channel(false);
         let (display_approval, display_approval_rx) = watch::channel(None);
+        let (lease_tx, lease) = watch::channel(None);
         let (event_tx, events) = mpsc::channel(2);
         let (display_offer_tx, display_offer_rx) = oneshot::channel();
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -4621,6 +4649,7 @@ impl Actor {
                     display_offer: display_offer_tx,
                     display_approval: display_approval_rx,
                     ready: ready_tx,
+                    lease: lease_tx,
                 },
             );
             tokio::pin!(runner);
@@ -4697,6 +4726,7 @@ impl Actor {
                 lease_sequence,
                 status: BrowserHostStatus::Establishing,
                 host_view_authorized: false,
+                host_permissions: Vec::new(),
                 binding: None,
                 displays: crate::BrowserHostDisplayView::default(),
                 data: BrowserHostDataView::default(),
@@ -4716,6 +4746,7 @@ impl Actor {
             server,
             cancel,
             display_approval,
+            lease,
             events,
             start_envelope: Some(envelope),
         });
@@ -4851,6 +4882,12 @@ impl Actor {
                         lease_sequence: ready.lease_sequence,
                         status: BrowserHostStatus::Connected,
                         host_view_authorized: true,
+                        host_permissions: host
+                            .lease
+                            .borrow()
+                            .clone()
+                            .and_then(|lease| lease.active_host_permissions().ok())
+                            .unwrap_or_default(),
                         binding: Some(ready.binding),
                         displays: ready.displays,
                         data: ready.data,
@@ -4891,6 +4928,7 @@ impl Actor {
                         lease_sequence,
                         status,
                         host_view_authorized: false,
+                        host_permissions: Vec::new(),
                         binding: None,
                         displays: crate::BrowserHostDisplayView::default(),
                         data: BrowserHostDataView::default(),
@@ -5014,6 +5052,7 @@ impl Actor {
                 lease_sequence: exit.lease_sequence,
                 status,
                 host_view_authorized: false,
+                host_permissions: Vec::new(),
                 binding: None,
                 displays: crate::BrowserHostDisplayView::default(),
                 data: BrowserHostDataView::default(),
@@ -5042,6 +5081,7 @@ impl Actor {
                 lease_sequence: host.lease_sequence,
                 status: BrowserHostStatus::Failed,
                 host_view_authorized: false,
+                host_permissions: Vec::new(),
                 binding: None,
                 displays: crate::BrowserHostDisplayView::default(),
                 data: BrowserHostDataView::default(),
@@ -5144,6 +5184,60 @@ impl Actor {
         if self.native_poll_due() {
             self.start_native_permit_poll();
         }
+    }
+    fn revoke_host_permission(
+        &mut self,
+        request_id: &str,
+        generation: u64,
+        browser: bool,
+        group: nestlink_protocol::permissions::HostPermissionGroup,
+    ) -> Result<(), Failure> {
+        let invalid = || Failure::local(FailureKind::StaleGeneration);
+        let (lease, permissions) = if browser {
+            let host = self
+                .browser_host
+                .as_ref()
+                .filter(|host| {
+                    host.request_id == request_id && host.connection_generation == generation
+                })
+                .ok_or_else(invalid)?;
+            let lease = host.lease.borrow().clone().ok_or_else(invalid)?;
+            let view = self
+                .view
+                .browser_host
+                .data
+                .as_mut()
+                .filter(|view| view.status == BrowserHostStatus::Connected)
+                .ok_or_else(invalid)?;
+            (lease, &mut Arc::make_mut(view).host_permissions)
+        } else {
+            self.native_session_key
+                .as_ref()
+                .filter(|key| {
+                    key.is_host
+                        && key.request_id == request_id
+                        && key.connection_generation == generation
+                })
+                .ok_or_else(invalid)?;
+            let lease = self
+                .native_session_control
+                .as_ref()
+                .ok_or_else(invalid)?
+                .lease_control();
+            let view = self
+                .view
+                .native_session
+                .data
+                .as_mut()
+                .filter(|view| view.status == NativeSessionStatus::Connected)
+                .ok_or_else(invalid)?;
+            (lease, &mut Arc::make_mut(view).host_permissions)
+        };
+        lease
+            .revoke_host_permission(generation, group)
+            .map_err(|_| Failure::local(FailureKind::NativeSessionUnavailable))?;
+        *permissions = lease.active_host_permissions().unwrap_or_default();
+        Ok(())
     }
     fn request_native_stop(&mut self, reason: StopReason, target: Option<(&str, u64)>) -> bool {
         let matches_target = |request_id: &str, connection_generation: u64| {
@@ -5297,6 +5391,7 @@ impl Actor {
                 recovery_chain_origin_generation,
                 status,
                 host_view_authorized: false,
+                host_permissions: Vec::new(),
                 path,
                 quality: None,
                 stop_reason: reason,
@@ -5823,7 +5918,25 @@ impl Actor {
                     && cancelled.is_none()
                     && !(key.is_host && self.view.remote_control_paused)
                     && !deadline_expired
-                    && self.native_recovery_context_current(&established.recovery);
+                    && self.native_recovery_context_current(&established.recovery)
+                    && established
+                        .recovery
+                        .withdrawn_permissions
+                        .iter()
+                        .all(|group| {
+                            control
+                                .lease_control()
+                                .revoke_host_permission(key.connection_generation, *group)
+                                .is_ok()
+                        });
+                let host_permissions = if accepted && key.is_host {
+                    control
+                        .lease_control()
+                        .active_host_permissions()
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let recovery_chain_origin_generation =
                     expected_connection_generation.and_then(|previous| {
                         let stopped = self.view.native_session.data.as_ref()?;
@@ -5973,13 +6086,19 @@ impl Actor {
                 let (route_poll, mut route_requests) = mpsc::channel(1);
                 self.native_route_poll = Some(route_poll);
                 self.native_session_task = Some(tokio::spawn(async move {
-                    let recovery_context = established.recovery;
+                    let mut recovery_context = established.recovery;
                     let mut session = established.session;
                     let stopped = session
                         .wait_owned(&mut route_requests, &recovery_context)
                         .await;
                     if let Some(control) = stop_control {
                         stop_key.lease_sequence = control.lease_sequence();
+                        let lease = control.lease_control();
+                        recovery_context.withdrawn_permissions =
+                            nestlink_protocol::permissions::HostPermissionGroup::ALL
+                                .into_iter()
+                                .filter(|group| lease.host_permission_revoked(*group))
+                                .collect();
                     }
                     // Keep the decoder owner alive until the transport's
                     // actual stop receipt; its presentation handle is inert
@@ -6124,6 +6243,7 @@ impl Actor {
                             NativeSessionStatus::Stopping
                         },
                         host_view_authorized: accepted && key.host_view_authorized,
+                        host_permissions,
                         path: Some(key.path),
                         quality: accepted.then_some(initial_quality),
                         stop_reason: None,
@@ -6216,6 +6336,7 @@ impl Actor {
                             NativeSessionStatus::Failed
                         },
                         host_view_authorized: false,
+                        host_permissions: Vec::new(),
                         path: None,
                         quality: None,
                         stop_reason,
@@ -6384,6 +6505,7 @@ async fn establish_native_session(
                 core_generation,
                 server: client.server.clone(),
                 deadline: None,
+                withdrawn_permissions: Vec::new(),
             },
         });
     }
@@ -6403,6 +6525,7 @@ async fn establish_native_session(
                 core_generation,
                 server: client.server.clone(),
                 deadline: None,
+                withdrawn_permissions: Vec::new(),
             },
         });
     }
@@ -6448,6 +6571,7 @@ async fn establish_native_session(
             core_generation,
             server: client.server.clone(),
             deadline: None,
+            withdrawn_permissions: Vec::new(),
         },
     })
 }
@@ -6828,6 +6952,7 @@ mod browser_host_data_contract_tests {
             lease_sequence: 4,
             status: BrowserHostStatus::Connected,
             host_view_authorized: true,
+            host_permissions: Vec::new(),
             binding: Some(binding),
             displays: crate::BrowserHostDisplayView::default(),
             data: BrowserHostDataView::default(),
@@ -6929,6 +7054,7 @@ mod browser_host_data_contract_tests {
             lease_sequence: 4,
             status: NativeSessionStatus::Connected,
             host_view_authorized: true,
+            host_permissions: Vec::new(),
             path: Some(1),
             quality: None,
             recovery_chain_origin_generation: None,
@@ -7114,6 +7240,7 @@ mod tests {
             // The host has View authority, but the fresh display offer still
             // requires a separate local display approval.
             host_view_authorized: true,
+            host_permissions: Vec::new(),
             binding: Some(binding.clone()),
             displays: crate::BrowserHostDisplayView {
                 catalog: Some(catalog.clone()),

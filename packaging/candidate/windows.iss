@@ -50,7 +50,7 @@ PrivilegesRequired=lowest
 #endif
 AppVersion={#Version}
 #if Stable == "1"
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion={#Version}.0
 #else
 VersionInfoVersion=1.0.0.2
 #endif

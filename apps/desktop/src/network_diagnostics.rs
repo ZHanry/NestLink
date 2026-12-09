@@ -237,6 +237,7 @@ mod tests {
                     lease_sequence: 1,
                     status: NativeSessionStatus::Connected,
                     host_view_authorized: false,
+                    host_permissions: Vec::new(),
                     path: Some(2),
                     quality: None,
                     recovery_chain_origin_generation: None,

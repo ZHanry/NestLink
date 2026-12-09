@@ -365,6 +365,49 @@ async fn typed_clipboard_tls_and_quic_unicode_empty_formats_and_separate_revocat
 }
 
 #[tokio::test]
+async fn host_withdraws_both_clipboard_directions_during_an_in_flight_read() -> Result {
+    use nestlink_protocol::permissions::HostPermissionGroup;
+    let mut sessions = sessions(false, true, true).await?;
+    let gate = Arc::new(Gate::default());
+    let state = State::new(Some(gate.clone()), None, false);
+    let fixture = device(&sessions, state.clone());
+    let mut server = ClipboardServer::start(&mut sessions.h, BOTH, fixture)?;
+    let mut owner = NativeClipboardOwner::attach(&mut sessions.c, 9, BOTH)?;
+    let handle = owner.handle();
+    let pending = handle.read_remote()?;
+    entered(&gate).await?;
+    sessions
+        .h
+        .lease_control()
+        .revoke_host_permission(9, HostPermissionGroup::Clipboard)?;
+    gate.release();
+    let denied = |result| {
+        matches!(
+            result,
+            Err(NativeClipboardError::Refused {
+                code: ClipboardErrorCode::ClipboardDenied,
+                effect: ClipboardWriteEffect::ClipboardWriteNotApplied,
+            })
+        )
+    };
+    assert!(denied(pending.wait().await?.result));
+    assert!(denied(handle.read_remote()?.wait().await?.result));
+    assert!(denied(
+        handle
+            .send(payload(
+                "fixture clipboard text",
+                Arc::new(AtomicBool::new(true)),
+                Instant::now() + Duration::from_secs(2),
+            )?)?
+            .wait()
+            .await?
+            .result
+    ));
+    assert_eq!(state.writes.load(Ordering::Acquire), 0);
+    stop(&mut sessions, &mut server, &mut owner).await
+}
+
+#[tokio::test]
 async fn read_revoked_while_os_call_pending_does_not_leak_old_text_or_revoke_write() -> Result {
     let mut sessions = sessions(false, true, true).await?;
     let gate = Arc::new(Gate::default());

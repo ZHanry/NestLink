@@ -1,6 +1,7 @@
 //! Epoch-bound input state. OS adapters implement only bounded synchronous
 //! injection; this layer owns pressed buttons, replay checks and revocation.
 use crate::{LeaseControl, RemoteError, StopHandler};
+use nestlink_protocol::permissions::HostPermissionGroup;
 use nestlink_protocol::{
     INPUT_BYTES, InputCommand, KeyInput, Permission, PointerInput, SCHEMA_VERSION, ScrollInput,
     decode_bounded, input_command::Action,
@@ -297,6 +298,9 @@ impl<D: InputDevice> StopHandler for Cleanup<D> {
             .0
             .lock()
             .map_err(|_| io::Error::other("input state poisoned"))?;
+        if state.cleanup_complete {
+            return Ok(());
+        }
         // Catch while the guard is alive: a platform panic must not poison the
         // state mutex and prevent the same owned buttons from being released.
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.device.check()))
@@ -425,6 +429,12 @@ impl<D: InputDevice> InputController<D> {
         deadline: Option<(Instant, u64)>,
     ) -> Result<bool, RemoteError> {
         let result = self.lease.operation(Permission::Input, || {
+            if self
+                .lease
+                .host_permission_revoked(HostPermissionGroup::Input)
+            {
+                return Ok(false);
+            }
             let mut state = self
                 .shared
                 .lock()
@@ -459,6 +469,12 @@ impl<D: InputDevice> InputController<D> {
         deadline: Option<(Instant, u64)>,
     ) -> Result<(), RemoteError> {
         let result = self.lease.operation(Permission::Input, || {
+            if self
+                .lease
+                .host_permission_revoked(HostPermissionGroup::Input)
+            {
+                return Ok(());
+            }
             let mut state = self
                 .shared
                 .lock()
@@ -480,6 +496,12 @@ impl<D: InputDevice> InputController<D> {
         sequence: u64,
     ) -> Result<bool, RemoteError> {
         let result = self.lease.operation(Permission::Input, || {
+            if self
+                .lease
+                .host_permission_revoked(HostPermissionGroup::Input)
+            {
+                return Ok(false);
+            }
             self.shared
                 .lock()
                 .map_err(|_| io::Error::other("input state poisoned"))?
@@ -515,10 +537,15 @@ impl<D: InputDevice> InputController<D> {
                 .shared
                 .lock()
                 .map_err(|_| io::Error::other("input state poisoned"))?;
-            state.release_held().map_or(Ok(()), Err)?;
-            state.device.check()?;
-            if let Some(source) = source {
-                state.device.select_source(source, layout)?;
+            if !self
+                .lease
+                .host_permission_revoked(HostPermissionGroup::Input)
+            {
+                state.release_held().map_or(Ok(()), Err)?;
+                state.device.check()?;
+                if let Some(source) = source {
+                    state.device.select_source(source, layout)?;
+                }
             }
             let input = state
                 .epoch

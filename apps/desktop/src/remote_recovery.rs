@@ -172,6 +172,7 @@ mod tests {
             recovery_chain_origin_generation: Some(9),
             status: NativeSessionStatus::Connected,
             host_view_authorized: false,
+            host_permissions: Vec::new(),
             path: Some(2),
             quality: None,
             stop_reason: None,

@@ -50,8 +50,8 @@ use bridge::{Bridge, InputLayoutUpdate, Notice, VideoUpdate};
 use eframe::egui;
 use nestlink_app_core::{
     Action, Authentication, BrowserHostStatus, NativeInputAction, NativeInputBinding,
-    NativeInputLayout, NativeSessionCleanup, NativeSessionStatus, OperationId, OperationKind,
-    OperationStatus, Page, Snapshot,
+    NativeSessionCleanup, NativeSessionStatus, OperationId, OperationKind, OperationStatus, Page,
+    Snapshot,
 };
 use nestlink_app_ipc::wire::{Command, ExitResult, SensitiveReply};
 use std::collections::BTreeSet;
@@ -213,6 +213,8 @@ pub struct DesktopApp {
     last_native_pointer_send: Option<std::time::Instant>,
     remote_viewport_open: bool,
     remote_tools_open: bool,
+    remote_toolbar_hidden: bool,
+    remote_toolbar_activity: Option<f64>,
     remote_viewport_target: Option<RemoteViewportTarget>,
     remote_viewport_owner: Option<remote_recovery::ViewportOwner>,
     remote_window_cleanup: Option<RemoteWindowCleanup>,
@@ -326,6 +328,8 @@ impl DesktopApp {
             last_native_pointer_send: None,
             remote_viewport_open: false,
             remote_tools_open: false,
+            remote_toolbar_hidden: false,
+            remote_toolbar_activity: None,
             remote_viewport_target: None,
             remote_viewport_owner: None,
             remote_window_cleanup: None,
@@ -547,15 +551,75 @@ impl DesktopApp {
         true
     }
 
-    fn video_panel(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            let connected = snapshot.native_session.data.as_ref().is_some_and(|session| {
-                session.status == NativeSessionStatus::Connected
-                    && self.remote_viewport_target.as_ref().is_some_and(|target| {
-                        session.request_id == target.request_id
-                            && session.connection_generation == target.connection_generation
+    fn session_input(&mut self, snapshot: &Snapshot) -> Option<InputLayoutUpdate> {
+        let runtime_id = self.bridge.runtime_id();
+        let selected_source = self
+            .bridge
+            .native_displays()
+            .and_then(|state| state.selected.map(|selected| selected.source));
+        let input = self.bridge.input_layout().filter(|input| {
+            native_input_layout_is_current(
+                input,
+                snapshot,
+                runtime_id.as_deref(),
+                self.video_binding.as_ref(),
+                self.video_layout,
+                selected_source,
+            )
+        });
+        if self.native_control_enabled
+            && !input.as_ref().is_some_and(|input| {
+                self.native_input_binding
+                    .as_ref()
+                    .is_some_and(|(generation, binding)| {
+                        *generation == input.ui_generation
+                            && native_input_binding_matches(binding, &input.layout.binding)
                     })
-            });
+            })
+        {
+            self.release_native_control();
+        }
+        let control_ready = self.session_input_ready(input.as_ref());
+        if self.connected && control_ready {
+            self.network_diagnostics.interactive(snapshot);
+        }
+        input
+    }
+
+    fn session_input_ready(&self, input: Option<&InputLayoutUpdate>) -> bool {
+        input.is_some() && self.video_image_ready() && self.video_status == VideoStatus::Streaming
+    }
+
+    fn toggle_session_input(&mut self, input: Option<&InputLayoutUpdate>) {
+        if self.native_control_enabled {
+            self.release_native_control();
+        } else if self.session_input_ready(input)
+            && let Some(input) = input
+        {
+            self.native_control_enabled = true;
+            self.native_input_binding = Some((input.ui_generation, input.layout.binding.clone()));
+        }
+    }
+
+    fn video_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &Snapshot,
+        input: Option<&InputLayoutUpdate>,
+        toolbar: egui::Rect,
+    ) {
+        egui::Frame::NONE.show(ui, |ui| {
+            let connected = snapshot
+                .native_session
+                .data
+                .as_ref()
+                .is_some_and(|session| {
+                    session.status == NativeSessionStatus::Connected
+                        && self.remote_viewport_target.as_ref().is_some_and(|target| {
+                            session.request_id == target.request_id
+                                && session.connection_generation == target.connection_generation
+                        })
+                });
             let status = match (connected, self.video_status, self.video_image_ready()) {
                 (false, _, _) => {
                     self.t("建立会话后将在此显示", "Start a session to view its screen")
@@ -573,96 +637,27 @@ impl DesktopApp {
                     self.t("正在准备画面…", "Preparing video…")
                 }
             };
-            let runtime_id = self.bridge.runtime_id();
-            let selected_source = self.bridge.native_displays().and_then(|state| state.selected.map(|selected| selected.source));
-            let input = self.bridge.input_layout().filter(|input| {
-                native_input_layout_is_current(
-                    input,
-                    snapshot,
-                    runtime_id.as_deref(),
-                    self.video_binding.as_ref(),
-                    self.video_layout,
-                    selected_source,
-                )
-            });
-            if self.native_control_enabled
-                && !input.as_ref().is_some_and(|input| {
-                    self.native_input_binding.as_ref().is_some_and(
-                        |(generation, binding)| {
-                            *generation == input.ui_generation
-                                && native_input_binding_matches(
-                                    binding,
-                                    &input.layout.binding,
-                                )
-                        },
-                    )
-                })
-            {
-                self.release_native_control();
-            }
-            let control_ready = input.is_some()
-                && self.video_image_ready()
-                && self.video_status == VideoStatus::Streaming;
-            if connected && self.connected && control_ready {
-                self.network_diagnostics.interactive(snapshot);
-            }
             let control_was_enabled = self.native_control_enabled;
-            let hint = if input.is_none() {
-                let authorized = self.remote_viewport_target.as_ref().and_then(|target|
-                    snapshot.selected_request.data.as_ref().filter(|request| request.id == target.request_id))
-                    .map(|request| request.permissions.contains(&(nestlink_protocol::Permission::Input as i32)));
-                if authorized == Some(false) {
-                    self.t("本次会话未授权键鼠控制。", "Keyboard and mouse control is not authorized for this session.")
-                } else {
-                    self.t("正在等待输入通道就绪。", "Waiting for the input channel.")
-                }
-            } else if self.native_control_enabled {
-                self.t("点击画面后使用键鼠；失去焦点时释放按键。", "Click the screen to use keyboard and mouse. Losing focus releases held inputs.")
-            } else {
-                self.t("输入通道已就绪，可启用键鼠控制。", "The input channel is ready. You can enable keyboard and mouse control.")
-            };
-            let mut toggle_control = false;
-            let control_width = ui.available_width();
-            widgets::fixed_region(ui, "video-input-toolbar", egui::vec2(control_width, 44.), |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(control_ready || self.native_control_enabled,
-                            egui::Button::new(if self.native_control_enabled {
-                                self.t("停止控制", "Stop control")
-                            } else { self.t("启用键鼠控制", "Enable keyboard and mouse") })
-                            .min_size(egui::vec2(if self.english { 210. } else { 156. }, 40.))).clicked() {
-                            toggle_control = true;
-                        }
-                        ui.add(egui::Label::new(egui::RichText::new(hint).small()).truncate()).on_hover_text(hint);
-                    });
-                });
-            });
-            if toggle_control {
-                if self.native_control_enabled {
-                    self.release_native_control();
-                } else if let Some(input) = &input {
-                    self.native_control_enabled = true;
-                    self.native_input_binding =
-                        Some((input.ui_generation, input.layout.binding.clone()));
-                }
-            }
             let width = ui.available_width().max(1.);
-            let height = (ui.available_height() - 12.).max(1.);
+            let height = ui.available_height().max(1.);
             let viewport = egui::vec2(width, height);
             let original = self.workspace.original_video_size;
-            let source = self.video_layout.map(|(_, w, h)| egui::vec2(w as f32, h as f32) / ui.ctx().pixels_per_point());
-            let canvas_size = if original { viewport.max(source.unwrap_or(viewport)) } else { viewport };
+            let source = self
+                .video_layout
+                .map(|(_, w, h)| egui::vec2(w as f32, h as f32) / ui.ctx().pixels_per_point());
+            let canvas_size = if original {
+                viewport.max(source.unwrap_or(viewport))
+            } else {
+                viewport
+            };
             let mut paint = |ui: &mut egui::Ui| {
-                let (rect, response) = ui.allocate_exact_size(
-                    canvas_size,
-                    egui::Sense::click_and_drag(),
-                );
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, ui.is_enabled(), status));
-                ui.painter().rect_filled(
-                    rect,
-                    self.tokens.shape.control,
-                    theme::color(&self.tokens.media.canvas),
-                );
+                let (rect, response) =
+                    ui.allocate_exact_size(canvas_size, egui::Sense::click_and_drag());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Image, ui.is_enabled(), status)
+                });
+                ui.painter()
+                    .rect_filled(rect, 0, theme::color(&self.tokens.media.canvas));
                 let mut image_rect = None;
                 if let Some(size) = source
                     && size.x > 0.
@@ -707,22 +702,12 @@ impl DesktopApp {
                     response.request_focus();
                 }
                 if self.native_control_enabled
-                    && let (Some(input), Some(image_rect), Some((generation, binding))) = (
-                        input.as_ref(),
-                        image_rect,
-                        self.native_input_binding.as_ref(),
-                    )
+                    && let (Some(input), Some(image_rect), Some((generation, binding))) =
+                        (input, image_rect, self.native_input_binding.as_ref())
                     && generation == &input.ui_generation
                     && native_input_binding_matches(binding, &input.layout.binding)
                 {
-                    self.collect_native_input(
-                        ui,
-                        &response,
-                        image_rect,
-                        &input.layout,
-                        *generation,
-                        binding.clone(),
-                    );
+                    self.collect_native_input(ui, &response, image_rect, input, toolbar);
                 }
             };
             if original {
@@ -744,10 +729,12 @@ impl DesktopApp {
         ui: &mut egui::Ui,
         response: &egui::Response,
         image_rect: egui::Rect,
-        layout: &NativeInputLayout,
-        generation: u64,
-        binding: NativeInputBinding,
+        input: &InputLayoutUpdate,
+        toolbar: egui::Rect,
     ) {
+        let layout = &input.layout;
+        let generation = input.ui_generation;
+        let binding = layout.binding.clone();
         let focused = response.has_focus();
         let events = ui.input(|input| input.events.clone());
         for (index, event) in events.iter().cloned().enumerate() {
@@ -755,7 +742,13 @@ impl DesktopApp {
                 egui::Event::MouseWheel { unit, delta, .. }
                     if self.native_control_enabled
                         && layout.scroll_supported
-                        && response.hovered() =>
+                        && response.hovered()
+                        && !ui.input(|input| {
+                            input
+                                .pointer
+                                .hover_pos()
+                                .is_some_and(|pos| toolbar.contains(pos))
+                        }) =>
                 {
                     let scale = match unit {
                         egui::MouseWheelUnit::Point => 3.0,
@@ -776,6 +769,7 @@ impl DesktopApp {
                 }
                 egui::Event::PointerMoved(position) if self.native_control_enabled => {
                     if response.interact_rect.contains(position)
+                        && !toolbar.contains(position)
                         && let Some(point) =
                             native_input::pointer_to_logical(position, image_rect, layout)
                         && self.native_pointer_position != Some(point)
@@ -805,15 +799,21 @@ impl DesktopApp {
                     pressed,
                     modifiers,
                 } if self.native_control_enabled => {
+                    let usage = native_input::pointer_button(button);
+                    if toolbar.contains(pos)
+                        && (pressed || !self.native_pressed_buttons.contains(&usage))
+                    {
+                        continue;
+                    }
                     if !self.update_native_modifiers(generation, &binding, modifiers) {
                         return;
                     }
-                    let usage = native_input::pointer_button(button);
                     let mapped_point = response
                         .interact_rect
                         .contains(pos)
-                        .then(|| native_input::pointer_to_logical(pos, image_rect, layout))
-                        .flatten();
+                        .then_some(pos)
+                        .filter(|pos| !toolbar.contains(*pos))
+                        .and_then(|pos| native_input::pointer_to_logical(pos, image_rect, layout));
                     let point = mapped_point.or(self.native_pointer_position);
                     let Some(point) = point else {
                         if !pressed && self.native_pressed_buttons.contains(&usage) {
@@ -1170,6 +1170,8 @@ impl DesktopApp {
             remote_recovery::ViewportOwner::new(snapshot, &target, self.bridge.runtime_id());
         self.remote_window_cleanup = None;
         self.remote_viewport_open = true;
+        self.remote_toolbar_hidden = false;
+        self.remote_toolbar_activity = None;
         self.clear_video();
         if offline_remote::target(snapshot, &target).is_some() {
             self.remote_inspection_submission = None;
@@ -2515,6 +2517,7 @@ fn valid_video_geometry(width: u32, height: u32) -> bool {
 #[cfg(test)]
 mod video_tests {
     use super::*;
+    use nestlink_app_core::NativeInputLayout;
 
     const RUNTIME_ID: &str = "00000000-0000-4000-8000-000000000001";
     const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000002";
@@ -2531,6 +2534,7 @@ mod video_tests {
                 lease_sequence: 4,
                 status: NativeSessionStatus::Connected,
                 host_view_authorized: false,
+                host_permissions: Vec::new(),
                 path: Some(1),
                 quality: None,
                 recovery_chain_origin_generation: None,
@@ -2831,6 +2835,7 @@ mod video_tests {
                 lease_sequence: 4,
                 status: NativeSessionStatus::Stopped,
                 host_view_authorized: false,
+                host_permissions: Vec::new(),
                 path: None,
                 quality: None,
                 recovery_chain_origin_generation: None,

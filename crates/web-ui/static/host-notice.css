@@ -27,10 +27,10 @@ html, body {
   max-height: calc(100vh - 16px);
   padding: 18px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sheet);
+  border-radius: 16px;
   background: var(--paper);
   box-shadow: var(--host-shadow);
-  animation: host-card-appear 160ms ease-out;
+  animation: host-card-appear 250ms ease-out;
 }
 
 .host-request-main { overflow: auto; }
@@ -61,7 +61,7 @@ html, body {
   height: 42px;
   place-items: center;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--warning), var(--danger-action-bg));
+  background: linear-gradient(135deg, #ff8a5b, #e5484d);
   color: var(--danger-action-text);
   font-weight: 700;
 }
@@ -77,10 +77,10 @@ html, body {
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  min-height: 28px;
-  padding: 3px 9px;
+  min-height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
+  border-radius: 8px;
   background: var(--canvas);
   color: var(--ink);
   font: var(--text-small) var(--font-ui);
@@ -94,6 +94,7 @@ html, body {
 }
 
 .host-permission-chip:disabled { cursor: default; }
+.host-permission-chip:hover:not(:disabled) { border-color: var(--plum); }
 
 .host-permission-chip .reference-icon,
 .host-session-permission .reference-icon {
@@ -164,27 +165,31 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
-.host-session-window .host-notice-root { align-content: center; }
+.host-session-window .host-notice-root {
+  align-content: center;
+  justify-items: center;
+}
 
 .host-session-bar {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 9px 7px 12px;
-  border: 1px solid var(--line);
+  max-width: 100%;
+  padding: 6px 6px 6px 14px;
   border-radius: 999px;
-  background: var(--paper);
-  box-shadow: var(--host-shadow);
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  box-shadow: 0 12px 30px rgb(0 0 0 / .3);
   font-size: var(--text-small);
 }
 
 .host-session-drag {
   display: flex;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   gap: 10px;
   align-items: center;
   min-width: 0;
-  padding: 7px 0;
+  padding: 4px 0;
   cursor: move;
   user-select: none;
 }
@@ -200,6 +205,7 @@ html, body {
   height: 9px;
   border-radius: 50%;
   background: var(--danger-text);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger-text) 20%, transparent);
 }
 
 .host-session-dot.sharing { animation: host-dot-pulse 1.4s infinite; }
@@ -213,7 +219,7 @@ html, body {
 
 .host-session-permissions {
   display: flex;
-  gap: 4px;
+  gap: 10px;
 }
 
 .host-session-permission {
@@ -221,6 +227,8 @@ html, body {
   width: 30px;
   height: 30px;
   place-items: center;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   background: var(--canvas);
   color: var(--host-muted);
@@ -230,10 +238,28 @@ html, body {
   background: var(--lavender);
   color: var(--plum-ink);
 }
+.host-session-permission.granted:not(:disabled) { cursor: pointer; }
+.host-session-permission.granted:hover:not(:disabled) { filter: brightness(.9); }
+.host-session-permission:focus-visible,
+.host-permission-chip:focus-visible,
+.host-notice-button:focus-visible {
+  outline: 2px solid var(--plum);
+  outline-offset: 2px;
+}
+.host-session-permission:not(.granted) { position: relative; }
+.host-session-permission:not(.granted)::after {
+  position: absolute;
+  width: 17px;
+  height: 1px;
+  background: currentColor;
+  transform: rotate(-45deg);
+  content: "";
+}
 
 .host-end {
   flex: none;
   min-height: 30px;
+  padding-inline: 14px;
   border-color: transparent;
   border-radius: 999px;
   background: var(--danger-action-bg);
@@ -251,12 +277,12 @@ html, body {
 .host-session-error:empty { display: none; }
 
 @keyframes host-card-appear {
-  from { transform: translateY(8px); }
-  to { transform: translateY(0); }
+  from { transform: translateY(20px); opacity: 0; }
+  to { transform: none; opacity: 1; }
 }
 
 @keyframes host-dot-pulse {
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger-text) 22%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--danger-text) 6%, transparent); }
 }
 
 @media (prefers-reduced-motion: reduce) {

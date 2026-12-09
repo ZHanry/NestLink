@@ -3,6 +3,7 @@ use crate::OperationKind;
 use crate::Snapshot;
 use nestlink_auth::Secret;
 use nestlink_protocol::api::*;
+use nestlink_protocol::permissions::HostPermissionGroup;
 use nestlink_protocol::service_plane::publication::ServiceEdgeNamespaceUpdate;
 use serde::{Deserialize, Serialize};
 
@@ -169,6 +170,12 @@ pub enum Action {
     StopNativeSession {
         request_id: String,
         connection_generation: u64,
+    },
+    RevokeHostPermission {
+        request_id: String,
+        connection_generation: u64,
+        browser: bool,
+        group: HostPermissionGroup,
     },
     /// Start a host-side browser session for the currently approved request.
     /// Browser capture is opened only after the signed mutual endpoint proof.
@@ -340,6 +347,7 @@ impl Action {
             Self::IssueRemotePermit { .. } => OperationKind::IssueRemotePermit,
             Self::StartNativeSession { .. } => OperationKind::StartNativeSession,
             Self::StopNativeSession { .. } => OperationKind::StopNativeSession,
+            Self::RevokeHostPermission { .. } => OperationKind::RevokeHostPermission,
             Self::StartBrowserHost { .. } => OperationKind::StartBrowserHost,
             Self::StopBrowserHost { .. } => OperationKind::StopBrowserHost,
             Self::ChangePassword { .. } => OperationKind::ChangePassword,
@@ -388,6 +396,7 @@ impl Action {
                 | Self::ApproveMediaRemote { .. }
                 | Self::StartNativeSession { .. }
                 | Self::StopNativeSession { .. }
+                | Self::RevokeHostPermission { .. }
                 | Self::StartBrowserHost { .. }
                 | Self::StopBrowserHost { .. }
                 | Self::TrustRemote { .. }
@@ -575,6 +584,11 @@ impl Action {
             | Self::StopBrowserHost {
                 request_id,
                 connection_generation,
+            }
+            | Self::RevokeHostPermission {
+                request_id,
+                connection_generation,
+                ..
             } => valid_id(request_id) && *connection_generation <= i64::MAX as u64,
             Self::SetPolicy { update } => {
                 short(&update.policy.server_forwarding)
@@ -664,6 +678,13 @@ impl Action {
                 SectionKey::NativeSession
             }
             Self::StartBrowserHost { .. } | Self::StopBrowserHost { .. } => SectionKey::BrowserHost,
+            Self::RevokeHostPermission { browser, .. } => {
+                if *browser {
+                    SectionKey::BrowserHost
+                } else {
+                    SectionKey::NativeSession
+                }
+            }
             Self::InspectRemote { .. }
             | Self::IssueRemotePermit { .. }
             | Self::RequestRemote { .. }

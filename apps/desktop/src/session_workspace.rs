@@ -39,194 +39,77 @@ impl DesktopApp {
         let files_only = request.is_some_and(|request| {
             nestlink_protocol::files::file_session_permission(&request.permissions).is_some()
         });
+        let name = request
+            .and_then(|request| {
+                snapshot
+                    .devices
+                    .data
+                    .as_deref()?
+                    .iter()
+                    .find(|device| device.device.id == request.host_device_id)
+            })
+            .map(|device| device.device.name.as_str())
+            .unwrap_or(if snapshot.native_offline.is_some() {
+                self.t("离线仅直连", "Offline · direct only")
+            } else if files_only {
+                self.t("文件传输", "File transfer")
+            } else {
+                self.t("远程桌面", "Remote desktop")
+            });
         let mut action = RemoteViewportAction::None;
-        egui::Panel::top("session-toolbar")
-            .exact_size(62.)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(ui.visuals().window_fill)
-                    .inner_margin(egui::Margin::symmetric(20, 10)),
-            )
-            .show_inside(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                ui.horizontal_centered(|ui| {
-                    let tools_width = if files_only { 148. } else { 380. };
-                    let identity_width = (ui.available_width() - tools_width).max(80.);
-                    widgets::fixed_region(
-                        ui,
-                        "session-identity",
-                        egui::vec2(identity_width, 42.),
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                icons::badge(
-                                    ui,
-                                    if files_only {
-                                        icons::Icon::Files
+        if !fullscreen || files_only {
+            egui::Panel::top("session-tab")
+                .exact_size(38.)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgb(20, 21, 28))
+                        .inner_margin(egui::Margin::symmetric(12, 5)),
+                )
+                .show_inside(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgb(37, 39, 50))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::symmetric(12, 3))
+                            .show(ui, |ui| {
+                                ui.set_max_width((ui.available_width() - 100.).clamp(80., 290.));
+                                ui.horizontal(|ui| {
+                                    let connected = session.is_some_and(|s| {
+                                        s.status == NativeSessionStatus::Connected
+                                    });
+                                    let dot = if connected {
+                                        egui::Color32::from_rgb(61, 203, 128)
                                     } else {
-                                        icons::Icon::Monitor
-                                    },
-                                    38.,
-                                );
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.;
-                                    let name = request
-                                        .and_then(|request| {
-                                            snapshot.devices.data.as_deref()?.iter().find(
-                                                |device| device.device.id == request.host_device_id,
-                                            )
-                                        })
-                                        .map(|device| device.device.name.as_str())
-                                        .unwrap_or(if snapshot.native_offline.is_some() {
-                                            self.t("离线仅直连", "Offline · direct only")
-                                        } else if files_only {
-                                            self.t("文件会话", "File session")
-                                        } else {
-                                            self.t("远程桌面", "Remote desktop")
-                                        });
+                                        egui::Color32::from_rgb(154, 160, 173)
+                                    };
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(8., 8.),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(rect.center(), 3.5, dot);
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(name)
-                                                .font(theme::heading_font(17.)),
+                                                .color(egui::Color32::from_rgb(236, 237, 242)),
                                         )
                                         .truncate(),
                                     )
                                     .on_hover_text(name);
-                                    let status = if self.remote_window_cleanup.is_some() {
-                                        self.t("正在断开", "Disconnecting")
-                                    } else {
-                                        match session.map(|session| session.status) {
-                                            Some(NativeSessionStatus::Connected) => {
-                                                self.t("已连接", "Connected")
-                                            }
-                                            Some(NativeSessionStatus::Establishing)
-                                                if session.is_some_and(|session| {
-                                                    session.is_recovering()
-                                                }) =>
-                                            {
-                                                self.t("正在恢复连接", "Recovering connection")
-                                            }
-                                            Some(NativeSessionStatus::Establishing) => {
-                                                self.t("正在连接", "Connecting")
-                                            }
-                                            Some(NativeSessionStatus::Stopping) => {
-                                                self.t("正在断开", "Disconnecting")
-                                            }
-                                            Some(NativeSessionStatus::Stopped) => {
-                                                self.t("会话已结束", "Session ended")
-                                            }
-                                            Some(NativeSessionStatus::Failed) => {
-                                                self.t("会话失败", "Session failed")
-                                            }
-                                            None => {
-                                                self.t("等待会话状态", "Waiting for session state")
-                                            }
-                                        }
-                                    };
-                                    let route = match session.and_then(|session| session.path) {
-                                        Some(1) => self.t("直连", "Direct"),
-                                        Some(2) => self.t("中继", "Relay"),
-                                        _ => self.t("路径待确认", "Path unconfirmed"),
-                                    };
-                                    let detail = format!("{status} · {route}");
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&detail)
-                                                .small()
-                                                .color(ui.visuals().weak_text_color()),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(detail);
                                 });
                             });
-                        },
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let palette = if self.dark {
-                            &self.tokens.dark
-                        } else {
-                            &self.tokens.light
-                        };
-                        let background = if self.dark {
-                            &self.tokens.state.danger_soft.dark
-                        } else {
-                            &self.tokens.state.danger_soft.light
-                        };
-                        if ui
-                            .add_enabled(
-                                self.remote_window_cleanup.is_none(),
-                                egui::Button::new(
-                                    egui::RichText::new(self.t("断开", "Disconnect"))
-                                        .color(theme::color(&palette.danger)),
-                                )
-                                .fill(theme::color(background))
-                                .stroke(egui::Stroke::NONE)
-                                .min_size(egui::vec2(82., 32.)),
-                            )
-                            .clicked()
-                        {
-                            action = RemoteViewportAction::Close;
+                        if files_only {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if self.session_end_button(ui) {
+                                        action = RemoteViewportAction::Close;
+                                    }
+                                },
+                            );
                         }
-                        if icons::tool_button(
-                            ui,
-                            icons::Icon::Maximize,
-                            if fullscreen {
-                                self.t("退出全屏 (Esc)", "Exit fullscreen (Esc)")
-                            } else {
-                                self.t("全屏 (F11)", "Fullscreen (F11)")
-                            },
-                        )
-                        .clicked()
-                        {
-                            fullscreen_change = Some(!fullscreen);
-                        }
-                        ui.add_enabled_ui(self.remote_window_cleanup.is_none(), |ui| {
-                            for (icon, label, tool) in [
-                                (
-                                    icons::Icon::Settings,
-                                    self.t("会话设置", "Session settings"),
-                                    0,
-                                ),
-                                (
-                                    icons::Icon::Keyboard,
-                                    self.t("键鼠控制", "Keyboard and mouse"),
-                                    4,
-                                ),
-                                (icons::Icon::Files, self.t("会话文件", "Session files"), 1),
-                                (
-                                    icons::Icon::Clipboard,
-                                    self.t("会话剪贴板", "Session clipboard"),
-                                    2,
-                                ),
-                                (icons::Icon::Audio, self.t("会话音频", "Session audio"), 5),
-                                (
-                                    icons::Icon::Monitor,
-                                    self.t("选择显示器", "Choose display"),
-                                    3,
-                                ),
-                            ] {
-                                if files_only {
-                                    continue;
-                                }
-                                let selected = self.remote_tools_open
-                                    && self.workspace.remote_session_tool == tool;
-                                if icons::selectable_tool_button(ui, icon, label, selected)
-                                    .clicked()
-                                {
-                                    self.release_native_control();
-                                    self.remote_tools_open = !selected;
-                                    self.workspace.remote_session_tool = tool;
-                                }
-                            }
-                        });
                     });
                 });
-            });
-        if let Some(fullscreen) = fullscreen_change {
-            self.release_native_control();
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
         }
         if let Some(cleanup) = &self.remote_window_cleanup {
             egui::Panel::bottom("session-control-dock")
@@ -258,6 +141,10 @@ impl DesktopApp {
         }
 
         if files_only {
+            if let Some(next) = fullscreen_change {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Fullscreen(next));
+            }
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("remote-files-only")
@@ -278,14 +165,280 @@ impl DesktopApp {
             });
             return action;
         }
+        let input = self.session_input(snapshot);
         if self.remote_tools_open && self.remote_window_cleanup.is_none() {
-            self.session_inspector(ui, snapshot);
+            self.session_inspector(ui, snapshot, input.as_ref());
         }
-        self.video_panel(ui, snapshot);
+        let network = self.session_network_label(session.map(AsRef::as_ref));
+        let (toolbar, clicked, toggle_fullscreen) = self.session_toolbar(ui, fullscreen, &network);
+        if clicked != RemoteViewportAction::None {
+            action = clicked;
+        }
+        if toggle_fullscreen {
+            fullscreen_change = Some(!fullscreen);
+        }
+        if let Some(next) = fullscreen_change {
+            self.release_native_control();
+            self.remote_toolbar_hidden = false;
+            self.remote_toolbar_activity = None;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(next));
+        }
+        self.video_panel(ui, snapshot, input.as_ref(), toolbar);
         action
     }
 
-    fn session_inspector(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn session_end_button(&self, ui: &mut egui::Ui) -> bool {
+        ui.add_enabled(
+            self.remote_window_cleanup.is_none(),
+            egui::Button::new(
+                egui::RichText::new(self.t("断开", "Disconnect"))
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            )
+            .fill(egui::Color32::from_rgb(173, 52, 67))
+            .corner_radius(9)
+            .stroke(egui::Stroke::NONE)
+            .min_size(egui::vec2(68., 34.)),
+        )
+        .clicked()
+    }
+
+    fn session_network_label(
+        &self,
+        session: Option<&nestlink_app_core::NativeSessionView>,
+    ) -> String {
+        if let Some(session) = session
+            && session.is_recovering()
+        {
+            return self.t("正在恢复连接", "Reconnecting").into();
+        }
+        let route = match session.and_then(|s| s.path) {
+            Some(1) => self.t("直连", "Direct"),
+            Some(2) => self.t("中继", "Relay"),
+            _ => self.t("正在连接", "Connecting"),
+        };
+        let mut label = route.to_owned();
+        if let Some(rtt) = session
+            .and_then(|s| s.quality.as_ref())
+            .filter(|q| {
+                q.original_binding.as_ref().is_none_or(|b| {
+                    session.is_some_and(|s| b.business_generation == s.connection_generation)
+                })
+            })
+            .and_then(|q| q.rtt_us)
+        {
+            label.push_str(&format!(" · {} ms", rtt.saturating_add(500) / 1_000));
+        }
+        if let Some(fps) = self
+            .video_observation
+            .as_ref()
+            .filter(|v| v.latest.elapsed() < Duration::from_secs(2))
+            .and_then(|v| v.fps)
+        {
+            label.push_str(&format!(" · {fps:.0} fps"));
+        }
+        label
+    }
+
+    fn session_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        fullscreen: bool,
+        network: &str,
+    ) -> (egui::Rect, RemoteViewportAction, bool) {
+        let viewport = ui.available_rect_before_wrap();
+        let overlay_id = ui.id().with("floating-toolbar");
+        let (now, moved_to_top, active) = ui.input(|input| {
+            (
+                input.time,
+                input.events.iter().any(|event| {
+                    matches!(event, egui::Event::PointerMoved(pos)
+                        if viewport.contains(*pos) && pos.y < viewport.top() + 20.)
+                }),
+                !input.events.is_empty(),
+            )
+        });
+        let cleanup = self.remote_window_cleanup.is_some();
+        if cleanup || (fullscreen && moved_to_top) {
+            self.remote_toolbar_hidden = false;
+        }
+        if !fullscreen || active || self.remote_tools_open || cleanup {
+            self.remote_toolbar_activity = Some(now);
+        }
+        if fullscreen && !self.remote_tools_open && !cleanup && !self.remote_toolbar_hidden {
+            let last = *self.remote_toolbar_activity.get_or_insert(now);
+            let idle = (now - last).max(0.);
+            if idle >= 3. {
+                self.remote_toolbar_hidden = true;
+            } else {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_secs_f64(3. - idle));
+            }
+        }
+        let mut action = RemoteViewportAction::None;
+        let mut toggle_fullscreen = false;
+        let hidden = self.remote_toolbar_hidden;
+        let area = egui::Area::new(overlay_id)
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(egui::pos2(
+                viewport.center().x,
+                viewport.top() + if hidden { 0. } else { 14. },
+            ))
+            .constrain_to(viewport)
+            .show(ui.ctx(), |ui| {
+                *ui.visuals_mut() = egui::Visuals::dark();
+                let backdrop = egui::Color32::from_rgba_unmultiplied(18, 19, 27, 228);
+                if hidden {
+                    let label = self.t("显示工具栏", "Show toolbar");
+                    let handle = ui
+                        .add(
+                            egui::Button::new("")
+                                .fill(backdrop)
+                                .min_size(egui::vec2(64., 14.))
+                                .corner_radius(8),
+                        )
+                        .on_hover_text(label);
+                    handle.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                    });
+                    if handle.clicked() {
+                        self.remote_toolbar_hidden = false;
+                        self.remote_toolbar_activity = Some(now);
+                    }
+                    return;
+                }
+                egui::Frame::new()
+                    .fill(backdrop)
+                    .corner_radius(14)
+                    .stroke(egui::Stroke::new(1., egui::Color32::from_white_alpha(20)))
+                    .inner_margin(5.)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        ui.horizontal(|ui| {
+                            self.session_tool(
+                                ui,
+                                icons::Icon::Monitor,
+                                self.t("选择显示器", "Choose display"),
+                                3,
+                            );
+                            if icons::tool_button(
+                                ui,
+                                icons::Icon::Fullscreen,
+                                if fullscreen {
+                                    self.t("退出全屏 (Esc)", "Exit fullscreen (Esc)")
+                                } else {
+                                    self.t("全屏 (F11)", "Fullscreen (F11)")
+                                },
+                            )
+                            .clicked()
+                            {
+                                toggle_fullscreen = true;
+                            }
+                            ui.separator();
+                            self.session_tool(
+                                ui,
+                                icons::Icon::Keyboard,
+                                self.t("键鼠控制", "Keyboard and mouse"),
+                                4,
+                            );
+                            self.session_tool(
+                                ui,
+                                icons::Icon::Clipboard,
+                                self.t("会话剪贴板", "Session clipboard"),
+                                2,
+                            );
+                            self.session_tool(
+                                ui,
+                                icons::Icon::Files,
+                                self.t("会话文件", "Session files"),
+                                1,
+                            );
+                            let quality = self.t("画质", "Quality");
+                            if ui
+                                .add_enabled(
+                                    !cleanup,
+                                    egui::Button::new(quality)
+                                        .frame(false)
+                                        .min_size(egui::vec2(46., 32.)),
+                                )
+                                .clicked()
+                            {
+                                self.toggle_session_tool(6);
+                            }
+                            if viewport.width() >= 620. {
+                                ui.separator();
+                                let badge = egui::WidgetText::from(format!("●  {network}"));
+                                if ui
+                                    .add_enabled(
+                                        !cleanup,
+                                        egui::Button::new(badge)
+                                            .frame(false)
+                                            .min_size(egui::vec2(62., 30.)),
+                                    )
+                                    .on_hover_text(
+                                        self.t("查看连接详情", "Show connection details"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.toggle_session_tool(7);
+                                }
+                            }
+                            self.session_tool(
+                                ui,
+                                icons::Icon::More,
+                                self.t("会话设置", "Session settings"),
+                                0,
+                            );
+                            let label = self.t("收起工具栏", "Hide toolbar");
+                            let enabled = !cleanup && !self.remote_tools_open;
+                            if ui
+                                .add_enabled_ui(enabled, |ui| {
+                                    icons::tool_button(ui, icons::Icon::ChevronUp, label).clicked()
+                                })
+                                .inner
+                            {
+                                self.release_native_control();
+                                self.remote_toolbar_hidden = true;
+                            }
+                            if self.session_end_button(ui) {
+                                action = RemoteViewportAction::Close;
+                            }
+                        });
+                    });
+            });
+        (area.response.rect, action, toggle_fullscreen)
+    }
+
+    fn session_tool(&mut self, ui: &mut egui::Ui, icon: icons::Icon, label: &str, tool: usize) {
+        let selected = self.remote_tools_open && self.workspace.remote_session_tool == tool;
+        ui.add_enabled_ui(self.remote_window_cleanup.is_none(), |ui| {
+            if icons::selectable_tool_button(ui, icon, label, selected).clicked() {
+                self.toggle_session_tool(tool);
+            }
+        });
+    }
+
+    fn toggle_session_tool(&mut self, tool: usize) {
+        self.release_native_control();
+        self.remote_tools_open =
+            !self.remote_tools_open || self.workspace.remote_session_tool != tool;
+        self.workspace.remote_session_tool = tool;
+    }
+
+    fn session_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &Snapshot,
+        input: Option<&crate::InputLayoutUpdate>,
+    ) {
         let tools_width = (ui.available_width() * 0.32).clamp(260., 360.);
         egui::Panel::right("remote-session-tools").exact_size(tools_width).resizable(false)
             .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(16.))
@@ -295,7 +448,8 @@ impl DesktopApp {
                     2 => self.t("剪贴板", "Clipboard"),
                     3 => self.t("显示器", "Displays"),
                     4 => self.t("键鼠控制", "Keyboard and mouse"),
-                    5 => self.t("音频", "Audio"),
+                    6 => self.t("画质", "Video quality"),
+                    7 => self.t("连接详情", "Connection details"),
                     _ => self.t("会话设置", "Session settings"),
                 };
                 ui.horizontal(|ui| {
@@ -318,18 +472,28 @@ impl DesktopApp {
                         }
                         3 => self.native_display_panel(ui, snapshot),
                         4 => {
-                            ui.label(self.t("使用画面上方的键鼠按钮开始或暂停控制。", "Use the keyboard and mouse button above the screen to start or pause control."));
-                            ui.add_space(8.);
-                            ui.small(self.t("需要本次会话已授权，且画面和输入通道均已就绪。失去焦点时会释放按键。", "The session must authorize input, with video and the input channel ready. Losing focus releases held inputs."));
+                            let label = if self.native_control_enabled {
+                                self.t("停止控制", "Stop control")
+                            } else {
+                                self.t("启用键鼠控制", "Enable keyboard and mouse")
+                            };
+                            if ui.add_enabled(self.native_control_enabled || self.session_input_ready(input), egui::Button::new(label)).clicked() {
+                                self.toggle_session_input(input);
+                            }
+                            ui.small(self.t("点击画面后使用键鼠。失去焦点会释放按键。", "Click the screen to use keyboard and mouse. Losing focus releases held inputs."));
                         }
-                        5 => {
-                            let authorized = self.remote_viewport_target.as_ref().and_then(|target| snapshot.selected_request.data.as_ref().filter(|request| request.id == target.request_id))
-                                .map(|request| request.permissions.contains(&(nestlink_protocol::Permission::Audio as i32)));
-                            ui.label(match authorized {
-                                Some(true) => self.t("已授权 · 使用本机系统音频设备", "Authorized · uses local system audio devices"),
-                                Some(false) => self.t("未授权，重新申请时可选择音频", "Not authorized; request Audio for a new session"),
-                                None => self.t("本次会话没有音频授权状态", "Audio authorization is unavailable for this session"),
-                            });
+                        6 => {
+                            if let Some(state) = self.bridge.native_displays() {
+                                self.native_quality_panel(ui, snapshot.generation, &state);
+                            } else {
+                                ui.label(self.t("等待画面就绪…", "Waiting for video…"));
+                            }
+                        }
+                        7 => {
+                            if let Some(session) = snapshot.native_session.data.as_ref() {
+                                self.native_path_quality_panel(ui, session);
+                            }
+                            self.session_diagnostics(ui);
                         }
                         _ => {
                             ui.strong(self.t("画面缩放", "Display scale"));
@@ -339,7 +503,16 @@ impl DesktopApp {
                                 ui.selectable_value(&mut self.workspace.original_video_size, false, fit);
                                 ui.selectable_value(&mut self.workspace.original_video_size, true, original);
                             });
-                            self.native_display_panel(ui, snapshot);
+                            ui.add_space(12.);
+                            ui.strong(self.t("音频", "Audio"));
+                            let authorized = snapshot.selected_request.data.as_ref()
+                                .filter(|request| self.remote_viewport_target.as_ref().is_some_and(|target| target.request_id == request.id))
+                                .is_some_and(|request| request.permissions.contains(&(nestlink_protocol::Permission::Audio as i32)));
+                            if authorized {
+                                ui.label(self.t("使用本机系统音频设备", "Uses the system audio device"));
+                            } else {
+                                ui.label(self.t("本次会话未授权音频", "Audio is off for this session"));
+                            }
                             ui.add_space(12.);
                             ui.collapsing(self.t("连接诊断", "Connection diagnostics"), |ui| self.session_diagnostics(ui));
                         }

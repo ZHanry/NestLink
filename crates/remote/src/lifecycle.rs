@@ -2,12 +2,14 @@
 use crate::{RemoteError, RuntimeClock, permission};
 use nestlink_identity::VerifiedPermit;
 use nestlink_platform_network::{NetworkState, Reason};
+use nestlink_protocol::permissions::HostPermissionGroup;
 use nestlink_protocol::{Path, Permission};
 use nestlink_session::{Session, SessionState, StopEffects, StopReason};
 use nestlink_transport_stream::Channel;
 use nestlink_transport_stream::owner::TaskOwner;
 use std::{
     io,
+    sync::atomic::{AtomicU8, Ordering},
     sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::{Duration, Instant},
 };
@@ -127,7 +129,7 @@ struct Managed {
     report: Option<StopReport>,
     recovery_forbidden: bool,
     carrier_released: bool,
-    input_attached: bool,
+    input_handler: Option<usize>,
     capture_attached: bool,
     audio_attached: [bool; 2],
 }
@@ -193,6 +195,7 @@ struct Inner {
     updates: watch::Sender<u64>,
     reports: watch::Sender<Option<StopReport>>,
     input_permits: watch::Sender<Option<VerifiedPermit>>,
+    host_revocations: AtomicU8,
     task: Mutex<Option<TaskOwner>>,
 }
 impl Inner {
@@ -373,6 +376,27 @@ impl Drop for Inner {
 pub struct LeaseControl {
     inner: Arc<Inner>,
 }
+
+fn host_revoked() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "permission withdrawn by local host",
+    )
+}
+
+fn release_input(handler: &mut dyn StopHandler) -> io::Result<()> {
+    blocking_lifecycle(|| {
+        handler.stop(
+            StopReason::Revoked,
+            StopEffects {
+                cancel_channels: false,
+                release_inputs: true,
+                discard_queues: false,
+                close_allocations: false,
+            },
+        )
+    })
+}
 impl LeaseControl {
     /// Bounded local media authority for a same-machine receipt. Observation
     /// never extends the signed lease and is rechecked at every media chunk.
@@ -453,7 +477,7 @@ impl LeaseControl {
                     report: None,
                     recovery_forbidden: false,
                     carrier_released: false,
-                    input_attached: false,
+                    input_handler: None,
                     capture_attached: false,
                     audio_attached: [false; 2],
                 }),
@@ -465,6 +489,7 @@ impl LeaseControl {
                 updates,
                 reports,
                 input_permits,
+                host_revocations: AtomicU8::new(0),
                 task: Mutex::new(None),
             }),
         };
@@ -533,6 +558,9 @@ impl LeaseControl {
     ) -> Result<watch::Receiver<Option<VerifiedPermit>>, RemoteError> {
         let mut managed = self.inner.lock()?;
         self.inner.check(&mut managed)?;
+        if self.host_permission_revoked(HostPermissionGroup::Input) {
+            return Err(host_revoked().into());
+        }
         let permit = managed
             .session
             .current_input_permit(self.inner.path, self.inner.clock.monotonic_ms());
@@ -540,6 +568,65 @@ impl LeaseControl {
         let permit = permit?;
         self.inner.input_permits.send_replace(Some(permit));
         Ok(self.inner.input_permits.subscribe())
+    }
+
+    pub fn host_permission_revoked(&self, group: HostPermissionGroup) -> bool {
+        self.inner.host_revocations.load(Ordering::Acquire) & (1 << group as u8) != 0
+    }
+
+    pub fn active_host_permissions(&self) -> Result<Vec<i32>, RemoteError> {
+        let mut managed = self.inner.lock()?;
+        self.inner.check(&mut managed)?;
+        Ok(managed
+            .session
+            .binding()
+            .granted_permissions
+            .iter()
+            .copied()
+            .filter(|permission| {
+                HostPermissionGroup::for_permission(*permission)
+                    .is_none_or(|group| !self.host_permission_revoked(group))
+            })
+            .map(|permission| permission as i32)
+            .collect())
+    }
+
+    /// Called by the local host owner with the exact live connection binding.
+    /// The proof and channel set stay valid so denied operations can be answered.
+    pub fn revoke_host_permission(
+        &self,
+        generation: u64,
+        group: HostPermissionGroup,
+    ) -> Result<(), RemoteError> {
+        let mut managed = self.inner.lock()?;
+        self.inner.check(&mut managed)?;
+        if managed.session.binding().connection_generation != generation {
+            return Err(host_revoked().into());
+        }
+        let bit = 1 << group as u8;
+        if self.inner.host_revocations.fetch_or(bit, Ordering::AcqRel) & bit == 0
+            && group == HostPermissionGroup::Input
+        {
+            let result = managed.input_handler.map_or(Ok(()), |index| {
+                release_input(managed.handlers[index].as_mut())
+            });
+            self.inner.input_permits.send_replace(None);
+            if let Err(error) = result {
+                managed.recovery_forbidden = true;
+                managed.session.stop(StopReason::PlatformChanged);
+                self.inner.reconcile(&mut managed);
+                return Err(RemoteError::Cleanup(error));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_host_permission(&self, group: HostPermissionGroup) -> io::Result<()> {
+        if self.host_permission_revoked(group) {
+            Err(host_revoked())
+        } else {
+            Ok(())
+        }
     }
     pub fn reconnection_budget(&self) -> Result<ReconnectionBudget, RemoteError> {
         let managed = self.inner.lock()?;
@@ -984,7 +1071,7 @@ impl LeaseControl {
     pub(crate) fn attach_input(
         &self,
         generation: u64,
-        handler: Box<dyn StopHandler>,
+        mut handler: Box<dyn StopHandler>,
     ) -> Result<(), RemoteError> {
         let mut managed = self.inner.lock()?;
         self.inner.check(&mut managed)?;
@@ -993,7 +1080,7 @@ impl LeaseControl {
             self.inner.path,
             self.inner.clock.monotonic_ms(),
         )?;
-        if managed.input_attached
+        if managed.input_handler.is_some()
             || managed.handlers.len() >= 8
             || managed.session.proof_transcript().connection_generation != generation
         {
@@ -1001,8 +1088,11 @@ impl LeaseControl {
                 io::Error::new(io::ErrorKind::PermissionDenied, "input binding rejected").into(),
             );
         }
+        if self.host_permission_revoked(HostPermissionGroup::Input) {
+            release_input(handler.as_mut()).map_err(RemoteError::Cleanup)?;
+        }
+        managed.input_handler = Some(managed.handlers.len());
         managed.handlers.push(handler);
-        managed.input_attached = true;
         Ok(())
     }
     pub(crate) fn attach_capture(
@@ -1187,11 +1277,12 @@ impl LeaseControl {
                 managed.renewal_peer_deadline = await_peer.then_some(old_peer_deadline);
                 self.inner.check_renewal_state(&mut managed)?;
                 self.inner.input_permits.send_replace(
-                    observed
-                        .claims()
-                        .permissions
-                        .contains(&(Permission::Input as i32))
-                        .then_some(observed),
+                    (!self.host_permission_revoked(HostPermissionGroup::Input)
+                        && observed
+                            .claims()
+                            .permissions
+                            .contains(&(Permission::Input as i32)))
+                    .then_some(observed),
                 );
                 self.inner.updates.send_modify(|v| *v = v.saturating_add(1));
                 Ok(())
@@ -1254,10 +1345,11 @@ impl LeaseControl {
             .map_err(RemoteError::from);
         self.inner.reconcile(&mut managed);
         if result.is_ok() {
-            if observed
-                .claims()
-                .permissions
-                .contains(&(Permission::Input as i32))
+            if !self.host_permission_revoked(HostPermissionGroup::Input)
+                && observed
+                    .claims()
+                    .permissions
+                    .contains(&(Permission::Input as i32))
             {
                 self.inner.input_permits.send_replace(Some(observed));
             } else {

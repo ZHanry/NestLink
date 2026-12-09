@@ -4,6 +4,7 @@ use crate::{
     ChannelReceiver, ChannelRuntime, ChannelSender, DeliveryGuard, LeaseControl, RemoteError,
 };
 use nestlink_identity::digest;
+use nestlink_protocol::permissions::HostPermissionGroup;
 use nestlink_protocol::{
     FILE_OPERATION_MS, FILE_PAYLOAD_BYTES, FILE_WORKER_CLEANUP_MS, FILE_WRITE_ACTIVE,
     FILE_WRITE_TRANSFERS, FileRoot, FileRoots, FileRootsRequest, FileWriteAck, FileWriteCancelled,
@@ -154,10 +155,15 @@ struct WriteReply {
     message: NativeFileWrite,
     disclosure: Option<Arc<dyn FileWriteConsent>>,
 }
-struct WriteDisclosure(Arc<dyn FileWriteConsent>);
+struct WriteDisclosure {
+    lease: LeaseControl,
+    consent: Arc<dyn FileWriteConsent>,
+}
 impl DeliveryGuard for WriteDisclosure {
     fn check(&self) -> io::Result<()> {
-        self.0.check()
+        self.lease
+            .check_host_permission(HostPermissionGroup::Files)?;
+        self.consent.check()
     }
 }
 struct WriteTransfer {
@@ -256,6 +262,24 @@ impl<D> Writer<D> {
     }
 }
 impl<D: FileWriteDevice> Writer<D> {
+    fn withdraw(&mut self) {
+        let active: Vec<_> = self
+            .transfers
+            .iter()
+            .filter(|(_, transfer)| transfer.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in active {
+            self.close_transfer(&id, FileWriteErrorCode::FileWriteDenied);
+        }
+    }
+
+    fn withdrawn_reply(&self, id: &str) -> Action {
+        failure(
+            FileWriteErrorCode::FileWriteDenied,
+            self.monitor.status().transfers.get(id).copied(),
+        )
+    }
     fn retire(&mut self) {
         self.device.retire_revoked();
         let now = Instant::now();
@@ -293,10 +317,16 @@ impl<D: FileWriteDevice> Writer<D> {
         &mut self,
         request: NativeFileWrite,
         started: Instant,
-        check: &mut dyn FnMut() -> io::Result<()>,
+        transport_check: &mut dyn FnMut() -> io::Result<()>,
+        lease: &LeaseControl,
     ) -> io::Result<WriteReply> {
-        use sha2::Digest;
-        check()?;
+        transport_check()?;
+        let withdrawn = || lease.host_permission_revoked(HostPermissionGroup::Files);
+        let mut operation_check = || {
+            transport_check()?;
+            lease.check_host_permission(HostPermissionGroup::Files)
+        };
+        let check: &mut dyn FnMut() -> io::Result<()> = &mut operation_check;
         self.retire();
         if request.sequence == self.sequence {
             let mut reply = self
@@ -305,7 +335,11 @@ impl<D: FileWriteDevice> Writer<D> {
                 .filter(|(old, _)| old == &request)
                 .map(|(_, reply)| reply.clone())
                 .ok_or_else(|| rejected("upload retry changed its fields"))?;
-            if !matches!(
+            if withdrawn() {
+                self.withdraw();
+                reply.message.action = Some(self.withdrawn_reply(&request.transfer_id));
+                reply.disclosure = None;
+            } else if !matches!(
                 reply.message.action,
                 Some(Action::Cancelled(_) | Action::Failure(_))
             ) && let Some(code) = self.retired.get(&request.transfer_id).copied()
@@ -334,7 +368,7 @@ impl<D: FileWriteDevice> Writer<D> {
                 reply.disclosure = None;
                 reply.message.action = Some(failure(FileWriteErrorCode::FileWriteDenied, None));
             }
-            check()?;
+            transport_check()?;
             return Ok(reply);
         }
         if request.sequence
@@ -347,12 +381,51 @@ impl<D: FileWriteDevice> Writer<D> {
         }
         let id = &request.transfer_id;
         let mut disclosure = None;
+        let action = if withdrawn() {
+            Ok(self.withdrawn_reply(id))
+        } else {
+            self.perform(&request, started, check, &mut disclosure)
+        };
+        transport_check()?;
+        let action = if withdrawn() {
+            self.withdraw();
+            disclosure = None;
+            self.withdrawn_reply(id)
+        } else {
+            action?
+        };
+        let message = NativeFileWrite {
+            action: Some(action),
+            ..request.clone()
+        };
+        message
+            .validate()
+            .map_err(|_| rejected("invalid upload worker reply"))?;
+        self.sequence = request.sequence;
+        let reply = WriteReply {
+            message,
+            disclosure,
+        };
+        self.previous = Some((request, reply.clone()));
+        Ok(reply)
+    }
+
+    fn perform(
+        &mut self,
+        request: &NativeFileWrite,
+        started: Instant,
+        check: &mut dyn FnMut() -> io::Result<()>,
+        disclosure: &mut Option<Arc<dyn FileWriteConsent>>,
+    ) -> io::Result<Action> {
+        use sha2::Digest;
+        let id = &request.transfer_id;
         let action = match request
             .action
             .as_ref()
             .ok_or_else(|| rejected("upload action missing"))?
         {
             Action::Open(open) => {
+                check()?;
                 if !self.reserve(id)? {
                     failure(FileWriteErrorCode::FileWriteCapacity, None)
                 } else {
@@ -544,11 +617,12 @@ impl<D: FileWriteDevice> Writer<D> {
                 }
             }
             Action::RootsRequest(_) => {
+                check()?;
                 let listing = self.device.list_roots()?;
                 if listing.consent.check().is_err() {
                     failure(FileWriteErrorCode::FileWriteDenied, None)
                 } else {
-                    disclosure = Some(listing.consent);
+                    *disclosure = Some(listing.consent);
                     Action::Roots(FileRoots {
                         roots: listing.roots,
                     })
@@ -556,21 +630,7 @@ impl<D: FileWriteDevice> Writer<D> {
             }
             _ => return Err(rejected("upload service accepts requests only")),
         };
-        check()?;
-        let message = NativeFileWrite {
-            action: Some(action),
-            ..request.clone()
-        };
-        message
-            .validate()
-            .map_err(|_| rejected("invalid upload worker reply"))?;
-        self.sequence = request.sequence;
-        let reply = WriteReply {
-            message,
-            disclosure,
-        };
-        self.previous = Some((request, reply.clone()));
-        Ok(reply)
+        Ok(action)
     }
 }
 impl<D> Drop for Writer<D> {
@@ -688,7 +748,11 @@ impl FileWriteServer {
                             .map_err(|_| denied("upload session stopped"))
                     };
                     loop {
-                        writer.retire();
+                        if worker_lease.host_permission_revoked(HostPermissionGroup::Files) {
+                            writer.withdraw();
+                        } else {
+                            writer.retire();
+                        }
                         if current().is_err() {
                             return Ok::<_, io::Error>(());
                         }
@@ -712,7 +776,7 @@ impl FileWriteServer {
                             }
                             deadline_check(deadline)
                         };
-                        let result = writer.handle(request, submitted, &mut check);
+                        let result = writer.handle(request, submitted, &mut check, &worker_lease);
                         let terminal = result.is_err();
                         if reply.send(result).is_err() || terminal {
                             return Ok(());
@@ -851,7 +915,10 @@ async fn serve(
                     .send_checked_delivery(
                         Channel::FileWrite,
                         &bytes,
-                        Arc::new(WriteDisclosure(consent)),
+                        Arc::new(WriteDisclosure {
+                            lease: lease.clone(),
+                            consent,
+                        }),
                         denied,
                         expired,
                     )

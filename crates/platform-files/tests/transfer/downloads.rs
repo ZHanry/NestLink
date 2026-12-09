@@ -2,6 +2,40 @@ use super::*;
 use nestlink_platform_files::download::LocalDownload;
 
 #[tokio::test]
+async fn host_withdraws_file_reads_without_disclosing_an_open_file() -> Result {
+    use nestlink_protocol::permissions::HostPermissionGroup;
+    let source = tempfile::tempdir()?;
+    fs::write(source.path().join("source"), b"fixture bytes")?;
+    let (root, provider, _keep) = roots(source.path())?;
+    let mut sessions = Sessions::new(false, vec![Permission::View, Permission::FileRead]).await?;
+    let mut server = FileReadServer::start(&mut sessions.h, 9, provider)?;
+    let mut client = FileReadClient::attach(&mut sessions.c, 9)?;
+    let mut download = client.open(&random_id(), &root, "source", 0, None).await?;
+    sessions
+        .h
+        .lease_control()
+        .revoke_host_permission(9, HostPermissionGroup::Files)?;
+    assert!(matches!(
+        client.next(&mut download).await,
+        Err(nestlink_remote::files::FileReadError::Source(
+            nestlink_protocol::FileReadErrorCode::FileReadDenied
+        ))
+    ));
+    assert!(matches!(
+        client.open(&random_id(), &root, "source", 0, None).await,
+        Err(nestlink_remote::files::FileReadError::Source(
+            nestlink_protocol::FileReadErrorCode::FileReadDenied
+        ))
+    ));
+    sessions
+        .h
+        .lease_control()
+        .check_media_binding(Channel::Video, 9)?;
+    server.shutdown(StopReason::ExplicitExit).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn authorization_failure_at_each_write_boundary_preserves_actual_prefix_and_verifier()
 -> Result {
     let source = tempfile::tempdir()?;

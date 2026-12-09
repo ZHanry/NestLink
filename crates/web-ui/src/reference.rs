@@ -21,6 +21,7 @@ pub enum Icon {
     Close,
     Clipboard,
     Pointer,
+    Mouse,
     Volume,
     History,
     Settings,
@@ -66,6 +67,7 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
             r#"<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#
         }
         Icon::Pointer => r#"<path d="m4 4 7.07 17 2.51-7.39L21 11.07 4 4z"/>"#,
+        Icon::Mouse => r#"<rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/>"#,
         Icon::Volume => {
             r#"<path d="M11 5 6 9H3v6h3l5 4V5ZM15.54 8.46a5 5 0 0 1 0 7.07m3.53-10.6a10 10 0 0 1 0 14.14"/>"#
         }

@@ -9,6 +9,7 @@ use nestlink_app_ipc::files::{
 };
 use nestlink_platform_files::selection::SelectionKind;
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -57,7 +58,9 @@ pub(crate) struct FilePanel {
     download_name: String,
     upload_file: String,
     upload_path: String,
+    controller_direction: Option<FileDirection>,
     tasks: Vec<FileTaskView>,
+    task_rates: BTreeMap<String, (Instant, Option<f64>)>,
     pending: bool,
     pending_since: Option<Instant>,
     next_poll: Option<Instant>,
@@ -147,21 +150,37 @@ impl FilePanel {
                 self.browse_complete = false;
             }
             NativeFileReply::Task { task } => {
+                let now = Instant::now();
+                let mut rate = None;
                 if let Some(current) = self
                     .tasks
                     .iter_mut()
                     .find(|current| current.task_id == task.task_id)
                 {
+                    if let Some((sampled, _)) = self.task_rates.get(&task.task_id)
+                        && !task.finished
+                        && task.phase == "running"
+                        && current.phase == "running"
+                        && now.duration_since(*sampled) >= Duration::from_millis(100)
+                    {
+                        rate = Some(
+                            task.confirmed_bytes.saturating_sub(current.confirmed_bytes) as f64
+                                / now.duration_since(*sampled).as_secs_f64(),
+                        );
+                    }
+                    self.task_rates.insert(task.task_id.clone(), (now, rate));
                     *current = task;
                 } else {
                     if self.tasks.len() >= 64 {
                         if let Some(index) = self.tasks.iter().position(|task| task.finished) {
-                            self.tasks.remove(index);
+                            let removed = self.tasks.remove(index);
+                            self.task_rates.remove(&removed.task_id);
                         } else {
                             self.message = Some("File task display capacity reached".into());
                             return;
                         }
                     }
+                    self.task_rates.insert(task.task_id.clone(), (now, rate));
                     self.tasks.push(task);
                 }
                 self.next_poll = Some(Instant::now() + Duration::from_millis(250));
@@ -183,7 +202,8 @@ impl FilePanel {
     pub(crate) fn track_recovered(&mut self, task_id: String) {
         if self.tasks.len() >= 64 {
             if let Some(index) = self.tasks.iter().position(|task| task.finished) {
-                self.tasks.remove(index);
+                let removed = self.tasks.remove(index);
+                self.task_rates.remove(&removed.task_id);
             } else {
                 self.message =
                     Some("File task display capacity reached; use recovery task facts".into());
@@ -472,18 +492,33 @@ impl FilePanel {
         session: &FileSession,
         command: &mut Option<NativeFileCommand>,
     ) {
-        if ui.available_width() >= 680. && session.read && session.write {
-            ui.columns(2, |columns| {
-                self.download_panel(&mut columns[0], english, session, command);
-                self.upload_panel(&mut columns[1], english, session, command);
-            });
+        let mut direction = if session.write {
+            self.controller_direction.unwrap_or(FileDirection::Write)
         } else {
-            self.download_panel(ui, english, session, command);
-            if session.read && session.write {
-                ui.add_space(6.);
-                ui.separator();
-            }
-            self.upload_panel(ui, english, session, command);
+            FileDirection::Read
+        };
+        if !session.read {
+            direction = FileDirection::Write;
+        }
+        if session.read && session.write {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(
+                    &mut direction,
+                    FileDirection::Write,
+                    text(english, "发送到对方", "Send to remote"),
+                );
+                ui.selectable_value(
+                    &mut direction,
+                    FileDirection::Read,
+                    text(english, "从对方获取", "Get from remote"),
+                );
+            });
+            ui.add_space(8.);
+        }
+        self.controller_direction = Some(direction);
+        match direction {
+            FileDirection::Read => self.download_panel(ui, english, session, command),
+            FileDirection::Write => self.upload_panel(ui, english, session, command),
         }
     }
 
@@ -675,13 +710,7 @@ impl FilePanel {
                 text(english, "本机要上传的文件", "Local file to upload"),
                 &mut self.upload_file,
             );
-            self.select_button(
-                ui,
-                english,
-                PickerTarget::UploadFile,
-                "选择上传文件",
-                "Choose upload file",
-            );
+            self.upload_drop_zone(ui, english, session);
             file_field(
                 ui,
                 text(
@@ -704,6 +733,53 @@ impl FilePanel {
                     relative_path: self.upload_path.clone(),
                     local_file: self.upload_file.clone(),
                 });
+            }
+        }
+    }
+
+    fn upload_drop_zone(&mut self, ui: &mut egui::Ui, english: bool, session: &FileSession) {
+        let enabled = !self.pending && self.picker.is_none();
+        let hovering = enabled && ui.input(|input| !input.raw.hovered_files.is_empty());
+        let stroke = if hovering {
+            ui.visuals().selection.stroke
+        } else {
+            ui.visuals().widgets.inactive.bg_stroke
+        };
+        let zone = egui::Frame::new()
+            .stroke(stroke)
+            .corner_radius(12)
+            .inner_margin(12.)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.strong(text(english, "拖放文件到这里", "Drop a file here"));
+                    self.select_button(
+                        ui,
+                        english,
+                        PickerTarget::UploadFile,
+                        "选择文件",
+                        "Choose file",
+                    );
+                });
+            });
+        if enabled
+            && ui.input(|input| {
+                input
+                    .pointer
+                    .hover_pos()
+                    .is_some_and(|pos| zone.response.rect.contains(pos))
+            })
+        {
+            let dropped = ui.input(|input| input.raw.dropped_files.clone());
+            if let Some(path) = dropped
+                .first()
+                .filter(|_| dropped.len() == 1)
+                .and_then(|file| file.path.clone())
+            {
+                self.apply_selection(session, PickerTarget::UploadFile, path);
+            } else if !dropped.is_empty() {
+                self.message =
+                    Some(text(english, "请选择一个本机文件。", "Choose one local file.").into());
             }
         }
     }
@@ -843,6 +919,15 @@ impl FilePanel {
                     Some(total) => format!("{} / {} B", task.confirmed_bytes, total),
                     None => format!("{} B", task.confirmed_bytes),
                 });
+                if let Some((sampled, Some(bytes))) = self.task_rates.get(&task.task_id)
+                    && sampled.elapsed() < Duration::from_secs(2)
+                {
+                    ui.small(if *bytes >= 1_048_576. {
+                        format!("{:.1} MiB/s", bytes / 1_048_576.)
+                    } else {
+                        format!("{:.1} KiB/s", bytes / 1024.)
+                    });
+                }
                 if !task.finished {
                     if !task.upload
                         && ui

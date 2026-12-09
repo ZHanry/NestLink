@@ -435,6 +435,7 @@ impl NativeOfflineSession {
             lease_sequence: key.lease_sequence,
             status: NativeSessionStatus::Connected,
             host_view_authorized: key.host_view_authorized,
+            host_permissions: Vec::new(),
             path: Some(key.path),
             quality: None,
             recovery_chain_origin_generation: None,

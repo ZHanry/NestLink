@@ -8,10 +8,11 @@ use nestlink_protocol::{
     Permission,
     api::{ApprovalChoice, RemoteView, TrustChoice},
     media_authority::FrozenMediaScope,
+    permissions::HostPermissionGroup,
 };
 use nestlink_ui_model::{
-    HostAction, HostNotice, HostPermission, HostRequestView, HostSessionPhase, HostSessionView,
-    Problem,
+    HostAction, HostNotice, HostPermission, HostRequestView, HostSessionPermission,
+    HostSessionPhase, HostSessionView, Problem,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -54,7 +55,7 @@ struct Session {
     key: SessionKey,
     phase: HostSessionPhase,
     started_at_ms: Option<u64>,
-    ending: Option<u64>,
+    pending: Option<u64>,
     problem: Option<Problem>,
 }
 
@@ -115,9 +116,13 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default();
+        let device = peer_device(snapshot, &request.remote.controller_device_id);
         Some(HostRequestView {
             ticket: request.ticket,
-            peer: device_name(snapshot, &request.remote.controller_device_id),
+            peer: device
+                .map(|device| device.device.name.clone())
+                .unwrap_or_default(),
+            peer_code: device.and_then(super::pages::connection_code),
             permissions: ui_permissions(&request.remote.permissions),
             media_formats,
             expires_at_ms: request.expires_at_ms,
@@ -130,17 +135,28 @@ impl Host {
     fn session_view(&self, snapshot: &Snapshot) -> Option<HostSessionView> {
         let session = self.session.as_ref()?;
         let request = selected_session(snapshot, &session.key);
+        let peer_id = if session.key.browser {
+            snapshot
+                .browser_host
+                .data
+                .as_ref()
+                .and_then(|host| host.binding.as_ref())
+                .map(|binding| binding.controller_device_id.as_str())
+        } else {
+            None
+        }
+        .or_else(|| request.map(|request| request.controller_device_id.as_str()));
+        let permissions = session_permissions(snapshot, &session.key);
         Some(HostSessionView {
             ticket: session.ticket,
-            peer: request
-                .map(|request| device_name(snapshot, &request.controller_device_id))
+            peer: peer_id
+                .and_then(|id| peer_device(snapshot, id))
+                .map(|device| device.device.name.clone())
                 .unwrap_or_default(),
-            permissions: request
-                .map(|request| ui_permissions(&request.permissions))
-                .unwrap_or_default(),
+            permissions: ui_permissions(permissions),
             phase: session.phase,
             started_at_ms: session.started_at_ms,
-            busy: session.ending.is_some(),
+            busy: session.pending.is_some(),
             problem: session.problem,
         })
     }
@@ -200,7 +216,7 @@ impl Host {
                     key,
                     phase,
                     started_at_ms: None,
-                    ending: None,
+                    pending: None,
                     problem: None,
                 });
             }
@@ -255,7 +271,7 @@ impl Host {
                     .ok_or(Problem::StaleView)?;
                 request.decide(bridge, snapshot, None, false, false)
             }
-            HostAction::End { ticket } => {
+            HostAction::End { ticket } | HostAction::Revoke { ticket, .. } => {
                 let session = self
                     .session
                     .as_mut()
@@ -267,10 +283,27 @@ impl Host {
                 {
                     return Err(Problem::StaleView);
                 }
-                if session.ending.is_some() || session.phase == HostSessionPhase::Ending {
+                if session.pending.is_some() || session.phase == HostSessionPhase::Ending {
                     return Err(Problem::Busy);
                 }
-                let action = if session.key.browser {
+                let action = if let HostAction::Revoke { permission, .. } = action {
+                    if session.phase != HostSessionPhase::Sharing
+                        || !permission
+                            .granted(&ui_permissions(session_permissions(snapshot, &session.key)))
+                    {
+                        return Err(Problem::AccessDenied);
+                    }
+                    Action::RevokeHostPermission {
+                        request_id: session.key.request_id.clone(),
+                        connection_generation: session.key.connection,
+                        browser: session.key.browser,
+                        group: match permission {
+                            HostSessionPermission::Input => HostPermissionGroup::Input,
+                            HostSessionPermission::Clipboard => HostPermissionGroup::Clipboard,
+                            HostSessionPermission::Files => HostPermissionGroup::Files,
+                        },
+                    }
+                } else if session.key.browser {
                     Action::StopBrowserHost {
                         request_id: session.key.request_id.clone(),
                         connection_generation: session.key.connection,
@@ -281,7 +314,7 @@ impl Host {
                         connection_generation: session.key.connection,
                     }
                 };
-                session.ending = Some(queue(bridge, snapshot, action)?);
+                session.pending = Some(queue(bridge, snapshot, action)?);
                 session.problem = None;
                 Ok(())
             }
@@ -352,9 +385,9 @@ impl Host {
 
     fn finish_other(&mut self, id: u64, succeeded: bool) {
         if let Some(session) = &mut self.session
-            && session.ending == Some(id)
+            && session.pending == Some(id)
         {
-            session.ending = None;
+            session.pending = None;
             if !succeeded {
                 session.problem = Some(Problem::OperationFailed);
             }
@@ -622,7 +655,10 @@ fn current_session(
     Some((key, phase))
 }
 
-fn device_name(snapshot: &Snapshot, id: &str) -> String {
+fn peer_device<'a>(
+    snapshot: &'a Snapshot,
+    id: &str,
+) -> Option<&'a nestlink_protocol::api::DeviceView> {
     snapshot
         .devices
         .data
@@ -630,8 +666,29 @@ fn device_name(snapshot: &Snapshot, id: &str) -> String {
         .into_iter()
         .flatten()
         .find(|device| device.device.id == id)
-        .map(|device| device.device.name.clone())
-        .unwrap_or_default()
+}
+
+fn session_permissions<'a>(snapshot: &'a Snapshot, key: &SessionKey) -> &'a [i32] {
+    if key.browser {
+        snapshot
+            .browser_host
+            .data
+            .as_ref()
+            .filter(|host| {
+                host.request_id == key.request_id && host.connection_generation == key.connection
+            })
+            .map(|host| host.host_permissions.as_slice())
+    } else {
+        snapshot
+            .native_session
+            .data
+            .as_ref()
+            .filter(|host| {
+                host.request_id == key.request_id && host.connection_generation == key.connection
+            })
+            .map(|host| host.host_permissions.as_slice())
+    }
+    .unwrap_or_default()
 }
 
 fn queue(bridge: &Bridge, snapshot: &Snapshot, action: Action) -> Result<u64, Problem> {

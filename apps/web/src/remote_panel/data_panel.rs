@@ -220,13 +220,7 @@ pub(super) fn RemoteDataPanel(
             path,
         );
     };
-    let upload_change = move |event: Event| {
-        let input = event
-            .target()
-            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok());
-        let file = input
-            .and_then(|input| input.files())
-            .and_then(|files| files.get(0));
+    let select_upload = move |file: Option<File>| {
         if let Some(file) = file {
             upload_path.set(file.name());
             upload_file.set_value(Some(file));
@@ -235,6 +229,29 @@ pub(super) fn RemoteDataPanel(
             upload_file.set_value(None);
             upload_file_selected.set(false);
             upload_path.set(String::new());
+        }
+    };
+    let upload_enabled = move || ready.get() && approved.get()[1] && !write_busy.get();
+    let upload_change = move |event: Event| {
+        let file = event
+            .target()
+            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+            .and_then(|input| input.files())
+            .and_then(|files| files.get(0));
+        select_upload(file);
+    };
+    let upload_drop = move |event: web_sys::DragEvent| {
+        event.prevent_default();
+        if !upload_enabled() {
+            return;
+        }
+        if let Some(files) = event.data_transfer().and_then(|transfer| transfer.files())
+            && files.length() == 1
+        {
+            select_upload(files.get(0));
+            message.set(String::new());
+        } else {
+            message.set(t("请选择一个本机文件。", "Choose one local file.").into());
         }
     };
     let upload_tasks = tasks.clone();
@@ -513,8 +530,11 @@ pub(super) fn RemoteDataPanel(
                                 } />
                             </select>
                         </label>
-                        <label class="remote-data-field">{move || t("选择本机文件", "Choose local file")}
-                            <input type="file" disabled=move || !ready.get() || !approved.get()[1] || write_busy.get() on:change=upload_change />
+                        <label class="remote-data-field remote-upload-drop" class:drop-enabled=upload_enabled
+                            on:dragover=move |event| event.prevent_default() on:drop=upload_drop>
+                            <strong>{move || t("拖放文件到这里", "Drop a file here")}</strong>
+                            <span>{move || t("或选择本机文件", "Or choose a local file")}</span>
+                            <input type="file" disabled=move || !upload_enabled() on:change=upload_change />
                         </label>
                         <label class="remote-data-field">{move || t("远端相对保存路径", "Relative remote destination path")}
                             <input type="text" autocomplete="off" spellcheck="false" placeholder=move || t("例如：上传/文件.txt", "For example: Uploads/file.txt") prop:value=move || upload_path.get() on:input=move |event| upload_path.set(event_target_value(&event)) />

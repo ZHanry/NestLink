@@ -906,6 +906,7 @@ async fn run() -> Result {
             display_offer: display_offer_tx,
             display_approval: display_approval_rx,
             ready: ready_tx,
+            lease: watch::channel(None).0,
         };
         let mut host = Box::pin(run_browser_host(sdk, installation, request.id, config, channels));
         let mut display_offer_rx = Box::pin(display_offer_rx);

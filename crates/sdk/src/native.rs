@@ -593,6 +593,10 @@ pub struct NativeSessionControl {
     path_observation: Option<nestlink_remote::PathObservation>,
 }
 impl NativeSessionControl {
+    pub fn lease_control(&self) -> nestlink_remote::LeaseControl {
+        self.lease.clone()
+    }
+
     pub(crate) fn from_routed(
         lease: nestlink_remote::LeaseControl,
         path_observation: Option<nestlink_remote::PathObservation>,
