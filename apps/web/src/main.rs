@@ -21,6 +21,7 @@ mod remote_panel;
 use nestlink_web::{browser_clipboard, browser_files, browser_rpc};
 
 mod account_security_panel;
+mod audit_view;
 mod device_activity;
 mod devices_page;
 use devices_page::DesktopWorkspace;
@@ -1402,8 +1403,16 @@ fn App() -> impl IntoView {
                                             <p class="record-status detail-status">{move || status.current()}</p>
                                             <dl>
                                                 <dt>{move || t("说明", "Description")}</dt><dd>{move || detail.current()}</dd>
-                                                <dt>{move || t("资源 ID", "Resource ID")}</dt><dd><code>{item.id.clone()}</code></dd>
+                                                {(item.kind != "audit").then(|| view! {
+                                                    <dt>{move || t("资源 ID", "Resource ID")}</dt><dd><code>{item.id.clone()}</code></dd>
+                                                })}
                                             </dl>
+                                            {(item.kind == "audit").then(|| view! {
+                                                <details>
+                                                    <summary>{move || t("技术详情", "Technical details")}</summary>
+                                                    <dl><dt>{move || t("资源标识", "Resource identifier")}</dt><dd><code>{item.id.clone()}</code></dd></dl>
+                                                </details>
+                                            })}
                                             {(is_admin && item.is_edge_node).then(|| view! { <edge_namespace_panel::EdgeNamespacePanel api node_id=item.id.clone() session_revision auth_failure /> })}
                                             {(is_admin && item.is_relay_node).then(|| view! {
                                                 <node_relay_attributes_panel::TurnEndpointsPanel api node_id=item.id.clone() session_revision auth_failure />
@@ -1845,12 +1854,12 @@ async fn load_records(
             }
         }
         Section::Audit => {
+            let sdk = sdk.lock().await;
             let result = sdk
-                .lock()
-                .await
                 .recent_audit_page(audit_after_sequence, 50)
                 .await
                 .map_err(UiError::from)?;
+            let names = audit_view::AuditActors::load(&sdk, &result.entries).await;
             audit_page = Some(AuditPageInfo {
                 next_sequence: result.next_sequence,
                 history_pruned: result.history_pruned,
@@ -1860,24 +1869,7 @@ async fn load_records(
                 rows: result
                     .entries
                     .into_iter()
-                    .map(|entry| Record {
-                        connection_code: None,
-                        thumbnail_unix_ms: None,
-                        id: entry.resource_id,
-                        key: entry.sequence.to_string(),
-                        title: entry.event,
-                        detail: UiCopy::new(
-                            actor_summary(&entry.actor, false),
-                            actor_summary(&entry.actor, true),
-                        ),
-                        status: format_time(entry.created_at_unix_ms),
-                        online: None,
-                        kind: "audit",
-                        is_relay_node: false,
-                        is_edge_node: false,
-                        connectable: false,
-                        file_session: false,
-                    })
+                    .map(|entry| names.record(entry))
                     .collect(),
                 empty: UiCopy::new(
                     "当前保留窗口内没有审计记录。",
@@ -1907,10 +1899,6 @@ fn list_heading(section: Section) -> &'static str {
     }
 }
 
-fn short_id(value: &str) -> String {
-    value.get(..8).unwrap_or(value).to_owned()
-}
-
 fn copy_language(english: bool, chinese: &'static str, english_text: &'static str) -> &'static str {
     if english { english_text } else { chinese }
 }
@@ -1933,48 +1921,6 @@ fn permission_summary(values: &[i32], english: bool) -> String {
         })
         .collect::<Vec<_>>()
         .join(if english { ", " } else { "、" })
-}
-
-fn actor_summary(actor: &nestlink_protocol::api::AuditActor, english: bool) -> String {
-    match actor {
-        nestlink_protocol::api::AuditActor::Legacy => {
-            copy_language(english, "历史记录", "Historical record").into()
-        }
-        nestlink_protocol::api::AuditActor::LocalOperator => {
-            copy_language(english, "本机操作员", "Local operator").into()
-        }
-        nestlink_protocol::api::AuditActor::Unauthenticated => {
-            copy_language(english, "未认证请求", "Unauthenticated request").into()
-        }
-        nestlink_protocol::api::AuditActor::Management { account_id, .. } => {
-            format!(
-                "{} {}",
-                copy_language(english, "管理账号", "Management account"),
-                short_id(account_id)
-            )
-        }
-        nestlink_protocol::api::AuditActor::Device { device_id, .. } => {
-            format!(
-                "{} {}",
-                copy_language(english, "设备", "Device"),
-                short_id(device_id)
-            )
-        }
-        nestlink_protocol::api::AuditActor::DeviceCredential { device_id, .. } => {
-            format!(
-                "{} {}",
-                copy_language(english, "设备凭据", "Device credential"),
-                short_id(device_id)
-            )
-        }
-        nestlink_protocol::api::AuditActor::Node { node_id, .. } => {
-            format!(
-                "{} {}",
-                copy_language(english, "节点", "Node"),
-                short_id(node_id)
-            )
-        }
-    }
 }
 
 fn device_presence(revoked: bool, online: bool, last_seen: Option<u64>) -> UiCopy {
