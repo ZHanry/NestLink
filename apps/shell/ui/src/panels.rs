@@ -3,10 +3,13 @@ mod tunnels;
 use super::{DeviceHome, message, native, set_language, t};
 use leptos::{html, prelude::*};
 use nestlink_ui_model::{
-    ActivityState, ConnectionPasswordStatus, ConnectionStage, DesktopAction, LoadState,
-    LocalDeviceState, LocalNetwork, PageView, Problem, Workspace, WorkspacePage,
+    ActivityState, ConnectionPasswordStatus, ConnectionStage, DeploymentPolicy, DesktopAction,
+    LoadState, LocalDeviceState, LocalNetwork, PageView, Problem, Workspace, WorkspacePage,
 };
-use nestlink_web_ui::{AdminTable, Glyph, Icon, ScreenArt, SessionHistoryRow};
+use nestlink_web_ui::{
+    AboutSettings, AdminTable, Glyph, Icon, ScreenArt, SessionHistoryRow, SettingsGroup,
+    SettingsNav, SettingsRow,
+};
 use std::cell::Cell;
 use zeroize::Zeroizing;
 
@@ -27,6 +30,7 @@ struct Context {
     language: RwSignal<bool>,
     busy: RwSignal<bool>,
     problem: Signal<Option<Problem>>,
+    settings_group: RwSignal<SettingsGroup>,
 }
 
 impl Context {
@@ -64,6 +68,7 @@ pub(super) fn ShellWorkspace(
     busy: RwSignal<bool>,
     search_request: RwSignal<Option<String>>,
     tunnel_query: RwSignal<String>,
+    settings_group: RwSignal<SettingsGroup>,
     problem: Signal<Option<Problem>>,
 ) -> impl IntoView {
     let context = Context {
@@ -72,6 +77,7 @@ pub(super) fn ShellWorkspace(
         language,
         busy,
         problem,
+        settings_group,
     };
     let current = Memo::new(move |_| {
         model.with(|model| {
@@ -81,6 +87,13 @@ pub(super) fn ShellWorkspace(
         })
     });
     let password_editor = RwSignal::new(false);
+    let main = NodeRef::<html::Main>::new();
+    let settings_open = Memo::new(move |_| {
+        matches!(
+            current.get(),
+            WorkspacePage::Settings | WorkspacePage::Administration
+        )
+    });
     view! {
         <div class="workspace shell-workspace">
             <aside class="sidebar"><nav aria-label=t("主导航", "Main navigation")>
@@ -100,13 +113,17 @@ pub(super) fn ShellWorkspace(
                     }
                 }).collect_view()}
             </nav></aside>
-            <main class="content" id="workspace-main">
-                {move || match current.get() {
-                    WorkspacePage::Devices => view! { <DeviceHome model submit language search_request password_editor /> }.into_any(),
-                    WorkspacePage::Tunnels => view! { <tunnels::Tunnels context search=tunnel_query /> }.into_any(),
-                    WorkspacePage::History => view! { <History context /> }.into_any(),
-                    WorkspacePage::Settings => view! { <Settings context password_editor /> }.into_any(),
-                    WorkspacePage::Administration => view! { <Administration context /> }.into_any(),
+            <main class="content" id="workspace-main" node_ref=main>
+                {move || {
+                    if settings_open.get() {
+                        return view! { <SettingsWorkspace context main current=Signal::derive(move || current.get()) password_editor /> }.into_any();
+                    }
+                    match current.get() {
+                        WorkspacePage::Devices => view! { <DeviceHome model submit language search_request password_editor settings_group /> }.into_any(),
+                        WorkspacePage::Tunnels => view! { <tunnels::Tunnels context search=tunnel_query /> }.into_any(),
+                        WorkspacePage::History => view! { <History context /> }.into_any(),
+                        WorkspacePage::Settings | WorkspacePage::Administration => ().into_any(),
+                    }
                 }}
             </main>
             <ConnectionProgress context />
@@ -397,6 +414,58 @@ fn History(context: Context) -> impl IntoView {
 }
 
 #[component]
+fn SettingsWorkspace(
+    context: Context,
+    main: NodeRef<html::Main>,
+    current: Signal<WorkspacePage>,
+    password_editor: RwSignal<bool>,
+) -> impl IntoView {
+    let admin_page = move || current.get() == WorkspacePage::Administration;
+    let active = Signal::derive(move || {
+        if admin_page() {
+            SettingsGroup::Administration
+        } else {
+            context.settings_group.get()
+        }
+    });
+    let choose = UnsyncCallback::new(move |group| {
+        if active.get_untracked() == group {
+            return;
+        }
+        if let Some(main) = main.get_untracked() {
+            main.set_scroll_top(0);
+        }
+        if group == SettingsGroup::Administration {
+            context.go(WorkspacePage::Administration);
+        } else {
+            context.settings_group.set(group);
+            if current.get_untracked() == WorkspacePage::Administration {
+                context.go(WorkspacePage::Settings);
+            }
+        }
+    });
+    let admin = Signal::derive(move || {
+        context
+            .model
+            .with(|model| model.as_ref().is_some_and(|model| model.is_admin))
+    });
+    view! {
+        <header class="shell-page-heading">
+            <h1>{move || active.get().label(t)}</h1>
+            <button class="secondary" type="button" on:click=move |_| context.go(current.get_untracked())>{t("刷新", "Refresh")}</button>
+        </header>
+        <div class="settings-layout">
+            <SettingsNav active admin translate=t choose />
+            <div class="settings-body">
+                <Show when=admin_page fallback=move || view! { <Settings context password_editor /> }>
+                    <Administration context />
+                </Show>
+            </div>
+        </div>
+    }
+}
+
+#[component]
 fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView {
     let selection = RwSignal::new(None::<(String, String)>);
     let attempt = RwSignal::new(None::<u32>);
@@ -412,75 +481,11 @@ fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView 
         }
     });
     view! {
-        <header class="shell-page-heading"><div><h1>{t("设置", "Settings")}</h1></div>
-            <button class="secondary" type="button" on:click=move |_| context.go(WorkspacePage::Settings)>{t("刷新", "Refresh")}</button>
-        </header>
-        <div class="shell-settings">
-            <nav aria-label=t("设置分类", "Settings sections") class="shell-settings-nav">
-                <a href="#shell-account">{t("账号", "Account")}</a>
-                <a href="#shell-logins">{t("登录设备", "Login devices")}</a>
-                <a href="#shell-local-device">{t("本机", "This PC")}</a>
-                <a href="#shell-network">{t("本机网络", "Local network")}</a>
-                <a href="#shell-startup">{t("启动", "Startup")}</a>
-                <a href="#shell-language">{t("语言", "Language")}</a>
-                <Show when=move || context.model.with(|model| model.as_ref().is_some_and(|model| model.is_admin))>
-                    <button type="button" class="text-button" on:click=move |_| context.go(WorkspacePage::Administration)>{t("管理", "Administration")}</button>
-                </Show>
-                <a href="#shell-about">{t("关于", "About")}</a>
-            </nav>
-            <div class="shell-settings-body">
-                <section id="shell-account" class="detail-pane shell-surface">
-                    <h2>{t("账号", "Account")}</h2>
-                    <dl><dt>{t("已登录", "Signed in as")}</dt><dd>{move || context.model.with(|model| model.as_ref().and_then(|view| view.account_name.clone()))}</dd>
-                        <dt>{t("服务器", "Server")}</dt><dd>{move || context.model.with(|model| model.as_ref().and_then(|view| view.origin.clone()))}</dd></dl>
-                    <button class="secondary" type="button" on:click=move |_| context.submit.run(DesktopAction::SignOut)>{t("退出登录", "Sign out")}</button>
-                </section>
-                <section id="shell-logins" class="detail-pane shell-surface">
-                    <h2>{t("登录设备", "Login devices")}</h2>
-                    {move || context.model.get().and_then(|view| if let PageView::Settings { state, sessions, can_manage_sessions, .. } = view.page {
-                        Some(view! {
-                            {load_notice(state).map(|notice| view! { <p role="status" class="muted">{notice}</p> })}
-                            {if state == LoadState::Ready && !can_manage_sessions {
-                                view! { <p class="muted">{t("此服务器尚未提供登录设备管理。", "This server doesn't support login device management.")}</p> }.into_any()
-                            } else { ().into_any() }}
-                            {sessions.into_iter().map(|session| {
-                                let label = session.device_name.or(session.client).unwrap_or_else(|| t("其他设备", "Another device").into());
-                                let shown = label.clone();
-                                view! {
-                                    <div class="shell-setting-row">
-                                        <div><strong>{shown}</strong>
-                                            <p class="muted">{session.last_used_unix_ms.map(|at| local_time(context, at))}</p></div>
-                                        {if session.current { view! { <span class="tunnel-pill running">{t("此设备", "This device")}</span> }.into_any() }
-                                        else if can_manage_sessions { view! {
-                                            <button class="secondary" type="button" disabled=move || context.pending()
-                                                on:click=move |_| { attempt.set(None); selection.set(Some((session.id.clone(), label.clone()))); }>{t("退出设备", "Sign out device")}</button>
-                                        }.into_any() } else { ().into_any() }}
-                                    </div>
-                                }
-                            }).collect_view()}
-                        })
-                    } else { None })}
-                </section>
-                <LocalDeviceSettings context />
-                <section id="shell-remote-password" class="detail-pane shell-surface">
-                    <h2>{t("临时密码", "Temporary password")}</h2>
-                    <div class="shell-setting-row">
-                        <p class="muted">{move || {
-                            context.model.with(|model| match model.as_ref().and_then(|view| view.local_device.password) {
-                                Some(password) if password.active => format!("{} {}", t("有效期至", "Expires"), local_time(context, password.expires_at_unix_ms)),
-                                Some(_) => t("未设置", "Not set").into(),
-                                None => t("设备登记后可设置", "Available after device registration").into(),
-                            })
-                        }}</p>
-                        <button type="button" class="secondary" on:click=move |_| password_editor.set(true)
-                            disabled=move || context.pending() || context.model.with(|model| model.as_ref().is_none_or(|view| view.local_device.password.is_none()))>
-                            {t("管理临时密码", "Manage temporary password")}
-                        </button>
-                    </div>
-                </section>
-                <LocalNetworkSettings context />
-                <section id="shell-language" class="detail-pane shell-surface">
-                    <h2>{t("语言", "Language")}</h2>
+
+        <div class="settings-group" hidden=move || context.settings_group.get() != SettingsGroup::General>
+            <section id="shell-language" class="detail-pane shell-surface">
+                <h2>{t("语言", "Language")}</h2>
+                <SettingsRow title=t("界面语言", "Display language")>
                     <div class="language-selector" role="group" aria-label=t("界面语言", "Display language")>
                         <button type="button" class="text-button" lang="zh-CN"
                             aria-pressed=move || (!context.language.get()).to_string()
@@ -489,34 +494,94 @@ fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView 
                             aria-pressed=move || context.language.get().to_string()
                             on:click=move |_| set_language(context.language, true)>"English"</button>
                     </div>
-                </section>
-                <section id="shell-startup" class="detail-pane shell-surface">
-                    <h2>{t("启动", "Startup")}</h2>
-                    <div class="shell-setting-row">
-                        <div><strong>{t("登录 Windows 时启动 NestLink", "Start NestLink when I sign in to Windows")}</strong>
-                            <p class="muted">{t("NestLink 会在系统托盘中启动。", "NestLink starts in the notification area.")}</p>
-                        </div>
-                        <button type="button" class="secondary" role="switch"
-                            aria-label=t("登录 Windows 时启动 NestLink", "Start NestLink when I sign in to Windows")
-                            aria-checked=move || context.model.with(|view| view.as_ref().and_then(|view| view.autostart).unwrap_or(false)).to_string()
-                            disabled=move || context.pending() || context.model.with(|view| view.as_ref().and_then(|view| view.autostart).is_none())
-                            on:click=move |_| {
-                                if let Some(enabled) = context.model.with_untracked(|view| view.as_ref().and_then(|view| view.autostart)) {
-                                    context.submit.run(DesktopAction::SetAutostart { enabled: !enabled });
-                                }
-                            }>
-                            {move || match context.model.with(|view| view.as_ref().and_then(|view| view.autostart)) {
-                                Some(true) => t("已开启", "On"),
-                                Some(false) => t("已关闭", "Off"),
-                                None => t("不可用", "Unavailable"),
-                            }}
-                        </button>
+                </SettingsRow>
+            </section>
+            <section id="shell-startup" class="detail-pane shell-surface">
+                <h2>{t("启动", "Startup")}</h2>
+                <div class="shell-setting-row">
+                    <div><strong>{t("登录 Windows 时启动 NestLink", "Start NestLink when I sign in to Windows")}</strong>
+                        <p class="muted">{t("NestLink 会在系统托盘中启动。", "NestLink starts in the notification area.")}</p>
                     </div>
-                </section>
-                <section id="shell-about" class="detail-pane shell-surface">
-                    <h2>{t("关于 NestLink", "About NestLink")}</h2><p>{concat!("NestLink ", env!("CARGO_PKG_VERSION"))}</p>
-                </section>
-            </div>
+                    <button type="button" class="secondary" role="switch"
+                        aria-label=t("登录 Windows 时启动 NestLink", "Start NestLink when I sign in to Windows")
+                        aria-checked=move || context.model.with(|view| view.as_ref().and_then(|view| view.autostart).unwrap_or(false)).to_string()
+                        disabled=move || context.pending() || context.model.with(|view| view.as_ref().and_then(|view| view.autostart).is_none())
+                        on:click=move |_| {
+                            if let Some(enabled) = context.model.with_untracked(|view| view.as_ref().and_then(|view| view.autostart)) {
+                                context.submit.run(DesktopAction::SetAutostart { enabled: !enabled });
+                            }
+                        }>
+                        {move || match context.model.with(|view| view.as_ref().and_then(|view| view.autostart)) {
+                            Some(true) => t("已开启", "On"),
+                            Some(false) => t("已关闭", "Off"),
+                            None => t("不可用", "Unavailable"),
+                        }}
+                    </button>
+                </div>
+            </section>
+        </div>
+
+        <div class="settings-group" hidden=move || context.settings_group.get() != SettingsGroup::LocalSecurity>
+            <LocalDeviceSettings context />
+            <section id="shell-remote-password" class="detail-pane shell-surface">
+                <h2>{t("临时密码", "Temporary password")}</h2>
+                <div class="shell-setting-row">
+                    <p class="muted">{move || {
+                        context.model.with(|model| match model.as_ref().and_then(|view| view.local_device.password) {
+                            Some(password) if password.active => format!("{} {}", t("有效期至", "Expires"), local_time(context, password.expires_at_unix_ms)),
+                            Some(_) => t("未设置", "Not set").into(),
+                            None => t("设备登记后可设置", "Available after device registration").into(),
+                        })
+                    }}</p>
+                    <button type="button" class="secondary" on:click=move |_| password_editor.set(true)
+                        disabled=move || context.pending() || context.model.with(|model| model.as_ref().is_none_or(|view| view.local_device.password.is_none()))>
+                        {t("管理临时密码", "Manage temporary password")}
+                    </button>
+                </div>
+            </section>
+            <LocalNetworkSettings context />
+        </div>
+
+        <div class="settings-group" hidden=move || context.settings_group.get() != SettingsGroup::Account>
+            <section id="shell-account" class="detail-pane shell-surface">
+                <h2>{t("账号", "Account")}</h2>
+                <dl><dt>{t("已登录", "Signed in as")}</dt><dd>{move || context.model.with(|model| model.as_ref().and_then(|view| view.account_name.clone()))}</dd>
+                    <dt>{t("服务器", "Server")}</dt><dd>{move || context.model.with(|model| model.as_ref().and_then(|view| view.origin.clone()))}</dd></dl>
+                <button class="secondary" type="button" on:click=move |_| context.submit.run(DesktopAction::SignOut)>{t("退出登录", "Sign out")}</button>
+            </section>
+        </div>
+
+        <div class="settings-group" hidden=move || context.settings_group.get() != SettingsGroup::Devices>
+            <section id="shell-logins" class="detail-pane shell-surface">
+                <h2>{t("登录设备", "Login devices")}</h2>
+                {move || context.model.get().and_then(|view| if let PageView::Settings { state, sessions, can_manage_sessions, .. } = view.page {
+                    Some(view! {
+                        {load_notice(state).map(|notice| view! { <p role="status" class="muted">{notice}</p> })}
+                        {if state == LoadState::Ready && !can_manage_sessions {
+                            view! { <p class="muted">{t("此服务器尚未提供登录设备管理。", "This server doesn't support login device management.")}</p> }.into_any()
+                        } else { ().into_any() }}
+                        {sessions.into_iter().map(|session| {
+                            let label = session.device_name.or(session.client).unwrap_or_else(|| t("其他设备", "Another device").into());
+                            let shown = label.clone();
+                            view! {
+                                <div class="shell-setting-row">
+                                    <div><strong>{shown}</strong>
+                                        <p class="muted">{session.last_used_unix_ms.map(|at| local_time(context, at))}</p></div>
+                                    {if session.current { view! { <span class="tunnel-pill running">{t("此设备", "This device")}</span> }.into_any() }
+                                    else if can_manage_sessions { view! {
+                                        <button class="secondary" type="button" disabled=move || context.pending()
+                                            on:click=move |_| { attempt.set(None); selection.set(Some((session.id.clone(), label.clone()))); }>{t("退出设备", "Sign out device")}</button>
+                                    }.into_any() } else { ().into_any() }}
+                                </div>
+                            }
+                        }).collect_view()}
+                    })
+                } else { None })}
+            </section>
+        </div>
+
+        <div hidden=move || context.settings_group.get() != SettingsGroup::About>
+            <AboutSettings version=env!("CARGO_PKG_VERSION") translate=t />
         </div>
         <Modal open=Signal::derive(move || selection.with(Option::is_some)) label=t("退出设备", "Sign out device") close>
             <h2>{t("退出此设备？", "Sign out this device?")}</h2>
@@ -883,18 +948,14 @@ fn LocalNetworkSettings(context: Context) -> impl IntoView {
 fn Administration(context: Context) -> impl IntoView {
     let tab = RwSignal::new(0u8);
     view! {
-        <header class="shell-page-heading"><div>
-            <button class="text-button" type="button" on:click=move |_| context.go(WorkspacePage::Settings)>{t("返回设置", "Back to settings")}</button>
-            <h1>{t("管理", "Administration")}</h1></div>
-            <button class="secondary" type="button" on:click=move |_| context.go(WorkspacePage::Administration)>{t("刷新", "Refresh")}</button>
-        </header>
-        <nav class="workspace-tabs" aria-label=t("管理分类", "Administration sections")>
-            {[(0, "用户", "Users"), (1, "节点", "Nodes"), (2, "审计", "Audit")].into_iter()
+        <nav class="settings-subnav" aria-label=t("管理分类", "Administration sections")>
+            {[(0, "用户", "Users"), (1, "网络策略与中继", "Network policy and relays"), (2, "审计", "Audit")].into_iter()
                 .map(|(id, zh, en)| view! { <button class="nav-item" class:active=move || tab.get() == id
+                    aria-current=move || (tab.get() == id).then_some("page")
                     type="button" on:click=move |_| tab.set(id)>{t(zh, en)}</button> }).collect_view()}
         </nav>
         {move || context.model.get().and_then(|view| if let PageView::Administration {
-            accounts_state, accounts, relays_state, relays, audit_state, audit, more_audit,
+            deployment_policy, accounts_state, accounts, relays_state, relays, audit_state, audit, more_audit,
         } = view.page {
             let (state, labels, rows) = match tab.get() {
                 0 => (accounts_state, [t("账号", "Account"), t("权限", "Role"), t("状态", "Status")],
@@ -909,6 +970,8 @@ fn Administration(context: Context) -> impl IntoView {
                          local_time(context, row.at_unix_ms)]).collect::<Vec<_>>()),
             };
             Some(view! {
+                <div class="settings-group">
+                {(tab.get() == 1).then(|| deployment_policy.map(|policy| view! { <DeploymentPolicyCard policy /> }))}
                 <section class="detail-pane shell-surface">
                     {load_notice(state).map(|notice| view! { <p role="status" class="muted">{notice}</p> })}
                     {if rows.is_empty() && state == LoadState::Ready {
@@ -926,7 +989,42 @@ fn Administration(context: Context) -> impl IntoView {
                             on:click=move |_| context.submit.run(DesktopAction::EarlierAudit)>{t("较早记录", "Older records")}</button> }.into_any()
                     } else { ().into_any() }}
                 </section>
+                </div>
             })
         } else { None })}
+    }
+}
+
+#[component]
+fn DeploymentPolicyCard(policy: DeploymentPolicy) -> impl IntoView {
+    view! {
+        <section class="detail-pane settings-card shell-surface" aria-labelledby="deployment-policy-title">
+            <h2 id="deployment-policy-title">{t("服务器网络策略", "Server network policy")}</h2>
+            {load_notice(policy.state).map(|notice| view! { <p role="status" class="muted">{notice}</p> })}
+            {policy.settings.map(|settings| view! {
+                <SettingsRow title=t("服务器转发", "Server forwarding")>
+                    {match settings.forwarding.as_str() {
+                        "allow" => t("允许", "Allowed"),
+                        "deny" => t("禁止", "Denied"),
+                        _ => t("未知", "Unknown"),
+                    }}
+                </SettingsRow>
+                <SettingsRow title=t("连接路径", "Connection path")>
+                    {match settings.peer_path.as_str() {
+                        "direct_only" => t("仅直连", "Direct only"),
+                        "direct_preferred" => t("直连优先，可中继", "Prefer direct, allow relay"),
+                        "relay_only" => t("仅中继", "Relay only"),
+                        _ => t("未知", "Unknown"),
+                    }}
+                </SettingsRow>
+                <SettingsRow title=t("公网服务入口", "Public service ingress")>
+                    {match settings.public_ingress.as_str() {
+                        "enabled" => t("启用", "Enabled"),
+                        "disabled" => t("关闭", "Disabled"),
+                        _ => t("未知", "Unknown"),
+                    }}
+                </SettingsRow>
+            })}
+        </section>
     }
 }

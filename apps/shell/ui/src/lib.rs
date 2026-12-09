@@ -10,7 +10,9 @@ use nestlink_ui_model::{
     DesktopAction, Device, DeviceFilter, LocalDeviceState, Problem, SessionStatus, WindowControl,
     Workspace, WorkspacePage, format_device_code, parse_device_code,
 };
-use nestlink_web_ui::{DeviceCard, Glyph, Icon, SignInPage, SignInState, WorkspaceBackend};
+use nestlink_web_ui::{
+    DeviceCard, Glyph, Icon, SettingsGroup, SignInPage, SignInState, WorkspaceBackend,
+};
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -122,6 +124,7 @@ fn App() -> impl IntoView {
     let search_request = RwSignal::new(None::<String>);
     let tunnel_query = RwSignal::new(String::new());
     let search_open = RwSignal::new(false);
+    let settings_group = RwSignal::new(SettingsGroup::General);
     let sequence = Rc::new(Cell::new(0u64));
     let refresh = UnsyncCallback::new(move |()| {
         let current = sequence.get() + 1;
@@ -216,6 +219,7 @@ fn App() -> impl IntoView {
             search_open.set(false);
             search_request.set(None);
             tunnel_query.set(String::new());
+            settings_group.set(SettingsGroup::General);
         }
     });
     let submit_sign_in = UnsyncCallback::new(move |event: leptos::ev::SubmitEvent| {
@@ -328,7 +332,7 @@ fn App() -> impl IntoView {
             language.track();
             match status() {
                 SessionStatus::SignedIn => view! {
-                    <panels::ShellWorkspace model submit language busy search_request tunnel_query problem=Signal::derive(problem) />
+                    <panels::ShellWorkspace model submit language busy search_request tunnel_query settings_group problem=Signal::derive(problem) />
                     <palette::CommandPalette model submit open=search_open search_request tunnel_query />
                 }.into_any(),
                 SessionStatus::SignInRequired | SessionStatus::SigningIn if !changing_server.get() => view! {
@@ -382,6 +386,7 @@ fn DeviceHome(
     language: RwSignal<bool>,
     search_request: RwSignal<Option<String>>,
     password_editor: RwSignal<bool>,
+    settings_group: RwSignal<SettingsGroup>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let directory_query = RwSignal::new(String::new());
@@ -482,6 +487,7 @@ fn DeviceHome(
         devices.with(|rows| (rows.len(), rows.iter().filter(|row| row.online).count()))
     });
     let open_settings = move || {
+        settings_group.set(SettingsGroup::LocalSecurity);
         submit.run(DesktopAction::OpenPage {
             page: WorkspacePage::Settings,
         })

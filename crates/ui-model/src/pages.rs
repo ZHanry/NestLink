@@ -60,6 +60,8 @@ pub enum PageView {
         network_saved: bool,
     },
     Administration {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deployment_policy: Option<DeploymentPolicy>,
         accounts_state: LoadState,
         accounts: Vec<Account>,
         relays_state: LoadState,
@@ -68,6 +70,19 @@ pub enum PageView {
         audit: Vec<AuditRecord>,
         more_audit: bool,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DeploymentPolicy {
+    pub state: LoadState,
+    pub settings: Option<DeploymentPolicySettings>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DeploymentPolicySettings {
+    pub forwarding: String,
+    pub peer_path: String,
+    pub public_ingress: String,
 }
 
 impl PageView {

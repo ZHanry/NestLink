@@ -10,7 +10,8 @@ use nestlink_web::{
     localized_format,
 };
 use nestlink_web_ui::{
-    Glyph, Icon, SignInPage, SignInState, format_device_code, parse_device_code,
+    AboutSettings, Glyph, Icon, SettingsGroup, SignInPage, SignInState, format_device_code,
+    parse_device_code,
 };
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -38,6 +39,7 @@ mod search_menu;
 mod service_quota_panel;
 mod services_panel;
 mod session_history;
+mod settings_panel;
 mod setup_panel;
 mod spaces_panel;
 
@@ -72,7 +74,9 @@ enum Section {
     Quotas,
     Requests,
     Network,
+    General,
     Security,
+    About,
     Accounts,
     Audit,
 }
@@ -81,19 +85,34 @@ impl Section {
     fn navigation_group(self) -> Option<Self> {
         match self {
             Self::Services | Self::Spaces => Some(Self::Services),
-            Self::Security | Self::Devices | Self::Hosts | Self::Diagnostics => {
-                Some(Self::Security)
-            }
-            Self::Accounts | Self::Network | Self::Nodes | Self::Quotas | Self::Audit => {
-                Some(Self::Accounts)
-            }
+            page if page.settings_group().is_some() => Some(Self::General),
             _ => None,
         }
+    }
+
+    fn settings_group(self) -> Option<SettingsGroup> {
+        match self {
+            Self::General => Some(SettingsGroup::General),
+            Self::Hosts | Self::Diagnostics => Some(SettingsGroup::LocalSecurity),
+            Self::Security => Some(SettingsGroup::Account),
+            Self::Devices => Some(SettingsGroup::Devices),
+            Self::Accounts | Self::Network | Self::Nodes | Self::Quotas | Self::Audit => {
+                Some(SettingsGroup::Administration)
+            }
+            Self::About => Some(SettingsGroup::About),
+            _ => None,
+        }
+    }
+
+    fn network_settings(self) -> bool {
+        matches!(self, Self::Network | Self::Nodes | Self::Quotas)
     }
 
     fn title(self) -> &'static str {
         match self {
             Self::Desktop => t("远程桌面", "Remote desktop"),
+            Self::General => SettingsGroup::General.label(t),
+            Self::About => SettingsGroup::About.label(t),
             Self::Devices => t("设备管理", "Login devices"),
             Self::Hosts => t("主机与授权", "Hosts and access"),
             Self::Spaces => t("网络空间", "Network spaces"),
@@ -121,7 +140,9 @@ impl Section {
             Self::Quotas => "quotas",
             Self::Requests => "requests",
             Self::Network => "network",
+            Self::General => "general",
             Self::Security => "security",
+            Self::About => "about",
             Self::Accounts => "accounts",
             Self::Audit => "audit",
         }
@@ -139,7 +160,9 @@ impl Section {
             "services" => Self::Services,
             "quotas" => Self::Quotas,
             "network" => Self::Network,
+            "general" => Self::General,
             "security" => Self::Security,
+            "about" => Self::About,
             "accounts" => Self::Accounts,
             "audit" => Self::Audit,
             _ => Self::Desktop,
@@ -187,6 +210,14 @@ impl Section {
             Self::Network => t(
                 "设置连接路径、转发规则与服务用量限制。",
                 "Configure connection paths, forwarding rules and service limits.",
+            ),
+            Self::General => t(
+                "调整当前浏览器的显示偏好。",
+                "Manage display preferences for this browser.",
+            ),
+            Self::About => t(
+                "查看当前 Web 客户端的版本。",
+                "See the version of this Web client.",
             ),
             Self::Security => t(
                 "管理当前账号的密码和登录期限。",
@@ -586,6 +617,12 @@ fn App() -> impl IntoView {
                 requested != current || !navigating || spaces_panel::invitation_pending(),
             );
             section.set(current);
+            if navigating
+                && current.settings_group().is_some()
+                && let Some(main) = workspace_main.get_untracked()
+            {
+                main.set_scroll_top(0);
+            }
             if current != Section::Desktop {
                 device_search.set(None);
             }
@@ -609,6 +646,8 @@ fn App() -> impl IntoView {
                 current,
                 Section::Services
                     | Section::Quotas
+                    | Section::General
+                    | Section::About
                     | Section::Security
                     | Section::Spaces
                     | Section::Devices
@@ -1278,11 +1317,11 @@ fn App() -> impl IntoView {
                                 <NavButton section current=Section::Desktop load busy />
                                 <NavButton section current=Section::Services load busy />
                                 <NavButton section current=Section::Requests load busy />
-                                <NavButton section current=Section::Security load busy />
+                                <NavButton section current=Section::General load busy />
                             </nav>
                         </aside>
                         <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1">
-                            <header class="page-head" class:home-head=move || section.get() == Section::Desktop class:tunnels-head=move || section.get() == Section::Services class:has-tabs=move || group().is_some()>
+                            <header class="page-head" class:home-head=move || section.get() == Section::Desktop class:tunnels-head=move || section.get() == Section::Services class:has-tabs=move || group() == Some(Section::Services)>
                                 <div class="page-heading">
                                     <h1>{move || section.get().title()}</h1>
                                     <p>{move || section.get().description()}</p>
@@ -1293,31 +1332,22 @@ fn App() -> impl IntoView {
                                         <NavButton section current=Section::Spaces load busy workspace_tab=true />
                                     </nav>
                                 </Show>
-                                <Show when=move || group() == Some(Section::Security)>
-                                    <nav class="workspace-tabs" aria-label=move || t("设置页面", "Settings pages")>
-                                        <NavButton section current=Section::Security load busy workspace_tab=true />
-                                        <NavButton section current=Section::Devices load busy workspace_tab=true />
-                                        <NavButton section current=Section::Hosts load busy workspace_tab=true />
-                                        <NavButton section current=Section::Diagnostics load busy workspace_tab=true />
-                                        <Show when=move || is_admin><NavButton section current=Section::Accounts load busy workspace_tab=true /></Show>
-                                    </nav>
-                                </Show>
-                                <Show when=move || group() == Some(Section::Accounts)>
-                                    <nav class="workspace-tabs" aria-label=move || t("管理页面", "Administration pages")>
-                                        <NavButton section current=Section::Security load busy workspace_tab=true />
-                                        <NavButton section current=Section::Accounts load busy workspace_tab=true />
-                                        <NavButton section current=Section::Network load busy workspace_tab=true />
-                                        <NavButton section current=Section::Nodes load busy workspace_tab=true />
-                                        <NavButton section current=Section::Quotas load busy workspace_tab=true />
-                                        <NavButton section current=Section::Audit load busy workspace_tab=true />
-                                    </nav>
-                                </Show>
-                                <Show when=move || section.get() != Section::Desktop><button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
+                                <Show when=move || !matches!(section.get(), Section::Desktop | Section::General | Section::About)><button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
                                     <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 4v5h-5 M20 9a8 8 0 1 0 .4 5" /></svg>
                                     <span>{refresh_label}</span>
                                 </button></Show>
                             </header>
+                            <div class="workspace-section-layout" class:settings-layout=move || section.get().settings_group().is_some()>
+                                <Show when=move || section.get().settings_group().is_some()>
+                                    <settings_panel::SettingsSections section is_admin load />
+                                </Show>
+                                <div class="workspace-section-body settings-body">
                             <Feedback error notice />
+                            <settings_panel::SettingsSubnav section load />
+                            <Show when=move || section.get() == Section::General><settings_panel::GeneralSettings /></Show>
+                            <Show when=move || section.get() == Section::About>
+                                <AboutSettings version=env!("CARGO_PKG_VERSION") translate=t />
+                            </Show>
                             <div hidden=move || section.get() != Section::Diagnostics><setup_panel::SetupPanel api session_revision auth_failure load is_admin /></div>
                             <div hidden=move || section.get() != Section::Devices>
                                 <login_devices_panel::LoginDevicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Devices) auth_failure sign_out />
@@ -1341,7 +1371,7 @@ fn App() -> impl IntoView {
                                 <account_security_panel::AccountSecurityPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Security) auth_failure password_changed />
                             </div>
                             <Show when=move || match section.get() {
-                                Section::Desktop | Section::Services | Section::Quotas | Section::Security | Section::Spaces | Section::Devices | Section::Diagnostics => false,
+                                Section::Desktop | Section::Services | Section::Quotas | Section::General | Section::About | Section::Security | Section::Spaces | Section::Devices | Section::Diagnostics => false,
                                 Section::Requests => !rows.with(Vec::is_empty),
                                 _ => true,
                             }>
@@ -1350,7 +1380,7 @@ fn App() -> impl IntoView {
                                     {move || (section.get() == Section::Network).then(|| view! {
                                         <form class="policy-form" on:submit=save_policy>
                                             <div class="section-heading">
-                                                <div><h2>{move || t("转发策略", "Forwarding policy")}</h2><p>{move || t("版本 ", "Revision ")} {move || policy_revision.get()}</p></div>
+                                                <h2>{move || t("转发策略", "Forwarding policy")}</h2>
                                                 <button class="secondary" type="submit" disabled=move || busy.get() || loading_records.get()>{move || t("保存策略", "Save policy")}</button>
                                             </div>
                                             <label for="forwarding">{move || t("服务器转发", "Server forwarding")}</label>
@@ -1369,7 +1399,7 @@ fn App() -> impl IntoView {
                                                 <option value="disabled">{move || t("关闭", "Disabled")}</option>
                                                 <option value="enabled">{move || t("启用", "Enabled")}</option>
                                             </select>
-                                            <p class="muted">{move || t("提交后立即拒绝新违规请求；在线节点按撤销事件或当前租约边界停止。", "New requests that violate this policy are rejected immediately. Online nodes stop on revocation or when their current lease ends.")}</p>
+                                            <p class="muted">{move || t("保存后，新请求将采用这些设置。", "New requests use these settings after you save.")}</p>
                                         </form>
                                     })}
                                     {move || (section.get() == Section::Accounts && is_admin).then(|| view! {
@@ -1491,6 +1521,8 @@ fn App() -> impl IntoView {
                                 </aside>
                             </div>
                             </Show>
+                                </div>
+                            </div>
                         </main>
                     </div>
                 }
@@ -1586,7 +1618,9 @@ fn WorkspaceIcon(kind: Section) -> impl IntoView {
         Section::Requests => "M5 5h14v16H5z M9 2v6 M15 2v6 M8 12h8 M8 16h5",
         Section::Quotas => "M4 20V10h4v10 M10 20V4h4v16 M16 20v-7h4v7",
         Section::Network => "M8 2h8v6H8z M2 16h8v6H2z M14 16h8v6h-8z M12 8v5 M6 16v-3h12v3",
-        Section::Security => "M12 2l8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5z M8 12l3 3 5-6",
+        Section::General | Section::About | Section::Security => {
+            "M12 2l8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5z M8 12l3 3 5-6"
+        }
         Section::Accounts => "M8 3h8v8H8z M4 22v-5l4-3h8l4 3v5",
         Section::Audit => "M5 2h10l4 4v16H5z M14 2v5h5 M8 11h8 M8 15h8 M8 19h5",
     };
@@ -1665,15 +1699,13 @@ fn NavButton(
     let label = move || match (workspace_tab, current) {
         (false, Section::Desktop) => t("远控", "Remote desktop"),
         (false, Section::Services) => t("穿透", "Tunnels"),
-        (false, Section::Security) => t("设置", "Settings"),
+        (false, Section::General) => t("设置", "Settings"),
         (false, Section::Requests) => t("记录", "History"),
         _ => current.title(),
     };
     let in_group = move || {
         let group = section.get().navigation_group();
-        !workspace_tab
-            && (group == Some(current)
-                || (current == Section::Security && group == Some(Section::Accounts)))
+        !workspace_tab && group == Some(current)
     };
     view! {
         <button
@@ -1685,7 +1717,18 @@ fn NavButton(
             aria-current=move || if section.get() == current { Some("page") } else if in_group() { Some("location") } else { None }
             on:click=move |_| load.run(current.key().to_owned())
         >
-            <WorkspaceIcon kind=current /><span>{label}</span>
+            {if workspace_tab {
+                view! { <WorkspaceIcon kind=current /> }.into_any()
+            } else {
+                let icon = match current {
+                    Section::Desktop => Icon::Monitor,
+                    Section::Services => Icon::Link,
+                    Section::Requests => Icon::History,
+                    _ => Icon::Settings,
+                };
+                view! { <Glyph icon /> }.into_any()
+            }}
+            <span>{label}</span>
         </button>
     }
 }
@@ -1707,6 +1750,8 @@ async fn load_records(
     let data = match section {
         Section::Services
         | Section::Quotas
+        | Section::General
+        | Section::About
         | Section::Security
         | Section::Spaces
         | Section::Devices
@@ -1951,6 +1996,8 @@ fn list_heading(section: Section) -> &'static str {
         Section::Hosts => t("已登记主机", "Registered hosts"),
         Section::Spaces => t("网络空间", "Network spaces"),
         Section::Diagnostics => t("连接诊断", "Connection diagnostics"),
+        Section::General => SettingsGroup::General.label(t),
+        Section::About => SettingsGroup::About.label(t),
         Section::Security => t("账号与安全", "Account and security"),
         Section::Accounts => t("账号目录", "Accounts"),
         Section::Audit => t("最近事件", "Recent events"),

@@ -25,6 +25,10 @@
   height: 20px;
 }
 
+.app-topbar:has(.account-menu[open]) {
+  z-index: 95;
+}
+
 .account-menu { position: relative; }
 .account-menu > summary {
   display: flex;
@@ -100,6 +104,8 @@
 }
 
 .content { padding: 24px 28px; }
+.workspace-section-layout:not(.settings-layout),
+.workspace-section-layout:not(.settings-layout) > .workspace-section-body { display: contents; }
 .page-head.has-tabs { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "heading refresh" "tabs tabs"; align-items: center; row-gap: 16px; min-height: 0; padding-bottom: 22px; }
 .page-head.has-tabs > .page-heading { grid-area: heading; }
 .page-head.has-tabs h1 { margin: 0; }

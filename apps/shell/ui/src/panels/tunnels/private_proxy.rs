@@ -40,7 +40,10 @@ pub(super) fn PrivateTunnelsPanel(context: Context) -> impl IntoView {
                 if !directory.registered {
                     return view! {
                         <p class="muted">{t("请先登记本机设备，以查看授权给这台设备的隧道。", "Register this device to see the tunnels it can access.")}</p>
-                        <button class="secondary" type="button" on:click=move |_| context.go(WorkspacePage::Settings)>
+                        <button class="secondary" type="button" on:click=move |_| {
+                            context.settings_group.set(nestlink_web_ui::SettingsGroup::LocalSecurity);
+                            context.go(WorkspacePage::Settings);
+                        }>
                             {t("打开设备设置", "Open device settings")}
                         </button>
                     }.into_any();

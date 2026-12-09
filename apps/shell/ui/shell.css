@@ -377,9 +377,6 @@
 .shell-history-art { overflow: hidden; aspect-ratio: 16 / 9; border-radius: 6px; position: relative; }
 .shell-history-row h2, .shell-history-row p { margin: 0; }
 .shell-history-row p { color: var(--subtle); }
-.shell-settings { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 22px; }
-.shell-settings-nav, .shell-settings-body { min-width: 0; display: grid; gap: 10px; align-content: start; }
-.shell-settings-nav a, .shell-settings-nav button { padding: 8px 12px; color: var(--plum-ink); text-decoration: none; }
 .shell-surface { padding: 20px; }
 .shell-surface dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px; }
 .shell-surface dd { margin: 0; overflow-wrap: anywhere; color: var(--subtle); }

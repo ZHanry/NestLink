@@ -177,7 +177,7 @@ pub(super) fn SearchMenu(
                     "Connection history",
                 ),
                 (
-                    Section::Security,
+                    Section::General,
                     Icon::Settings,
                     "打开设置",
                     "Open settings",

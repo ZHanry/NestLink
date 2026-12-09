@@ -12,9 +12,9 @@ use nestlink_protocol::{
     files::file_session_permission,
 };
 use nestlink_ui_model::{
-    Account, AuditRecord, Choice, ConnectionRecord, LoadState, LocalNetwork, Login, PageView,
-    Problem, Relay, Tunnel, TunnelDraft, TunnelLimits, TunnelProtocol, TunnelRecordKey,
-    TunnelState, WorkspacePage,
+    Account, AuditRecord, Choice, ConnectionRecord, DeploymentPolicy, DeploymentPolicySettings,
+    LoadState, LocalNetwork, Login, PageView, Problem, Relay, Tunnel, TunnelDraft, TunnelLimits,
+    TunnelProtocol, TunnelRecordKey, TunnelState, WorkspacePage,
 };
 use nestlink_ui_model::{LocalDevice, LocalDeviceState, LocalPassword};
 
@@ -119,6 +119,7 @@ pub(super) fn page_reads(snapshot: &Snapshot, page: WorkspacePage) -> Vec<Action
             .collect(),
         WorkspacePage::Administration if is_admin(snapshot) => vec![
             load(Page::Accounts),
+            load(Page::Policy),
             load(Page::Nodes),
             Action::LoadRecentAudit {
                 before_sequence: 0,
@@ -210,6 +211,18 @@ pub(super) fn page_view(snapshot: &Snapshot, page: WorkspacePage) -> PageView {
             }
         }
         WorkspacePage::Administration if is_admin(snapshot) => PageView::Administration {
+            deployment_policy: Some(DeploymentPolicy {
+                state: load_state(&snapshot.policy),
+                settings: snapshot
+                    .policy
+                    .data
+                    .as_ref()
+                    .map(|value| DeploymentPolicySettings {
+                        forwarding: value.policy.server_forwarding.clone(),
+                        peer_path: value.policy.peer_path_mode.clone(),
+                        public_ingress: value.policy.public_ingress.clone(),
+                    }),
+            }),
             accounts_state: load_state(&snapshot.accounts),
             accounts: snapshot
                 .accounts

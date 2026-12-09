@@ -6,6 +6,7 @@ mod device_card;
 mod host_notice;
 mod reference;
 mod session_history;
+mod settings;
 mod sign_in;
 mod tunnel_card;
 mod tunnel_traffic;
@@ -20,6 +21,7 @@ pub use nestlink_ui_model::{
 };
 pub use reference::{Glyph, Icon, ScreenArt};
 pub use session_history::SessionHistoryRow;
+pub use settings::{AboutSettings, SettingsGroup, SettingsNav, SettingsRow};
 pub use sign_in::{SignInPage, SignInState};
 pub use tunnel_card::TunnelCard;
 pub use tunnel_traffic::TunnelTrafficView;
