@@ -6,7 +6,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::{path::Path, time::Duration};
 
 pub const APPLICATION_ID: i32 = 1_313_622_833;
-pub const SCHEMA_VERSION: i32 = 53;
+pub const SCHEMA_VERSION: i32 = 54;
 const MIGRATION: &str = include_str!("../migrations/001_initial.sql");
 const CONTROL_MIGRATION: &str = include_str!("../migrations/002_control.sql");
 const SCOPES_MIGRATION: &str = include_str!("../migrations/003_policy_scopes.sql");
@@ -548,6 +548,12 @@ impl Store {
             transaction.pragma_update(None, "user_version", 53)?;
             transaction.commit()?;
         }
+        if version < 54 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("../migrations/054_service_traffic.sql"))?;
+            transaction.pragma_update(None, "user_version", 54)?;
+            transaction.commit()?;
+        }
         Ok(Self {
             connection,
             internal_software_media_candidate: None,
@@ -865,6 +871,13 @@ impl Store {
         // Keep every historical space closed; recovery needs a new space ID.
         transaction.execute("UPDATE network_authorities SET restore_fenced=1", [])?;
         transaction.execute("DELETE FROM idempotency", [])?;
+        // Discard the time series because the snapshot may omit accepted reports.
+        transaction.execute("DELETE FROM service_traffic_buckets", [])?;
+        transaction.execute(
+            "UPDATE service_traffic_coverage
+             SET started_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE singleton=1",
+            [],
+        )?;
         // A snapshot predates some consumed codes. None may be revived by rollback.
         transaction.execute("DELETE FROM recovery_codes", [])?;
         transaction.execute("DELETE FROM remote_signals", [])?;

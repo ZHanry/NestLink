@@ -1242,6 +1242,22 @@ fn usage_reports_preserve_all_scope_totals_across_retries_and_rejections() -> Re
             stopped_at_unix_ms: now()?,
         })?;
     f.store.accept_service_usage_stop(&stop, now()?)?;
+    let traffic = f.store.service_traffic(
+        &f.creator,
+        ServiceTrafficQuery {
+            security_epoch: grant.security_epoch,
+            service_ids: grant.service_id.clone(),
+        },
+        now()?,
+    )?;
+    assert_eq!(
+        traffic.series[0]
+            .buckets
+            .iter()
+            .map(|bucket| bucket.admitted_bytes)
+            .sum::<u64>(),
+        2048
+    );
     for (scope, scope_key) in scopes {
         let usage = f.store.service_quota_usage(
             &f.creator,
@@ -1252,6 +1268,92 @@ fn usage_reports_preserve_all_scope_totals_across_retries_and_rejections() -> Re
         assert_eq!(usage.outstanding_bytes, 0);
         assert_eq!(usage.active_grants, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn tunnel_traffic_is_bounded_to_recent_buckets_and_the_service_owner() -> Result {
+    let mut f = Fixture::new()?;
+    let at = now()?;
+    let epoch = f.store.security_epoch()?;
+    let query = ServiceTrafficQuery {
+        security_epoch: epoch,
+        service_ids: f.view.id.clone(),
+    };
+    let fresh = f.store.service_traffic(&f.creator, query.clone(), at)?;
+    assert!(fresh.coverage_start_unix_ms <= at);
+    assert!(fresh.series[0].buckets.is_empty());
+
+    let width = SERVICE_TRAFFIC_BUCKET_MS;
+    let this_bucket = at - at % width;
+    let history = SERVICE_TRAFFIC_HISTORY_MS;
+    let expired = this_bucket - history - width;
+    let tx = f.store.connection.transaction()?;
+    tx.execute(
+        "UPDATE service_traffic_coverage SET started_at=?1",
+        [expired],
+    )?;
+    let record = super::super::traffic::record;
+    record(&tx, &f.view.id, expired, 999)?;
+    record(&tx, &f.view.id, this_bucket - 1, 123)?;
+    record(&tx, &f.view.id, this_bucket, 456)?;
+    tx.commit()?;
+    let used = f.store.service_traffic(&f.creator, query.clone(), at)?;
+    assert_eq!(used.coverage_start_unix_ms, this_bucket - history);
+    assert_eq!(
+        used.series[0].buckets,
+        vec![
+            ServiceTrafficBucket {
+                starts_at_unix_ms: this_bucket - width,
+                admitted_bytes: 123,
+            },
+            ServiceTrafficBucket {
+                starts_at_unix_ms: this_bucket,
+                admitted_bytes: 456,
+            },
+        ]
+    );
+    let remaining: u64 = f.store.connection.query_row(
+        "SELECT COUNT(*) FROM service_traffic_buckets",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(remaining, 2);
+
+    let password = "second-account-traffic-test-password";
+    f.store
+        .create_member(&f.creator, "traffic-member", password)?;
+    let member = f
+        .store
+        .login(
+            "traffic-member",
+            password,
+            None,
+            at / 1000,
+            &VaultKey::from_bytes([62; 32]),
+            &hash_password("service-runtime-dummy-password")?,
+        )?
+        .principal;
+    assert!(matches!(
+        f.store.service_traffic(&member, query, at),
+        Err(StorageError::Forbidden)
+    ));
+    let repeated = ServiceTrafficQuery {
+        security_epoch: epoch,
+        service_ids: format!("{},{}", f.view.id, f.view.id),
+    };
+    assert!(matches!(
+        f.store.service_traffic(&f.creator, repeated, at),
+        Err(StorageError::Invalid(_))
+    ));
+
+    f.store.invalidate_after_restore()?;
+    let remaining: u64 = f.store.connection.query_row(
+        "SELECT COUNT(*) FROM service_traffic_buckets",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(remaining, 0);
     Ok(())
 }
 

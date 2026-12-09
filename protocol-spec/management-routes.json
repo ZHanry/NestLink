@@ -145,6 +145,7 @@
   {"path":"/events","method":"get","operation":"events","status":101,"auth":true,"websocket":true},
   {"path":"/services","method":"get","operation":"services::list","query":"ServiceQuery","response":"ServicePage","status":200,"auth":true},
   {"path":"/services","method":"post","operation":"services::create","request":"ServiceCreate","response":"ServiceView","status":201,"auth":true},
+  {"path":"/services/traffic","method":"get","operation":"services::traffic","query":"ServiceTrafficQuery","response":"ServiceTraffic","status":200,"auth":true},
   {"path":"/services/{id}","method":"get","operation":"services::inspect","response":"ServiceView","status":200,"auth":true},
   {"path":"/services/{id}","method":"put","operation":"services::update","request":"ServiceUpdate","response":"ServiceView","status":200,"auth":true},
   {"path":"/services/{id}","method":"delete","operation":"services::revoke","request":"ServiceRevocation","response":"ServiceView","status":200,"auth":true},

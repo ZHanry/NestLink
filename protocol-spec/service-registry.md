@@ -10,13 +10,14 @@ previous publication in the same transaction.
 
 ## Configuration
 
-All seven routes use the existing management authentication, Origin/CSRF checks,
+These routes use the existing management authentication, Origin/CSRF checks,
 request-size limit, and database concurrency budget:
 
 | Method | Path | Result |
 | --- | --- | --- |
 | GET | `/api/v3/services` | Account-scoped cursor page |
 | POST | `/api/v3/services` | Revision 1 configuration |
+| GET | `/api/v3/services/traffic` | Confirmed usage for up to 16 caller-owned services |
 | GET | `/api/v3/services/{id}` | Current configuration and approval state |
 | PUT | `/api/v3/services/{id}` | Replace definition, increment revision |
 | DELETE | `/api/v3/services/{id}` | Revoke permanently, increment revision |
@@ -43,6 +44,15 @@ are explicit public choices for their respective address families. Limits are
 1–128 connections, 1–1 GiB/s, 1 byte–1 TiB total, and 1–300 seconds idle timeout.
 The service data plane enforces these limits independently of remote-control
 session budgets; saving the configuration does not allocate them.
+
+The traffic query takes `security_epoch` and comma-separated `service_ids`.
+It returns sparse 15-minute intervals ordered by server acceptance time for
+the previous 48 hours and the current interval. Each interval contains admitted
+bytes confirmed by publication or private service usage reports. Exact report
+retries do not add bytes. The coverage timestamp identifies the earliest time
+for which omitted intervals can be read as zero, including after upgrade or
+database restore. A user interface can apply the user's time zone when
+displaying daily totals.
 
 ## Independent local approval
 

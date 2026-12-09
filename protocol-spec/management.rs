@@ -1410,6 +1410,41 @@ pub struct ServicePage {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ServiceTrafficQuery {
+    pub security_epoch: u64,
+    /// A comma-separated list of up to 16 service IDs.
+    pub service_ids: String,
+}
+pub const SERVICE_TRAFFIC_BUCKET_MS: u64 = 15 * 60 * 1000;
+pub const SERVICE_TRAFFIC_HISTORY_MS: u64 = 48 * 60 * 60 * 1000;
+// A fully populated response stays below the management body limit.
+pub const SERVICE_TRAFFIC_MAX_SERVICES: usize = 16;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceTrafficBucket {
+    pub starts_at_unix_ms: u64,
+    /// Bytes admitted in reports accepted within this interval.
+    pub admitted_bytes: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceTrafficSeries {
+    pub service_id: String,
+    /// Empty intervals are omitted.
+    pub buckets: Vec<ServiceTrafficBucket>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceTraffic {
+    pub security_epoch: u64,
+    pub observed_at_unix_ms: u64,
+    /// Reports accepted before this instant may be missing.
+    pub coverage_start_unix_ms: u64,
+    pub bucket_width_ms: u64,
+    pub series: Vec<ServiceTrafficSeries>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ServiceApprovalChallengeRequest {
     pub expected_revision: u64,
 }

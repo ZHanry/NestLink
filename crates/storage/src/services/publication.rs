@@ -1251,6 +1251,7 @@ impl Store {
             return Err(StorageError::Conflict);
         }
         let delta = claims.admitted_bytes - g_admitted;
+        super::traffic::record(&tx, &claims.service_id, now_ms, delta)?;
         for (kind, key) in [
             ("account", claims.account_id.as_str()),
             ("device", claims.host_device_id.as_str()),

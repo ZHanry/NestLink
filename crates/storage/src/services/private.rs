@@ -942,6 +942,7 @@ impl Store {
             return Err(StorageError::Conflict);
         }
         let delta = c.admitted_bytes - admitted;
+        super::traffic::record(&tx, &service, now, delta)?;
         let node: String = tx.query_row(
             "SELECT node_id FROM service_usage_grants WHERE grant_id=?1",
             [&c.grant_id],

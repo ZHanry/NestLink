@@ -40,6 +40,20 @@ pub(crate) async fn list(
         })
         .await
 }
+pub(crate) async fn traffic(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ServiceTrafficQuery>,
+) -> Result<Json<ServiceTraffic>, ApiError> {
+    let token = access(&headers)?;
+    state
+        .db(move |store| {
+            let now_ms = crate::now_ms()?;
+            let actor = store.authenticate(&token, now_ms / 1000)?;
+            Ok(Json(store.service_traffic(&actor, query, now_ms)?))
+        })
+        .await
+}
 pub(crate) async fn inspect(
     State(state): State<AppState>,
     headers: HeaderMap,

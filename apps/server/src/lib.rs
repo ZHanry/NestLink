@@ -681,6 +681,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v3/services",
             get(services::list).post(services::create),
         )
+        .route("/api/v3/services/traffic", get(services::traffic))
         .route(
             "/api/v3/services/{id}",
             get(services::inspect)

@@ -9,5 +9,8 @@ license.workspace = true
 leptos = { version = "=0.8.19", default-features = false, features = ["csr"] }
 nestlink-ui-model.workspace = true
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "=0.3.106"
+
 [lints]
 workspace = true

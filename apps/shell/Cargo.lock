@@ -4151,6 +4151,7 @@ dependencies = [
 name = "nestlink-web-ui"
 version = "1.0.5"
 dependencies = [
+ "js-sys",
  "leptos",
  "nestlink-ui-model",
 ]

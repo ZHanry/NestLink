@@ -616,6 +616,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub remote_control_paused: bool,
     pub services: Section<ServicePage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_traffic: Vec<Arc<ServiceTraffic>>,
     #[serde(default)]
     pub spaces: Section<Vec<nestlink_protocol::spaces::SpaceView>>,
     #[serde(default)]
@@ -696,6 +698,7 @@ impl Default for Snapshot {
             share_device_thumbnail: false,
             remote_control_paused: false,
             services: Section::default(),
+            service_traffic: Vec::new(),
             spaces: Section::default(),
             space_context: String::new(),
             selected_space: Section::default(),
@@ -747,6 +750,7 @@ impl Snapshot {
         self.security = Section::default();
         self.devices = Section::default();
         self.services = Section::default();
+        self.service_traffic.clear();
         self.spaces = Section::default();
         self.space_context.clear();
         self.selected_space = Section::default();

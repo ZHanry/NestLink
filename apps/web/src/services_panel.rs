@@ -1,12 +1,12 @@
 use super::{Api, SdkHandle};
 use leptos::{prelude::*, task::spawn_local};
 use nestlink_protocol::api::*;
-use nestlink_sdk::{Sdk, SdkError};
+use nestlink_sdk::{Sdk, SdkError, services::ServicePageWithTraffic};
 use nestlink_web::{
     i18n::{sdk_error, text as t},
     localized_format,
 };
-use nestlink_web_ui::{Glyph, Icon};
+use nestlink_web_ui::{Glyph, Icon, TunnelTraffic, TunnelTrafficView};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -256,13 +256,17 @@ enum Command {
     },
 }
 enum Outcome {
-    Page(ServicePage, Vec<TunnelHost>, Vec<(String, String)>),
+    Page(
+        ServicePageWithTraffic,
+        Vec<TunnelHost>,
+        Vec<(String, String)>,
+    ),
     Committed {
         view: Box<ServiceView>,
-        page: Result<ServicePage, SdkError>,
+        page: Result<ServicePageWithTraffic, SdkError>,
     },
     PublicationStopped {
-        page: Result<ServicePage, SdkError>,
+        page: Result<ServicePageWithTraffic, SdkError>,
     },
 }
 
@@ -276,7 +280,7 @@ struct TunnelHost {
 async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
     let view = match command {
         Command::List(after) => {
-            let page = sdk.services(after.as_deref(), 50).await?;
+            let page = sdk.services_with_traffic(after.as_deref(), 50).await?;
             let hosts = sdk
                 .devices()
                 .await?
@@ -306,7 +310,7 @@ async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
         Command::StopPublication { id, revision } => {
             sdk.stop_service_publication(&id, revision).await?;
             return Ok(Outcome::PublicationStopped {
-                page: sdk.services(None, 50).await,
+                page: sdk.services_with_traffic(None, 50).await,
             });
         }
         Command::Save {
@@ -333,7 +337,7 @@ async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
     };
     Ok(Outcome::Committed {
         view: Box::new(view),
-        page: sdk.services(None, 50).await,
+        page: sdk.services_with_traffic(None, 50).await,
     })
 }
 fn authentication_lost(error: &SdkError) -> bool {
@@ -352,6 +356,11 @@ pub(super) fn ServicesPanel(
     let error = RwSignal::new(String::new());
     let notice = RwSignal::new(String::new());
     let page = RwSignal::new(None::<ServicePage>);
+    let traffic = RwSignal::new(Vec::<ServiceTraffic>::new());
+    let set_page = Callback::new(move |value: ServicePageWithTraffic| {
+        traffic.set(value.traffic);
+        page.set(Some(value.page));
+    });
     let hosts = RwSignal::new(Vec::<TunnelHost>::new());
     let filter = RwSignal::new(TunnelFilter::All);
     let sharing_service = RwSignal::new(String::new());
@@ -424,12 +433,12 @@ pub(super) fn ServicesPanel(
                     edges.set(edge_options);
                     editor.update(|draft| {
                         if let Some(draft) = draft {
-                            for view in &value.services {
+                            for view in &value.page.services {
                                 draft.reconcile(view);
                             }
                         }
                     });
-                    page.set(Some(value));
+                    set_page.run(value);
                 }
                 Ok(Outcome::Committed {
                     view,
@@ -453,7 +462,7 @@ pub(super) fn ServicesPanel(
                         .into(),
                     );
                     match refreshed {
-                        Ok(value) => page.set(Some(value)),
+                        Ok(value) => set_page.run(value),
                         Err(problem) if authentication_lost(&problem) => {
                             auth_failure.run(sdk);
                             return;
@@ -473,7 +482,7 @@ pub(super) fn ServicesPanel(
                         .into(),
                     );
                     match refreshed {
-                        Ok(value) => page.set(Some(value)),
+                        Ok(value) => set_page.run(value),
                         Err(problem) if authentication_lost(&problem) => {
                             auth_failure.run(sdk);
                             return;
@@ -567,6 +576,15 @@ pub(super) fn ServicesPanel(
                         view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Services /><h3>{move || t("尚无穿透服务", "No tunnels yet")}</h3><p>{move || t("新建服务，选择主机、协议和入口，再到主机确认内网目标。", "Create a service, choose its host, protocol, and ingress, then approve the internal target on the host.")}</p></div> }.into_any()
                     } else {
                         value.services.into_iter().map(|service| {
+                            let usage = traffic.with(|data| data.iter().find_map(|data| {
+                                let series = data.series.iter().find(|series| series.service_id == service.id)?;
+                                Some(TunnelTraffic {
+                                    observed_at_unix_ms: data.observed_at_unix_ms,
+                                    coverage_start_unix_ms: data.coverage_start_unix_ms,
+                                    bucket_width_ms: data.bucket_width_ms,
+                                    buckets: series.buckets.iter().map(|bucket| (bucket.starts_at_unix_ms, bucket.admitted_bytes)).collect(),
+                                })
+                            }));
                             let edit = service.clone();
                             let revoke = service.clone();
                             let (protocol, style) = match &service.definition.requested_ingress {
@@ -622,6 +640,7 @@ pub(super) fn ServicesPanel(
                                         }}
                                     </div>
                                     <span class="tunnel-pill" class:running=running class:attention=move || waiting || stopping><i></i>{label}</span>
+                                    <TunnelTrafficView traffic=usage translate=t />
                                     <button class="tunnel-switch" type="button" role="switch" aria-checked=running.to_string()
                                         disabled=move || busy.get() || !running
                                         aria-label=move || t("停止发布", "Stop publication")

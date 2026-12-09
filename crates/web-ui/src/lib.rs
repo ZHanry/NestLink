@@ -7,9 +7,11 @@ mod reference;
 mod session_history;
 mod sign_in;
 mod tunnel_card;
+mod tunnel_traffic;
 pub use administration::AdminTable;
 pub use device_card::DeviceCard;
 pub use host_notice::{HostRequestCard, HostSessionBar};
+pub use nestlink_ui_model::TunnelTraffic;
 pub use nestlink_ui_model::{
     ConnectionPath, DeviceFilter, DevicePreferences, SESSION_HISTORY_LIMIT, SessionRecord,
     SessionRoute, format_device_code, parse_device_code,
@@ -18,6 +20,7 @@ pub use reference::{Glyph, Icon, ScreenArt};
 pub use session_history::SessionHistoryRow;
 pub use sign_in::{SignInPage, SignInState};
 pub use tunnel_card::TunnelCard;
+pub use tunnel_traffic::TunnelTrafficView;
 
 pub type Translate = fn(&'static str, &'static str) -> &'static str;
 

@@ -5,7 +5,7 @@ use crate::{
 use nestlink_auth::random_id;
 use nestlink_protocol::api::*;
 use nestlink_protocol::service_plane::publication::ServiceEdgeNamespaceView;
-use nestlink_sdk::{DeviceIdentity, Sdk, SdkError};
+use nestlink_sdk::{DeviceIdentity, Sdk, SdkError, services::ServicePageWithTraffic};
 use std::{
     future::Future,
     sync::{
@@ -50,7 +50,7 @@ async fn read<T>(
 pub(crate) enum Patch {
     Security(MeResponse),
     Devices(Vec<DeviceView>),
-    Services(ServicePage),
+    Services(ServicePageWithTraffic),
     Spaces(Vec<nestlink_protocol::spaces::SpaceView>),
     SpaceDetails {
         context: String,
@@ -95,7 +95,10 @@ impl Patch {
                 view.security.replace(value);
             }
             Self::Devices(value) => view.devices.replace(value),
-            Self::Services(value) => view.services.replace(value),
+            Self::Services(value) => {
+                view.services.replace(value.page);
+                view.service_traffic = value.traffic.into_iter().map(Arc::new).collect();
+            }
             Self::Spaces(value) => view.spaces.replace(value),
             Self::SpaceDetails { context, value } if view.space_context == context => {
                 view.selected_space.replace(value);
@@ -397,7 +400,9 @@ async fn execute(
                 }
                 Patch::Devices(entries)
             }
-            Page::Services => Patch::Services(read(sdk.services(None, 50), fence).await?),
+            Page::Services => {
+                Patch::Services(read(sdk.services_with_traffic(None, 50), fence).await?)
+            }
             Page::Spaces => Patch::Spaces(spaces::bounded(read(sdk.spaces(), fence).await?)?),
             Page::Requests => Patch::Requests(read(sdk.pending_remote(), fence).await?),
             Page::Accounts => Patch::Accounts(read(sdk.accounts(), fence).await?),
@@ -415,7 +420,7 @@ async fn execute(
         }),
         Action::LoadServicesPage { after_id, limit } => {
             patches.push(Patch::Services(
-                read(sdk.services(after_id.as_deref(), limit), fence).await?,
+                read(sdk.services_with_traffic(after_id.as_deref(), limit), fence).await?,
             ));
         }
         Action::LoadServiceEdgeNamespace { node_id } => {
@@ -456,7 +461,9 @@ async fn execute(
                 id: value.id.clone(),
             };
             patches.push(Patch::SelectedService(value));
-            patches.push(Patch::Services(read(sdk.services(None, 50), fence).await?));
+            patches.push(Patch::Services(
+                read(sdk.services_with_traffic(None, 50), fence).await?,
+            ));
         }
         Action::UpdateService { service_id, update } => {
             let value = write(sdk.update_service(&service_id, &update), effect, fence).await?;
@@ -464,7 +471,9 @@ async fn execute(
                 revision: value.revision,
             };
             patches.push(Patch::SelectedService(value));
-            patches.push(Patch::Services(read(sdk.services(None, 50), fence).await?));
+            patches.push(Patch::Services(
+                read(sdk.services_with_traffic(None, 50), fence).await?,
+            ));
         }
         Action::RevokeService {
             service_id,
@@ -480,7 +489,9 @@ async fn execute(
                 revision: value.revision,
             };
             patches.push(Patch::SelectedService(value));
-            patches.push(Patch::Services(read(sdk.services(None, 50), fence).await?));
+            patches.push(Patch::Services(
+                read(sdk.services_with_traffic(None, 50), fence).await?,
+            ));
         }
         Action::StopServicePublication {
             service_id,

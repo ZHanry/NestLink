@@ -466,6 +466,16 @@ fn both_modes_share_durable_allowance_exact_network_graph_and_terminal_private_o
             .is_err()
     );
     ledgers(&mut f, 7, public.byte_ceiling)?;
+    let traffic = f.store.service_traffic(
+        &f.creator,
+        ServiceTrafficQuery {
+            security_epoch: f.store.security_epoch()?,
+            service_ids: f.view.id.clone(),
+        },
+        now()?,
+    )?;
+    assert_eq!(traffic.series[0].buckets.len(), 1);
+    assert_eq!(traffic.series[0].buckets[0].admitted_bytes, 7);
 
     let next = f.store.issue_private_service(
         &f.creator,

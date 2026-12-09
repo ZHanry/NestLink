@@ -16,6 +16,7 @@ use rusqlite::{OptionalExtension, params};
 pub mod private;
 pub mod publication;
 pub mod quota_recovery;
+mod traffic;
 
 pub const MAX_ACCOUNT_SERVICES: u64 = 128;
 pub const MAX_SERVICE_RECORDS: u64 = 4096;

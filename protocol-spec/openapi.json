@@ -6940,6 +6940,110 @@
         ],
         "type": "object"
       },
+      "ServiceTraffic": {
+        "additionalProperties": false,
+        "properties": {
+          "bucket_width_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "coverage_start_unix_ms": {
+            "description": "Reports accepted before this instant may be missing.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "observed_at_unix_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "security_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceTrafficSeries"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "security_epoch",
+          "observed_at_unix_ms",
+          "coverage_start_unix_ms",
+          "bucket_width_ms",
+          "series"
+        ],
+        "title": "ServiceTraffic",
+        "type": "object"
+      },
+      "ServiceTrafficBucket": {
+        "additionalProperties": false,
+        "properties": {
+          "admitted_bytes": {
+            "description": "Bytes admitted in reports accepted within this interval.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "starts_at_unix_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "starts_at_unix_ms",
+          "admitted_bytes"
+        ],
+        "title": "ServiceTrafficBucket",
+        "type": "object"
+      },
+      "ServiceTrafficQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "security_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "service_ids": {
+            "description": "A comma-separated list of up to 16 service IDs.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "security_epoch",
+          "service_ids"
+        ],
+        "title": "ServiceTrafficQuery",
+        "type": "object"
+      },
+      "ServiceTrafficSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "buckets": {
+            "description": "Empty intervals are omitted.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceTrafficBucket"
+            },
+            "type": "array"
+          },
+          "service_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_id",
+          "buckets"
+        ],
+        "title": "ServiceTrafficSeries",
+        "type": "object"
+      },
       "ServiceUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -27901,6 +28005,113 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ServiceView"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "accessCookie": []
+          }
+        ],
+        "x-server-role": "control"
+      }
+    },
+    "/services/traffic": {
+      "get": {
+        "operationId": "services::traffic",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "security_epoch",
+            "required": true,
+            "schema": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "service_ids",
+            "required": true,
+            "schema": {
+              "description": "A comma-separated list of up to 16 service IDs.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceTraffic"
                 }
               }
             },

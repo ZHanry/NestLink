@@ -136,6 +136,17 @@ pub struct Tunnel {
     pub local_address: Option<String>,
     pub can_start: bool,
     pub can_stop: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<TunnelTraffic>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TunnelTraffic {
+    pub observed_at_unix_ms: u64,
+    pub coverage_start_unix_ms: u64,
+    pub bucket_width_ms: u64,
+    /// Pairs of interval start (Unix milliseconds) and confirmed bytes.
+    pub buckets: Vec<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

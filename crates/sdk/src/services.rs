@@ -1,6 +1,11 @@
 //! Service configuration and explicit local target consent. No listener or target
 //! connection is created here, and no remote response chooses the local target.
 use crate::*;
+
+pub struct ServicePageWithTraffic {
+    pub page: ServicePage,
+    pub traffic: Vec<ServiceTraffic>,
+}
 mod edge_group;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_proxy;
@@ -169,6 +174,64 @@ impl Sdk {
         }
         Ok(page)
     }
+    /// The directory remains available on servers that predate traffic history.
+    pub async fn services_with_traffic(
+        &self,
+        after_id: Option<&str>,
+        limit: u16,
+    ) -> Result<ServicePageWithTraffic, SdkError> {
+        let page = self.services(after_id, limit).await?;
+        let responses = futures_util::future::join_all(
+            page.services
+                .chunks(SERVICE_TRAFFIC_MAX_SERVICES)
+                .map(|services| self.service_traffic_for(page.security_epoch, services)),
+        )
+        .await;
+        let traffic = responses.into_iter().filter_map(Result::ok).collect();
+        Ok(ServicePageWithTraffic { page, traffic })
+    }
+
+    async fn service_traffic_for(
+        &self,
+        security_epoch: u64,
+        services: &[ServiceView],
+    ) -> Result<ServiceTraffic, SdkError> {
+        let ids: Vec<_> = services.iter().map(|service| service.id.as_str()).collect();
+        let query = format!(
+            "/services/traffic?security_epoch={security_epoch}&service_ids={}",
+            ids.join(","),
+        );
+        let traffic: ServiceTraffic = self.required(Method::GET, &query, None::<&()>).await?;
+        let now = traffic.observed_at_unix_ms;
+        let width = SERVICE_TRAFFIC_BUCKET_MS;
+        let cutoff = now.saturating_sub(SERVICE_TRAFFIC_HISTORY_MS);
+        let earliest = cutoff - cutoff % width;
+        if traffic.security_epoch != security_epoch
+            || now == 0
+            || traffic.bucket_width_ms != width
+            || traffic.coverage_start_unix_ms < earliest
+            || traffic.series.len() != ids.len()
+            || traffic.series.iter().zip(ids).any(|(series, id)| {
+                series.service_id != id
+                    || series.buckets.len() as u64 > SERVICE_TRAFFIC_HISTORY_MS / width + 1
+                    || series
+                        .buckets
+                        .windows(2)
+                        .any(|pair| pair[0].starts_at_unix_ms >= pair[1].starts_at_unix_ms)
+                    || series.buckets.iter().any(|bucket| {
+                        let start = bucket.starts_at_unix_ms;
+                        start < earliest
+                            || start > now
+                            || !start.is_multiple_of(width)
+                            || bucket.admitted_bytes == 0
+                    })
+            })
+        {
+            return Err(SdkError::Trust);
+        }
+        Ok(traffic)
+    }
+
     pub async fn service(&self, id: &str) -> Result<ServiceView, SdkError> {
         let view: ServiceView = self
             .required(Method::GET, &resource("services", id)?, None::<&()>)

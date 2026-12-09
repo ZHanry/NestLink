@@ -1,4 +1,4 @@
-use crate::{Glyph, Icon, Translate};
+use crate::{Glyph, Icon, Translate, TunnelTrafficView};
 use leptos::prelude::*;
 use nestlink_ui_model::{Tunnel, TunnelProtocol, TunnelState};
 
@@ -91,6 +91,7 @@ pub fn TunnelCard(
                     <i></i>{status}
                 </span> }.into_any()
             }}
+            <TunnelTrafficView traffic=tunnel.traffic translate />
             {children()}
         </article>
     }

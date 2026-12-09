@@ -396,7 +396,24 @@ fn tunnel(snapshot: &Snapshot, service: &ServiceView) -> Tunnel {
         _ if online == Some(false) => TunnelState::HostOffline,
         _ => TunnelState::Unpublished,
     };
+    let traffic = snapshot.service_traffic.iter().find_map(|traffic| {
+        let series = traffic
+            .series
+            .iter()
+            .find(|series| series.service_id == service.id)?;
+        Some(nestlink_ui_model::TunnelTraffic {
+            observed_at_unix_ms: traffic.observed_at_unix_ms,
+            coverage_start_unix_ms: traffic.coverage_start_unix_ms,
+            bucket_width_ms: traffic.bucket_width_ms,
+            buckets: series
+                .buckets
+                .iter()
+                .map(|bucket| (bucket.starts_at_unix_ms, bucket.admitted_bytes))
+                .collect(),
+        })
+    });
     Tunnel {
+        traffic,
         draft: TunnelDraft {
             record: Some(TunnelRecordKey {
                 id: service.id.clone(),

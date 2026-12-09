@@ -59,7 +59,7 @@
 }
 .tunnel-record {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1.16fr) minmax(0, 1.6fr) max-content 38px 32px;
+  grid-template-columns: 52px minmax(0, 1.25fr) minmax(0, 1.5fr) minmax(128px, max-content) minmax(90px, max-content) 44px 32px;
   align-items: center;
   gap: 14px;
   padding: 14px 16px;
@@ -178,6 +178,25 @@
   border-radius: 50%;
   background: currentColor;
 }
+.tunnel-traffic {
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.3;
+  min-width: 0;
+}
+.tunnel-traffic b {
+  display: block;
+  color: var(--ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tunnel-sparkline {
+  display: block;
+  width: 80px;
+  height: 20px;
+  color: var(--plum);
+}
 .tunnel-switch {
   display: flex;
   align-items: center;
@@ -249,7 +268,8 @@
     grid-template-columns: 50px minmax(0, 1fr) max-content 32px;
     gap: 8px 12px;
   }
-  .tunnel-address { grid-column: 2 / -1; grid-row: 2; }
+  .tunnel-address { grid-column: 2; grid-row: 2; }
+  .tunnel-traffic { grid-column: 3 / -1; grid-row: 2; }
   .tunnel-switch { grid-column: 1; grid-row: 2; }
 }
 
