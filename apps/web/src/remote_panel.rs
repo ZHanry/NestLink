@@ -40,7 +40,9 @@ use std::{
     rc::Rc,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{Event, EventTarget, HtmlTextAreaElement, HtmlVideoElement, MediaStream};
+use web_sys::{
+    DomException, Event, EventTarget, HtmlTextAreaElement, HtmlVideoElement, MediaStream,
+};
 use zeroize::Zeroizing;
 
 mod data_panel;
@@ -177,6 +179,7 @@ struct SessionUi {
     displays: RwSignal<Option<PeerDisplaySnapshot>>,
     display_switching: RwSignal<bool>,
     password_offer: RwSignal<Option<PasswordOffer>>,
+    route: RwSignal<Option<SelectedPath>>,
     statistics: RwSignal<Option<MediaStatistics>>,
     quality: RwSignal<QualitySnapshot>,
     observe_connected: UnsyncCallback<(SelectedPath, f64)>,
@@ -223,6 +226,30 @@ enum SessionTarget {
 }
 
 impl RemoteRun {
+    fn request_playback(self: &Rc<Self>, blocked: RwSignal<bool>) {
+        if self.check().is_err() || !self.video.paused() {
+            return;
+        }
+        let attempt = self.video.play();
+        let run = Rc::downgrade(self);
+        spawn_local(async move {
+            let result = match attempt {
+                Ok(promise) => wasm_bindgen_futures::JsFuture::from(promise).await,
+                Err(error) => Err(error),
+            };
+            if let Some(run) = run.upgrade()
+                && run.check().is_ok()
+                && run.video.src_object().as_ref() == Some(&run.stream)
+            {
+                let denied = result
+                    .err()
+                    .and_then(|error| error.dyn_into::<DomException>().ok())
+                    .is_some_and(|error| error.name() == "NotAllowedError");
+                let _ = blocked.try_set(denied && run.video.paused());
+            }
+        });
+    }
+
     fn diagnostic_snapshot(&self, receiver: Option<MediaStatistics>) -> RemoteDiagnosticSnapshot {
         RemoteDiagnosticSnapshot {
             control_attempt: self.control_attempt.borrow().clone(),
@@ -514,11 +541,12 @@ pub fn RemotePanel(
     let shortcuts_ready = RwSignal::new(false);
     let audio_ready = RwSignal::new(false);
     let muted = RwSignal::new(true);
-    let playing = RwSignal::new(false);
+    let playback_blocked = RwSignal::new(false);
     let sound_unlocked = RwSignal::new(false);
     let original_size = RwSignal::new(false);
     let displays = RwSignal::new(None::<PeerDisplaySnapshot>);
     let display_switching = RwSignal::new(false);
+    let route = RwSignal::new(None::<SelectedPath>);
     let statistics = RwSignal::new(None::<MediaStatistics>);
     let quality = RwSignal::new(QualitySnapshot::default());
     let tools_open = RwSignal::new(false);
@@ -564,11 +592,12 @@ pub fn RemotePanel(
         shortcuts_ready.set(false);
         audio_ready.set(false);
         muted.set(true);
-        playing.set(false);
+        playback_blocked.set(false);
         sound_unlocked.set(false);
         original_size.set(false);
         displays.set(None);
         display_switching.set(false);
+        route.set(None);
         statistics.set(None);
         quality.set(QualitySnapshot::default());
         tools_open.set(false);
@@ -657,6 +686,10 @@ pub fn RemotePanel(
             );
             return;
         };
+        muted.set(true);
+        sound_unlocked.set(false);
+        playback_blocked.set(false);
+        video.set_muted(true);
         video.set_src_object(Some(&stream));
         let request_id = nestlink_auth::random_id();
         let remote_id = match &session_target {
@@ -748,6 +781,7 @@ pub fn RemotePanel(
                     displays,
                     display_switching,
                     password_offer,
+                    route,
                     statistics,
                     quality,
                     observe_connected: UnsyncCallback::new(move |(path, now)| {
@@ -810,8 +844,10 @@ pub fn RemotePanel(
                 let _ = data_ready.try_set(false);
                 let _ = shortcuts_ready.try_set(false);
                 let _ = audio_ready.try_set(false);
+                let _ = playback_blocked.try_set(false);
                 let _ = displays.try_set(None);
                 let _ = display_switching.try_set(false);
+                let _ = route.try_set(None);
                 let _ = statistics.try_set(None);
                 let _ = quality.try_set(QualitySnapshot::default());
                 let _ = password_offer.try_set(None);
@@ -939,16 +975,9 @@ pub fn RemotePanel(
             start(Some(Secret::from_text(std::mem::take(&mut *password))));
         }
     };
-    let play = move |_| {
-        if let Some(run) = owner.get_value()
-            && run.check().is_ok()
-        {
-            let video = run.video.clone();
-            if let Ok(promise) = video.play() {
-                spawn_local(async move {
-                    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-                });
-            }
+    let play = move || {
+        if let Some(run) = owner.get_value() {
+            run.request_playback(playback_blocked);
         }
     };
     let set_playback_muted = UnsyncCallback::new(move |value: bool| {
@@ -1126,7 +1155,7 @@ pub fn RemotePanel(
         Memo::new(move |_| active.get() && phase.get() < 3 && !files_only() && !fullscreen.get());
     let connecting = move || pending_screen.get();
     Effect::new(move |_| {
-        if connecting() {
+        if pending_screen.get() {
             connection_seconds.set(0);
             connection_timer.set_value(Some(Interval::new(1_000, move || {
                 let _ =
@@ -1238,6 +1267,7 @@ pub fn RemotePanel(
                 class:remote-tools-open=move || tools_open.get()
                 class:remote-connecting=connecting
                 aria-label=move || target.get().map(|host| host.name).unwrap_or_else(|| t("远程会话", "Remote session").into())
+                on:click=move |_| unlock_sound.run(())
                 on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); reset(); target.set(None); }>
                 <Show when=move || picture.get() && !files_only() && !fullscreen.get()>
                     <div class="remote-title-row">
@@ -1296,17 +1326,30 @@ pub fn RemotePanel(
                         <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
                             aria-label=move || t("画质", "Quality") title=move || t("画质", "Quality")
                             on:click=move |_| open_tool("remote-video-quality", false)><SessionGlyph path="M4 18a8 8 0 1 1 16 0m-8-2 4-6" /></button>
-                        <button hidden=move || !picture.get() || statistics.get().is_none() class="secondary session-network" type="button"
+                        <button hidden=move || !picture.get() || route.with(Option::is_none) class="secondary session-network" type="button"
                             title=move || t("查看连接详情", "Connection details") on:click=move |_| open_tool("remote-performance-title", false)>
                             <span class="presence-dot online"></span>
-                            {move || statistics.with(|value| {
-                                let Some(stats) = value else { return String::new() };
-                                [stats.sample.rtt_ms.map(|ms| format!("{ms:.0} ms")), stats.fps.map(|fps| format!("{fps:.0} fps"))]
-                                    .into_iter().flatten().collect::<Vec<_>>().join(" · ")
-                            })}
+                            {move || {
+                                let Some(path) = route.get() else { return String::new() };
+                                let mut label = match path {
+                                    SelectedPath::Direct => t("直连", "Direct"),
+                                    SelectedPath::Relay => t("中继", "Relay"),
+                                    SelectedPath::Mixed => t("混合路径", "Mixed route"),
+                                }.to_owned();
+                                statistics.with(|value| {
+                                    if let Some(stats) = value {
+                                        if let Some(ms) = stats.sample.rtt_ms {
+                                            label.push_str(&format!(" · {ms:.0} ms"));
+                                        }
+                                        if let Some(fps) = stats.fps {
+                                            label.push_str(&format!(" · {fps:.0} fps"));
+                                        }
+                                    }
+                                });
+                                label
+                            }}
                         </button>
                         <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("会话工具", "Session tools") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><Glyph icon=Icon::More /><span class="visually-hidden">{move || t("会话工具", "Session tools")}</span></button>
-                        <button hidden=move || files_only() || playing.get() || phase.get() < 2 class="secondary session-tool" type="button" title=move || t("开始播放", "Start playback") on:click=play disabled=move || !active.get()><SessionGlyph path="M8 4l12 8-12 8z" /><span class="visually-hidden">{move || t("开始播放", "Start playback")}</span></button>
                         <button hidden=move || !picture.get() class="secondary session-tool" type="button"
                             disabled=move || tools_open.get() title=move || t("收起工具栏", "Collapse toolbar") on:click=collapse_toolbar>
                             <SessionGlyph path="M5 15l7-7 7 7" />
@@ -1336,7 +1379,13 @@ pub fn RemotePanel(
                             let name = target.get().map(|host| host.name).unwrap_or_default();
                             localized_format!("正在连接 {}", "Connecting to {}", name)
                         }}</h2>
-                        <p role="status">{move || status.get()}</p>
+                        <p role="status">{move || {
+                            if playback_blocked.get() {
+                                t("浏览器需要你手动开始播放", "Your browser requires you to start playback").to_owned()
+                            } else {
+                                status.get()
+                            }
+                        }}</p>
                         <ol class="connection-steps" aria-label=move || t("连接进度", "Connection progress")>
                             {[("对方接受", "Approval"), ("建立加密通道", "Secure channel"), ("加载画面", "First frame")].into_iter().enumerate().map(|(index, (zh, en))| view! {
                                 <li class:reached={move || usize::from(phase.get()) >= index}
@@ -1348,6 +1397,9 @@ pub fn RemotePanel(
                         <time>{move || { let seconds = connection_seconds.get(); format!("{:02}:{:02}", seconds / 60, seconds % 60) }}</time>
                         <div class="connection-card-actions">
                             <button type="button" class="secondary" on:click=close>{move || t("取消", "Cancel")}</button>
+                            <Show when=move || playback_blocked.get()>
+                                <button class="primary" type="button" on:click=move |_| play()>{move || t("开始播放", "Start playback")}</button>
+                            </Show>
                         </div>
                     </section>
                 </Show>
@@ -1413,14 +1465,16 @@ pub fn RemotePanel(
                 <div hidden=files_only class="remote-stage" class:original-size=move || original_size.get() && picture.get()
                     on:pointerdown=move |_| unlock_sound.run(()) on:keydown=move |_| unlock_sound.run(())>
                     <video id="remote-view-video" autoplay playsinline prop:muted=move || muted.get()
-                        on:playing=move |_| playing.set(true) on:pause=move |_| playing.set(false)
+                        on:loadedmetadata=move |_| play()
+                        on:playing=move |_| playback_blocked.set(false)
                         class=move || if picture.get() { "remote-video visible" } else { "remote-video" } aria-label=move || t("远程屏幕", "Remote screen") />
                     <Show when=move || options.with(|draft| draft.permissions.input) && active.get()>
                         <textarea id="remote-input-text" class="remote-input-text" disabled=move || display_switching.get() || !data_ready.get() aria-label=move || t("发送到远程设备的文本", "Text to send to the remote device") placeholder=move || t("点击后输入文本或使用输入法", "Click to type text or use your input method") rows="1"></textarea>
                     </Show>
-                    <Show when=move || !picture.get()>
+                    <Show when=move || !picture.get() || playback_blocked.get()>
                         <div class="remote-wait"><super::WorkspaceIcon kind=super::Section::Desktop /><h3>{move || {
                             if !active.get() { t("会话未连接", "Session disconnected") }
+                            else if playback_blocked.get() { t("浏览器需要你手动开始播放", "Your browser requires you to start playback") }
                             else if display_switching.get() { t("正在切换显示器", "Switching displays") }
                             else { match phase.get() {
                                 0 => t("正在请求访问", "Requesting access"),
@@ -1428,7 +1482,11 @@ pub fn RemotePanel(
                                 2 => t("正在连接远程屏幕", "Connecting to the remote screen"),
                                 _ => t("等待画面", "Waiting for video"),
                             } }
-                        }}</h3></div>
+                        }}</h3>
+                        <Show when=move || active.get() && playback_blocked.get() && !connecting()>
+                            <button class="primary" type="button" on:click=move |_| play()>{move || t("开始播放", "Start playback")}</button>
+                        </Show>
+                        </div>
                     </Show>
                 </div>
                 <Show when=move || password_offer.get().is_some() && active.get()>
@@ -1800,7 +1858,7 @@ async fn run_session(
         ));
     } else {
         let _ = ui.data_ready.try_set(true);
-        let _ = ui.phase.try_set(3);
+        let _ = ui.route.try_set(Some(path));
         ui.status(session_status(path, false, false));
     }
     let needs_input = !requested.files_only && requested.input;
@@ -1901,6 +1959,7 @@ async fn run_session(
             let _ = ui.quality.try_set(QualitySnapshot::default());
             observed_network = current_network;
             previous_media_sample = None;
+            let _ = ui.route.try_set(None);
             let _ = ui.statistics.try_set(None);
             ui.picture(false);
             if requested.files_only {
@@ -1928,6 +1987,7 @@ async fn run_session(
             };
             path = verified_path;
             if !requested.files_only {
+                let _ = ui.route.try_set(Some(path));
                 peer.request_video_settings(None);
                 ui.status(session_status(path, false, false));
             }
@@ -1980,9 +2040,12 @@ async fn run_session(
             if ui.shortcuts_ready.try_get_untracked() != Some(input_ready) {
                 let _ = ui.shortcuts_ready.try_set(input_ready);
             }
-            ui.picture(true);
+            if ui.picture.try_get_untracked() == Some(false) {
+                let _ = ui.phase.try_set(3);
+                ui.picture(true);
+                ui.status(session_status(path, true, false));
+            }
             ui.observe_connected.run((path, now));
-            ui.status(session_status(path, true, requested.files_only));
             last_media_time = media_time;
         }
         TimeoutFuture::new(150).await;
@@ -2208,8 +2271,8 @@ fn session_status(path: SelectedPath, picture: bool, files_only: bool) -> &'stat
             "Connected. Receiving the remote screen.",
         ),
         _ => t(
-            "连接已验证，正在等待远程画面。浏览器若阻止播放，请点击播放。",
-            "Connection verified. Waiting for the remote screen. Click Play if the browser blocks playback.",
+            "连接已验证，正在等待远程画面。",
+            "Connection verified. Waiting for the remote screen.",
         ),
     }
 }
