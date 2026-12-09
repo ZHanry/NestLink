@@ -34,6 +34,7 @@ use remote_access::{AccessFields, SessionOptions};
 mod routes;
 mod service_quota_panel;
 mod services_panel;
+mod session_history;
 mod setup_panel;
 mod spaces_panel;
 
@@ -173,8 +174,8 @@ impl Section {
                 "Manage relay nodes, ingress configuration and node access.",
             ),
             Self::Requests => t(
-                "查看远程访问请求及其授权状态。",
-                "Review remote access requests and their authorization.",
+                "已建立的会话保存在此浏览器。",
+                "Established sessions are saved in this browser.",
             ),
             Self::Quotas => t(
                 "按账号、设备、节点和服务查看用量并设置限制。",
@@ -408,6 +409,7 @@ fn App() -> impl IntoView {
         let deployment = deployment_id.get()?;
         principal.with(|principal| Some(format!("{deployment}.{}", principal.as_ref()?.account_id)))
     }));
+    let history = session_history::BrowserHistory::new(activity.scope);
     let remote_target = RwSignal::new(None::<RemoteTarget>);
     let live = live_events::LiveSignals::new();
     live.observe(api, session_revision, screen, section);
@@ -1279,6 +1281,9 @@ fn App() -> impl IntoView {
                             <Show when=move || section.get() == Section::Desktop>
                                 <DesktopWorkspace rows selected loading=loading_records remote_target connected=live.connected load api session_revision activity />
                             </Show>
+                            <Show when=move || section.get() == Section::Requests>
+                                <session_history::Timeline history api session_revision load />
+                            </Show>
                             <div hidden=move || section.get() != Section::Services>
                                 <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure />
                             </div>
@@ -1288,7 +1293,11 @@ fn App() -> impl IntoView {
                             <div hidden=move || section.get() != Section::Security>
                                 <account_security_panel::AccountSecurityPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Security) auth_failure password_changed />
                             </div>
-                            <Show when=move || !matches!(section.get(), Section::Desktop | Section::Services | Section::Quotas | Section::Security | Section::Spaces | Section::Devices | Section::Diagnostics)>
+                            <Show when=move || match section.get() {
+                                Section::Desktop | Section::Services | Section::Quotas | Section::Security | Section::Spaces | Section::Devices | Section::Diagnostics => false,
+                                Section::Requests => !rows.with(Vec::is_empty),
+                                _ => true,
+                            }>
                             <div class="content-grid" class:policy-workspace=move || section.get() == Section::Network>
                                 <section class="list-pane" aria-label=move || t("当前列表", "Current list")>
                                     {move || (section.get() == Section::Network).then(|| view! {
@@ -1431,7 +1440,7 @@ fn App() -> impl IntoView {
                 <div class="confirmation-actions"><button class="secondary" type="button" on:click=move |_| pending_revoke.set(None)>{move || t("取消", "Cancel")}</button><button class="danger" type="button" disabled=move || busy.get() on:click=revoke_selected>{move || t("确认撤销", "Confirm revocation")}</button></div>
             </TaskDialog>
         </Show>
-        {remote_panel_view(api, remote_target, session_revision, live, activity)}
+        {remote_panel_view(api, remote_target, session_revision, live, activity, history)}
     }
 }
 
@@ -1441,10 +1450,11 @@ fn remote_panel_view(
     session_revision: RwSignal<u64>,
     live: live_events::LiveSignals,
     activity: device_activity::DeviceActivity,
+    history: session_history::BrowserHistory,
 ) -> AnyView {
     #[cfg(target_arch = "wasm32")]
     {
-        view! { <remote_panel::RemotePanel api target session_revision live_connected=live.connected approval_change=live.approval activity /> }.into_any()
+        view! { <remote_panel::RemotePanel api target session_revision live_connected=live.connected approval_change=live.approval activity history /> }.into_any()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1455,6 +1465,7 @@ fn remote_panel_view(
             live.connected,
             live.approval,
             activity,
+            history,
         );
         ().into_any()
     }
@@ -1884,7 +1895,7 @@ fn list_heading(section: Section) -> &'static str {
         Section::Devices => t("登录设备", "Login devices"),
         Section::Services => t("服务目录", "Service catalog"),
         Section::Quotas => t("服务配额", "Service quotas"),
-        Section::Requests => t("近期请求", "Recent requests"),
+        Section::Requests => t("访问请求", "Access requests"),
         Section::Network => t("部署策略", "Deployment policy"),
         Section::Nodes => t("数据节点", "Data nodes"),
         Section::Hosts => t("已登记主机", "Registered hosts"),

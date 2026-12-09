@@ -161,6 +161,7 @@ pub(super) fn page_view(snapshot: &Snapshot, page: WorkspacePage) -> PageView {
         },
         WorkspacePage::History => PageView::History {
             state: load_state(&snapshot.requests),
+            sessions: Vec::new(),
             entries: snapshot
                 .requests
                 .data

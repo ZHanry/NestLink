@@ -4,6 +4,7 @@ use crate::{
     Api, RemoteDestination, RemoteTarget, SdkHandle,
     device_activity::DeviceActivity,
     remote_access::{AccessFields, RequestedPermissions, SessionOptions},
+    session_history::{BrowserHistory, BrowserVisit},
 };
 use gloo_timers::{
     callback::{Interval, Timeout},
@@ -33,7 +34,7 @@ use nestlink_web::{
     i18n::{self, text as t},
     localized_format,
 };
-use nestlink_web_ui::{Glyph, Icon, ScreenArt};
+use nestlink_web_ui::{Glyph, Icon, ScreenArt, SessionRecord, SessionRoute};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -178,7 +179,7 @@ struct SessionUi {
     password_offer: RwSignal<Option<PasswordOffer>>,
     statistics: RwSignal<Option<MediaStatistics>>,
     quality: RwSignal<QualitySnapshot>,
-    record_recent: UnsyncCallback<()>,
+    observe_connected: UnsyncCallback<(SelectedPath, f64)>,
     shortcuts_ready: RwSignal<bool>,
 }
 impl SessionUi {
@@ -197,6 +198,7 @@ struct RemoteRun {
     id: String,
     diagnostics: BrowserConnectionDiagnostics,
     control_attempt: RefCell<Option<ControlAttempt>>,
+    history_visit: RefCell<Option<BrowserVisit>>,
     cancelled: Cell<bool>,
     run_finished: Cell<bool>,
     cleanup_busy: Cell<bool>,
@@ -236,6 +238,9 @@ impl RemoteRun {
 
     fn cancel(&self) {
         self.cancelled.set(true);
+        if let Some(mut visit) = self.history_visit.borrow_mut().take() {
+            visit.finish(performance_ms().ok());
+        }
         self.display_request.set(None);
         self.quality_request.set(None);
         self.password_submission.borrow_mut().take();
@@ -481,6 +486,7 @@ pub fn RemotePanel(
     live_connected: RwSignal<bool>,
     approval_change: RwSignal<u64>,
     activity: DeviceActivity,
+    history: BrowserHistory,
 ) -> impl IntoView {
     let options = RwSignal::new(SessionOptions::default());
     let files_only = move || options.with(|draft| draft.permissions.files_only);
@@ -660,6 +666,22 @@ pub fn RemotePanel(
         let recent_device = remote_id.map(str::to_owned);
         let activity_scope = activity.scope.get_untracked();
         let account_session = session_revision.get_untracked();
+        let visit = activity_scope.clone().map(|scope| {
+            BrowserVisit::new(
+                history,
+                scope,
+                SessionRecord {
+                    id: request_id.clone(),
+                    peer_name: remote_id.map(|_| host.name),
+                    device_id: recent_device.clone(),
+                    files_only: selected.permissions.files_only,
+                    incoming: false,
+                    started_unix_ms: 0,
+                    duration_ms: None,
+                    route: None,
+                },
+            )
+        });
         let diagnostics = BrowserConnectionDiagnostics::preflight(&request_id, remote_id);
         diagnostics.mark(ConnectionStage::RequestStarted);
         let run = Rc::new(RemoteRun {
@@ -669,6 +691,7 @@ pub fn RemotePanel(
             id: request_id,
             diagnostics,
             control_attempt: RefCell::new(None),
+            history_visit: RefCell::new(visit),
             cancelled: Cell::new(false),
             run_finished: Cell::new(false),
             cleanup_busy: Cell::new(false),
@@ -707,6 +730,7 @@ pub fn RemotePanel(
             .into(),
         );
         spawn_local(async move {
+            let observation = run.clone();
             let result = run_session(
                 run.clone(),
                 session_target,
@@ -726,16 +750,31 @@ pub fn RemotePanel(
                     password_offer,
                     statistics,
                     quality,
-                    record_recent: UnsyncCallback::new(move |()| {
+                    observe_connected: UnsyncCallback::new(move |(path, now)| {
                         if generation.try_get_untracked() == Some(revision)
                             && session_revision.try_get_untracked() == Some(account_session)
-                            && activity.scope.try_get_untracked() == Some(activity_scope.clone())
-                            && let Some(device) = &recent_device
+                            && activity
+                                .scope
+                                .try_with_untracked(|scope| scope == &activity_scope)
+                                == Some(true)
                         {
-                            let _ = activity.update(device, |value| {
-                                value.activity.last_connected_unix_ms =
-                                    Some(js_sys::Date::now() as u64);
-                            });
+                            let route = match path {
+                                SelectedPath::Direct => Some(SessionRoute::Direct),
+                                SelectedPath::Relay => Some(SessionRoute::Relay),
+                                SelectedPath::Mixed => None,
+                            };
+                            if observation
+                                .history_visit
+                                .borrow_mut()
+                                .as_mut()
+                                .is_some_and(|record| record.observed(route, now))
+                                && let Some(device) = &recent_device
+                            {
+                                let _ = activity.update(device, |value| {
+                                    value.activity.last_connected_unix_ms =
+                                        Some(js_sys::Date::now() as u64);
+                                });
+                            }
                         }
                     }),
                     shortcuts_ready,
@@ -1770,7 +1809,6 @@ async fn run_session(
     let mut last_control_check = performance_ms()?;
     let mut last_media_time = run.video.current_time();
     let mut previous_media_sample = None;
-    let mut recent_recorded = false;
     loop {
         if peer.host_is_offerer()
             && network.generation.get() != observed_network
@@ -1895,6 +1933,7 @@ async fn run_session(
             }
             last_media_time = run.video.current_time();
         }
+        let now = performance_ms()?;
         if requested.files_only
             && !ui.data_ready.try_get_untracked().unwrap_or(false)
             && channels.file_streams_ready()
@@ -1902,12 +1941,8 @@ async fn run_session(
             let _ = ui.data_ready.try_set(true);
             let _ = ui.phase.try_set(3);
             ui.status(session_status(path, false, true));
-            if !recent_recorded {
-                ui.record_recent.run(());
-                recent_recorded = true;
-            }
+            ui.observe_connected.run((path, now));
         }
-        let now = performance_ms()?;
         if now - last_control_check >= 1_000.0 {
             peer.check_control_status()
                 .await
@@ -1946,10 +1981,7 @@ async fn run_session(
                 let _ = ui.shortcuts_ready.try_set(input_ready);
             }
             ui.picture(true);
-            if !recent_recorded {
-                ui.record_recent.run(());
-                recent_recorded = true;
-            }
+            ui.observe_connected.run((path, now));
             ui.status(session_status(path, true, requested.files_only));
             last_media_time = media_time;
         }

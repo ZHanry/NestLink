@@ -7,6 +7,8 @@ mod host;
 pub use host::*;
 mod device_preferences;
 pub use device_preferences::*;
+mod session_history;
+pub use session_history::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

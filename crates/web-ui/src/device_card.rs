@@ -64,7 +64,7 @@ pub fn DeviceCard(
     }
 }
 
-fn jpeg_data_url(mut encoded: String) -> Option<String> {
+pub(crate) fn jpeg_data_url(mut encoded: String) -> Option<String> {
     if encoded.is_empty()
         || encoded.len() > 32 * 1024
         || encoded.len() % 4 == 1

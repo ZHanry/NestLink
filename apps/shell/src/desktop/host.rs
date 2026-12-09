@@ -1,3 +1,4 @@
+use super::session_history::{ObservedSession, observed_route};
 use nestlink_app_core::{
     Action, BrowserHostStatus, NativeSessionStatus, OperationResult, OperationStatus, RemoteEffect,
     Snapshot,
@@ -134,18 +135,7 @@ impl Host {
 
     fn session_view(&self, snapshot: &Snapshot) -> Option<HostSessionView> {
         let session = self.session.as_ref()?;
-        let request = selected_session(snapshot, &session.key);
-        let peer_id = if session.key.browser {
-            snapshot
-                .browser_host
-                .data
-                .as_ref()
-                .and_then(|host| host.binding.as_ref())
-                .map(|binding| binding.controller_device_id.as_str())
-        } else {
-            None
-        }
-        .or_else(|| request.map(|request| request.controller_device_id.as_str()));
+        let peer_id = session_peer_id(snapshot, &session.key);
         let permissions = session_permissions(snapshot, &session.key);
         Some(HostSessionView {
             ticket: session.ticket,
@@ -158,6 +148,42 @@ impl Host {
             started_at_ms: session.started_at_ms,
             busy: session.pending.is_some(),
             problem: session.problem,
+        })
+    }
+
+    pub(super) fn sharing_session<'a>(
+        &'a self,
+        snapshot: &'a Snapshot,
+    ) -> Option<ObservedSession<'a>> {
+        let session = self
+            .session
+            .as_ref()
+            .filter(|session| session.phase == HostSessionPhase::Sharing)?;
+        let device =
+            session_peer_id(snapshot, &session.key).and_then(|id| peer_device(snapshot, id));
+        let route = if session.key.browser {
+            snapshot
+                .browser_host
+                .data
+                .as_ref()
+                .and_then(|view| view.path)
+        } else {
+            snapshot
+                .native_session
+                .data
+                .as_ref()
+                .and_then(|view| view.path)
+        };
+        Some(ObservedSession {
+            request_id: &session.key.request_id,
+            device_id: device.map(|device| device.device.id.as_str()),
+            name: device.map(|device| device.device.name.as_str()),
+            files_only: nestlink_protocol::files::file_session_permission(session_permissions(
+                snapshot,
+                &session.key,
+            ))
+            .is_some(),
+            route: observed_route(route),
         })
     }
 
@@ -666,6 +692,22 @@ fn peer_device<'a>(
         .into_iter()
         .flatten()
         .find(|device| device.device.id == id)
+}
+
+fn session_peer_id<'a>(snapshot: &'a Snapshot, key: &SessionKey) -> Option<&'a str> {
+    if key.browser {
+        snapshot
+            .browser_host
+            .data
+            .as_ref()
+            .and_then(|host| host.binding.as_ref())
+            .map(|binding| binding.controller_device_id.as_str())
+    } else {
+        None
+    }
+    .or_else(|| {
+        selected_session(snapshot, key).map(|request| request.controller_device_id.as_str())
+    })
 }
 
 fn session_permissions<'a>(snapshot: &'a Snapshot, key: &SessionKey) -> &'a [i32] {

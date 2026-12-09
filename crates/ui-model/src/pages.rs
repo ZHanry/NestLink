@@ -49,6 +49,8 @@ pub enum PageView {
     History {
         state: LoadState,
         entries: Vec<ConnectionRecord>,
+        #[serde(default)]
+        sessions: Vec<crate::SessionRecord>,
     },
     Settings {
         state: LoadState,

@@ -6,6 +6,7 @@ mod pages;
 mod private_access;
 mod private_proxy;
 mod publication;
+mod session_history;
 mod viewer;
 mod windows;
 
@@ -68,6 +69,7 @@ struct Desktop {
     next_tunnels_poll: Instant,
     autostart: Autostart,
     device_preferences: device_preferences::Preferences,
+    session_history: session_history::History,
     viewer: viewer::Viewer,
     pending_link: Option<deep_link::Pending>,
     host: host::Host,
@@ -83,6 +85,7 @@ impl Desktop {
         Self {
             autostart: Autostart::read(directory.clone()),
             device_preferences: device_preferences::Preferences::load(&directory),
+            session_history: session_history::History::load(&directory),
             viewer: viewer::Viewer::new(),
             pending_link: None,
             directory,
@@ -235,7 +238,11 @@ impl Desktop {
                 None
             },
             page: if signed_in {
-                pages::page_view(&snapshot, self.page)
+                let mut view = pages::page_view(&snapshot, self.page);
+                if let nestlink_ui_model::PageView::History { sessions, .. } = &mut view {
+                    *sessions = self.session_history.for_account(&snapshot);
+                }
+                view
             } else {
                 Default::default()
             },
@@ -899,6 +906,7 @@ impl Desktop {
             return;
         }
         if self.state(&snapshot) != SessionStatus::SignedIn {
+            self.session_history.observe(&snapshot, None, None);
             self.viewer.clear();
             self.host.clear();
             self.publication.clear();
@@ -924,6 +932,11 @@ impl Desktop {
             }
         }
         self.host.update(&self.bridge, &snapshot);
+        self.session_history.observe(
+            &snapshot,
+            self.viewer.attached_session(&snapshot),
+            self.host.sharing_session(&snapshot),
+        );
         self.publication.update(&self.bridge, &snapshot);
         if self.page == WorkspacePage::Tunnels
             && !self.publication.is_open()
@@ -1061,6 +1074,8 @@ impl Desktop {
         if self.exiting.is_some() {
             return;
         }
+        self.session_history.finish();
+        self.session_history.save();
         let snapshot = self.bridge.snapshot();
         if self.bridge.runtime_id().is_none() {
             self.exit_result = Some(true);

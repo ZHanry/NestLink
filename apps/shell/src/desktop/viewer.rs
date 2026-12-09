@@ -1,4 +1,7 @@
-use super::pages;
+use super::{
+    pages,
+    session_history::{ObservedSession, observed_route},
+};
 use nestlink_app_core::{Action, NativeSessionStatus, OperationResult, RemoteAccess, Snapshot};
 use nestlink_desktop_bridge::{
     Bridge,
@@ -59,6 +62,29 @@ impl Viewer {
 
     pub(super) fn available(&self) -> bool {
         self.executable.is_some()
+    }
+
+    pub(super) fn attached_session(&self, snapshot: &Snapshot) -> Option<ObservedSession<'_>> {
+        let connection = self.active.as_ref()?;
+        if connection.terminal.is_some() || !connection.process.as_ref()?.attached {
+            return None;
+        }
+        let request_id = connection.flow.request_id()?;
+        let route = snapshot
+            .native_session
+            .data
+            .as_ref()
+            .filter(|session| {
+                session.request_id == request_id && session.status == NativeSessionStatus::Connected
+            })
+            .and_then(|session| observed_route(session.path));
+        Some(ObservedSession {
+            request_id,
+            device_id: connection.directory_device_id.as_deref(),
+            name: (!connection.by_code).then_some(connection.name.as_str()),
+            files_only: connection.files,
+            route,
+        })
     }
 
     pub(super) fn view(&self, snapshot: &Snapshot) -> Option<ConnectionView> {
@@ -338,7 +364,7 @@ impl Viewer {
             let mut attached = None;
             if process.ready.try_recv() == Ok(true) {
                 process.attached = true;
-                attached = connection.directory_device_id.take();
+                attached = connection.directory_device_id.clone();
             }
             match process.child.try_wait() {
                 Ok(Some(status)) if status.success() => {

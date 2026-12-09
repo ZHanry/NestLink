@@ -65,7 +65,7 @@ impl Preferences {
     }
 }
 
-fn account_key(snapshot: &Snapshot) -> Option<String> {
+pub(super) fn account_key(snapshot: &Snapshot) -> Option<String> {
     let server = snapshot.server.as_ref()?;
     let principal = snapshot.principal.as_ref()?;
     if snapshot.authentication != nestlink_app_core::Authentication::SignedIn

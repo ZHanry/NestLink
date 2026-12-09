@@ -608,6 +608,49 @@
 .desktop-detail-actions .primary { flex: 0 0 auto; }
 .desktop-detail-actions .request-summary { color: var(--subtle); font-size: var(--text-small); }
 
+.session-history-list {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.session-history-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--paper);
+}
+
+.session-history-row strong {
+  overflow-wrap: anywhere;
+}
+
+.session-history-row time,
+.session-history-facts {
+  color: var(--subtle);
+  font-size: var(--text-small);
+}
+
+.session-history-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 4px 0 0;
+}
+
+.session-history-art {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-control);
+}
+
 @media (hover: hover) {
   .host-card:not(:hover, :focus-within) .host-actions { opacity: 0; }
 }
@@ -618,6 +661,12 @@
 
 @media (width < 760px) {
   .home-hero { grid-template-columns: 1fr; }
+  .session-history-row {
+    grid-template-columns: 60px minmax(0, 1fr);
+  }
+  .session-history-row time {
+    grid-column: 2;
+  }
   .host-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .home-identity, .device-open { padding: 16px; }
   .host-meta { padding-inline: 8px; }

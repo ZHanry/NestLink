@@ -6,7 +6,7 @@ use nestlink_ui_model::{
     ActivityState, ConnectionPasswordStatus, ConnectionStage, DesktopAction, LoadState,
     LocalDeviceState, LocalNetwork, PageView, Problem, Workspace, WorkspacePage,
 };
-use nestlink_web_ui::{Glyph, Icon, ScreenArt};
+use nestlink_web_ui::{Glyph, Icon, ScreenArt, SessionHistoryRow};
 use std::cell::Cell;
 use zeroize::Zeroizing;
 
@@ -321,19 +321,57 @@ fn local_time(context: Context, millis: u64) -> String {
 
 #[component]
 fn History(context: Context) -> impl IntoView {
+    let sessions = Memo::new(move |_| {
+        context
+            .model
+            .with(|view| match view.as_ref().map(|view| &view.page) {
+                Some(PageView::History { sessions, .. }) => sessions.clone(),
+                _ => Vec::new(),
+            })
+    });
     view! {
         <header class="shell-page-heading"><div><h1>{t("连接记录", "Connection history")}</h1></div>
             <button class="secondary" type="button" on:click=move |_| context.go(WorkspacePage::History)>{t("刷新", "Refresh")}</button>
         </header>
-        {move || context.model.get().and_then(|view| if let PageView::History { state, entries } = view.page {
+        <Show when=move || sessions.with(Vec::is_empty) fallback=move || view! {
+            <ol class="session-history-list" aria-label=t("已建立的会话", "Established sessions")>
+                {move || sessions.get().into_iter().map(|record| {
+                    let timestamp = if record.started_unix_ms <= 253_402_300_799_999 {
+                        native::short_time(record.started_unix_ms as f64, context.language.get())
+                    } else {
+                        t("时间不可用", "Time unavailable").into()
+                    };
+                    let id = StoredValue::new(record.device_id.clone());
+                    let image_key = Memo::new(move |_| context.model.with(|view| {
+                        let view = view.as_ref()?;
+                        id.with_value(|id| {
+                            let device = view.devices.iter().find(|device| Some(&device.id) == id.as_ref())?;
+                            Some((view.generation, device.id.clone(), device.thumbnail_unix_ms?))
+                        })
+                    }));
+                    let image = LocalResource::new(move || {
+                        let key = image_key.get();
+                        async move {
+                            let (generation, id, timestamp) = key.clone()?;
+                            let jpeg = native::NativeBackend::device_thumbnail(generation, id, timestamp).await?;
+                            Some((key, jpeg))
+                        }
+                    });
+                    view! { <SessionHistoryRow record timestamp now_unix_ms=native::now() as u64 translate=t
+                        thumbnail=Signal::derive_local(move || image.get().flatten().and_then(|(key, jpeg)| (image_key.get() == key).then_some(jpeg))) /> }
+                }).collect_view()}
+            </ol>
+        }>
+            <div class="empty-state"><Glyph icon=Icon::List /><h2>{t("这台电脑还没有连接记录", "No connection history on this PC yet")}</h2>
+                <button class="secondary" type="button" on:click=move |_| context.go(WorkspacePage::Devices)>{t("查看设备", "View devices")}</button>
+            </div>
+        </Show>
+        {move || context.model.get().and_then(|view| if let PageView::History { state, entries, .. } = view.page {
+            let no_requests = entries.is_empty();
             Some(view! {
                 {load_notice(state).map(|notice| view! { <p role="status" class="muted">{notice}</p> })}
-                <div class="shell-history">
-                    {if entries.is_empty() && state == LoadState::Ready {
-                        view! { <div class="empty-state"><Glyph icon=Icon::List /><h2>{t("还没有连接记录", "No connections yet")}</h2>
-                            <button class="secondary" type="button" on:click=move |_| context.go(WorkspacePage::Devices)>{t("查看设备", "View devices")}</button>
-                        </div> }.into_any()
-                    } else { ().into_any() }}
+                <div class="shell-history" hidden=no_requests>
+                    <h2>{t("访问请求", "Access requests")}</h2>
                     {entries.into_iter().enumerate().map(|(index, entry)| {
                         let name = |name: Option<String>| name.unwrap_or_else(|| t("其他设备", "Other device").into());
                         let title = format!("{} → {}", name(entry.controller), name(entry.host));
@@ -344,7 +382,7 @@ fn History(context: Context) -> impl IntoView {
                                 <span class="tunnel-pill"><i></i>{match entry.status.as_str() {
                                     "pending" => t("等待批准", "Awaiting approval"),
                                     "approved" => t("已批准", "Approved"),
-                                    "denied" => t("已拒绝", "Denied"),
+                                    "denied" | "rejected" => t("已拒绝", "Denied"),
                                     "revoked" => t("已撤销", "Revoked"),
                                     "expired" => t("已过期", "Expired"),
                                     _ => t("已记录", "Recorded"),
