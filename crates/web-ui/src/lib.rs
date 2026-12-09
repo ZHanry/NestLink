@@ -1,6 +1,7 @@
 //! Shared presentation for the browser and the Windows shell.
 
 mod administration;
+mod command_menu;
 mod device_card;
 mod host_notice;
 mod reference;
@@ -9,6 +10,7 @@ mod sign_in;
 mod tunnel_card;
 mod tunnel_traffic;
 pub use administration::AdminTable;
+pub use command_menu::{CommandItem, CommandMenu};
 pub use device_card::DeviceCard;
 pub use host_notice::{HostRequestCard, HostSessionBar};
 pub use nestlink_ui_model::TunnelTraffic;

@@ -25,7 +25,7 @@ mod admin_records;
 mod audit_view;
 mod device_activity;
 mod devices_page;
-use devices_page::DesktopWorkspace;
+use devices_page::{DesktopWorkspace, focus_page_element};
 mod edge_namespace_panel;
 mod live_events;
 mod login_devices_panel;
@@ -34,6 +34,7 @@ mod node_relay_attributes_panel;
 mod remote_access;
 use remote_access::{AccessFields, SessionOptions};
 mod routes;
+mod search_menu;
 mod service_quota_panel;
 mod services_panel;
 mod session_history;
@@ -406,6 +407,9 @@ fn App() -> impl IntoView {
     });
     let load_revision = RwSignal::new(0_u64);
     let session_revision = RwSignal::new(0_u64);
+    let search_menu_open = RwSignal::new(false);
+    let device_search = RwSignal::new(None::<String>);
+    let tunnel_search = RwSignal::new(None::<search_menu::TunnelSearch>);
     let deployment_id = RwSignal::new(None::<String>);
     let activity = device_activity::DeviceActivity::new(Memo::new(move |_| {
         let deployment = deployment_id.get()?;
@@ -431,6 +435,9 @@ fn App() -> impl IntoView {
         ));
         selected.set(None);
         pending_revoke.set(None);
+        search_menu_open.set(false);
+        device_search.set(None);
+        tunnel_search.set(None);
         section.set(Section::Desktop);
         policy_revision.set(0);
         forwarding.set("deny".to_owned());
@@ -579,6 +586,12 @@ fn App() -> impl IntoView {
                 requested != current || !navigating || spaces_panel::invitation_pending(),
             );
             section.set(current);
+            if current != Section::Desktop {
+                device_search.set(None);
+            }
+            if current != Section::Services {
+                tunnel_search.set(None);
+            }
             if navigating {
                 audit_cursors.update(Vec::clear);
                 record_query.set(String::new());
@@ -632,6 +645,17 @@ fn App() -> impl IntoView {
                             forwarding.set(value.server_forwarding);
                             peer_path.set(value.peer_path_mode);
                             ingress.set(value.public_ingress);
+                        }
+                        if let Some(id) = device_search.get_untracked() {
+                            device_search.set(None);
+                            if let Some(device) = rows.with_untracked(|rows| {
+                                rows.iter()
+                                    .find(|device| device.id == id && device.connectable)
+                                    .cloned()
+                            }) {
+                                selected.set(Some(device));
+                                focus_page_element(None, "selected-device-title".into());
+                            }
                         }
                         if rows.with(Vec::is_empty) {
                             selected.set(None);
@@ -1169,23 +1193,47 @@ fn App() -> impl IntoView {
         origin: Signal::derive(move || display_origin.get_value()),
     };
     let submit = UnsyncCallback::new(sign_in);
-    let find_device = move || {
-        if section.get_untracked() != Section::Desktop {
+    let choose_search_result = UnsyncCallback::new(move |target| match target {
+        search_menu::SearchTarget::Device(id) => {
+            device_search.set(Some(id));
             load.run(Section::Desktop.key().to_owned());
         }
-        selected.set(None);
-        #[cfg(target_arch = "wasm32")]
-        request_animation_frame(move || {
-            use wasm_bindgen::JsCast;
-            if let Some(search) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.get_element_by_id("device-search"))
-                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+        search_menu::SearchTarget::Tunnel(tunnel) => {
+            tunnel_search.set(Some(tunnel));
+            load.run(Section::Services.key().to_owned());
+        }
+        search_menu::SearchTarget::Page(page) => load.run(page.key().to_owned()),
+    });
+    #[cfg(target_arch = "wasm32")]
+    {
+        let keyboard = window_event_listener(leptos::ev::keydown, move |event| {
+            if (event.ctrl_key() || event.meta_key())
+                && !event.alt_key()
+                && !event.is_composing()
+                && !event.default_prevented()
+                && event.key().eq_ignore_ascii_case("k")
+                && screen.get_untracked() == Screen::Workspace
+                && remote_target.with_untracked(Option::is_none)
             {
-                let _ = search.focus();
+                if !search_menu_open.get_untracked()
+                    && web_sys::window()
+                        .and_then(|window| window.document())
+                        .is_some_and(|document| {
+                            document
+                                .query_selector("dialog[open]")
+                                .ok()
+                                .flatten()
+                                .is_some()
+                        })
+                {
+                    return;
+                }
+                event.prevent_default();
+                search_menu_open.update(|is_open| *is_open = !*is_open);
             }
         });
-    };
+        on_cleanup(move || keyboard.remove());
+    }
     view! {
         <Show when=move || screen.get() == Screen::SignIn>
             <header class="app-topbar entry-topbar"><LanguageSelector /></header>
@@ -1203,8 +1251,9 @@ fn App() -> impl IntoView {
                 view! {
                     <header class="app-topbar">
                         <Brand />
-                        <button class="device-finder" type="button" on:click=move |_| find_device()
-                            aria-keyshortcuts="Control+k Meta+k"><Glyph icon=Icon::Search /><span>{move || t("搜索设备", "Search devices")}</span><kbd>"Ctrl K"</kbd></button>
+                        <button class="device-finder" type="button" on:click=move |_| search_menu_open.set(true)
+                            aria-label=move || t("搜索设备、隧道或操作", "Search devices, tunnels or actions")
+                            aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><Glyph icon=Icon::Search /><span>{move || t("搜索设备、隧道或操作", "Search devices, tunnels or actions")}</span><kbd>"Ctrl K"</kbd></button>
                         <span class="topbar-context" title=move || display_origin.get_value()>
                             <span class="presence-dot" class:online=move || live.connected.get() aria-hidden="true"></span>
                             <span>{move || if live.connected.get() { t("已连接", "Connected") } else { t("正在连接实时更新", "Connecting live updates") }}</span>
@@ -1220,13 +1269,9 @@ fn App() -> impl IntoView {
                             </div>
                         </details>
                     </header>
-                    <div class="workspace" class:device-selected=move || section.get() == Section::Desktop && selected.with(Option::is_some)
-                        on:keydown=move |event: leptos::ev::KeyboardEvent| {
-                            if (event.ctrl_key() || event.meta_key()) && event.key().eq_ignore_ascii_case("k") {
-                                event.prevent_default();
-                                find_device();
-                            }
-                        }>
+                    <search_menu::SearchMenu api session_revision open=search_menu_open is_admin
+                      choose=choose_search_result auth_failure />
+                    <div class="workspace" class:device-selected=move || section.get() == Section::Desktop && selected.with(Option::is_some)>
                         <a class="skip-link" href="#workspace-main">{move || t("跳到页面内容", "Skip to page content")}</a>
                         <aside class="sidebar">
                             <nav id="workspace-navigation" aria-label=move || t("主导航", "Main navigation")>
@@ -1287,7 +1332,7 @@ fn App() -> impl IntoView {
                                 <session_history::Timeline history api session_revision load />
                             </Show>
                             <div hidden=move || section.get() != Section::Services>
-                                <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure />
+                                <services_panel::ServicesPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Services) auth_failure search=tunnel_search />
                             </div>
                             <div hidden=move || section.get() != Section::Quotas>
                                 <service_quota_panel::ServiceQuotaPanel api session_revision refresh=load_revision active=Signal::derive(move || section.get() == Section::Quotas) auth_failure />

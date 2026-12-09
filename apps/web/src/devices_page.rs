@@ -11,7 +11,7 @@ use nestlink_web::localized_format;
 use nestlink_web_ui::{ConnectionPath, DeviceCard, DeviceFilter, Glyph, Icon};
 
 // Pointer selection transfers focus if the responsive layout hides the list.
-fn focus_device_pane(previous: Option<&'static str>, destination: String) {
+pub(super) fn focus_page_element(previous: Option<&'static str>, destination: String) {
     #[cfg(target_arch = "wasm32")]
     spawn_local(async move {
         use wasm_bindgen::JsCast;
@@ -170,7 +170,7 @@ pub(super) fn DesktopWorkspace(
         if selected.with_untracked(|chosen| chosen.as_ref() != Some(row)) {
             selected.set(Some(row.clone()));
         }
-        focus_device_pane(previous, "selected-device-title".into());
+        focus_page_element(previous, "selected-device-title".into());
     };
     let device_options = move |id: &str, files_only| {
         let saved = untrack(|| activity.read(id));
@@ -297,7 +297,7 @@ pub(super) fn DesktopWorkspace(
                             on:click=move |_| {
                                 searching.update(|value| *value = !*value);
                                 if searching.get_untracked() {
-                                    focus_device_pane(None, "directory-device-search".into());
+                                    focus_page_element(None, "directory-device-search".into());
                                 } else {
                                     directory_query.set(String::new());
                                 }
@@ -377,7 +377,7 @@ pub(super) fn DesktopWorkspace(
                         && let Some(row) = selected.get_untracked()
                     {
                         selected.set(None);
-                        focus_device_pane(Some("device-detail"), format!("host-row-{}", row.key));
+                        focus_page_element(Some("device-detail"), format!("host-row-{}", row.key));
                     }
                 }>
                 {move || if let Some((id, name, file_session, key, detail, device_code)) = device.get() {
@@ -435,7 +435,7 @@ pub(super) fn DesktopWorkspace(
                         <header class="desktop-detail-head">
                             <button class="text-button back-to-devices" type="button" on:click=move |_| {
                                 selected.set(None);
-                                focus_device_pane(Some("device-detail"), row_id.clone());
+                                focus_page_element(Some("device-detail"), row_id.clone());
                             } title=move || t("返回设备", "Back to devices")>
                                 <svg class="workspace-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m13 5-7 7 7 7M6 12h14" /></svg>
                                 <span class="visually-hidden">{move || t("返回设备", "Back to devices")}</span>

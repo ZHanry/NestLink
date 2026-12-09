@@ -1,4 +1,4 @@
-use super::{Api, SdkHandle};
+use super::{Api, SdkHandle, devices_page::focus_page_element, search_menu::TunnelSearch};
 use leptos::{prelude::*, task::spawn_local};
 use nestlink_protocol::api::*;
 use nestlink_sdk::{Sdk, SdkError, services::ServicePageWithTraffic};
@@ -13,6 +13,8 @@ use std::sync::{
 };
 mod exposure;
 mod private_web;
+
+pub(super) const TUNNEL_PAGE_SIZE: u16 = 50;
 
 const MIB: u64 = 1_048_576;
 const GIB: u64 = 1_073_741_824;
@@ -280,7 +282,9 @@ struct TunnelHost {
 async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
     let view = match command {
         Command::List(after) => {
-            let page = sdk.services_with_traffic(after.as_deref(), 50).await?;
+            let page = sdk
+                .services_with_traffic(after.as_deref(), TUNNEL_PAGE_SIZE)
+                .await?;
             let hosts = sdk
                 .devices()
                 .await?
@@ -310,7 +314,7 @@ async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
         Command::StopPublication { id, revision } => {
             sdk.stop_service_publication(&id, revision).await?;
             return Ok(Outcome::PublicationStopped {
-                page: sdk.services_with_traffic(None, 50).await,
+                page: sdk.services_with_traffic(None, TUNNEL_PAGE_SIZE).await,
             });
         }
         Command::Save {
@@ -337,7 +341,7 @@ async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
     };
     Ok(Outcome::Committed {
         view: Box::new(view),
-        page: sdk.services_with_traffic(None, 50).await,
+        page: sdk.services_with_traffic(None, TUNNEL_PAGE_SIZE).await,
     })
 }
 fn authentication_lost(error: &SdkError) -> bool {
@@ -352,6 +356,7 @@ pub(super) fn ServicesPanel(
     refresh: RwSignal<u64>,
     active: Signal<bool>,
     auth_failure: Callback<SdkHandle>,
+    search: RwSignal<Option<TunnelSearch>>,
 ) -> impl IntoView {
     let error = RwSignal::new(String::new());
     let notice = RwSignal::new(String::new());
@@ -363,6 +368,7 @@ pub(super) fn ServicesPanel(
     });
     let hosts = RwSignal::new(Vec::<TunnelHost>::new());
     let filter = RwSignal::new(TunnelFilter::All);
+    let focus_tunnel = StoredValue::new(None::<String>);
     let sharing_service = RwSignal::new(String::new());
     let sharing_open = move || active.get() && sharing_service.with(|id| !id.is_empty());
     let totals = Memo::new(move |_| {
@@ -438,7 +444,14 @@ pub(super) fn ServicesPanel(
                             }
                         }
                     });
+                    let focus = focus_tunnel
+                        .get_value()
+                        .filter(|id| value.page.services.iter().any(|service| &service.id == id));
+                    focus_tunnel.set_value(None);
                     set_page.run(value);
+                    if let Some(id) = focus {
+                        focus_page_element(None, format!("tunnel-{id}"));
+                    }
                 }
                 Ok(Outcome::Committed {
                     view,
@@ -518,7 +531,13 @@ pub(super) fn ServicesPanel(
         let requested = refresh.get();
         if !busy.get() && loaded_refresh.get_value() != Some(requested) {
             loaded_refresh.set_value(Some(requested));
-            submit.run(Command::List(None));
+            let target = search.get_untracked();
+            if target.is_some() {
+                search.set(None);
+                filter.set(TunnelFilter::All);
+            }
+            focus_tunnel.set_value(target.as_ref().map(|target| target.id.clone()));
+            submit.run(Command::List(target.and_then(|target| target.after)));
         }
     });
     let save = move |event: leptos::ev::SubmitEvent| {
@@ -616,7 +635,7 @@ pub(super) fn ServicesPanel(
                             };
                             let stop_publication = StoredValue::new((service.id.clone(), service.revision));
                             view! {
-                                <article class="tunnel-record">
+                                <article class="tunnel-record" id=format!("tunnel-{}", service.id) tabindex="-1">
                                     <span class=format!("tunnel-protocol {style}")>{protocol}</span>
                                     <div class="tunnel-identity">
                                         <h3 title=service.definition.name.clone()>{service.definition.name.clone()}</h3>
@@ -674,7 +693,7 @@ pub(super) fn ServicesPanel(
                         }
                     })}
                 </div>
-                <div class="audit-pagination" hidden=move || !page.with(|page| page.as_ref().is_some_and(|page| page.more || page.services.len() >= 50))>
+                <div class="audit-pagination" hidden=move || !page.with(|page| page.as_ref().is_some_and(|page| page.more || page.services.len() >= usize::from(TUNNEL_PAGE_SIZE)))>
                     <button class="secondary" type="button" disabled=move || busy.get() on:click=move |_| submit.run(Command::List(None))>{move || t("第一页", "First page")}</button>
                     <button class="secondary" type="button" disabled=move || busy.get() || !page.with(|page| page.as_ref().is_some_and(|page| page.more)) on:click=move |_| {
                         let after = page.with_untracked(|page| page.as_ref().and_then(|page| page.next_id.clone()));

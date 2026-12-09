@@ -1,0 +1,70 @@
+.task-dialog.command-menu {
+  width: min(520px, calc(100vw - 32px));
+  padding: 12px;
+  margin-block: min(16vh, 100px) auto;
+}
+
+.command-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  color: var(--subtle);
+}
+
+.command-input input {
+  flex: 1;
+  min-width: 0;
+}
+
+.command-results {
+  display: grid;
+  max-height: min(380px, 52dvh);
+  margin-top: 8px;
+  overflow: auto;
+}
+
+.command-results button {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+}
+
+.command-results button[aria-selected="true"],
+.command-results button:hover {
+  background: var(--selection);
+  color: var(--plum-ink);
+}
+
+.command-results button[aria-selected="true"] {
+  border-color: var(--selection-line);
+}
+
+.command-results button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.command-results small, .command-note {
+  color: var(--subtle);
+  font-size: 12px;
+}
+
+.command-note {
+  margin: 10px;
+}
+
+.tunnel-record:focus-visible {
+  outline: 2px solid var(--plum);
+  outline-offset: 2px;
+}

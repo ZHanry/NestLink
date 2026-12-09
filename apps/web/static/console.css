@@ -79,6 +79,7 @@
 }
 
 .device-finder .reference-icon { width: 15px; height: 15px; }
+.device-finder span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device-finder kbd {
   margin-inline-start: auto;
   padding: 1px 6px;
@@ -205,10 +206,12 @@
 
   .app-topbar .brand-name,
   .topbar-context span:last-child,
-  .device-finder,
+  .device-finder :is(span, kbd),
   .account-menu .user-name {
     display: none;
   }
+
+  .device-finder { width: 32px; justify-content: center; padding: 0; }
 
   .sidebar {
     position: fixed;

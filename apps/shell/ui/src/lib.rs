@@ -250,8 +250,9 @@ fn App() -> impl IntoView {
         })
     };
     let keyboard = window_event_listener(leptos::ev::keydown, move |event| {
-        if event.ctrl_key()
+        if (event.ctrl_key() || event.meta_key())
             && !event.alt_key()
+            && !event.is_composing()
             && event.key().eq_ignore_ascii_case("k")
             && session_status.get_untracked() == SessionStatus::SignedIn
         {
