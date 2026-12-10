@@ -1726,7 +1726,7 @@ impl CoreHandle {
         let permit = self.capacity(true)?;
         let (reply, receive) = oneshot::channel();
         self.controls
-            .try_send(Control::AllowRemoteControl {
+            .try_send(Control::SetRemoteControlAllowed {
                 expected_generation,
                 enabled,
                 reply,
@@ -2203,7 +2203,7 @@ enum Control {
         _permit: OwnedSemaphorePermit,
     },
     #[cfg(windows)]
-    AllowRemoteControl {
+    SetRemoteControlAllowed {
         expected_generation: u64,
         enabled: bool,
         reply: oneshot::Sender<Result<(), SubmitError>>,
@@ -3472,7 +3472,7 @@ impl Actor {
                 let _ = reply.send(result);
             }
             #[cfg(windows)]
-            Control::AllowRemoteControl {
+            Control::SetRemoteControlAllowed {
                 expected_generation,
                 enabled,
                 reply,
@@ -3948,7 +3948,7 @@ impl Actor {
                 }
                 #[cfg(windows)]
                 Control::ShareDeviceThumbnail { reply, .. }
-                | Control::AllowRemoteControl { reply, .. } => {
+                | Control::SetRemoteControlAllowed { reply, .. } => {
                     let _ = reply.send(Err(SubmitError::Stopped));
                 }
                 Control::ConfigureNativeNetwork { reply, .. }
