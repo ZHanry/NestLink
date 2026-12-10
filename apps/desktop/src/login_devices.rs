@@ -14,7 +14,11 @@ fn device_name(session: &LoginSessionView, english: bool) -> &str {
         .as_deref()
         .filter(|v| !v.is_empty())
         .or_else(|| client_label(session, english))
-        .unwrap_or(if english { "Unnamed login" } else { "未命名登录" })
+        .unwrap_or(if english {
+            "Unnamed login"
+        } else {
+            "未命名登录"
+        })
 }
 
 /// Servers before 2.0.0 stored the native client label only in Chinese.

@@ -55,7 +55,10 @@ mod tests {
             assert_eq!(login_client_label(stored, english), "Desktop / SDK");
             assert_eq!(login_client_label(stored, chinese), "桌面 / SDK");
         }
-        assert_eq!(login_client_label("Web · Firefox", english), "Web · Firefox");
+        assert_eq!(
+            login_client_label("Web · Firefox", english),
+            "Web · Firefox"
+        );
     }
 }
 

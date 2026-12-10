@@ -22,12 +22,12 @@ def completed_workspace_ui():
 
     session = ("stop", "close", "request", "canvas")
     ui = {"passed": True, "navigation": [], "active_layouts": [],
+          "pending_frame": geometry(RUNNER.UI_VIEWPORTS[0], ("card", "cancel")),
           "steady_layout_samples": [geometry(RUNNER.UI_VIEWPORTS[0], session) for _ in range(3)],
           "permissions": {"toggled_through_ui": True, "requested_values_preserved": True,
               "before": [{"tag": tag} for tag in ["INPUT"] * 6 + ["SELECT"] * 2],
               "initial_frame": geometry(RUNNER.UI_VIEWPORTS[0], session),
               "reopened_frame": geometry(RUNNER.UI_VIEWPORTS[0], session)},
-          "request_hid_options_without_moving_actions": True,
           "trusted_clicks": [{"selector": selector, "trusted": True} for selector in RUNNER.UI_REQUIRED_CLICKS],
           "close_clicked_after_cleanup": True, "screenshots": [
               "workspace-directory", "workspace", "tunnel-editor", "workspace-phone-menu",
