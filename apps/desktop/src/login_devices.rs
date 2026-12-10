@@ -313,7 +313,7 @@ impl DesktopApp {
                 format!(
                     "{} {}?",
                     self.t("退出登录：", "Sign out:"),
-                    device_name(session)
+                    device_name(session, self.english)
                 ),
                 if session.current {
                     Command::Logout
