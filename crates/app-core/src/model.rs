@@ -685,7 +685,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub management_updates: ManagementUpdates,
     pub selected_request: Section<RemoteView>,
-    #[serde(default)]
+    #[serde(default, with = "selected_media_scope_wire")]
     pub selected_media_scope: Section<Option<nestlink_protocol::media_authority::FrozenMediaScope>>,
     pub native_session: Section<NativeSessionView>,
     #[serde(default)]
@@ -819,5 +819,72 @@ impl Snapshot {
         self.remote_password_offer = Section::default();
         self.authentication_error = None;
         self.logout_confirmed = None;
+    }
+}
+
+mod selected_media_scope_wire {
+    use super::{Failure, OperationId, Section};
+    use nestlink_protocol::media_authority::FrozenMediaScope;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+
+    #[derive(Serialize, Deserialize)]
+    struct WireSection<T> {
+        data: Option<T>,
+        loading: Option<OperationId>,
+        error: Option<Failure>,
+        // Both an unloaded section and a completed review without a media scope
+        // serialize their data as null. Carry the latter fact separately on IPC.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reviewed_without_scope: bool,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        section: &Section<Option<FrozenMediaScope>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let scope = section.data.as_deref();
+        WireSection {
+            data: scope.and_then(Option::as_ref),
+            loading: section.loading,
+            error: section.error.clone(),
+            reviewed_without_scope: scope.is_some_and(Option::is_none),
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Section<Option<FrozenMediaScope>>, D::Error> {
+        let wire = WireSection::<FrozenMediaScope>::deserialize(deserializer)?;
+        Ok(Section {
+            data: wire
+                .data
+                .map(|scope| Arc::new(Some(scope)))
+                .or_else(|| wire.reviewed_without_scope.then(|| Arc::new(None))),
+            loading: wire.loading,
+            error: wire.error,
+        })
+    }
+}
+
+#[cfg(test)]
+mod selected_media_scope_tests {
+    use super::Snapshot;
+    use std::sync::Arc;
+
+    #[test]
+    fn snapshot_json_distinguishes_unloaded_and_reviewed_without_media() -> serde_json::Result<()> {
+        for inspected in [false, true] {
+            let mut snapshot = Snapshot::default();
+            snapshot.selected_media_scope.data = inspected.then(|| Arc::new(None));
+            let encoded = serde_json::to_vec(&snapshot)?;
+            let decoded: Snapshot = serde_json::from_slice(&encoded)?;
+            assert_eq!(
+                decoded.selected_media_scope.data,
+                snapshot.selected_media_scope.data
+            );
+        }
+        Ok(())
     }
 }

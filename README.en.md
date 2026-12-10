@@ -33,7 +33,7 @@ The shortest path to a first deployment. Each step links to the full instruction
 5. **Open up the connection policy.** New deployments start at `deny / direct_only / disabled`, so cross-network remote desktop and public services are off. Under Settings › Administration › Network policy and quotas, set forwarding to `allow` and the path to `direct_preferred` as needed; see [cross-network setup](docs/REMOTE-CONNECTION.md) (Chinese).
 6. **Install the Windows client.** Run the installer on each computer you want to reach, enter the same management address and sign in; the computer registers itself. You can then start remote sessions or publish local services from the Web or another Windows computer.
 
-The current source version is **2.0.0**. The Windows installer opens the WebView2 workspace by default and preserves local data from the 1.0 RC installer. See [GitHub Releases](https://github.com/ZHanry/NestLink/releases) for Windows, Linux and Web downloads, checksums and verification status.
+The current source version is **2.0.1**. The Windows installer opens the WebView2 workspace by default and preserves local data from the 1.0 RC installer. See [GitHub Releases](https://github.com/ZHanry/NestLink/releases) for Windows, Linux and Web downloads, checksums and verification status.
 
 GitHub Actions builds and packages the Windows installer, Linux server and static Web client from the same commit. Releases include the MiniRTC corresponding source and a SHA-256 manifest. [product-scope.json](config/product-scope.json) defines the current scope. Android sources, JNI, APK production and CI have been removed; old platform evidence remains historical.
 
