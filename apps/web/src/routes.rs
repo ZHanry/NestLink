@@ -1,6 +1,7 @@
 use super::Section;
 
 impl Section {
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn path(self) -> &'static str {
         match self {
             Self::Desktop => "/",

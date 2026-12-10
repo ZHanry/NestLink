@@ -136,3 +136,46 @@ jobs:
           name: nestlink-release-web-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/NestLink-*-web.tar.gz
           if-no-files-found: error
+
+  checksums:
+    needs: [native, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: nestlink-release-*-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - name: Write and verify SHA256SUMS.txt
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          version=$(cat "$GITHUB_WORKSPACE/VERSION")
+          expected=(
+            "NestLink-$version-linux-arm64.tar.gz"
+            "NestLink-$version-linux-x64.tar.gz"
+            "NestLink-$version-web.tar.gz"
+            "NestLink-$version-windows-x64-setup.exe"
+            "NestLink-MiniRTC-corresponding-source.tar.gz"
+          )
+          files=(NestLink-*)
+          if [ "${#files[@]}" -ne "${#expected[@]}" ]; then
+            printf 'Unexpected release files: %s\n' "${files[*]}" >&2
+            exit 1
+          fi
+          for file in "${expected[@]}"; do
+            test -s "$file"
+          done
+          sha256sum -- "${expected[@]}" > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nestlink-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error

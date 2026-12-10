@@ -1138,7 +1138,9 @@ async fn login(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let client = if agent.contains("NestLink/") {
-        "桌面 / SDK"
+        // Stored once and shown in every interface language; clients
+        // localize this exact value (see nestlink_web_ui::login_client_label).
+        "Desktop / SDK"
     } else if agent.contains("Edg/") {
         "Web · Microsoft Edge"
     } else if agent.contains("Chrome/") {

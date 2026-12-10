@@ -561,7 +561,7 @@ fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView 
                             view! { <p class="muted">{t("此服务器尚未提供登录设备管理。", "This server doesn't support login device management.")}</p> }.into_any()
                         } else { ().into_any() }}
                         {sessions.into_iter().map(|session| {
-                            let label = session.device_name.or(session.client).unwrap_or_else(|| t("其他设备", "Another device").into());
+                            let label = session.device_name.or(session.client.map(|client| nestlink_web_ui::login_client_label(&client, t))).unwrap_or_else(|| t("其他设备", "Another device").into());
                             let shown = label.clone();
                             view! {
                                 <div class="shell-setting-row">

@@ -123,14 +123,17 @@ pub(super) fn LoginDevicesPanel(
             <div class="login-device-grid">
                 {move || sessions.get().into_iter().map(|session| {
                     let target = session.clone();
-                    let title = session.device_name.as_deref().filter(|v| !v.is_empty())
-                        .or(session.client.as_deref()).unwrap_or(t("未命名登录", "Unnamed sign-in")).to_owned();
+                    let client = session.client.as_deref()
+                        .map(|client| nestlink_web_ui::login_client_label(client, t))
+                        .unwrap_or_default();
+                    let title = session.device_name.clone().filter(|v| !v.is_empty())
+                        .or_else(|| Some(client.clone()).filter(|v| !v.is_empty()))
+                        .unwrap_or_else(|| t("未命名登录", "Unnamed sign-in").to_owned());
                     let platform = session.platform.as_deref().unwrap_or_default();
-                    let client = session.client.as_deref().unwrap_or_default();
                     let subtitle = if client == title || client.is_empty() {
                         platform.to_owned()
                     } else if platform.is_empty() {
-                        client.to_owned()
+                        client.clone()
                     } else {
                         format!("{platform} · {client}")
                     };

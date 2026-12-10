@@ -8,14 +8,24 @@ use nestlink_app_core::{Action, Page, Snapshot};
 use nestlink_app_ipc::wire::Command;
 use nestlink_protocol::api::LoginSessionView;
 
-fn device_name(session: &LoginSessionView) -> &str {
+fn device_name(session: &LoginSessionView, english: bool) -> &str {
     session
         .device_name
         .as_deref()
         .filter(|v| !v.is_empty())
-        .or(session.client.as_deref().filter(|v| !v.is_empty()))
-        .unwrap_or("未命名登录 / Unnamed login")
+        .or_else(|| client_label(session, english))
+        .unwrap_or(if english { "Unnamed login" } else { "未命名登录" })
 }
+
+/// Servers before 2.0.0 stored the native client label only in Chinese.
+fn client_label(session: &LoginSessionView, english: bool) -> Option<&str> {
+    match session.client.as_deref() {
+        Some("桌面 / SDK" | "Desktop / SDK") if english => Some("Desktop / SDK"),
+        Some("桌面 / SDK" | "Desktop / SDK") => Some("桌面 / SDK"),
+        client => client.filter(|label| !label.is_empty()),
+    }
+}
+
 fn activity(time: Option<u64>, english: bool) -> String {
     let Some(time) = time else {
         return if english { "Not recorded" } else { "未记录" }.into();
@@ -108,8 +118,8 @@ impl DesktopApp {
                 ui.set_min_width(ui.available_width());
                 for session in &security.sessions {
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(device_name(session));
-                        ui.label(session.client.as_deref().unwrap_or("—"));
+                        ui.strong(device_name(session, self.english));
+                        ui.label(client_label(session, self.english).unwrap_or("—"));
                         ui.small(activity(session.last_active_at, self.english));
                         if session.current {
                             ui.label(
@@ -143,11 +153,11 @@ impl DesktopApp {
                         self.t("登录设备详情", "Login device details"),
                         self.english,
                     );
-                    ui.strong(device_name(session));
+                    ui.strong(device_name(session, self.english));
                     ui.label(format!(
                         "{} · {}",
                         session.platform.as_deref().unwrap_or("—"),
-                        session.client.as_deref().unwrap_or("—")
+                        client_label(session, self.english).unwrap_or("—")
                     ));
                     ui.label(format!(
                         "{}: {}",
@@ -201,17 +211,15 @@ impl DesktopApp {
                             40.,
                         );
                         ui.vertical(|ui| {
-                            ui.add(
-                                egui::Label::new(RichText::new(device_name(session)).strong())
-                                    .truncate(),
-                            )
-                            .on_hover_text(device_name(session));
+                            let name = device_name(session, self.english);
+                            ui.add(egui::Label::new(RichText::new(name).strong()).truncate())
+                                .on_hover_text(name);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
                                         "{} · {}",
                                         session.platform.as_deref().unwrap_or("—"),
-                                        session.client.as_deref().unwrap_or("—")
+                                        client_label(session, self.english).unwrap_or("—")
                                     ))
                                     .small()
                                     .weak(),

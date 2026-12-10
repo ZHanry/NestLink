@@ -42,6 +42,13 @@ RULE_NAMES = (
 # Review rationale: docs/refactor/SECRET-SCAN-REVIEW-2026-10-17.md
 # and docs/refactor/SECRET-SCAN-REVIEW-2026-11-06.md.
 PUBLIC_TEST_ASSIGNMENT_SHA256 = {
+    # Public credentials generated as literals for local server tests.
+    "apps/server/src/device_thumbnails.rs": frozenset((
+        "b4efd4e781463545b2ce72775c4d08a38fef8de0e18d2876a09e8115637a9640",
+    )),
+    "apps/server/src/presence.rs": frozenset((
+        "f46a4f4c3536215a9aeb8550f3d588873ad8eca6e746eb91f2f0cbc092dcde96",
+    )),
     "crates/node/src/service_plane/ingress/web/tests.rs": frozenset((
         "e3940e3a2d6cb8bcd66cb6fab4d5561a076497ab1872afef512ee3d3ad7bda6a",
     )),
@@ -60,6 +67,7 @@ PUBLIC_TEST_ASSIGNMENT_SHA256 = {
     )),
     "crates/storage/src/services/publication/tests.rs": frozenset((
         "3b9d9a3627c940323e07c7517ef32caebbc72693455cb44755840f62af726d92",
+        "40aa7cb4ebc1781677b8f6d25c122f0887058fb75b2da6c64497a1f521858172",
     )),
     "crates/turn-service/src/tests.rs": frozenset((
         "258ed9174893a1ab6b38daf019a7852c4e9a1d074ed532aac9a7a35904294f04",
@@ -124,6 +132,13 @@ PUBLIC_TEST_ASSIGNMENT_SHA256 = {
     "tests/refactor/test_browser_native_runner.py": frozenset((
         "c0dc8f1be2b46b0ef1fac85cf6b3b04bf41177820d0008bdfe2fe682d8c00d5e",
         "d2a786e79cf2b9f688a4964ddf294991d2bccd2704eb71cfff0d9923401844f1",
+    )),
+    # The relay test creates its own TURN server, and the UDP test checks error redaction.
+    "third-party/webrtc-ice/src/candidate/candidate_relay_test.rs": frozenset((
+        "2be2f980f5e301979fec2f4afd0d8a015c25ddf145179a2a92a27a0288f78146",
+    )),
+    "third-party/webrtc-ice/src/udp_network.rs": frozenset((
+        "5d0c8f8868ed4186f3f690687f905c232321df3903d89028fef8f7302f7bf34d",
     )),
 }
 

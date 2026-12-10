@@ -72,7 +72,7 @@ pub fn SignInPage(
                 </form>
                 <div class="entry-server" aria-live="polite">
                     <span class="entry-server-label" class:verified=confirmed>
-                        {move || if confirmed() && desktop && state.origin.with(|origin| origin.starts_with("http://")) {
+                        {move || if confirmed() && state.origin.with(|origin| origin.starts_with("http://")) {
                             translate("本机测试服务器", "Local test server")
                         } else if confirmed() { translate("已安全连接到", "Securely connected to") } else { translate("当前服务器", "Current server") }}
                     </span>

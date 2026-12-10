@@ -13,7 +13,15 @@ pub fn english() -> bool {
 pub fn text(chinese: &'static str, english_text: &'static str) -> &'static str {
     MESSAGES.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() < 4096 {
+        // `text` runs on every reactive render. Skip the two allocations and
+        // map writes once this exact pair is already cached.
+        let cached = cache
+            .get(chinese)
+            .is_some_and(|pair| pair.1 == english_text)
+            && cache
+                .get(english_text)
+                .is_some_and(|pair| pair.0 == chinese);
+        if !cached && cache.len() < 4096 {
             let pair = (chinese.to_owned(), english_text.to_owned());
             cache.insert(chinese.into(), pair.clone());
             cache.insert(english_text.into(), pair);
@@ -322,13 +330,22 @@ pub fn initialize() {
         let english = match saved.as_deref() {
             Some("en") => true,
             Some("zh") => false,
-            _ => window
-                .navigator()
-                .language()
-                .is_some_and(|language| language.starts_with("en")),
+            _ => prefers_english(window.navigator().language().as_deref()),
         };
         set_english(english);
     }
+}
+
+/// Only Chinese browsers start in Chinese. Every other reported language
+/// (de, ja, fr, …) is closer to English than to Chinese, so it starts in
+/// English. With no reported language the product default (Chinese) stays.
+pub fn prefers_english(language: Option<&str>) -> bool {
+    language.is_some_and(|language| {
+        !language
+            .trim()
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("zh"))
+    })
 }
 
 /// Both format strings remain compile-time checked, including captured values.
@@ -386,6 +403,17 @@ mod tests {
         );
         assert!(!endpoint.contains("setup authorization"));
         set_english(false);
+    }
+
+    #[test]
+    fn only_chinese_browsers_start_in_chinese() {
+        for chinese in ["zh", "zh-CN", "zh-TW", "ZH-hk", " zh-Hans"] {
+            assert!(!prefers_english(Some(chinese)), "{chinese}");
+        }
+        for other in ["en", "en-US", "de-DE", "ja", "fr", "x"] {
+            assert!(prefers_english(Some(other)), "{other}");
+        }
+        assert!(!prefers_english(None));
     }
 
     #[test]

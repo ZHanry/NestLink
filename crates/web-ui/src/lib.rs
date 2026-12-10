@@ -28,6 +28,37 @@ pub use tunnel_traffic::TunnelTrafficView;
 
 pub type Translate = fn(&'static str, &'static str) -> &'static str;
 
+/// Show a server-recorded sign-in client label in the current language.
+/// Servers before 2.0.0 stored the native client label only in Chinese.
+pub fn login_client_label(client: &str, translate: Translate) -> String {
+    match client {
+        "桌面 / SDK" | "Desktop / SDK" => translate("桌面 / SDK", "Desktop / SDK").to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::login_client_label;
+
+    fn chinese(chinese: &'static str, _: &'static str) -> &'static str {
+        chinese
+    }
+
+    fn english(_: &'static str, english: &'static str) -> &'static str {
+        english
+    }
+
+    #[test]
+    fn native_client_labels_follow_the_interface_language() {
+        for stored in ["桌面 / SDK", "Desktop / SDK"] {
+            assert_eq!(login_client_label(stored, english), "Desktop / SDK");
+            assert_eq!(login_client_label(stored, chinese), "桌面 / SDK");
+        }
+        assert_eq!(login_client_label("Web · Firefox", english), "Web · Firefox");
+    }
+}
+
 /// User-level workspace requests. Implementations own the platform transport.
 pub trait WorkspaceBackend {
     fn snapshot(
