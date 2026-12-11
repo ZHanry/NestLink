@@ -1,6 +1,6 @@
 {
   "product": "nestlink",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "stage": "release-candidate",
   "protocol_alpn": "nestlink/1",
   "api_base": "/api/v3",
