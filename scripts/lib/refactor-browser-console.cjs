@@ -3,6 +3,7 @@
 function check(value, message) { if (!value) throw new Error('Console UI: ' + message); }
 const palette = require('../../config/ui-tokens.json');
 const railPages = ['desktop', 'services', 'requests', 'general'];
+const adminRecordButtons = '.admin-table tbody .admin-record-button';
 const settingsPages = {
   devices: ['devices', 'devices'],
   security: ['account', 'security'],
@@ -46,6 +47,16 @@ async function openSection(page, section) {
     }
   }
   await page.waitForSelector('#workspace-main[data-active-section="' + section + '"]', { visible: true });
+}
+async function selectAdminRecord(page, title) {
+  await page.waitForSelector(adminRecordButtons, { visible: true, timeout: 8000 });
+  for (const button of await page.$$(adminRecordButtons)) {
+    if (await button.evaluate(element => element.textContent.trim()) === title) {
+      await button.click();
+      return;
+    }
+  }
+  throw new Error('Administration record unavailable: ' + title);
 }
 const signInAction = '.entry-panel[aria-labelledby="signin-title"] button.primary';
 async function entry(page, args, report) {
@@ -202,11 +213,11 @@ async function pages(page, args, report) {
       }
     }
     if (name === 'accounts') {
-      const rows = '.list-pane .records button.record';
+      const rows = adminRecordButtons;
       facts.account_directory_step = 'load_rows';
       await page.waitForSelector(rows, { visible: true });
       const count = await page.$$eval(rows, elements => elements.length);
-      await page.locator(rows).click();
+      await (await page.$(rows)).click();
       facts.account_directory_step = 'filter_selected_row';
       await page.locator('#record-filter').fill('no-match-' + Date.now());
       await page.waitForFunction(selector => !document.querySelector(selector), {}, rows);
@@ -250,4 +261,4 @@ async function pages(page, args, report) {
   await page.waitForSelector('.desktop-directory .host-identity', { visible: true });
   facts.all_pages_reviewable = true;
 }
-module.exports = { entry, sessions, pages, openSection };
+module.exports = { entry, sessions, pages, openSection, adminRecordButtons, selectAdminRecord };

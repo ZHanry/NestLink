@@ -1,6 +1,6 @@
 // Production relay metadata controls, SDK and real server/SQLite. No mocks.
 'use strict';
-const { openSection } = require('./refactor-browser-console.cjs');
+const { openSection, adminRecordButtons, selectAdminRecord } = require('./refactor-browser-console.cjs');
 const { prepareManagementResponseObservation } = require('./refactor-browser-response-observer.cjs');
 const { requestJson } = require('./refactor-browser-bidi.cjs');
 const PANEL = '[aria-label="Relay attributes"]';
@@ -31,17 +31,12 @@ async function click(page, selector, text) {
 }
 async function network(page) {
   await openSection(page, 'nodes');
-  await page.waitForSelector('.content-grid .records .record', { visible: true, timeout: 8000 });
+  await page.waitForSelector(adminRecordButtons, { visible: true, timeout: 8000 });
   await page.waitForFunction(() => document.querySelector('.refresh-button')?.disabled === false);
 }
 async function selectNode(page) {
   await page.bringToFront();
-  for (const row of await page.$$('.content-grid .records .record')) {
-    if (await row.$eval('strong', element => element.textContent) === active.node.name) {
-      await row.click(); return;
-    }
-  }
-  throw new Error('Owned registered relay is missing from production node list');
+  await selectAdminRecord(page, active.node.name);
 }
 async function settled(page) {
   await page.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-busy') === 'false',

@@ -1,6 +1,6 @@
 // Production UI + real SDK/server namespace checks. No response or DOM mocking.
 'use strict';
-const { openSection } = require('./refactor-browser-console.cjs');
+const { openSection, adminRecordButtons, selectAdminRecord } = require('./refactor-browser-console.cjs');
 let active = null;
 const PANEL = '[aria-label="Public service ingress"]';
 const INPUTS = PANEL + ' input';
@@ -26,14 +26,10 @@ async function clickText(page, selector, text) {
 }
 async function network(page) {
   await openSection(page, 'nodes');
-  await page.waitForSelector('.content-grid .records .record', { visible: true, timeout: 5000 });
+  await page.waitForSelector(adminRecordButtons, { visible: true, timeout: 8000 });
 }
 async function node(page, name) {
-  const rows = await page.$$('.content-grid .records .record');
-  for (const row of rows) {
-    if (await row.$eval('strong', el => el.textContent) === name) { await row.click(); return; }
-  }
-  throw new Error('Owned fixture edge missing: ' + name);
+  await selectAdminRecord(page, name);
 }
 async function settled(page) {
   await page.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-busy') === 'false', { timeout: 8000 }, PANEL);
