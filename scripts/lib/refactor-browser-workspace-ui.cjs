@@ -264,7 +264,8 @@ async function workspaces(page, args, report) {
       await page.$$eval('.tunnel-protocol-field button', elements => elements.length) === 4 &&
       await page.$('.service-editor input[list]') === null,
       'Tunnel creation must use device, access and protocol pickers');
-    check(await page.$eval('.task-drawer', dialog => Math.abs(dialog.getBoundingClientRect().right - innerWidth) < 2),
+    check(await page.$eval('.task-drawer[open]:has(.service-editor)',
+      dialog => Math.abs(dialog.getBoundingClientRect().right - innerWidth) < 2),
       'The tunnel drawer must align with the right edge');
     const editor = await geometry(page, EDITOR);
     assertVisibleGeometry(editor, ['save', 'close']);
