@@ -6,7 +6,7 @@ const { prepareManagementResponseObservation } = require('./refactor-browser-res
 const { requestJson } = require('./refactor-browser-bidi.cjs');
 const subnetUi = require('./refactor-browser-subnet.cjs');
 const wireguardUi = require('./refactor-browser-wireguard.cjs');
-const PANEL = '[aria-label="Network spaces"]';
+const PANEL = 'section.spaces-workspace[aria-label="Network spaces"]';
 const field = name => PANEL + ' [data-space-field="' + name + '"]';
 let active = null;
 function check(value, message) { if (!value) throw new Error('Spaces UI: ' + message); }

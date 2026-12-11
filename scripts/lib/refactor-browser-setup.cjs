@@ -103,7 +103,7 @@ async function run(page, ready, report) {
       facts.modes.push({ mode, server_get_paths: requests.map(request => request.path), actual_readback: true });
     }
     await clickText(page, 'Open my spaces');
-    await page.waitForSelector('[aria-label="Network spaces"]', { visible: true, timeout: 10000 });
+    await page.waitForSelector('section.spaces-workspace[aria-label="Network spaces"]', { visible: true, timeout: 10000 });
     check(await page.$eval(PANEL, element => element.open), 'Navigation discarded the active guide');
     await diagnostics(page);
     await page.select('#setup-purpose', 'remote');
