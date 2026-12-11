@@ -165,9 +165,9 @@ async function pages(page, args, report) {
       sidebar_color: getComputedStyle(document.querySelector('.sidebar')).backgroundColor }));
     check(!layout.horizontal_overflow && layout.headings === 1 && layout.sidebar_width === palette.layout.web_sidebar_width,
       'Approved page frame is missing or overflows: ' + name);
-    const sidebar = palette[layout.dark ? 'dark' : 'light'].rail;
+    const sidebar = palette[layout.dark ? 'dark' : 'light'].surface;
     const rgb = sidebar.slice(1).match(/../g).map(value => parseInt(value, 16));
-    check(layout.sidebar_color === 'rgb(' + rgb.join(', ') + ')', 'Sidebar must use the shared theme token');
+    check(layout.sidebar_color === 'rgb(' + rgb.join(', ') + ')', 'Sidebar must use the shared surface token');
     await page.screenshot({ path: args.report.replace(/\.json$/, '-console-' + name + '.png'), fullPage: false });
     facts.pages.push({ name, ...layout });
     if (name === 'devices') {
