@@ -1180,10 +1180,19 @@ pub fn RemotePanel(
         }
     };
     Effect::new(move |_| {
-        if !fullscreen.get() || !picture.get() || tools_open.get() {
+        let (fullscreen, picture, tools_open) = (fullscreen.get(), picture.get(), tools_open.get());
+        if !fullscreen || !picture || tools_open {
             toolbar_hidden.set(false);
         }
-        let _ = toolbar_pinned.get();
+    });
+    Effect::new(move |_| {
+        let _ = (
+            fullscreen.get(),
+            picture.get(),
+            tools_open.get(),
+            toolbar_pinned.get(),
+            toolbar_hidden.get(),
+        );
         schedule_toolbar();
     });
     let show_toolbar = move || {
