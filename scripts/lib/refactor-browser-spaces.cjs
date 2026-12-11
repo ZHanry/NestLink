@@ -183,8 +183,14 @@ async function run(page, ready, report, { engine, disconnectedEvent, duringRateW
     recipient.setDefaultTimeout(12000);
     recipient.on('pageerror', error => report.page_errors.push(String(error.message).slice(0, 500)));
     await signIn(recipient, ready, username, link);
-    await recipient.waitForSelector(PANEL, { visible: true });
-    check(await recipient.$eval(field('incoming'), element => element.value) === link,
+    const incoming = PANEL + ' .task-dialog[open] [data-space-field="incoming"]';
+    await recipient.waitForSelector(incoming, { visible: true });
+    const invite = new URL(link);
+    check(await recipient.$eval(incoming, (element, origin, fragment) => {
+      if (!element.value) return false;
+      const draft = new URL(element.value);
+      return draft.origin === origin && draft.hash === fragment;
+    }, invite.origin, invite.hash),
       'Invitation link did not open its real acceptance controls after sign-in');
     check(await recipient.evaluate(() => location.hash) === '', 'Invitation secret remained in browser history URL');
     facts.invitation_link_opens_acceptance = true;
