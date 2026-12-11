@@ -516,6 +516,11 @@ fn bitmap_size(bitmap: HBITMAP) -> io::Result<(i32, i32)> {
     }
     Ok((info.bmWidth, info.bmHeight))
 }
+/// The controller shows only its own local pointer over the video, so the
+/// host cursor is not composited into captured frames. Drawing both produced
+/// two pointers, the host one lagging by a network round trip.
+const DRAW_HOST_CURSOR: bool = false;
+
 struct CursorImage {
     icon: OwnedIcon,
     width: i32,
@@ -748,7 +753,7 @@ impl NativeSource {
             match duplication.read(&self.surface) {
                 Ok(false) => return Ok(None),
                 Ok(true) => {
-                    if let Some(cursor) = CursorImage::desktop()? {
+                    if DRAW_HOST_CURSOR && let Some(cursor) = CursorImage::desktop()? {
                         cursor.draw(&self.surface)?;
                     }
                     return self.surface.read(captured_at).map(Some);
@@ -825,9 +830,10 @@ impl NativeSource {
         {
             return Err(io::Error::last_os_error());
         }
-        // Test windows must never read or draw the user's real cursor. Production
-        // monitor capture includes it before the outer worker rechecks OS facts.
-        if matches!(self.target, Target::Monitor(_))
+        // Test windows must never read or draw the user's real cursor. Monitor
+        // capture would include it only when DRAW_HOST_CURSOR is enabled.
+        if DRAW_HOST_CURSOR
+            && matches!(self.target, Target::Monitor(_))
             && let Some(cursor) = CursorImage::desktop()?
         {
             cursor.draw(&self.surface)?;

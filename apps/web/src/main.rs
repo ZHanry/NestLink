@@ -1320,7 +1320,8 @@ fn App() -> impl IntoView {
                                 <NavButton section current=Section::General load busy />
                             </nav>
                         </aside>
-                        <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1">
+                        <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1"
+                            data-active-section=move || section.get().key()>
                             <header class="page-head" class:home-head=move || section.get() == Section::Desktop class:tunnels-head=move || section.get() == Section::Services class:has-tabs=move || group() == Some(Section::Services)>
                                 <div class="page-heading">
                                     <h1>{move || section.get().title()}</h1>

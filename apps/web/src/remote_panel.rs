@@ -24,7 +24,7 @@ use nestlink_web::browser_diagnostics::BrowserConnectionDiagnostics;
 use nestlink_web::browser_files::BrowserFiles;
 use nestlink_web::browser_identity::{self, BrowserIdentityError};
 use nestlink_web::browser_input::{BrowserInputCapture, BrowserInputEvent, BrowserInputLayout};
-use nestlink_web::browser_metrics::MediaStatistics;
+use nestlink_web::browser_metrics::{CandidateEndpoint, MediaStatistics};
 use nestlink_web::browser_peer::{
     BrowserPeer, PeerCancellation, PeerDisplaySnapshot, PeerError, PeerInputSender, PeerPathMode,
     SelectedPath, network_event_requires_ice_restart,
@@ -1327,7 +1327,7 @@ pub fn RemotePanel(
                             aria-label=move || t("画质", "Quality") title=move || t("画质", "Quality")
                             on:click=move |_| open_tool("remote-video-quality", false)><SessionGlyph path="M4 18a8 8 0 1 1 16 0m-8-2 4-6" /></button>
                         <button hidden=move || !picture.get() || route.with(Option::is_none) class="secondary session-network" type="button"
-                            title=move || t("查看连接详情", "Connection details") on:click=move |_| open_tool("remote-performance-title", false)>
+                            title=move || statistics.with(|value| connection_summary(value.as_ref())) on:click=move |_| open_tool("remote-performance-title", false)>
                             <span class="presence-dot online"></span>
                             {move || {
                                 let Some(path) = route.get() else { return String::new() };
@@ -1438,11 +1438,22 @@ pub fn RemotePanel(
                             <h3 id="remote-performance-title">{move || t("连接与性能", "Connection and performance")}</h3>
                             {move || statistics.get().map(|stats| {
                                 let value = |number: Option<f64>, suffix: &str| number.map(|value| format!("{value:.1} {suffix}")).unwrap_or_else(|| t("未观测", "Not observed").into());
+                                let endpoints = stats.sample.endpoints.clone().unwrap_or_default();
+                                let path = route.get().map(|path| match path {
+                                    SelectedPath::Direct => t("直连", "Direct"),
+                                    SelectedPath::Relay => t("中继", "Relay"),
+                                    SelectedPath::Mixed => t("混合路径", "Mixed route"),
+                                }).unwrap_or_else(|| t("未观测", "Not observed"));
                                 view! {
+                                    <dl class="performance-grid connection-endpoints">
+                                        <div><dt>{move || t("本端 · 控制端", "This controller")}</dt><dd>{endpoint_label(endpoints.local.as_ref())}</dd></div>
+                                        <div><dt>{move || t("对端 · 被控端", "Remote host")}</dt><dd>{endpoint_label(endpoints.remote.as_ref())}</dd></div>
+                                        <div><dt>{move || t("连接路径", "Route")}</dt><dd>{path}</dd></div>
+                                        <div><dt>{move || t("延迟 (往返)", "Latency (round trip)")}</dt><dd>{value(stats.sample.rtt_ms, "ms")}</dd></div>
+                                    </dl>
                                     <dl class="performance-grid">
                                         <div><dt>{move || t("接收帧率", "Received frame rate")}</dt><dd>{value(stats.fps, "fps")}</dd></div>
                                         <div><dt>{move || t("视频码率", "Video bitrate")}</dt><dd>{value(stats.kbps, "Kbps")}</dd></div>
-                                        <div><dt>{move || t("网络往返", "Network round trip")}</dt><dd>{value(stats.sample.rtt_ms, "ms")}</dd></div>
                                         <div><dt>{move || t("区间丢包", "Interval packet loss")}</dt><dd>{value(stats.loss_percent, "%")}</dd></div>
                                         <div><dt>{move || t("平均解码", "Mean decode time")}</dt><dd>{value(stats.decode_ms, "ms")}</dd></div>
                                         <div><dt>{move || t("抖动缓冲", "Jitter buffer")}</dt><dd>{value(stats.jitter_buffer_ms, "ms")}</dd></div>
@@ -2275,6 +2286,62 @@ fn session_status(path: SelectedPath, picture: bool, files_only: bool) -> &'stat
             "Connection verified. Waiting for the remote screen.",
         ),
     }
+}
+
+fn candidate_kind(kind: Option<&str>) -> &'static str {
+    match kind {
+        Some("host") => t("本地网卡", "Local interface"),
+        Some("srflx") => t("公网映射", "Public NAT mapping"),
+        Some("prflx") => t("对端发现", "Peer reflexive"),
+        Some("relay") => t("中继服务器", "Relay server"),
+        _ => t("类型未知", "Unknown type"),
+    }
+}
+
+/// `address:port · UDP · kind` for one side of the selected candidate pair.
+fn endpoint_label(endpoint: Option<&CandidateEndpoint>) -> String {
+    let Some(endpoint) = endpoint else {
+        return t("未观测", "Not observed").into();
+    };
+    let mut parts = vec![
+        endpoint
+            .socket()
+            .unwrap_or_else(|| t("浏览器未公开地址", "Address withheld by the browser").into()),
+    ];
+    if let Some(protocol) = &endpoint.protocol {
+        parts.push(protocol.to_ascii_uppercase());
+    }
+    let mut kind = candidate_kind(endpoint.candidate_type.as_deref()).to_owned();
+    if let Some(relay) = &endpoint.relay_protocol {
+        kind.push_str(&format!(" ({})", relay.to_ascii_uppercase()));
+    }
+    parts.push(kind);
+    parts.join(" · ")
+}
+
+/// Tooltip for the toolbar route badge: both addresses and the round trip.
+fn connection_summary(stats: Option<&MediaStatistics>) -> String {
+    let Some(stats) = stats else {
+        return t("查看连接详情", "Connection details").into();
+    };
+    let endpoints = stats.sample.endpoints.clone().unwrap_or_default();
+    let mut lines = vec![
+        format!(
+            "{}: {}",
+            t("本端", "This controller"),
+            endpoint_label(endpoints.local.as_ref())
+        ),
+        format!(
+            "{}: {}",
+            t("对端", "Remote host"),
+            endpoint_label(endpoints.remote.as_ref())
+        ),
+    ];
+    if let Some(ms) = stats.sample.rtt_ms {
+        lines.push(format!("{}: {ms:.0} ms", t("延迟", "Latency")));
+    }
+    lines.push(t("点击查看连接详情", "Click for connection details").into());
+    lines.join("\n")
 }
 
 fn performance_ms() -> Result<f64, String> {

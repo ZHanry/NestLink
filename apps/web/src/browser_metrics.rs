@@ -1,6 +1,43 @@
-//! Sanitized WebRTC receiver counters. No SDP, candidate addresses, credentials
-//! or clipboard/file contents enter this model or its diagnostic export.
+//! Sanitized WebRTC receiver counters. No SDP, credentials or clipboard/file
+//! contents enter this model. The selected pair's candidate addresses are kept
+//! only for on-screen display and are skipped by `Serialize`, so they never
+//! enter the redacted diagnostic export.
 use serde::Serialize;
+
+/// One side of the selected ICE candidate pair, as the browser reports it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CandidateEndpoint {
+    pub address: Option<String>,
+    pub port: Option<u16>,
+    /// Transport between the peers: `udp` or `tcp`.
+    pub protocol: Option<String>,
+    /// `host`, `srflx`, `prflx` or `relay`.
+    pub candidate_type: Option<String>,
+    /// For a local relay candidate: transport to the TURN server.
+    pub relay_protocol: Option<String>,
+}
+impl CandidateEndpoint {
+    /// `address:port`, bracketing IPv6. `None` when the browser withholds the
+    /// address (for example a peer-reflexive or mDNS-hidden candidate).
+    pub fn socket(&self) -> Option<String> {
+        let address = self.address.as_deref().filter(|value| !value.is_empty())?;
+        let host = if address.contains(':') {
+            format!("[{address}]")
+        } else {
+            address.to_owned()
+        };
+        Some(match self.port {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        })
+    }
+}
+/// Addresses of the live selected candidate pair: this controller and the host.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConnectionEndpoints {
+    pub local: Option<CandidateEndpoint>,
+    pub remote: Option<CandidateEndpoint>,
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct MediaSample {
@@ -17,6 +54,9 @@ pub struct MediaSample {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub codec: Option<String>,
+    /// Display only: never serialized into diagnostics.
+    #[serde(skip)]
+    pub endpoints: Option<ConnectionEndpoints>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct MediaStatistics {
@@ -80,6 +120,23 @@ pub(crate) fn from_report(report: &web_sys::RtcStatsReport, sampled_at_ms: f64) 
             .and_then(|value| value.as_f64())
             .filter(|value| value.is_finite() && *value >= 0.0 && *value <= 9_007_199_254_740_991.0)
     };
+    let candidate = |id: Option<String>| {
+        let value = report.get(&id?)?;
+        let address = string(&value, "address")
+            .or_else(|| string(&value, "ip"))
+            .filter(|value| !value.is_empty() && value.len() <= 255);
+        let port = number(&value, "port")
+            .filter(|port| port.fract() == 0.0 && *port <= f64::from(u16::MAX))
+            .map(|port| port as u16);
+        let short = |name: &str| string(&value, name).filter(|value| value.len() <= 16);
+        Some(CandidateEndpoint {
+            address,
+            port,
+            protocol: short("protocol"),
+            candidate_type: short("candidateType"),
+            relay_protocol: short("relayProtocol"),
+        })
+    };
     let mut sample = MediaSample {
         sampled_at_ms,
         ..MediaSample::default()
@@ -126,6 +183,10 @@ pub(crate) fn from_report(report: &web_sys::RtcStatsReport, sampled_at_ms: f64) 
                                 && string(&value, "state").as_deref() == Some("succeeded")))) =>
             {
                 sample.rtt_ms = number(&value, "currentRoundTripTime").map(|value| value * 1000.0);
+                sample.endpoints = Some(ConnectionEndpoints {
+                    local: candidate(string(&value, "localCandidateId")),
+                    remote: candidate(string(&value, "remoteCandidateId")),
+                });
             }
             Some("inbound-rtp")
                 if string(&value, "kind")
@@ -199,5 +260,36 @@ mod tests {
         );
         assert!(reset.fps.is_none() && reset.kbps.is_none());
         assert!(MediaStatistics::between(before, None).fps.is_none());
+    }
+
+    #[test]
+    fn endpoints_display_but_never_serialize() -> Result<(), serde_json::Error> {
+        let v4 = CandidateEndpoint {
+            address: Some("203.0.113.7".into()),
+            port: Some(50_000),
+            ..CandidateEndpoint::default()
+        };
+        assert_eq!(v4.socket().as_deref(), Some("203.0.113.7:50000"));
+        let v6 = CandidateEndpoint {
+            address: Some("2001:db8::1".into()),
+            port: Some(443),
+            ..CandidateEndpoint::default()
+        };
+        assert_eq!(v6.socket().as_deref(), Some("[2001:db8::1]:443"));
+        assert!(CandidateEndpoint::default().socket().is_none());
+        let stats = MediaStatistics::between(
+            MediaSample {
+                endpoints: Some(ConnectionEndpoints {
+                    local: Some(v4),
+                    remote: Some(v6),
+                }),
+                ..MediaSample::default()
+            },
+            None,
+        );
+        let json = serde_json::to_string(&stats)?;
+        assert!(!json.contains("203.0.113.7") && !json.contains("2001:db8"));
+        assert!(!json.contains("endpoints"));
+        Ok(())
     }
 }

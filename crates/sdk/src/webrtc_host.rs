@@ -1555,7 +1555,22 @@ impl WebRtcHostPeer {
             .issued_at_unix_ms
             .checked_add(lifetime / 3)
             .ok_or(WebRtcHostError::Permit)?;
-        Ok(unix_ms()? >= due_at)
+        if unix_ms()? >= due_at {
+            return Ok(true);
+        }
+        // The wall-clock check above trusts this host's clock to match the
+        // issuer. When the host runs behind the server, `issued_at` lies in the
+        // host's future and the signature would leave late by the full skew,
+        // so the browser cannot renew before the lease ends and the session
+        // drops after one lease. The proved lease's monotonic deadline is
+        // independent of wall-clock skew: once two thirds of the lifetime
+        // remain on it, the renewal is due as well.
+        let renew_within = Duration::from_millis(lifetime - lifetime / 3);
+        Ok(self
+            .lease
+            .as_ref()
+            .and_then(|lease| lease.remaining().ok())
+            .is_some_and(|remaining| remaining <= renew_within))
     }
 
     /// Signs and sends the next lease sequence over the reliable, ordered

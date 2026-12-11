@@ -396,6 +396,7 @@ async function main() {
     await page.goto(ready.origin, { waitUntil: 'networkidle0' });
     check(await page.evaluate(() => isSecureContext && location.protocol === 'https:'), 'Production page must run in an HTTPS secure context');
     await consoleUi.entry(page, args, report);
+    report.browser_stage = 'controller sign-in';
     await page.locator('#username').fill(ready.username);
     await page.locator('#password').fill(ready.password);
     await page.locator('.entry-panel button.primary').click();
@@ -430,9 +431,13 @@ async function main() {
         await sibling.close();
       }
     };
+    report.browser_stage = 'edge namespace';
     await edgeNamespaceUi.run(page, ready, report);
+    report.browser_stage = 'network membership';
     await networkMembershipUi.run(page, ready, report, { engine: args.engine, disconnectedEvent: CDPSessionEvent.Disconnected });
+    report.browser_stage = 'relay attributes';
     await relayAttributesUi.run(page, ready, report, { engine: args.engine, disconnectedEvent: CDPSessionEvent.Disconnected });
+    report.browser_stage = 'network spaces';
     await spacesUi.run(page, ready, report, { engine: args.engine,
       disconnectedEvent: CDPSessionEvent.Disconnected,
       duringRateWindow: async () => {
@@ -445,6 +450,7 @@ async function main() {
           reviewPage => consoleUi.pages(reviewPage, args, report));
         await workspaceUi.workspaces(page, args, report);
       } });
+    report.browser_stage = 'remote desktop';
     check(await page.$$eval('.desktop-directory .host-identity', nodes => nodes.length) === 1, 'Fixture must initially expose only its own native host');
     await page.locator('.desktop-directory .host-identity').click();
     const audioPermission = '.desktop-detail .access-fields label:first-of-type input';

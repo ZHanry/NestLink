@@ -54,6 +54,7 @@ pub(super) fn SettingsSubnav(section: RwSignal<Section>, load: Callback<String>)
             <nav class="settings-subnav" aria-label=move || t("管理页面", "Administration pages")>
                 {tab(Section::Accounts, "用户", "Users")}
                 <button type="button" class="nav-item" class:active=network
+                    data-action="open-network-settings"
                     aria-current=move || network().then_some("location")
                     on:click=move |_| {
                         if !network() {

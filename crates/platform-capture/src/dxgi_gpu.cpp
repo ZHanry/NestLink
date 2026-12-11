@@ -52,7 +52,7 @@ struct GpuCapture {
     LONG left = 0, top = 0;
     LUID luid{};
     std::shared_ptr<std::atomic<bool>> closed;
-    bool pointer_separate = false, retained = false, ro = false, com = false, wgc_started = false;
+    bool retained = false, ro = false, com = false, wgc_started = false;
     winrt::Windows::Graphics::Capture::GraphicsCaptureItem item{nullptr};
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool pool{nullptr};
     winrt::Windows::Graphics::Capture::GraphicsCaptureSession session{nullptr};
@@ -269,7 +269,11 @@ HRESULT open_wgc(GpuCapture& s, HMONITOR monitor, uint32_t width, uint32_t heigh
         // Free-threaded callbacks own no frame/COM/GPU object. Owner polls frames.
         s.pool.FrameArrived([](auto const&, auto const&) noexcept {});
         s.session = s.pool.CreateCaptureSession(s.item);
-        // Default system cursor capture is preserved, so never draw it twice.
+        // The controller renders its own local pointer over the video, so the
+        // host cursor must not be captured as well (two pointers, one lagging).
+        // IsCursorCaptureEnabled exists from Windows 10 2004; older systems
+        // keep the default system cursor rather than failing capture.
+        try { s.session.IsCursorCaptureEnabled(false); } catch (...) {}
         // Activation is deferred until the first authorized capture command.
         return S_OK;
     } catch (...) { return winrt::to_hresult(); }
@@ -278,41 +282,6 @@ HRESULT convert(GpuCapture& s) {
     D3D11_VIDEO_PROCESSOR_STREAM stream{};
     stream.Enable = TRUE; stream.pInputSurface = s.input.Get();
     return s.processor_context->VideoProcessorBlt(s.processor.Get(), s.output.Get(), 0, 1, &stream);
-}
-HRESULT cursor(GpuCapture& s) {
-    if (!s.pointer_separate) return S_OK;
-    CURSORINFO info{}; info.cbSize = sizeof(info);
-    if (!GetCursorInfo(&info)) return HRESULT_FROM_WIN32(GetLastError());
-    if (!(info.flags & CURSOR_SHOWING) || (info.flags & CURSOR_SUPPRESSED)) return S_OK;
-    HICON icon = CopyIcon(info.hCursor);
-    if (!icon) return HRESULT_FROM_WIN32(GetLastError());
-    ICONINFO image{};
-    if (!GetIconInfo(icon, &image)) { DestroyIcon(icon); return HRESULT_FROM_WIN32(GetLastError()); }
-    BITMAP bitmap{};
-    const int obtained = GetObjectW(image.hbmColor ? image.hbmColor : image.hbmMask, static_cast<int>(sizeof(bitmap)), &bitmap);
-    const LONG height = image.hbmColor ? bitmap.bmHeight : bitmap.bmHeight/2;
-    HRESULT hr = E_INVALIDARG;
-    if (obtained == static_cast<int>(sizeof(bitmap)) && bitmap.bmWidth > 0 && bitmap.bmWidth <= 512 && height > 0 && height <= 512 &&
-        image.xHotspot < static_cast<DWORD>(bitmap.bmWidth) && image.yHotspot < static_cast<DWORD>(height)) {
-        ComPtr<IDXGISurface1> surface;
-        hr = s.capture_rgb.As(&surface);
-        HDC dc = nullptr;
-        if (SUCCEEDED(hr)) hr = surface->GetDC(FALSE, &dc);
-        if (SUCCEEDED(hr)) {
-            // GDI-compatible GPU surface preserves alpha and monochrome AND/XOR.
-            // Driver-internal copies are unknown: no zero-copy/readback claim.
-            const int x = info.ptScreenPos.x - s.left - static_cast<LONG>(image.xHotspot);
-            const int y = info.ptScreenPos.y - s.top - static_cast<LONG>(image.yHotspot);
-            if (!DrawIconEx(dc,x,y,icon,bitmap.bmWidth,height,0,nullptr,DI_NORMAL | DI_NOMIRROR))
-                hr = HRESULT_FROM_WIN32(GetLastError());
-            const HRESULT released = surface->ReleaseDC(nullptr);
-            if (SUCCEEDED(hr)) hr = released;
-        }
-    }
-    if (image.hbmColor) DeleteObject(image.hbmColor);
-    if (image.hbmMask) DeleteObject(image.hbmMask);
-    DestroyIcon(icon);
-    return hr;
 }
 }
 static int32_t capture_gpu_open(uintptr_t monitor, uint32_t width, uint32_t height,
@@ -371,8 +340,8 @@ static int32_t capture_gpu_open(uintptr_t monitor, uint32_t width, uint32_t heig
             hr = adapter->GetDesc1(&adapter_desc); if (FAILED(hr)) return hr;
             s->luid = adapter_desc.AdapterLuid;
             if (s->precise()) {
-                // WGC provides the system cursor in the Float16 capture. The
-                // legacy duplication/GDI path would quantize it through BGRA8.
+                // WGC captures Float16 without the host cursor. The legacy
+                // duplication/GDI path would quantize it through BGRA8.
                 hr = open_wgc(*s,reinterpret_cast<HMONITOR>(monitor),width,height);
                 if (FAILED(hr)) return hr;
             } else {
@@ -512,13 +481,12 @@ extern "C" int32_t nl_capture_gpu_frame(void* opaque, uint32_t repeated, void** 
             if (desc.Width != s->width || desc.Height != s->height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) hr = DXGI_ERROR_UNSUPPORTED;
             else { s->observed_format = desc.Format; s->context->CopyResource(s->capture_rgb.Get(),acquired.Get()); }
         }
-        if (info.LastMouseUpdateTime.QuadPart) s->pointer_separate = info.PointerPosition.Visible != FALSE;
         const HRESULT released = s->duplication->ReleaseFrame();
         if (FAILED(hr)) return hr;
         if (FAILED(released)) return released;
     }
-    hr = cursor(*s);
-    if (SUCCEEDED(hr)) hr = convert(*s);
+    // The host pointer is not composited: controllers draw their own.
+    hr = convert(*s);
     if (SUCCEEDED(hr)) hr = check_source_current(*s);
     if (FAILED(hr)) return hr;
     s->retained = true; *texture = s->nv12.Get(); return S_OK;

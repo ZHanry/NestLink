@@ -260,13 +260,9 @@ impl GpuCapture {
         if hr < 0 || device.is_null() {
             return Err(bridge("device", hr));
         }
-        let cursor = if self.high_precision_sdr || self.hdr10 {
-            "system_wgc"
-        } else {
-            "gdi_surface_or_system_wgc"
-        };
+        // The host pointer is excluded from frames; controllers draw their own.
         eprintln!(
-            "host_gpu_adapter_luid={luid:016x} same_device=true cursor={cursor} driver_internal_readback=unknown"
+            "host_gpu_adapter_luid={luid:016x} same_device=true cursor=excluded driver_internal_readback=unknown"
         );
         Ok(device)
     }

@@ -2,24 +2,50 @@
 'use strict';
 function check(value, message) { if (!value) throw new Error('Console UI: ' + message); }
 const palette = require('../../config/ui-tokens.json');
-const groups = {
-  spaces: ['services'], devices: ['security'], hosts: ['security'], diagnostics: ['security'],
-  accounts: ['security'], network: ['security', 'accounts'], nodes: ['security', 'accounts'],
-  quotas: ['security', 'accounts'], audit: ['security', 'accounts'],
+const railPages = ['desktop', 'services', 'requests', 'general'];
+const settingsPages = {
+  devices: ['devices', 'devices'],
+  security: ['account', 'security'],
+  hosts: ['local-security', 'hosts'],
+  diagnostics: ['local-security', 'hosts'],
+  accounts: ['administration', 'accounts'],
+  network: ['administration', 'accounts'],
+  nodes: ['administration', 'accounts'],
+  quotas: ['administration', 'accounts'],
+  audit: ['administration', 'accounts'],
+  about: ['about', 'about'],
 };
 async function openSection(page, section) {
-  const selector = '#workspace-navigation [data-section="' + section + '"], .page-head [data-section="' + section + '"]';
-  let target = await page.$(selector);
-  if (!target) {
-    for (const parent of groups[section] ?? []) {
-      const parentSelector = '#workspace-navigation [data-section="' + parent + '"], .page-head [data-section="' + parent + '"]';
-      await page.locator(parentSelector).click();
-      target = await page.$(selector);
-      if (target) break;
+  const current = () => page.$eval('#workspace-main', main => main.dataset.activeSection);
+  const sectionButton = name => '[data-section="' + name + '"]';
+  if (await current() !== section) {
+    if (railPages.includes(section)) {
+      await page.locator('#workspace-navigation ' + sectionButton(section)).click();
+    } else if (section === 'spaces') {
+      await page.locator('#workspace-navigation ' + sectionButton('services')).click();
+      await page.locator('.workspace-tabs ' + sectionButton(section)).click();
+    } else {
+      check(settingsPages[section], 'Unknown workspace section ' + section);
+      const [group, landing] = settingsPages[section];
+      // Settings only opens its General page from the left navigation. Use
+      // the visible group and its subnavigation to reach a nested page.
+      const groupButton = '.settings-nav [data-settings-group="' + group + '"]';
+      if (!await page.$(groupButton)) {
+        await page.locator('#workspace-navigation ' + sectionButton('general')).click();
+      }
+      if (!await page.$(groupButton + '[aria-current="page"]')) {
+        await page.locator(groupButton).click();
+      }
+      if (landing !== section || await current() !== section) {
+        const subpage = '.settings-subnav ' + sectionButton(section);
+        if (['network', 'nodes', 'quotas'].includes(section) && !await page.$(subpage)) {
+          await page.locator('.settings-subnav [data-action="open-network-settings"]').click();
+        }
+        if (await current() !== section) await page.locator(subpage).click();
+      }
     }
   }
-  // The Settings rail button and its Account tab point to the same page.
-  await page.locator(selector).click();
+  await page.waitForSelector('#workspace-main[data-active-section="' + section + '"]', { visible: true });
 }
 const signInAction = '.entry-panel[aria-labelledby="signin-title"] button.primary';
 async function entry(page, args, report) {
@@ -55,8 +81,7 @@ async function openDevices(page) {
 }
 async function sessions(page, sibling, args, report) {
   const facts = report.console_ui;
-  const expected = ['desktop', 'services', 'requests', 'security'];
-  check(JSON.stringify(await page.$$eval('.sidebar nav [data-section]', elements => elements.map(element => element.dataset.section))) === JSON.stringify(expected),
+  check(JSON.stringify(await page.$$eval('.sidebar nav [data-section]', elements => elements.map(element => element.dataset.section))) === JSON.stringify(railPages),
     'The rail must show the four primary destinations');
   facts.navigation_matches_prototype = true;
   await openDevices(sibling);
@@ -116,8 +141,10 @@ async function pages(page, args, report) {
   await page.locator('.language-selector button[lang="zh-CN"]').click();
   for (const name of ['desktop','services','spaces','devices','accounts','network','nodes','audit']) {
     await openSection(page, name);
-    await page.waitForFunction(name => [...document.querySelectorAll('[data-section][aria-current="page"]')].some(button => button.dataset.section === name)
-      && document.querySelector('.refresh-button')?.disabled === false, {}, name);
+    await page.waitForFunction(() => {
+      const refresh = document.querySelector('.page-head .refresh-button, .directory-controls .refresh-button');
+      return !refresh || !refresh.disabled;
+    });
     if (name === 'services') await page.waitForFunction(() => document.querySelector('.tunnel-records')?.getAttribute('aria-busy') === 'false');
     if (name === 'devices') await page.waitForFunction(() => document.querySelector('.login-devices')?.getAttribute('aria-busy') === 'false');
     const layout = await page.evaluate(() => ({ horizontal_overflow: document.documentElement.scrollWidth > innerWidth + 1,
@@ -214,7 +241,6 @@ async function pages(page, args, report) {
   for (const [name, content] of [['security', '#security-password'], ['diagnostics', '.setup-guide > summary']]) {
     await openSection(page, name);
     await page.waitForSelector(content, { visible: true });
-    await page.waitForSelector('[data-section="' + name + '"][aria-current="page"]');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
       'Settings page overflows: ' + name);
     await page.screenshot({ path: args.report.replace(/\.json$/, '-console-' + name + '.png'), fullPage: false });
