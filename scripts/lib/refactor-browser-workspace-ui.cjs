@@ -201,16 +201,13 @@ async function workspaces(page, args, report) {
       await page.waitForFunction(() => document.querySelector('.connect-submit').disabled
         && document.querySelector('.desktop-detail').hidden && !document.querySelector('#remote-session'));
       await search.fill(code);
-      await page.waitForFunction(() => !document.querySelector('.connect-submit').disabled &&
-        !document.querySelector('#remote-session'));
-      facts.known_device_code_enabled_connect = true;
-      // Submitting a known online device now starts a session. Open the row
-      // for the access review so the fixture still starts just one session.
-      await search.fill('');
-      await hostRow.click();
+      await page.waitForFunction(() => !document.querySelector('.connect-submit').disabled);
+      // The fixture appears offline until the test explicitly requests a
+      // session, so its code opens access review before any request is sent.
+      await page.keyboard.press('Enter');
       await page.waitForFunction(title => document.activeElement?.id === 'selected-device-title'
         && document.activeElement.textContent === title && !document.querySelector('#remote-session'), {}, title);
-      facts.device_row_opened_access_review = true;
+      facts.known_device_code_opened_access_review = true;
     } else {
       await page.locator('.desktop-directory .host-identity').setTimeout(5000).click();
     }
