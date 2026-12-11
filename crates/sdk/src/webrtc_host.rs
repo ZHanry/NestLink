@@ -5499,6 +5499,59 @@ mod tests {
         ))
     }
 
+    /// Live-network check that each deployment STUN endpoint yields a
+    /// server-reflexive candidate of its own address family on this host:
+    /// `NESTLINK_LIVE_STUN="203.0.113.10:28744" cargo test
+    /// -p nestlink-sdk --lib -- --ignored live_stun`. Set
+    /// `NESTLINK_MEDIA_INTERFACE=physical` to match the Windows host default;
+    /// otherwise a VPN or proxy TUN adapter may carry the discovery traffic.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs NESTLINK_LIVE_STUN and real network access"]
+    async fn live_stun_gathers_server_reflexive_candidates_per_address_family() -> TestResult {
+        let addresses: Vec<std::net::SocketAddr> = std::env::var("NESTLINK_LIVE_STUN")?
+            .split(',')
+            .map(|address| address.trim().parse())
+            .collect::<Result<_, _>>()?;
+        let urls: Vec<String> = addresses
+            .iter()
+            .map(|address| format!("stun:{address}"))
+            .collect();
+        let controller = DeviceIdentity::generate();
+        let host = DeviceIdentity::generate();
+        let permit = test_permit(&controller, &host)?;
+        let (peer, _, _, _) = make_peer(&permit, false, None, &urls, None).await?;
+        peer.create_data_channel("probe", None).await?;
+        let mut gathered = peer.gathering_complete_promise().await;
+        peer.set_local_description(peer.create_offer(None).await?)
+            .await?;
+        tokio::time::timeout(Duration::from_secs(15), gathered.recv()).await?;
+        let sdp = peer
+            .local_description()
+            .await
+            .ok_or("missing local description")?
+            .sdp;
+        peer.close().await?;
+        let reflexive: Vec<std::net::IpAddr> = sdp
+            .lines()
+            .filter(|line| line.contains(" typ srflx"))
+            .filter_map(|line| line.split(' ').nth(4)?.parse().ok())
+            .collect();
+        println!("server-reflexive addresses: {reflexive:?}");
+        for family_v6 in [false, true] {
+            if addresses
+                .iter()
+                .any(|address| address.is_ipv6() == family_v6)
+            {
+                assert!(
+                    reflexive.iter().any(|ip| ip.is_ipv6() == family_v6),
+                    "no {} server-reflexive candidate",
+                    if family_v6 { "IPv6" } else { "IPv4" }
+                );
+            }
+        }
+        Ok(())
+    }
+
     async fn make_browser_peer() -> Result<Arc<RTCPeerConnection>, WebRtcHostError> {
         let mut media = MediaEngine::default();
         media.register_codec(

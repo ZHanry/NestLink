@@ -25,15 +25,21 @@ use crate::udp_network::ConnectivityEvent;
 
 type IceCandidate = Arc<dyn Candidate + Send + Sync>;
 const START_DELAY: Duration = Duration::from_millis(750);
-const WINDOW: Duration = Duration::from_secs(7);
+const WINDOW: Duration = Duration::from_secs(8);
 const BATCH_INTERVAL: Duration = Duration::from_millis(200);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_LOCAL_SOCKETS: usize = 6;
 const MAX_PEER_IPS: usize = 2;
-const MAX_PORTS_PER_IP: usize = 32;
-const MAX_PROBES: usize = 384;
-const BATCH_SIZE: usize = 12;
-const PASSES: usize = 2;
+/// Sequential destination-dependent NATs give each new destination the next
+/// port. Seconds pass between the peer's STUN discovery and its first check
+/// to us, and its other traffic consumes ports meanwhile, so sweep well past
+/// the newest signaled port; the likely near range goes first and again last.
+const NEAR_PORTS: u16 = 64;
+const FORWARD_PORTS: u16 = 1024;
+const BACKWARD_PORTS: u16 = 8;
+const MAX_PORTS_PER_IP: usize = (FORWARD_PORTS + BACKWARD_PORTS) as usize;
+const MAX_PROBES: usize = 1536;
+const BATCH_SIZE: usize = 48;
 
 #[derive(Clone)]
 struct Probe {
@@ -139,27 +145,39 @@ impl PortDiscovery {
             return Vec::new();
         }
         if self.plan.is_empty() {
-            for (ip, advertised) in peers.into_iter().take(MAX_PEER_IPS) {
-                for port in neighbor_ports(&advertised) {
+            let peers: Vec<(Ipv4Addr, Vec<u16>)> = peers
+                .into_iter()
+                .take(MAX_PEER_IPS)
+                .map(|(ip, advertised)| (ip, predicted_ports(&advertised)))
+                .collect();
+            let longest = peers.iter().map(|(_, ports)| ports.len()).max();
+            // Rank-major order: every peer address and local socket gets its
+            // most likely ports before any of them gets the long tail.
+            'plan: for rank in 0..longest.unwrap_or(0) {
+                for (ip, ports) in &peers {
+                    let Some(port) = ports.get(rank) else {
+                        continue;
+                    };
                     for local in &locals {
-                        if let Some(remote) =
-                            predicted_candidate(SocketAddr::new(ip.into(), port), local.component())
-                        {
+                        if let Some(remote) = predicted_candidate(
+                            SocketAddr::new((*ip).into(), *port),
+                            local.component(),
+                        ) {
                             self.plan.push(Probe {
                                 local: local.clone(),
                                 remote,
                             });
+                            if self.plan.len() == MAX_PROBES {
+                                break 'plan;
+                            }
                         }
                     }
                 }
             }
         }
         self.next_batch = Some(now + BATCH_INTERVAL);
-        let limit = MAX_PROBES.min(self.plan.len() * PASSES);
-        let end = (self.sent + BATCH_SIZE).min(limit);
-        let probes = (self.sent..end)
-            .map(|i| self.plan[i % self.plan.len()].clone())
-            .collect();
+        let end = (self.sent + BATCH_SIZE).min(self.plan.len());
+        let probes = self.plan[self.sent..end].to_vec();
         self.sent = end;
         probes
     }
@@ -202,17 +220,22 @@ impl PortDiscovery {
     }
 }
 
-fn neighbor_ports(advertised: &[u16]) -> Vec<u16> {
+/// Ports to probe on one signaled address, most likely first. The near range
+/// repeats at the end so a lost probe, or a filter entry that expired before
+/// the peer's first check arrived, gets a second chance. No wraparound,
+/// privileged ports, other IPs or relay endpoints are probed.
+fn predicted_ports(advertised: &[u16]) -> Vec<u16> {
     let Some(anchor) = advertised.iter().max().copied() else {
         return Vec::new();
     };
-    // Match the bounded mechanism demonstrated on the original network. No
-    // wraparound, privileged ports, other IPs or relay endpoints are probed.
-    (1..=28)
-        .filter_map(|offset| anchor.checked_add(offset))
-        .chain((1..=4).filter_map(|offset| anchor.checked_sub(offset)))
+    let forward = move |offsets: std::ops::RangeInclusive<u16>| {
+        offsets.filter_map(move |offset| anchor.checked_add(offset))
+    };
+    forward(1..=NEAR_PORTS)
+        .chain((1..=BACKWARD_PORTS).filter_map(|offset| anchor.checked_sub(offset)))
+        .chain(forward(NEAR_PORTS + 1..=FORWARD_PORTS))
+        .chain(forward(1..=NEAR_PORTS))
         .filter(|port| *port >= 1024 && !advertised.contains(port))
-        .take(MAX_PORTS_PER_IP)
         .collect()
 }
 
@@ -363,7 +386,9 @@ impl AgentInternal {
 mod tests {
     use super::*;
     use crate::agent::agent_config::AgentConfig;
-    use crate::agent::agent_vnet_test::{build_vnet, gather_and_exchange_candidates};
+    use crate::agent::agent_vnet_test::{
+        build_vnet, gather_and_exchange_candidates, VNET_LOCAL_IPB, VNET_STUN_SERVER_IP,
+    };
     use crate::agent::Agent;
     use crate::candidate::candidate_server_reflexive::CandidateServerReflexiveConfig;
     use crate::candidate::CandidatePairState;
@@ -509,8 +534,51 @@ mod tests {
             .is_empty());
         planner.reset();
         assert!(!planner.consume(now, id, &probe.local.id(), probe.remote.addr()));
-        assert_eq!(neighbor_ports(&[65535]).len(), 4);
-        assert!(neighbor_ports(&[1024]).iter().all(|port| *port >= 1024));
+        assert_eq!(
+            predicted_ports(&[65535]),
+            (65527..=65534).rev().collect::<Vec<u16>>()
+        );
+        assert!(predicted_ports(&[1024]).iter().all(|port| *port >= 1024));
+        // A sequential NAT seen as 9905, 9906, 9907: next ports first, the
+        // sweep reaches 1024 past the newest, and signaled ports are skipped.
+        let ports = predicted_ports(&[9905, 9906, 9907]);
+        assert_eq!(&ports[..3], &[9908, 9909, 9910]);
+        assert!(ports.contains(&(9907 + FORWARD_PORTS)));
+        assert!(!ports.contains(&(9908 + FORWARD_PORTS)));
+        assert!(!ports.iter().any(|port| (9905..=9907).contains(port)));
+        let unique: std::collections::BTreeSet<_> = ports.iter().collect();
+        assert!(unique.len() <= MAX_PORTS_PER_IP);
+    }
+
+    #[tokio::test]
+    async fn bounded_port_discovery_sweeps_near_ports_first_then_far() {
+        let locals = vec![local_candidate(41000).await];
+        let remotes = vec![remote_candidate("28.1.1.1", 9907)];
+        let start = Instant::now();
+        let mut planner = PortDiscovery::new(true);
+        planner.reset();
+        assert!(planner
+            .batch(start, locals.clone(), remotes.clone())
+            .is_empty());
+        let mut ports = Vec::new();
+        for tick in 0.. {
+            let now = start + START_DELAY + BATCH_INTERVAL * tick;
+            let batch = planner.batch(now, locals.clone(), remotes.clone());
+            if batch.is_empty() {
+                break;
+            }
+            ports.extend(batch.iter().map(|probe| probe.remote.port()));
+        }
+        assert_eq!(ports.len(), predicted_ports(&[9907]).len());
+        assert!(ports.len() <= MAX_PROBES);
+        assert_eq!(ports[0], 9908);
+        // Every likely port is probed in the first second.
+        let first_second = BATCH_SIZE * 5;
+        assert!((9908..=9907 + NEAR_PORTS).all(|port| ports[..first_second].contains(&port)));
+        assert!(ports.contains(&(9907 + FORWARD_PORTS)));
+        // The full generation fits inside the discovery window.
+        let ticks = ports.len().div_ceil(BATCH_SIZE) as u32;
+        assert!(BATCH_INTERVAL * ticks <= WINDOW);
     }
 
     #[tokio::test]
@@ -596,7 +664,10 @@ mod tests {
     #[tokio::test]
     async fn bounded_port_discovery_connects_restrictive_nat_only_when_enabled(
     ) -> crate::error::Result<()> {
-        for enabled in [false, true] {
+        // `drift` mappings are consumed on the browser's sequential NAT between
+        // its STUN discovery and its first check, as other traffic does on a
+        // real network (observed: one new port per destination, 9905, 9906, 9907).
+        for (enabled, drift) in [(false, 0), (true, 0), (true, 100), (true, 600)] {
             // Two separate LANs. A's stable mapping filters by source port;
             // B's mapping depends on destination address and port.
             let vnet = build_vnet(
@@ -626,6 +697,19 @@ mod tests {
             let host = Arc::new(Agent::new(host_config).await?);
             let browser = Arc::new(Agent::new(config(vnet.net1.clone())).await?);
             gather_and_exchange_candidates(&host, &browser).await?;
+            if drift > 0 {
+                let other = vnet
+                    .net1
+                    .bind(SocketAddr::new(VNET_LOCAL_IPB.parse().unwrap(), 0))
+                    .await?;
+                let server: std::net::IpAddr = VNET_STUN_SERVER_IP.parse().unwrap();
+                for port in 0..drift {
+                    other
+                        .send_to(b"other-traffic", SocketAddr::new(server, 20000 + port))
+                        .await?;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
             let (hu, hp) = host.get_local_user_credentials().await;
             let (bu, bp) = browser.get_local_user_credentials().await;
             host.internal
@@ -646,7 +730,7 @@ mod tests {
             .is_ok();
             assert_eq!(
                 connected, enabled,
-                "same restrictive NAT configuration; discovery={enabled}"
+                "same restrictive NAT configuration; discovery={enabled}, drift={drift}"
             );
             if connected {
                 for agent in [&host, &browser] {

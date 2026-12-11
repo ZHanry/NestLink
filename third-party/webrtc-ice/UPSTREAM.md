@@ -92,6 +92,19 @@ seconds. Only then may a peer-reflexive candidate be created. Ordinary checks
 and nomination remain necessary before use. Selection, cancellation, restart,
 credential changes and teardown discard or stop the bounded generation.
 
+2.1.x sequential-NAT follow-up: a browser on a destination-dependent NAT that
+allocates ports in order (observed 9905, 9906, 9907 for three destinations)
+spends ports on other traffic between its STUN discovery and its first check,
+so its mapping toward the host lands well past the old 28-port window. The
+planner now probes, per signaled public IPv4 srflx address, the 64 ports after
+the newest signaled port and 8 before it, then up to 1024 after it, then the
+first 64 again; ranks are interleaved across addresses and local sockets. The
+generation is limited to 1536 packets in batches of at most 48 per 200ms after
+the same 750ms wait, inside an eight-second window. All other limits, the
+address checks and the response validation above are unchanged. A routed
+virtual-LAN regression consumes 100 and 600 browser-side mappings before checks: the
+old planner times out and the new one connects.
+
 Production-source regressions use two separate routed virtual LANs: stable
 mapping with source-port filtering on one side, and destination-address/port
 dependent mapping/filtering on the other. Ordinary candidates time out; opt-in
