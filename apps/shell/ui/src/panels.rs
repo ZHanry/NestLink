@@ -266,6 +266,12 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                             t("关闭", "Close")
                         } else { t("取消", "Cancel") }}
                     </button>
+                    <Show when=move || failed() && connection.with(|view| view.as_ref().is_some_and(|view| view.can_retry))>
+                        <button class="primary" type="button" disabled=move || context.pending()
+                            on:click=move |_| context.submit.run(DesktopAction::RetryConnection)>
+                            {t("重试", "Retry")}
+                        </button>
+                    </Show>
                     <Show when=move || password_status().is_some()>
                         <button type="button" class="text-button" disabled=move || context.pending()
                             aria-controls="connection-password" aria-expanded=move || password_open.get().to_string()
@@ -297,8 +303,29 @@ fn Modal(
     children: Children,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
+    let dialogs = use_context::<crate::OpenDialogs>();
+    let counted = StoredValue::new(false);
+    // Cleanup can run while the owner is being disposed, so nothing here panics.
+    let count = move |is_open: bool| {
+        if let Some(crate::OpenDialogs(dialogs)) = dialogs
+            && counted
+                .try_get_value()
+                .is_some_and(|value| value != is_open)
+        {
+            let _ = counted.try_set_value(is_open);
+            dialogs.try_update(|value| {
+                *value = if is_open {
+                    *value + 1
+                } else {
+                    value.saturating_sub(1)
+                };
+            });
+        }
+    };
+    on_cleanup(move || count(false));
     Effect::new(move |_| {
         let is_open = open.get();
+        count(is_open);
         if let Some(dialog) = dialog.get() {
             if is_open && !dialog.open() {
                 let _ = dialog.show_modal();
@@ -351,6 +378,7 @@ fn History(context: Context) -> impl IntoView {
             <button class="secondary" type="button" on:click=move |_| context.go(WorkspacePage::History)>{t("刷新", "Refresh")}</button>
         </header>
         <Show when=move || sessions.with(Vec::is_empty) fallback=move || view! {
+            <h2 class="shell-section-title">{t("最近会话", "Recent sessions")}</h2>
             <ol class="session-history-list" aria-label=t("已建立的会话", "Established sessions")>
                 {move || sessions.get().into_iter().map(|record| {
                     let timestamp = if record.started_unix_ms <= 253_402_300_799_999 {
@@ -388,7 +416,7 @@ fn History(context: Context) -> impl IntoView {
             Some(view! {
                 {load_notice(state).map(|notice| view! { <p role="status" class="muted">{notice}</p> })}
                 <div class="shell-history" hidden=no_requests>
-                    <h2>{t("访问请求", "Access requests")}</h2>
+                    <h2 class="shell-section-title">{t("访问请求", "Access requests")}</h2>
                     {entries.into_iter().enumerate().map(|(index, entry)| {
                         let name = |name: Option<String>| name.unwrap_or_else(|| t("其他设备", "Other device").into());
                         let title = format!("{} → {}", name(entry.controller), name(entry.host));
@@ -502,21 +530,22 @@ fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView 
                     <div><strong>{t("登录 Windows 时启动 NestLink", "Start NestLink when I sign in to Windows")}</strong>
                         <p class="muted">{t("NestLink 会在系统托盘中启动。", "NestLink starts in the notification area.")}</p>
                     </div>
-                    <button type="button" class="secondary" role="switch"
-                        aria-label=t("登录 Windows 时启动 NestLink", "Start NestLink when I sign in to Windows")
-                        aria-checked=move || context.model.with(|view| view.as_ref().and_then(|view| view.autostart).unwrap_or(false)).to_string()
-                        disabled=move || context.pending() || context.model.with(|view| view.as_ref().and_then(|view| view.autostart).is_none())
-                        on:click=move |_| {
-                            if let Some(enabled) = context.model.with_untracked(|view| view.as_ref().and_then(|view| view.autostart)) {
-                                context.submit.run(DesktopAction::SetAutostart { enabled: !enabled });
-                            }
-                        }>
-                        {move || match context.model.with(|view| view.as_ref().and_then(|view| view.autostart)) {
+                    <div class="shell-switch-field">
+                        <span class="shell-switch-state" aria-hidden="true">{move || match context.model.with(|view| view.as_ref().and_then(|view| view.autostart)) {
                             Some(true) => t("已开启", "On"),
                             Some(false) => t("已关闭", "Off"),
                             None => t("不可用", "Unavailable"),
-                        }}
-                    </button>
+                        }}</span>
+                        <button type="button" class="shell-switch" role="switch"
+                            aria-label=t("登录 Windows 时启动 NestLink", "Start NestLink when I sign in to Windows")
+                            aria-checked=move || context.model.with(|view| view.as_ref().and_then(|view| view.autostart).unwrap_or(false)).to_string()
+                            disabled=move || context.pending() || context.model.with(|view| view.as_ref().and_then(|view| view.autostart).is_none())
+                            on:click=move |_| {
+                                if let Some(enabled) = context.model.with_untracked(|view| view.as_ref().and_then(|view| view.autostart)) {
+                                    context.submit.run(DesktopAction::SetAutostart { enabled: !enabled });
+                                }
+                            }></button>
+                    </div>
                 </div>
             </section>
         </div>
@@ -744,7 +773,9 @@ fn LocalPasswordEditor(context: Context, open: RwSignal<bool>) -> impl IntoView 
                         <option value="7">{t("7 天", "7 days")}</option>
                     </select>
                 </fieldset>
-                <div class="dialog-actions">
+                // The window notice is hidden while a dialog is open, so a failed change shows here.
+                <p class="form-error" role="status">{move || attempt.get().and(context.problem.get()).map(message)}</p>
+                <div class="confirmation-actions shell-password-actions">
                     <button class="secondary" type="button" disabled=move || context.pending() on:click=move |_| {
                         if confirming.get_untracked() { confirming.set(false); } else { close.run(()); }
                     }>{t("取消", "Cancel")}</button>
@@ -797,19 +828,20 @@ fn LocalDeviceSettings(context: Context) -> impl IntoView {
                                 "Updates every five minutes while unlocked and is visible to this account."
                             )}</p>
                         </div>
-                        <button class="secondary" type="button" role="switch" aria-labelledby="share-device-thumbnail-label"
-                            aria-checked=move || context.model.with(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail)).to_string()
-                            disabled=move || context.pending()
-                            on:click=move |_| {
-                                let enabled = context.model.with_untracked(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail));
-                                context.submit.run(DesktopAction::ShareDeviceThumbnail { enabled: !enabled });
-                            }>
-                            {move || if context.model.with(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail)) {
-                                t("开启", "On")
+                        <div class="shell-switch-field">
+                            <span class="shell-switch-state" aria-hidden="true">{move || if context.model.with(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail)) {
+                                t("已开启", "On")
                             } else {
-                                t("关闭", "Off")
-                            }}
-                        </button>
+                                t("已关闭", "Off")
+                            }}</span>
+                            <button class="shell-switch" type="button" role="switch" aria-labelledby="share-device-thumbnail-label"
+                                aria-checked=move || context.model.with(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail)).to_string()
+                                disabled=move || context.pending()
+                                on:click=move |_| {
+                                    let enabled = context.model.with_untracked(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail));
+                                    context.submit.run(DesktopAction::ShareDeviceThumbnail { enabled: !enabled });
+                                }></button>
+                        </div>
                     </div>
                 }.into_any(),
                 LocalDeviceState::Revoked => view! {

@@ -75,7 +75,7 @@ pub(crate) fn jpeg_data_url(mut encoded: String) -> Option<String> {
         return None;
     }
     encoded = encoded.replace('-', "+").replace('_', "/");
-    while encoded.len() % 4 != 0 {
+    while !encoded.len().is_multiple_of(4) {
         encoded.push('=');
     }
     Some(format!("data:image/jpeg;base64,{encoded}"))

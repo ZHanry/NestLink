@@ -126,12 +126,12 @@ impl Worker {
         // consults Shell state and does not dereference our window Context.
         unsafe { Shell_NotifyIconGetRect(&identity, &mut rect) == 0 }
     }
-    pub fn remote_request_notification(&self) {
+    pub fn remote_request(&self, balloon: bool) {
         let window = self.window.load(Ordering::Acquire) as HWND;
         if !window.is_null() {
             // This message has no pointers or owned values and changes only presentation.
             unsafe {
-                PostMessageW(window, REMOTE_REQUEST, 0, 0);
+                PostMessageW(window, REMOTE_REQUEST, usize::from(balloon), 0);
             }
         }
     }
@@ -325,7 +325,19 @@ fn attention_icon(icon: &Icon) -> io::Result<NativeIcon> {
     native_icon(badge)
 }
 
-fn show_remote_request(window: HWND, context: &Context) {
+fn show_remote_request(window: HWND, context: &Context, balloon: bool) {
+    if balloon {
+        show_remote_request_balloon(window);
+    }
+    if let Some(icon) = &context.attention_icon {
+        context.attention.store(5, Ordering::Release);
+        notify(window, icon.0, NIM_MODIFY);
+        unsafe {
+            SetTimer(window, ATTENTION_TIMER, 300, None);
+        }
+    }
+}
+fn show_remote_request_balloon(window: HWND) {
     let mut data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
@@ -347,13 +359,6 @@ fn show_remote_request(window: HWND, context: &Context) {
     // The registered icon and notification fields remain live through the synchronous call.
     unsafe {
         Shell_NotifyIconW(NIM_MODIFY, &data);
-    }
-    if let Some(icon) = &context.attention_icon {
-        context.attention.store(5, Ordering::Release);
-        notify(window, icon.0, NIM_MODIFY);
-        unsafe {
-            SetTimer(window, ATTENTION_TIMER, 300, None);
-        }
     }
 }
 fn notify(window: HWND, icon: HICON, command: u32) -> bool {
@@ -537,7 +542,7 @@ unsafe extern "system" fn callback(
         }
         match message {
             REMOTE_REQUEST => {
-                show_remote_request(window, context);
+                show_remote_request(window, context, wparam != 0);
                 return 0;
             }
             WM_TIMER if wparam == ATTENTION_TIMER => {

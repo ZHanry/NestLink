@@ -48,6 +48,12 @@ pub mod wireguard;
 include!(concat!(env!("OUT_DIR"), "/nestlink.v1.rs"));
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
+/// How far a signing server's clock may run ahead of an endpoint's wall clock
+/// before a freshly issued authorization is treated as issued in the future.
+/// Unsynchronised PCs are commonly seconds to minutes behind; signed lifetimes
+/// and monotonic deadlines still bound every authorization accepted early.
+pub const MAX_ISSUER_CLOCK_AHEAD_MS: u64 = 5 * 60 * 1000;
+
 use prost::Message;
 use uuid::Uuid;
 

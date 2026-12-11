@@ -3678,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-app-core"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3717,7 +3717,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-app-ipc"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -3741,7 +3741,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-auth"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3757,7 +3757,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-connectivity"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nestlink-identity",
  "nestlink-policy",
@@ -3768,7 +3768,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-daemon"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3812,7 +3812,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-desktop"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -3838,7 +3838,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-desktop-bridge"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "nestlink-app-core",
@@ -3852,7 +3852,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-identity"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3869,7 +3869,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-local-ipc"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "hkdf 0.12.4",
  "nestlink-auth",
@@ -3891,7 +3891,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-media-codec"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "cc",
  "fast_image_resize",
@@ -3907,7 +3907,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-media-session"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nestlink-auth",
  "nestlink-identity",
@@ -3926,7 +3926,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-node"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3953,7 +3953,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-operations"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-audio"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "cc",
  "libc",
@@ -3994,7 +3994,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-capture"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "cc",
  "image",
@@ -4020,7 +4020,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-clipboard"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "futures-util",
  "libc",
@@ -4037,7 +4037,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-files"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -4068,7 +4068,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-input"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "futures-util",
  "libc",
@@ -4093,7 +4093,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-network"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "if-addrs 0.14.0",
  "libc",
@@ -4106,7 +4106,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-security"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -4120,7 +4120,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-session"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "futures-util",
  "libc",
@@ -4133,7 +4133,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-platform-tray"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",
@@ -4142,7 +4142,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-policy"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nestlink-protocol",
  "serde",
@@ -4150,7 +4150,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-privileged"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -4173,7 +4173,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-protocol"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -4191,7 +4191,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-remote"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nestlink-auth",
  "nestlink-connectivity",
@@ -4212,7 +4212,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-sdk"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-server"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4320,7 +4320,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-session"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nestlink-identity",
  "nestlink-policy",
@@ -4332,7 +4332,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-storage"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "ipnet",
@@ -4352,7 +4352,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-transport-quic"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "nestlink-identity",
@@ -4370,7 +4370,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-transport-stream"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nestlink-identity",
  "nestlink-protocol",
@@ -4385,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-transport-wss"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -4404,7 +4404,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-traversal"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "crab_nat",
@@ -4418,7 +4418,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-turn-service"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -4435,7 +4435,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-ui-model"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "serde",
  "zeroize",
@@ -4443,7 +4443,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-viewer"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "clap",
  "nestlink-desktop",
@@ -4453,7 +4453,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-web"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures-channel",
@@ -4481,7 +4481,7 @@ dependencies = [
 
 [[package]]
 name = "nestlink-web-ui"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "js-sys",
  "leptos",
@@ -8648,7 +8648,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nestlink-policy",
  "nestlink-protocol",

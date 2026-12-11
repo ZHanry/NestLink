@@ -987,21 +987,30 @@ fn validate_binding_with_rollout(
     Ok(())
 }
 
+pub use nestlink_protocol::MAX_ISSUER_CLOCK_AHEAD_MS;
+
 fn lease_deadline(
     permit: &VerifiedPermit,
     request_started_ms: u64,
     now: ClockSample,
 ) -> Result<u64, ContractError> {
     let c = permit.claims();
-    if c.issued_at_unix_ms > now.unix_ms || request_started_ms > now.monotonic_ms {
+    if request_started_ms > now.monotonic_ms
+        || c.issued_at_unix_ms > now.unix_ms.saturating_add(MAX_ISSUER_CLOCK_AHEAD_MS)
+    {
         return Err(error(
             ErrorCode::LeaseExpired,
             "future lease or request clock",
         ));
     }
+    // A local wall clock that runs behind the issuer must not reject a fresh
+    // permit. The permit cannot have been issued before `issued_at`, so time is
+    // measured from no earlier than that instant: a slow clock never yields
+    // more than the signed lifetime, and the monotonic request start below
+    // still bounds the deadline.
     let remaining = c
         .expires_at_unix_ms
-        .checked_sub(now.unix_ms)
+        .checked_sub(now.unix_ms.max(c.issued_at_unix_ms))
         .filter(|v| *v > 0)
         .ok_or_else(|| error(ErrorCode::LeaseExpired, "permit expired"))?;
     let lifetime = c.expires_at_unix_ms - c.issued_at_unix_ms;

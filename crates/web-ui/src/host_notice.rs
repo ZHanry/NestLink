@@ -14,15 +14,7 @@ pub fn HostRequestCard(
     translate: Translate,
     message: fn(Problem) -> &'static str,
 ) -> impl IntoView {
-    let initial = view.with_untracked(|request| {
-        if request.permissions.contains(&HostPermission::Screen) {
-            vec![HostPermission::Screen]
-        } else if request.permissions.contains(&HostPermission::ReadFiles) {
-            vec![HostPermission::ReadFiles]
-        } else {
-            Vec::new()
-        }
-    });
+    let initial = view.with_untracked(|request| initial_grant(&request.permissions));
     let permissions = RwSignal::new(initial);
     let trust = RwSignal::new(false);
     let remaining = move || {
@@ -52,18 +44,9 @@ pub fn HostRequestCard(
                                 format!("{from} requests remote access")
                             }
                         }}</h1>
-                        <p>{move || {
-                            let from = peer();
-                            let source = if translate("zh", "en") == "zh" {
-                                format!("来自 {from}")
-                            } else {
-                                format!("From {from}")
-                            };
-                            view.with(|request| request.peer_code).map_or(source.clone(), |code| {
-                                let label = translate("识别码", "Device ID");
-                                format!("{source} · {label} {}", format_device_code(code))
-                            })
-                        }}</p>
+                        {move || view.with(|request| request.peer_code).map(|code| view! {
+                            <p>{translate("识别码", "Device ID")}" "{format_device_code(code)}</p>
+                        })}
                     </div>
                 </header>
                 <div class="host-permissions" role="group"
@@ -72,6 +55,13 @@ pub fn HostRequestCard(
                         let (icon, label) = permission_display(permission, translate);
                         view! {
                             <button type="button" class="host-permission-chip"
+                                title=move || if permission == HostPermission::Screen {
+                                    translate("远程控制始终包含查看屏幕", "Remote access always includes the screen")
+                                } else if permissions.with(|set| set.contains(&permission)) {
+                                    translate("已允许 · 点击取消", "Allowed · click to withhold")
+                                } else {
+                                    translate("未允许 · 点击允许", "Not allowed · click to allow")
+                                }
                                 aria-pressed=move || permissions.with(|set| set.contains(&permission)).to_string()
                                 disabled=move || busy.get() || remaining() == 0 || view.with(|request| request.busy)
                                     || permission == HostPermission::Screen
@@ -205,6 +195,32 @@ pub fn HostSessionBar(
     }
 }
 
+/// What Accept grants before the host changes anything: everything a remote
+/// desktop request asked for, so one click gives working control rather than
+/// a view-only session. File access reaches beyond the shared screen, so it
+/// stays opt-in unless the request is a file transfer.
+fn initial_grant(requested: &[HostPermission]) -> Vec<HostPermission> {
+    let files = |permission: &HostPermission| {
+        matches!(
+            permission,
+            HostPermission::ReadFiles | HostPermission::WriteFiles
+        )
+    };
+    if requested.contains(&HostPermission::Screen) {
+        requested
+            .iter()
+            .filter(|permission| !files(permission))
+            .copied()
+            .collect()
+    } else {
+        requested
+            .iter()
+            .filter(|permission| files(permission))
+            .copied()
+            .collect()
+    }
+}
+
 fn peer_name(peer: &str, translate: Translate) -> String {
     if peer.trim().is_empty() {
         translate("远端设备", "Remote device").into()
@@ -226,5 +242,38 @@ fn permission_display(permission: HostPermission, translate: Translate) -> (Icon
         HostPermission::WriteClipboard => {
             (Icon::Clipboard, translate("写入剪贴板", "Write clipboard"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use HostPermission::*;
+
+    #[test]
+    fn accept_grants_the_requested_desktop_controls_but_not_files() {
+        assert_eq!(
+            initial_grant(&[
+                Screen,
+                Input,
+                Audio,
+                ReadClipboard,
+                WriteClipboard,
+                ReadFiles,
+                WriteFiles
+            ]),
+            [Screen, Input, Audio, ReadClipboard, WriteClipboard]
+        );
+        assert_eq!(initial_grant(&[Screen]), [Screen]);
+    }
+
+    #[test]
+    fn file_transfer_requests_grant_only_the_requested_file_access() {
+        assert_eq!(
+            initial_grant(&[ReadFiles, WriteFiles]),
+            [ReadFiles, WriteFiles]
+        );
+        assert_eq!(initial_grant(&[ReadFiles]), [ReadFiles]);
+        assert!(initial_grant(&[]).is_empty());
     }
 }

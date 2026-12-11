@@ -179,9 +179,18 @@ impl Tray {
     }
 
     /// Ask Windows to announce a new request without including account details.
+    /// Use this only when NestLink cannot show its own request card: the toast
+    /// and the card would otherwise appear in the same screen corner at once.
     #[cfg(windows)]
     pub fn remote_request_notification(&self) {
-        self.worker.remote_request_notification();
+        self.worker.remote_request(true);
+    }
+
+    /// Briefly flash the notification-area icon for a request whose card is
+    /// already on screen, without raising a second system notification.
+    #[cfg(windows)]
+    pub fn remote_request_attention(&self) {
+        self.worker.remote_request(false);
     }
 }
 impl Drop for Tray {

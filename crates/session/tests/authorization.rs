@@ -1269,3 +1269,63 @@ fn local_media_binding_refresh_requires_advanced_probe_and_preserves_signed_scop
     );
     Ok(())
 }
+
+#[test]
+fn host_clock_behind_the_issuer_still_activates_within_the_signed_lifetime() {
+    let (signer, _, _, claims, binding) = fixture();
+    // A Windows PC that never synchronised its clock ran 9.3 s behind the
+    // server: every fresh permit looked issued in the future and the host
+    // abandoned the session before answering the controller.
+    let behind = ClockSample {
+        monotonic_ms: 1000,
+        unix_ms: 990_700,
+    };
+    let session = Session::activate(
+        verified(&signer, &claims),
+        binding.clone(),
+        Path::Direct,
+        1000,
+        behind,
+    )
+    .unwrap();
+    // The slow clock cannot lengthen the lease past its signed 15 s lifetime.
+    assert_eq!(session.deadline_ms(), 16_000);
+
+    let far_behind = ClockSample {
+        monotonic_ms: 1000,
+        unix_ms: 1_000_000 - nestlink_session::MAX_ISSUER_CLOCK_AHEAD_MS - 1,
+    };
+    let error = Session::activate(
+        verified(&signer, &claims),
+        binding,
+        Path::Direct,
+        1000,
+        far_behind,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.code, ErrorCode::LeaseExpired);
+    assert_eq!(error.reason, "future lease or request clock");
+}
+
+#[test]
+fn renewal_from_an_issuer_ahead_of_the_local_clock_keeps_the_signed_lifetime() {
+    let (signer, controller, host, mut claims, binding) = fixture();
+    let mut session = activate(&signer, &claims, binding);
+    prove(&mut session, &controller, &host, 1000);
+    claims.lease_sequence = 2;
+    claims.issued_at_unix_ms += 5000;
+    claims.expires_at_unix_ms += 5000;
+    // The local wall clock reads 4 s before the renewal was issued.
+    session
+        .renew(
+            verified(&signer, &claims),
+            6000,
+            ClockSample {
+                monotonic_ms: 6100,
+                unix_ms: 1_001_000,
+            },
+        )
+        .unwrap();
+    assert_eq!(session.deadline_ms(), 21_000);
+}

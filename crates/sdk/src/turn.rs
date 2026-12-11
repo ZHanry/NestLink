@@ -27,7 +27,10 @@ impl TurnCredentials {
     pub fn authorize(&self, permit: &VerifiedPermit, now_ms: u64) -> Result<(), SdkError> {
         let c = &self.claims;
         let p = permit.claims();
-        if now_ms < c.issued_at_unix_ms.saturating_sub(1000)
+        // A local clock behind the issuer is tolerated; expiry is still enforced.
+        if now_ms
+            < c.issued_at_unix_ms
+                .saturating_sub(nestlink_protocol::MAX_ISSUER_CLOCK_AHEAD_MS)
             || now_ms >= c.expires_at_unix_ms
             || now_ms >= p.expires_at_unix_ms
             || c.permit_sha256 != digest(&p.encode_to_vec())

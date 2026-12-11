@@ -346,6 +346,16 @@ impl Desktop {
                 self.problem = None;
                 return Ok(());
             }
+            DesktopAction::RetryConnection if status == SessionStatus::SignedIn => {
+                let (device_id, files) = self
+                    .viewer
+                    .retry_target()
+                    .ok_or(Problem::DeviceUnavailable)?;
+                self.viewer.dismiss(&self.bridge, &snapshot)?;
+                self.connect_device(&snapshot, &device_id, files)?;
+                self.problem = None;
+                return Ok(());
+            }
             DesktopAction::LoadConnectionPassword { attempt: token }
                 if status == SessionStatus::SignedIn =>
             {

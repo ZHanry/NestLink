@@ -1324,13 +1324,17 @@ mod wasm {
             let unix_ms = now_ms()?;
             let monotonic_ms = monotonic_ms()?;
             let claims = permit.claims();
-            if claims.issued_at_unix_ms > unix_ms
-                || claims.expires_at_unix_ms <= unix_ms
+            // Tolerate a local clock behind the issuer: time is counted from
+            // no earlier than `issued_at`, so the signed lifetime still caps it.
+            let issuer_now = unix_ms.max(claims.issued_at_unix_ms);
+            if claims.issued_at_unix_ms
+                > unix_ms.saturating_add(nestlink_protocol::MAX_ISSUER_CLOCK_AHEAD_MS)
+                || claims.expires_at_unix_ms <= issuer_now
                 || lease.is_some_and(|lease| lease.expires_at_unix_ms <= unix_ms)
             {
                 return Err(PeerError::InvalidPermit);
             }
-            let remaining = (claims.expires_at_unix_ms - unix_ms)
+            let remaining = (claims.expires_at_unix_ms - issuer_now)
                 .min(claims.expires_at_unix_ms - claims.issued_at_unix_ms);
             Ok(Self {
                 endpoint_deadline_ms: lease.map_or(f64::INFINITY, |lease| {
@@ -1425,18 +1429,23 @@ mod wasm {
             expected.lease_sequence = new.lease_sequence;
             expected.issued_at_unix_ms = new.issued_at_unix_ms;
             expected.expires_at_unix_ms = new.expires_at_unix_ms;
+            // A local clock behind the issuer counts from `issued_at` instead.
+            let issuer_now = self.last_unix_ms.max(new.issued_at_unix_ms);
             if self.permit.issuer() != permit.issuer()
                 || &expected != new
                 || old.lease_sequence.checked_add(1) != Some(new.lease_sequence)
                 || new.issued_at_unix_ms < old.issued_at_unix_ms
-                || new.issued_at_unix_ms > self.last_unix_ms
-                || new.expires_at_unix_ms <= self.last_unix_ms
+                || new.issued_at_unix_ms
+                    > self
+                        .last_unix_ms
+                        .saturating_add(nestlink_protocol::MAX_ISSUER_CLOCK_AHEAD_MS)
+                || new.expires_at_unix_ms <= issuer_now
                 || request_started_ms <= self.last_request_ms
                 || request_started_ms > self.last_monotonic_ms
             {
                 return Err(PeerError::InvalidPermit);
             }
-            let remaining = (new.expires_at_unix_ms - self.last_unix_ms)
+            let remaining = (new.expires_at_unix_ms - issuer_now)
                 .min(new.expires_at_unix_ms - new.issued_at_unix_ms);
             let deadline = request_started_ms + remaining as f64;
             if deadline <= self.last_monotonic_ms {

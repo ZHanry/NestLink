@@ -37,6 +37,20 @@ pub fn login_client_label(client: &str, translate: Translate) -> String {
     }
 }
 
+/// User-level workspace requests. Implementations own the platform transport.
+pub trait WorkspaceBackend {
+    fn snapshot(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<nestlink_ui_model::Workspace, nestlink_ui_model::Problem>,
+    >;
+    fn submit(
+        &self,
+        generation: u64,
+        action: nestlink_ui_model::DesktopAction,
+    ) -> impl std::future::Future<Output = Result<(), nestlink_ui_model::Problem>>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::login_client_label;
@@ -60,18 +74,4 @@ mod tests {
             "Web · Firefox"
         );
     }
-}
-
-/// User-level workspace requests. Implementations own the platform transport.
-pub trait WorkspaceBackend {
-    fn snapshot(
-        &self,
-    ) -> impl std::future::Future<
-        Output = Result<nestlink_ui_model::Workspace, nestlink_ui_model::Problem>,
-    >;
-    fn submit(
-        &self,
-        generation: u64,
-        action: nestlink_ui_model::DesktopAction,
-    ) -> impl std::future::Future<Output = Result<(), nestlink_ui_model::Problem>>;
 }

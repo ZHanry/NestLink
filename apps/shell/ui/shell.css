@@ -116,18 +116,66 @@
   padding: 24px;
 }
 .shell-entry .detail-pane { width: min(440px, 100%); padding: 24px; }
+.shell-entry .detail-pane > p { margin: 6px 0 18px; color: var(--subtle); }
+.shell-entry .detail-pane h1 { margin: 0; }
+.shell-entry .shell-entry-status {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.shell-entry .shell-entry-status p { margin: 4px 0 0; color: var(--subtle); }
+.shell-spinner {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 2.5px solid var(--lavender);
+  border-top-color: var(--plum);
+  border-radius: 50%;
+  animation: shell-spin .8s linear infinite;
+}
+@keyframes shell-spin { to { transform: rotate(1turn); } }
 .shell-feedback {
   position: fixed;
   z-index: 50;
   inset: auto 24px 24px auto;
-  width: min(360px, calc(100vw - 48px));
-  padding: 14px 16px;
-  border: 1px solid var(--line);
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  width: min(380px, calc(100vw - 48px));
+  box-sizing: border-box;
+  padding: 12px 10px 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--danger-text) 28%, var(--line));
   border-radius: 12px;
-  color: var(--danger-text, var(--ink));
+  color: var(--ink);
   background: var(--paper);
   box-shadow: var(--surface-shadow);
+  animation: shell-feedback-in 180ms ease-out;
 }
+.shell-feedback > .reference-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  color: var(--danger-text);
+}
+.shell-feedback p { flex: 1; margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.shell-feedback-close {
+  display: grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  margin: -2px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--subtle);
+  cursor: pointer;
+}
+.shell-feedback-close:hover { background: var(--canvas); color: var(--ink); }
+.shell-feedback-close .reference-icon { width: 14px; height: 14px; }
+@keyframes shell-feedback-in { from { transform: translateY(8px); opacity: 0; } }
 .shell-identity header {
   justify-content: flex-start;
 }
@@ -152,8 +200,9 @@
 .shell-identity .identity-stats {
   flex-wrap: wrap;
   gap: 12px 40px;
-  margin: 18px 0 16px;
-  padding: 0;
+  /* Centre the code and password in the card; the switch row stays at the bottom. */
+  margin: auto 0;
+  padding: 18px 0 16px;
 }
 
 .identity-stats .shell-identity-code {
@@ -164,6 +213,22 @@
 
 .shell-identity-code .reference-icon-button {
   color: inherit;
+}
+
+.identity-stats .shell-copied {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 18%);
+  font-size: var(--text-small);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 150ms ease, transform 150ms ease;
+  pointer-events: none;
+}
+
+.identity-stats .shell-copied.visible {
+  opacity: 1;
+  transform: none;
 }
 
 .shell-identity-code .reference-icon-button:hover {
@@ -183,6 +248,23 @@
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.shell-remote-label {
+  display: grid;
+  gap: 1px;
+  cursor: pointer;
+}
+
+.shell-remote-label small {
+  font-size: 12px;
+  opacity: .75;
+}
+
+.shell-password-switch:disabled,
+.shell-password-switch:disabled + .shell-remote-label {
+  cursor: not-allowed;
+  opacity: .6;
 }
 
 .shell-identity .shell-password-switch {
@@ -216,6 +298,14 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+.shell-password-editor .form-error:empty { display: none; }
+
+/* Revoking is set apart from the safe choices on the right. */
+.shell-password-actions .danger {
+  order: -1;
+  margin-inline-end: auto;
 }
 
 .shell-password-input {
@@ -364,24 +454,83 @@
   flex: none;
 }
 .shell-workspace .sidebar .nav-item:only-child { margin-top: 0; }
-.shell-workspace .desktop-detail { padding: 24px; }
-.shell-workspace .desktop-detail-head { justify-content: space-between; }
+.shell-workspace .desktop-detail { padding: 20px 22px; gap: 16px; }
+.shell-workspace .desktop-detail-head {
+  justify-content: space-between;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.shell-workspace .desktop-detail-head h2 { font-size: 17px; overflow-wrap: anywhere; }
+.desktop-detail-body { display: grid; gap: 12px; }
+.desktop-detail-body > p { margin: 0; color: var(--subtle); }
+.desktop-detail-body code { font: 650 15px var(--font-mono); letter-spacing: .04em; }
+.desktop-detail-body .host-preference-actions [role="status"] { color: var(--success); font-size: var(--text-small); }
+.desktop-detail button:has(> .reference-icon) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+.desktop-detail button > .reference-icon { flex: none; width: 16px; height: 16px; }
+.shell-workspace .desktop-detail-actions { padding-top: 14px; border-top: 1px solid var(--line); }
+.shell-workspace .desktop-detail-actions > button { flex: 1 1 0; }
 .shell-page-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
 .shell-page-heading h1 { margin: 0; }
+.shell-section-title {
+  margin: 0 0 10px;
+  color: var(--subtle);
+  font-size: var(--text-small);
+  font-weight: 650;
+  letter-spacing: .02em;
+}
+.session-history-list + .shell-section-title,
+.session-history-list ~ .shell-history { margin-top: 28px; }
 .shell-history { display: grid; gap: 10px; }
+.shell-history .shell-section-title { margin-bottom: 0; }
 .shell-history-row {
   display: grid; grid-template-columns: 72px minmax(0, 1fr) max-content;
-  align-items: center; gap: 16px; padding: 14px; border: 1px solid var(--line);
+  align-items: center; gap: 14px; padding: 12px; border: 1px solid var(--line);
   border-radius: var(--radius-panel); background: var(--paper);
 }
-.shell-history-art { overflow: hidden; aspect-ratio: 16 / 9; border-radius: 6px; position: relative; }
+.shell-history-art { overflow: hidden; aspect-ratio: 16 / 9; border-radius: var(--radius-control); position: relative; }
 .shell-history-row h2, .shell-history-row p { margin: 0; }
-.shell-history-row p { color: var(--subtle); }
+.shell-history-row h2 { font-size: var(--text-body); font-weight: 650; overflow-wrap: anywhere; }
+.shell-history-row p { margin-top: 4px; color: var(--subtle); font-size: var(--text-small); }
 .shell-surface { padding: 20px; }
 .shell-surface dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px; }
 .shell-surface dd { margin: 0; overflow-wrap: anywhere; color: var(--subtle); }
 .shell-setting-row { padding: 10px 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--line); }
 .shell-setting-row p { margin: 0; }
+.shell-switch-field { display: flex; flex: none; align-items: center; gap: 10px; }
+.shell-switch-state { color: var(--subtle); font-size: var(--text-small); }
+.shell-switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--subtle) 38%, transparent);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+.shell-switch::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+  transition: transform 150ms ease;
+  content: "";
+}
+.shell-switch[aria-checked="true"] { background: var(--success); }
+.shell-switch[aria-checked="true"]::after { transform: translateX(18px); }
+.shell-switch:disabled { opacity: .5; cursor: default; }
+.shell-switch:focus-visible { outline: 2px solid var(--plum); outline-offset: 2px; }
 .admin-table + button {
   margin-top: 12px;
 }
@@ -551,3 +700,15 @@
   align-items: center;
   gap: 8px;
 }
+.shell-entry .shell-entry-retry { margin-top: 18px; }
+
+/* Devices empty state: one compact line above the add-device card. */
+.shell-workspace .host-grid > .empty-state {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 2px;
+  padding: 4px 2px 6px;
+}
+.shell-workspace .host-grid > .empty-state > .reference-icon { width: 20px; height: 20px; color: var(--subtle); }
+.shell-workspace .host-grid > .empty-state > p { grid-column: 2; }

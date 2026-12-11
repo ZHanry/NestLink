@@ -141,8 +141,27 @@ impl Viewer {
                     ConnectionPasswordStatus::Unavailable
                 }
             }),
+            can_retry: self.retry_target().is_some(),
             stage,
         })
+    }
+
+    /// The directory device and mode of a failed attempt that may be retried.
+    /// Code-and-password attempts are not retried: the password must be
+    /// entered again, and a rejected password would only be rejected again.
+    pub(super) fn retry_target(&self) -> Option<(String, bool)> {
+        let connection = self.active.as_ref()?;
+        if connection.by_code || connection.process.is_some() {
+            return None;
+        }
+        let failed = match connection.terminal {
+            Some(stage) => stage == ConnectionStage::ViewerFailed,
+            None => connection.flow.stage() == Stage::Failed,
+        };
+        failed
+            .then(|| connection.directory_device_id.clone())
+            .flatten()
+            .map(|id| (id, connection.files))
     }
 
     fn pending_request<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a RemoteView> {

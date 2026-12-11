@@ -29,6 +29,7 @@ pub enum Icon {
     Settings,
     ChevronRight,
     Lock,
+    Alert,
 }
 
 #[component]
@@ -87,6 +88,7 @@ pub fn Glyph(icon: Icon) -> impl IntoView {
         Icon::Lock => {
             r#"<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 1 1 10 0v4"/>"#
         }
+        Icon::Alert => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>"#,
     };
     view! {
         <svg class="reference-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"

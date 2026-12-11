@@ -4,7 +4,9 @@ mod native;
 mod palette;
 mod panels;
 
-use leptos::{html, mount::mount_to_body, prelude::*, task::spawn_local};
+use leptos::{
+    html, leptos_dom::helpers::set_timeout, mount::mount_to_body, prelude::*, task::spawn_local,
+};
 use native::NativeBackend;
 use nestlink_ui_model::{
     DesktopAction, Device, DeviceFilter, LocalDeviceState, Problem, SessionStatus, WindowControl,
@@ -13,11 +15,19 @@ use nestlink_ui_model::{
 use nestlink_web_ui::{
     DeviceCard, Glyph, Icon, SettingsGroup, SignInPage, SignInState, WorkspaceBackend,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
 
 thread_local! { static ENGLISH: Cell<bool> = const { Cell::new(false) }; }
+
+/// How many task dialogs are open. A dialog shows its own errors inline, so
+/// the window-level notice stays hidden instead of repeating them behind it.
+#[derive(Clone, Copy)]
+struct OpenDialogs(RwSignal<u32>);
+
+/// How long the notice for a failed action stays up on its own.
+const ACTION_NOTICE: Duration = Duration::from_secs(6);
 
 fn t(chinese: &'static str, english: &'static str) -> &'static str {
     if ENGLISH.get() { english } else { chinese }
@@ -125,6 +135,8 @@ fn App() -> impl IntoView {
     let tunnel_query = RwSignal::new(String::new());
     let search_open = RwSignal::new(false);
     let settings_group = RwSignal::new(SettingsGroup::General);
+    let dialogs = RwSignal::new(0u32);
+    provide_context(OpenDialogs(dialogs));
     let sequence = Rc::new(Cell::new(0u64));
     let refresh = UnsyncCallback::new(move |()| {
         let current = sequence.get() + 1;
@@ -182,6 +194,38 @@ fn App() -> impl IntoView {
         transport_error
             .get()
             .or_else(|| model.with(|value| value.as_ref().and_then(|value| value.problem)))
+    };
+    // A dismissed notice stays hidden until that problem clears or changes.
+    let dismissed = RwSignal::new(None::<Problem>);
+    let notice = Memo::new(move |_| problem().filter(|current| dismissed.get() != Some(*current)));
+    let notice_round = Rc::new(Cell::new(0u64));
+    Effect::new(move |_| match problem() {
+        None => dismissed.set(None),
+        Some(current) if transport_error.get().is_some() => {
+            // A failed action fades on its own; account and service problems
+            // stay until they are resolved or dismissed.
+            let round = notice_round.get().wrapping_add(1);
+            notice_round.set(round);
+            let notice_round = notice_round.clone();
+            set_timeout(
+                move || {
+                    if notice_round.get() == round
+                        && transport_error.get_untracked() == Some(current)
+                    {
+                        dismissed.set(Some(current));
+                    }
+                },
+                ACTION_NOTICE,
+            );
+        }
+        Some(_) => {}
+    });
+    let dismiss_notice = move |_| {
+        if transport_error.get_untracked().is_some() {
+            transport_error.set(None);
+        } else {
+            dismissed.set(notice.get_untracked());
+        }
     };
     let sign_in = SignInState {
         username: RwSignal::new(String::new()),
@@ -345,6 +389,7 @@ fn App() -> impl IntoView {
                     <main class="shell-entry">
                         <section class="detail-pane">
                             <h1>{t("连接服务器", "Connect to your server")}</h1>
+                            <p>{t("输入你部署的 NestLink 服务器地址，之后即可用账号登录。", "Enter the address of your NestLink server, then sign in with your account.")}</p>
                             <form class="form-stack" on:submit=move |event: leptos::ev::SubmitEvent| {
                                 event.prevent_default();
                                 submit.run(DesktopAction::ChooseServer { origin: address.get_untracked() });
@@ -359,22 +404,43 @@ fn App() -> impl IntoView {
                         </section>
                     </main>
                 }.into_any(),
-                _ => view! {
-                    <main class="shell-entry">
-                        <section class="detail-pane">
-                            <h1>{if status() == SessionStatus::Unavailable { t("本机服务已断开", "Local service disconnected") }
-                                else { t("正在启动 NestLink", "Starting NestLink") }}</h1>
-                            <button type="button" class="secondary" on:click=move |_| {
-                                if model.with_untracked(Option::is_some) { submit.run(DesktopAction::Reconnect); }
-                                else { refresh.run(()); }
-                            }>{t("重试", "Retry")}</button>
-                        </section>
-                    </main>
-                }.into_any(),
+                _ => {
+                    // Starting normally needs no action; offer a retry only
+                    // once the local service is known to be unreachable.
+                    let stuck = move || status() == SessionStatus::Unavailable || (model.with(Option::is_none) && transport_error.get().is_some());
+                    view! {
+                        <main class="shell-entry">
+                            <section class="detail-pane">
+                                <div class="shell-entry-status">
+                                    <Show when=move || !stuck()><span class="shell-spinner" aria-hidden="true"></span></Show>
+                                    <div>
+                                        <h1>{move || if stuck() { t("本机服务已断开", "Local service disconnected") }
+                                            else { t("正在启动 NestLink", "Starting NestLink") }}</h1>
+                                        <p role="status">{move || if stuck() {
+                                            t("NestLink 后台服务没有响应。它通常会自动恢复，也可以立即重试。", "The NestLink background service isn't responding. It usually recovers on its own, or you can retry now.")
+                                        } else { t("正在连接本机服务…", "Connecting to the local service…") }}</p>
+                                    </div>
+                                </div>
+                                <Show when=stuck>
+                                    <button type="button" class="primary shell-entry-retry" on:click=move |_| {
+                                        if model.with_untracked(Option::is_some) { submit.run(DesktopAction::Reconnect); }
+                                        else { refresh.run(()); }
+                                    }>{t("重试", "Retry")}</button>
+                                </Show>
+                            </section>
+                        </main>
+                    }.into_any()
+                }
             }
         }}
-        <Show when=move || problem().is_some()>
-            <aside class="shell-feedback" role="alert">{move || { language.track(); problem().map(message).unwrap_or_default() }}</aside>
+        <Show when=move || notice.get().is_some() && dialogs.get() == 0>
+            <aside class="shell-feedback" role="alert">
+                <Glyph icon=Icon::Alert />
+                <p>{move || { language.track(); notice.get().map(message).unwrap_or_default() }}</p>
+                <button type="button" class="shell-feedback-close" on:click=dismiss_notice
+                    aria-label=move || { language.track(); t("关闭提示", "Dismiss") }
+                    title=move || { language.track(); t("关闭提示", "Dismiss") }><Glyph icon=Icon::Close /></button>
+            </aside>
         </Show>
     }
 }
@@ -393,6 +459,17 @@ fn DeviceHome(
     let filtering = RwSignal::new(false);
     let directory_filter = RwSignal::new(DeviceFilter::All);
     let selected = RwSignal::new(None::<String>);
+    // Esc closes the device panel, unless a dialog above it owns the key.
+    let dialogs = use_context::<OpenDialogs>();
+    let escape = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.key() == "Escape"
+            && selected.with_untracked(Option::is_some)
+            && dialogs.is_none_or(|OpenDialogs(open)| open.get_untracked() == 0)
+        {
+            selected.set(None);
+        }
+    });
+    on_cleanup(move || escape.remove());
     let copying = RwSignal::new(false);
     let list = RwSignal::new(false);
     let files = RwSignal::new(false);
@@ -565,7 +642,7 @@ fn DeviceHome(
                                     else { format!("{} · {}", t("本机", "This PC"), device.name) }
                                 })}</strong>
                                 <span class="shell-identity-os">"Windows"</span>
-                                <span class="identity-badge"><i class:online=move || local_device.with(|device| device.online)></i>
+                                <span class="identity-badge"><i class:online=move || local_device.with(|device| device.online && device.state == LocalDeviceState::Registered)></i>
                                     {move || local_device.with(|device| match device.state {
                                         LocalDeviceState::Registered if device.online => t("在线", "Online"),
                                         LocalDeviceState::Registered => t("离线", "Offline"),
@@ -581,10 +658,17 @@ fn DeviceHome(
                                         <button type="button" class="reference-icon-button" disabled=move || code.with(Option::is_none)
                                             aria-label=t("复制识别码", "Copy device code") title=t("复制识别码", "Copy device code")
                                             on:click=move |_| if let Some(value) = code.get_untracked() {
-                                                spawn_local(async move { copying.set(NativeBackend::copy(value).await.is_ok()); });
+                                                spawn_local(async move {
+                                                    let copied = NativeBackend::copy(value).await.is_ok();
+                                                    copying.set(copied);
+                                                    if copied {
+                                                        set_timeout(move || copying.set(false), Duration::from_secs(2));
+                                                    }
+                                                });
                                             }>
                                             <Glyph icon=Icon::Copy />
                                         </button>
+                                        <span class="shell-copied" aria-hidden="true" class:visible=move || copying.get()>{t("已复制", "Copied")}</span>
                                     </div>
                                 </div>
                                 <div><span>{t("临时密码", "Temporary password")}</span>
@@ -602,7 +686,7 @@ fn DeviceHome(
                             </div>
                             <footer>
                                 <div class="shell-password-switch-row">
-                                    <button type="button" class="shell-password-switch" role="switch"
+                                    <button type="button" class="shell-password-switch" role="switch" id="shell-remote-switch"
                                         aria-label=t("允许远程控制本机", "Allow remote control of this PC")
                                         aria-checked=move || model.with(|view| view.as_ref().is_some_and(|view| !view.remote_control_paused)).to_string()
                                         disabled=move || local_device.with(|device| device.state != LocalDeviceState::Registered)
@@ -610,7 +694,13 @@ fn DeviceHome(
                                             let paused = model.with_untracked(|view| view.as_ref().is_some_and(|view| view.remote_control_paused));
                                             submit.run(DesktopAction::AllowRemoteControl { enabled: paused });
                                         }></button>
-                                    <span aria-hidden="true">{t("允许远程控制本机", "Allow remote control of this PC")}</span>
+                                    // The text toggles the switch too; the switch itself carries the accessible name and state.
+                                    <label for="shell-remote-switch" class="shell-remote-label" aria-hidden="true">
+                                        <span>{t("允许远程控制本机", "Allow remote control of this PC")}</span>
+                                        <Show when=move || model.with(|view| view.as_ref().is_some_and(|view| view.remote_control_paused))>
+                                            <small>{t("已暂停，其他设备暂时无法连接", "Paused. Other devices can't connect for now")}</small>
+                                        </Show>
+                                    </label>
                                 </div>
                                 <span class="visually-hidden" role="status">{move || if copying.get() { t("已复制识别码", "Device code copied") } else { "" }}</span>
                                 <button type="button" on:click=move |_| open_settings()>
@@ -729,7 +819,10 @@ fn DeviceHome(
                                     } else if devices.with(Vec::is_empty) {
                                         t("还没有远程设备", "No remote devices yet")
                                     } else { t("没有匹配的设备", "No matching devices") }
-                                }}</h3></div>
+                                }}</h3>
+                                <Show when=move || devices.with(|devices| !devices.is_empty())>
+                                    <p>{t("换个名称或识别码试试，或切换上方的筛选。", "Try another name or device code, or change the filter above.")}</p>
+                                </Show></div>
                             </Show>
                             <For each=move || found.get() key=String::clone children=move |id| {
                                 let key = StoredValue::new(id.clone());

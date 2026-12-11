@@ -28,9 +28,13 @@ impl InputPermitWindow {
     fn check(&self, now: ClockSample) -> Result<(), WebRtcHostError> {
         let claims = self.permit.claims();
         claims.validate()?;
+        // A host clock behind the issuer is bounded by the monotonic deadline.
         if !claims.permissions.contains(&(Permission::Input as i32))
             || Instant::now() >= self.deadline
-            || now.unix_ms < claims.issued_at_unix_ms
+            || now
+                .unix_ms
+                .saturating_add(nestlink_protocol::MAX_ISSUER_CLOCK_AHEAD_MS)
+                < claims.issued_at_unix_ms
             || now.unix_ms >= claims.expires_at_unix_ms
         {
             return Err(WebRtcHostError::Permit);

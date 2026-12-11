@@ -1,7 +1,7 @@
 use super::session_history::{ObservedSession, observed_route};
 use nestlink_app_core::{
-    Action, BrowserHostStatus, NativeSessionStatus, OperationResult, OperationStatus, RemoteEffect,
-    Snapshot,
+    Action, BrowserHostStatus, NativeSessionStatus, OperationResult, OperationStatus, Page,
+    RemoteEffect, Snapshot,
 };
 use nestlink_app_ipc::wire::Command;
 use nestlink_desktop_bridge::Bridge;
@@ -41,6 +41,23 @@ struct Request {
     decided: bool,
     retry_at: Instant,
     problem: Option<Problem>,
+    automatic: Automatic,
+}
+
+/// Requests from the account's own devices can be accepted without a prompt.
+/// Trusted-device requests already carry a server-checked trust revision.
+#[derive(Debug, PartialEq, Eq)]
+enum Automatic {
+    /// Not evaluated yet; the card stays hidden while the request is reviewed.
+    Unchecked,
+    /// Refreshing the account's device list for this request.
+    Loading(u64),
+    /// The lookup succeeded and confirmed the controller's account.
+    OwnDevice,
+    /// The local user decides on the card.
+    Manual,
+    /// An automatic acceptance is in flight or done.
+    Accepting,
 }
 
 #[derive(PartialEq, Eq)]
@@ -63,9 +80,19 @@ struct Session {
 struct Trust {
     request: RemoteView,
     generation: u64,
-    pending: Option<(u64, bool)>,
+    pending: Option<(u64, TrustStep)>,
     loaded: bool,
+    refreshed_at: Option<Instant>,
     until: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrustStep {
+    /// Re-read the approved request: the decision's own view predates the
+    /// controller's first lease, and the trust write needs that live permit.
+    Refresh,
+    Load,
+    Write,
 }
 
 impl Host {
@@ -94,6 +121,9 @@ impl Host {
         }
         let request = self.request.as_ref()?;
         if request.decided || (Instant::now() >= request.deadline && request.decision.is_none()) {
+            return None;
+        }
+        if request.automatic != Automatic::Manual && request.problem.is_none() {
             return None;
         }
         let media_formats = request
@@ -352,6 +382,10 @@ impl Host {
         if let Some(request) = &mut self.request
             && request.generation == result.generation
         {
+            if request.automatic == Automatic::Loading(id) {
+                request.automatic = automatic_after_lookup(snapshot, &request.remote, succeeded);
+                return;
+            }
             if request.inspect == Some(id) {
                 request.inspect = None;
                 if succeeded
@@ -379,10 +413,12 @@ impl Host {
                         generation: request.generation,
                         pending: None,
                         loaded: false,
+                        refreshed_at: None,
                         until: Instant::now() + Duration::from_secs(120),
                     });
                 } else if !request.decided {
                     request.problem = Some(Problem::OperationFailed);
+                    request.automatic = Automatic::Manual;
                 }
                 return;
             }
@@ -395,6 +431,10 @@ impl Host {
 
     pub(super) fn rejected(&mut self, id: u64) {
         if let Some(request) = &mut self.request {
+            if request.automatic == Automatic::Loading(id) {
+                request.automatic = Automatic::Manual;
+                return;
+            }
             if request.inspect == Some(id) {
                 request.inspect = None;
                 request.problem = Some(Problem::OperationFailed);
@@ -403,6 +443,7 @@ impl Host {
             if request.decision.is_some_and(|(decision, _)| decision == id) {
                 request.decision = None;
                 request.problem = Some(Problem::OperationFailed);
+                request.automatic = Automatic::Manual;
                 return;
             }
         }
@@ -419,10 +460,12 @@ impl Host {
             }
         }
         if let Some(trust) = &mut self.trust
-            && let Some((pending, writing)) = trust.pending
+            && let Some((pending, step)) = trust.pending
             && pending == id
         {
-            if succeeded && !writing {
+            if succeeded && step == TrustStep::Refresh {
+                trust.pending = None;
+            } else if succeeded && step == TrustStep::Load {
                 trust.pending = None;
                 trust.loaded = true;
             } else {
@@ -457,6 +500,7 @@ impl Request {
             decided: false,
             retry_at: now,
             problem: None,
+            automatic: Automatic::Unchecked,
         }
     }
 
@@ -483,7 +527,32 @@ impl Request {
         } else if now >= self.deadline {
             self.retry_at = now + Duration::from_secs(1);
             let _ = self.decide(bridge, snapshot, None, false, true);
+        } else {
+            self.automate(bridge, snapshot);
         }
+    }
+
+    /// Accept a freshly confirmed device in the signed-in account. Other
+    /// pending requests need the card because they have no server trust revision.
+    fn automate(&mut self, bridge: &Bridge, snapshot: &Snapshot) {
+        self.automatic = match self.automatic {
+            Automatic::Unchecked => queue(
+                bridge,
+                snapshot,
+                Action::Load {
+                    page: Page::Devices,
+                },
+            )
+            .map_or(Automatic::Manual, Automatic::Loading),
+            Automatic::OwnDevice => {
+                let permissions = ui_permissions(&self.remote.permissions);
+                match self.decide(bridge, snapshot, Some(permissions), false, false) {
+                    Ok(()) => Automatic::Accepting,
+                    Err(_) => Automatic::Manual,
+                }
+            }
+            Automatic::Loading(_) | Automatic::Manual | Automatic::Accepting => return,
+        };
     }
 
     fn decide(
@@ -552,12 +621,36 @@ impl Trust {
         let Some(approved) = selected_session(snapshot, key).filter(|request| {
             request.host_device_id == self.request.host_device_id
                 && request.controller_device_id == self.request.controller_device_id
-                && request.lease_sequence > 0
         }) else {
             return;
         };
-        let writing = self.loaded;
-        let action = if writing {
+        if approved.lease_sequence == 0 {
+            // The view stored by the approval predates the first lease, and
+            // nothing else re-reads it while the session runs.
+            if self
+                .refreshed_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+            {
+                return;
+            }
+            self.refreshed_at = Some(Instant::now());
+            self.pending = queue(
+                bridge,
+                snapshot,
+                Action::InspectRemote {
+                    request_id: approved.id.clone(),
+                },
+            )
+            .ok()
+            .map(|id| (id, TrustStep::Refresh));
+            return;
+        }
+        let step = if self.loaded {
+            TrustStep::Write
+        } else {
+            TrustStep::Load
+        };
+        let action = if step == TrustStep::Write {
             let Some(devices) = snapshot
                 .trusted_devices
                 .data
@@ -583,7 +676,7 @@ impl Trust {
                 host_device_id: approved.host_device_id.clone(),
             }
         };
-        self.pending = queue(bridge, snapshot, action).ok().map(|id| (id, writing));
+        self.pending = queue(bridge, snapshot, action).ok().map(|id| (id, step));
     }
 }
 
@@ -619,6 +712,17 @@ fn identical_offer(a: &RemoteView, b: &RemoteView) -> bool {
         && a.paths == b.paths
         && a.expires_at_unix_ms == b.expires_at_unix_ms
         && b.status == "pending"
+}
+
+fn automatic_after_lookup(snapshot: &Snapshot, request: &RemoteView, succeeded: bool) -> Automatic {
+    if succeeded
+        && peer_device(snapshot, &request.controller_device_id)
+            .is_some_and(|device| !device.revoked)
+    {
+        Automatic::OwnDevice
+    } else {
+        Automatic::Manual
+    }
 }
 
 fn selected_session<'a>(snapshot: &'a Snapshot, key: &SessionKey) -> Option<&'a RemoteView> {
@@ -786,6 +890,96 @@ fn approve_permissions(requested: &[i32], selected: Vec<HostPermission>) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nestlink_protocol::api::{DeviceDescriptor, DeviceView, TrustedDeviceView};
+    use std::sync::Arc;
+
+    fn request(controller: &str) -> RemoteView {
+        RemoteView {
+            id: "request".into(),
+            controller_device_id: controller.into(),
+            host_device_id: "host".into(),
+            permissions: vec![Permission::View as i32, Permission::Input as i32],
+            paths: vec![nestlink_protocol::Path::Direct as i32],
+            nonce: "nonce".into(),
+            policy_revision: 1,
+            expires_at_unix_ms: 2_000,
+            status: "pending".into(),
+            lease_sequence: 0,
+            connection_generation: 1,
+            trust_revision: None,
+            password_revision: None,
+        }
+    }
+
+    fn device(id: &str, revoked: bool) -> DeviceView {
+        DeviceView {
+            device: DeviceDescriptor {
+                id: id.into(),
+                name: id.into(),
+                platform: "windows".into(),
+                public_key: String::new(),
+                capabilities: Vec::new(),
+                path_mode: "auto".into(),
+            },
+            revoked,
+            online: true,
+            last_seen_unix_ms: None,
+            connection_code: None,
+            thumbnail_unix_ms: None,
+        }
+    }
+
+    fn trusted(controller: &str, permissions: Vec<i32>, expires_at_unix_ms: u64) -> Snapshot {
+        let mut snapshot = Snapshot::default();
+        snapshot.trusted_devices.data = Some(Arc::new(nestlink_app_core::TrustedDevices {
+            host_device_id: "host".into(),
+            devices: vec![TrustedDeviceView {
+                host_device_id: "host".into(),
+                controller_device_id: controller.into(),
+                host_key_sha256: String::new(),
+                controller_key_sha256: String::new(),
+                permissions,
+                paths: vec![
+                    nestlink_protocol::Path::Direct as i32,
+                    nestlink_protocol::Path::Relay as i32,
+                ],
+                revision: 1,
+                expires_at_unix_ms,
+                active: true,
+            }],
+        }));
+        snapshot
+    }
+
+    #[test]
+    fn own_account_devices_are_accepted_without_a_prompt() {
+        let mut snapshot = Snapshot::default();
+        snapshot.devices.data = Some(Arc::new(vec![
+            device("own", false),
+            device("retired", true),
+        ]));
+        assert_eq!(
+            automatic_after_lookup(&snapshot, &request("own"), true),
+            Automatic::OwnDevice
+        );
+        for (controller, succeeded) in [("own", false), ("retired", true), ("other-account", true)]
+        {
+            assert_eq!(
+                automatic_after_lookup(&snapshot, &request(controller), succeeded),
+                Automatic::Manual
+            );
+        }
+    }
+
+    #[test]
+    fn cached_trust_does_not_approve_an_ordinary_pending_request() {
+        let permissions = vec![Permission::View as i32, Permission::Input as i32];
+        let snapshot = trusted("peer", permissions, u64::MAX);
+        assert_eq!(
+            automatic_after_lookup(&snapshot, &request("peer"), true),
+            Automatic::Manual
+        );
+    }
 
     #[test]
     fn card_selection_cannot_add_capabilities_or_remove_required_screen_permission() {

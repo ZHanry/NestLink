@@ -89,7 +89,10 @@ impl<'a> DisplayPermitWindow<'a> {
         let claims = self.current.ok_or(PeerError::Cancelled)?;
         if !self.now_monotonic_ms.is_finite()
             || self.now_monotonic_ms < 0.0
-            || self.now_unix_ms < claims.issued_at_unix_ms
+            || self
+                .now_unix_ms
+                .saturating_add(nestlink_protocol::MAX_ISSUER_CLOCK_AHEAD_MS)
+                < claims.issued_at_unix_ms
             || self.now_unix_ms >= claims.expires_at_unix_ms
         {
             return Err(PeerError::Expired);
@@ -104,7 +107,10 @@ impl<'a> DisplayPermitWindow<'a> {
             || self
                 .deadline_ms
                 .is_none_or(|deadline| !deadline.is_finite() || self.now_monotonic_ms >= deadline)
-            || self.now_unix_ms < pinned.issued_at_unix_ms
+            || self
+                .now_unix_ms
+                .saturating_add(nestlink_protocol::MAX_ISSUER_CLOCK_AHEAD_MS)
+                < pinned.issued_at_unix_ms
             || self.now_unix_ms >= pinned.expires_at_unix_ms
         {
             return Err(PeerError::Expired);

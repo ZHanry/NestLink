@@ -1,6 +1,6 @@
 # 安全报告 / Security reports
 
-当前源码版本为 `2.0.1`。对应的 GitHub Release 记录发布源码、软件包校验值、签名与验收状态。此前发布保留各自的原始材料。
+当前源码版本为 `2.1.0`。对应的 GitHub Release 记录发布源码、软件包校验值、签名与验收状态。此前发布保留各自的原始材料。
 
 请通过 [GitHub 私密漏洞报告](https://github.com/ZHanry/NestLink/security/advisories/new) 报告权限绕过、凭据泄露或其他漏洞。注明版本、构建提交、最小复现、影响范围和经过脱敏的日志，避免把敏感信息放入公开 Issue。维护者尚未承诺响应时限或漏洞奖励。
 

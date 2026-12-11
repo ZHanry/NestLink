@@ -66,6 +66,8 @@ fn bundled_host_page(url: &tauri::Url, asset: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Popups {
     previous: [Option<HostNotice>; 2],
+    /// The request ticket already announced through the notification area.
+    announced: Option<u32>,
 }
 
 impl Popups {
@@ -84,18 +86,26 @@ impl Popups {
             };
             if let Some(view) = &notice {
                 let fresh = self.previous[i].as_ref().map(ticket) != Some(ticket(view));
-                if fresh {
-                    if self.previous[i].is_none() {
-                        place(app, &window, i == 0);
-                    }
-                    if i == 0
-                        && let Ok(tray) = tray.lock()
+                if fresh && self.previous[i].is_none() {
+                    place(app, &window, i == 0);
+                }
+                let shown = window.show().is_ok();
+                if i == 0 && self.announced != Some(ticket(view)) {
+                    self.announced = Some(ticket(view));
+                    if let Ok(tray) = tray.lock()
                         && let Some(tray) = tray.as_ref()
                     {
-                        tray.remote_request_notification();
+                        // The request card is the notification. A Windows toast
+                        // would open in the same corner at the same moment, so
+                        // it is only the fallback when the card cannot appear.
+                        if shown {
+                            tray.remote_request_attention();
+                        } else {
+                            tray.remote_request_notification();
+                        }
                     }
                 }
-                if window.show().is_err() {
+                if !shown {
                     continue;
                 }
             } else if window.hide().is_err() {

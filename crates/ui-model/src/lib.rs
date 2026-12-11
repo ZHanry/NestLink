@@ -130,6 +130,9 @@ pub struct ConnectionView {
     pub stage: ConnectionStage,
     pub can_cancel: bool,
     pub password: Option<ConnectionPasswordStatus>,
+    /// A failed attempt to a directory device can be started again as is.
+    #[serde(default)]
+    pub can_retry: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -344,6 +347,8 @@ pub enum DesktopAction {
         password: Zeroizing<String>,
     },
     DismissConnection,
+    /// Start the failed connection again with the same device and mode.
+    RetryConnection,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]

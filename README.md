@@ -33,7 +33,7 @@ Windows 端登记本机、发布内网服务并提供远程桌面；Web 端用�
 5. **放开连接策略。** 新部署默认 `deny / direct_only / disabled`，跨网络远控和公开服务都不可用。在“设置 › 管理 › 网络策略与配额”中按需将转发设为 `allow`、路径设为 `direct_preferred`，见[跨网络连接说明](docs/REMOTE-CONNECTION.md)。
 6. **安装 Windows 客户端。** 在被控电脑运行安装器，填入同一管理地址并登录，本机自动登记；之后即可在 Web 或另一台 Windows 上发起远控、发布内网服务。
 
-当前源码版本为 **2.0.1**。Windows 安装器默认打开新版 WebView2 工作区，并保留 1.0 RC 的本机数据。Windows 客户端、Linux 服务端和 Web 静态包的下载、校验值与验收状态见 [GitHub Releases](https://github.com/ZHanry/NestLink/releases)。
+当前源码版本为 **2.1.0**。Windows 安装器默认打开新版 WebView2 工作区，并保留 1.0 RC 的本机数据。Windows 客户端、Linux 服务端和 Web 静态包的下载、校验值与验收状态见 [GitHub Releases](https://github.com/ZHanry/NestLink/releases)。
 
 全部发行构建和打包在 GitHub Actions 执行。工作流从同一提交生成 Windows 安装器、Linux 服务端包和 Web 静态包，并附上 MiniRTC 对应源代码及 SHA-256 校验清单。当前平台范围以 [product-scope.json](config/product-scope.json) 为准；Android 源码、JNI、APK 和 CI 已移除，旧平台记录仅作为历史证据保留。
 

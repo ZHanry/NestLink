@@ -3585,10 +3585,16 @@ async fn make_peer_with_configuration(
     if let Some(observer) = observer {
         ephemeral.set_connectivity_observer(observer);
     }
-    if paths.selected.is_some() {
-        let filter = paths.clone();
-        settings.set_ip_filter(Box::new(move |address| filter.allows_ip(address)));
-    }
+    // Peers reject a whole signal that names an address outside the shared
+    // policy, so never gather one: VPN and proxy TUN adapters commonly sit in
+    // reserved ranges (Clash-style fake-IP uses 198.18.0.0/15, CGNAT overlays
+    // use 100.64.0.0/10) and would otherwise block every direct connection.
+    let selected = paths.selected.is_some();
+    let filter = paths.clone();
+    settings.set_ip_filter(Box::new(move |address| {
+        nestlink_protocol::signaling::safe_peer_address(address)
+            && (!selected || filter.allows_ip(address))
+    }));
     ephemeral.set_turn_stream_factory(turn_stream::factory(Arc::clone(&paths)));
     ephemeral.set_socket_factory(Arc::new(move |address| paths.bind_udp(address)));
     settings.set_udp_network(webrtc::ice::udp_network::UDPNetwork::Ephemeral(ephemeral));
@@ -5510,6 +5516,9 @@ mod tests {
         let registry = register_default_interceptors(Registry::new(), &mut media)?;
         let mut settings = SettingEngine::default();
         settings.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+        // A real browser hides host addresses behind mDNS names; this stand-in
+        // must likewise not offer a proxy TUN address that the host rejects.
+        settings.set_ip_filter(Box::new(nestlink_protocol::signaling::safe_peer_address));
         let api = APIBuilder::new()
             .with_media_engine(media)
             .with_interceptor_registry(registry)
