@@ -5233,6 +5233,8 @@ mod tests {
     mod data_loopback_tests;
     #[path = "feedback_tests.rs"]
     mod feedback_tests;
+    #[path = "ice_socket_release_tests.rs"]
+    mod ice_socket_release_tests;
     #[path = "input_renewal_tests.rs"]
     mod input_renewal_tests;
     #[path = "turn_fallback_tests.rs"]

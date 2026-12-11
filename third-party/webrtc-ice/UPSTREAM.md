@@ -122,3 +122,14 @@ gathering excludes stream authorities. Relay candidates use the UDP address
 allocated by the node regardless of the transport to that node. The pinned
 baseline inventory and reviewed overlay paths are in
 `config/dependency-forks.json`; candidate packaging verifies both sources.
+
+Local mDNS query shutdown (`src/agent/mod.rs`): a remote `.local` host candidate
+starts a lookup task that holds the agent. `webrtc-mdns` repeats an unanswered
+query forever, and upstream never wired its close signal (the TODO in
+`resolve_and_add_multicast_candidate`), so a browser name that cannot resolve,
+as on any cross-network session, kept the closed agent alive. Its checklist then
+kept every paired host and server-reflexive socket bound, along with the agent's
+mDNS socket, for the life of the process. `Agent::close` and dropping the agent
+now end these lookups. NestLink's
+`closed_peer_releases_checked_ice_sockets_despite_unresolved_mdns` regression
+rebinds the exact ports that sent checks after close; it fails without this change.

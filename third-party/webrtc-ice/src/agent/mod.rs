@@ -34,7 +34,7 @@ use stun::fingerprint::*;
 use stun::integrity::*;
 use stun::message::*;
 use stun::xoraddr::*;
-use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::sync::{broadcast, mpsc, watch, Mutex};
 use tokio::time::{Duration, Instant};
 use util::vnet::net::*;
 use util::Buffer;
@@ -110,6 +110,9 @@ pub struct Agent {
     pub(crate) mdns_mode: MulticastDnsMode,
     pub(crate) mdns_name: String,
     pub(crate) mdns_conn: Option<Arc<DnsConn>>,
+    // Remote mDNS lookups wait on this. An unresolvable name never ends its
+    // query, so close (or drop) must stop it to release the agent's sockets.
+    pub(crate) mdns_queries_closed: watch::Sender<bool>,
     pub(crate) net: Arc<Net>,
 
     // 1:1 D-NAT IP address mapping
@@ -207,6 +210,7 @@ impl Agent {
             mdns_mode,
             mdns_name,
             mdns_conn,
+            mdns_queries_closed: watch::channel(false).0,
             net,
             ext_ip_mapper: Arc::new(ext_ip_mapper),
             gathering_state: Arc::new(AtomicU8::new(0)), //GatheringState::New,
@@ -291,12 +295,21 @@ impl Agent {
             let ai = Arc::clone(&self.internal);
             let host_candidate = Arc::clone(c);
             let mdns_conn = self.mdns_conn.clone();
+            let mut closed = self.mdns_queries_closed.subscribe();
             tokio::spawn(async move {
                 if let Some(mdns_conn) = mdns_conn {
-                    if let Ok(candidate) =
-                        Self::resolve_and_add_multicast_candidate(mdns_conn, host_candidate).await
-                    {
-                        ai.add_remote_candidate(&candidate).await;
+                    // The query repeats until answered. Without this, a name
+                    // that never resolves keeps the closed agent, its mDNS
+                    // socket and every paired candidate socket alive.
+                    tokio::select! {
+                        biased;
+                        // An error means the agent was dropped: stop as well.
+                        _ = async { let _ = closed.wait_for(|done| *done).await; } => {}
+                        resolved = Self::resolve_and_add_multicast_candidate(mdns_conn, host_candidate) => {
+                            if let Ok(candidate) = resolved {
+                                ai.add_remote_candidate(&candidate).await;
+                            }
+                        }
                     }
                 }
             });
@@ -350,6 +363,7 @@ impl Agent {
             udp_mux.remove_conn_by_ufrag(&ufrag).await;
         }
 
+        self.mdns_queries_closed.send_replace(true);
         Self::close_multicast_conn(&self.mdns_conn).await;
 
         //FIXME: deadlock here

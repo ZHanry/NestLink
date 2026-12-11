@@ -20,8 +20,9 @@
       "local_overlay": {
         "path": "third-party/webrtc-ice",
         "files": {
-          "UPSTREAM.md": "d949822a10c8650a504ba4b397e4c3708747deb23216d9f8c98a3b477dcf804c",
+          "UPSTREAM.md": "a654ea9e2c0bc6282c3e2fd62967d2d4683ae036a5b716823335aa3d582094ce",
           "src/agent/agent_gather.rs": "ce66e64854602350db6ea2ae7144228bd2890b886444371ba572b5e8983572f1",
+          "src/agent/mod.rs": "bf6d3bf86f0aa4e2f56b741592c672cce49967cd63c4e9a7702df7b0ef6c5942",
           "src/udp_network.rs": "3fbb8e1e5486023e0b487791b7a35f3454489f4e390dccaba2eb1ba104d6c43a"
         }
       }
