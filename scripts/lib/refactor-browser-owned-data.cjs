@@ -147,6 +147,14 @@ async function request(page, ready, args) {
     await page.locator(selector).click();
     check(await page.$eval(selector, input => input.checked), 'Permission UI did not accept the explicit request');
   }
+  // The owned host approves only the fixture's file and media permissions.
+  for (const index of [5, 6]) {
+    const selector = `${options} .access-option:nth-of-type(${index}) input`;
+    if (await page.$eval(selector, input => input.checked)) await page.locator(selector).click();
+    check(!await page.$eval(selector, input => input.checked), 'Clipboard access is outside the owned fixture');
+  }
+  await page.locator(options + ' .access-settings > summary').click();
+  await page.select(options + ' select[name="connection-route"]', 'direct_only');
 }
 
 function records(args) {
@@ -464,13 +472,13 @@ async function filesOnly(page, ready, args, report) {
   const revoke = id => page.waitForResponse(response => response.request().method() === 'DELETE'
     && new URL(response.url()).pathname === '/api/v3/remote/' + id && response.status() === 204);
   const cancelResponse = revoke(cancelled);
-  await page.locator('.remote-actions button.danger').click();
+  await page.locator('.connection-card-actions button.secondary').click();
   await cancelResponse;
-  await page.waitForFunction(() => !document.querySelector('.retry-cleanup-slot button')
-    && document.querySelector('.remote-footer > button.primary')?.disabled === false);
+  await page.waitForFunction(() => !document.querySelector('#remote-session')
+    && document.querySelector('.desktop-detail-actions > button.primary')?.disabled === false);
   check(await page.evaluate(() => window.__nativeProbePeers.length === 0), 'Cancelling before approval created a peer');
   data.cancelled_before_approval = cancelled;
-  await page.locator('.remote-footer > button.primary').click();
+  await page.locator('.desktop-detail-actions > button.primary').click();
   await page.waitForFunction(() => {
     const panel = document.querySelector('.file-session-stage .remote-data-panel');
     return panel?.open && panel.querySelector('.remote-data-approvals input')?.disabled === false;
