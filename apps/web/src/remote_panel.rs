@@ -1338,7 +1338,7 @@ pub fn RemotePanel(
                         <button hidden=move || !picture.get() || route.with(Option::is_none) class="secondary session-network" type="button"
                             title=move || statistics.with(|value| connection_summary(value.as_ref())) on:click=move |_| open_tool("remote-performance-title", false)>
                             <span class="presence-dot online"></span>
-                            {move || {
+                            <span class="session-network-label">{move || {
                                 let Some(path) = route.get() else { return String::new() };
                                 let mut label = match path {
                                     SelectedPath::Direct => t("直连", "Direct"),
@@ -1356,7 +1356,7 @@ pub fn RemotePanel(
                                     }
                                 });
                                 label
-                            }}
+                            }}</span>
                         </button>
                         <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("会话工具", "Session tools") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><Glyph icon=Icon::More /><span class="visually-hidden">{move || t("会话工具", "Session tools")}</span></button>
                         <button hidden=move || !picture.get() class="secondary session-tool" type="button"

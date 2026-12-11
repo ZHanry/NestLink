@@ -472,13 +472,13 @@ async function filesOnly(page, ready, args, report) {
   const revoke = id => page.waitForResponse(response => response.request().method() === 'DELETE'
     && new URL(response.url()).pathname === '/api/v3/remote/' + id && response.status() === 204);
   const cancelResponse = revoke(cancelled);
-  await page.locator('.connection-card-actions button.secondary').click();
+  await page.locator('.remote-actions button.danger').click();
   await cancelResponse;
-  await page.waitForFunction(() => !document.querySelector('#remote-session')
-    && document.querySelector('.desktop-detail-actions > button.primary')?.disabled === false);
+  await page.waitForFunction(() => !document.querySelector('.retry-cleanup-slot button')
+    && document.querySelector('.remote-footer > button.primary')?.disabled === false);
   check(await page.evaluate(() => window.__nativeProbePeers.length === 0), 'Cancelling before approval created a peer');
   data.cancelled_before_approval = cancelled;
-  await page.locator('.desktop-detail-actions > button.primary').click();
+  await page.locator('.remote-footer > button.primary').click();
   await page.waitForFunction(() => {
     const panel = document.querySelector('.file-session-stage .remote-data-panel');
     return panel?.open && panel.querySelector('.remote-data-approvals input')?.disabled === false;

@@ -471,6 +471,17 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   width: auto;
 }
 
+.remote-actions .session-network {
+  flex: 0 0 auto;
+  inline-size: clamp(136px, calc(100vw - 600px), 202px);
+}
+
+.session-network-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
 .remote-streaming .remote-actions .secondary {
   border-color: color-mix(in srgb, var(--media-foreground) 20%, transparent);
   border-radius: 20px;
