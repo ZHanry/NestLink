@@ -192,21 +192,25 @@ async function workspaces(page, args, report) {
         'The device card must keep its identifier in the details panel');
       await hostRow.click();
       await page.locator('.desktop-detail .connection-facts:has(.device-facts) > summary').click();
-      const id = await page.$eval('.desktop-detail .device-facts code', code => code.textContent);
-      check(id.trim().length > 0, 'The device details must show its identifier');
-      const host = { id, title };
+      const code = await page.$eval('.desktop-detail .device-facts code', code => code.textContent.trim());
+      check(code.length > 0, 'The device details must show its connection code');
       await namedClick(page, '.back-to-devices', ['返回设备', 'Back to devices']);
       const search = page.locator('#device-search').setTimeout(3000);
-      await search.fill(host.id + '-missing');
+      await search.fill(code + '-missing');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('.connect-submit').disabled
         && document.querySelector('.desktop-detail').hidden && !document.querySelector('#remote-session'));
-      await search.fill(host.id);
-      await page.waitForFunction(() => !document.querySelector('.connect-submit').disabled);
-      await page.keyboard.press('Enter');
+      await search.fill(code);
+      await page.waitForFunction(() => !document.querySelector('.connect-submit').disabled &&
+        !document.querySelector('#remote-session'));
+      facts.known_device_code_enabled_connect = true;
+      // Submitting a known online device now starts a session. Open the row
+      // for the access review so the fixture still starts just one session.
+      await search.fill('');
+      await hostRow.click();
       await page.waitForFunction(title => document.activeElement?.id === 'selected-device-title'
-        && document.activeElement.textContent === title && !document.querySelector('#remote-session'), {}, host.title);
-      facts.known_device_id_opened_access_review = true;
+        && document.activeElement.textContent === title && !document.querySelector('#remote-session'), {}, title);
+      facts.device_row_opened_access_review = true;
     } else {
       await page.locator('.desktop-directory .host-identity').setTimeout(5000).click();
     }
