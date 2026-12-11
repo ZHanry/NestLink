@@ -862,7 +862,9 @@ pub struct WebRtcHostPeer {
     audio_track: Option<Arc<TrackLocalStaticSample>>,
     video_sender: Option<Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>>,
     media_started: bool,
-    stop_monitor: JoinHandle<()>,
+    /// The peer guard. Once cancelled it closes the peer and exits, so it is
+    /// joined or detached, never aborted: see `join_peer_guard`.
+    stop_monitor: Option<JoinHandle<()>>,
     lease_stop_worker: Option<JoinHandle<Result<(), RemoteError>>>,
     lease_stop_failed: Option<bool>,
     input_worker: Option<JoinHandle<()>>,
@@ -1229,7 +1231,7 @@ impl WebRtcHostPeer {
             video_preflight: None,
             video_format: VideoFormat::Vp8,
             media_started: false,
-            stop_monitor,
+            stop_monitor: Some(stop_monitor),
             lease_stop_worker: None,
             lease_stop_failed: None,
             input_worker: None,
@@ -1899,7 +1901,8 @@ impl WebRtcHostPeer {
 
     /// Stop the lease and close the peer while preserving both outcomes.
     /// Product lifecycle code should use this report API so capture cleanup
-    /// remains visible even if peer.close itself fails.
+    /// remains visible even if peer.close itself fails. It returns only once
+    /// the peer has finished closing, also when the peer guard started first.
     pub async fn close_with_reason_report(&mut self, reason: StopReason) -> WebRtcHostCloseReport {
         self.cancel_tx.send_replace(true);
         let lease_stop_failed = self.stop_lease_for_close(reason).await;
@@ -1907,8 +1910,12 @@ impl WebRtcHostPeer {
             let stopped = lease.subscribe_stopped();
             *stopped.borrow()
         });
+        // The cancel above also makes the peer guard close the peer. If the
+        // guard started first, this close returns at once, so the guard's
+        // join below is what waits for the ICE agent and transports to close.
         let peer_close_failed = self.peer.close().await.is_err();
-        self.stop_monitor.abort();
+        let guard_failed = join_peer_guard(&mut self.stop_monitor).await;
+        let peer_close_failed = peer_close_failed || guard_failed;
         let input_worker_cleanup_failed =
             drain_input_worker(&mut self.input_worker, INPUT_WORKER_DRAIN_TIMEOUT).await;
         let data_worker_cleanup_failed = drain_data_runtime(&mut self.data_runtime, reason).await;
@@ -3180,8 +3187,10 @@ impl WebRtcHostPeer {
 
 impl Drop for WebRtcHostPeer {
     fn drop(&mut self) {
+        // The cancelled guard closes the peer and exits. Aborting it could cut
+        // that close short and leave the ICE agent and its sockets open, so
+        // the guard is handed to the cleanup owner or left to finish detached.
         self.cancel_tx.send_replace(true);
-        self.stop_monitor.abort();
         if self.cleanup_complete {
             return;
         }
@@ -3190,6 +3199,7 @@ impl Drop for WebRtcHostPeer {
         }
         let mut owner = InputCleanupOwner {
             peer: self.peer.clone(),
+            peer_guard: self.stop_monitor.take(),
             cancel_tx: self.cancel_tx.clone(),
             lease: self.lease.clone(),
             lease_stop_worker: self.lease_stop_worker.take(),
@@ -3269,8 +3279,22 @@ async fn drain_media_workers(workers: &mut Vec<JoinHandle<()>>) -> bool {
     false
 }
 
+/// Waits for the peer guard to exit without cancelling it, and reports whether
+/// it ended abnormally (a panic, or its runtime shutting down). Awaiting by
+/// mutable reference keeps the handle if this wait is dropped, so a retried
+/// close or the drop-time cleanup owner still joins the guard.
+async fn join_peer_guard(guard: &mut Option<JoinHandle<()>>) -> bool {
+    let Some(handle) = guard.as_mut() else {
+        return false;
+    };
+    let result = handle.await;
+    *guard = None;
+    result.is_err()
+}
+
 struct InputCleanupOwner {
     peer: Arc<RTCPeerConnection>,
+    peer_guard: Option<JoinHandle<()>>,
     cancel_tx: watch::Sender<bool>,
     lease: Option<LeaseControl>,
     lease_stop_worker: Option<JoinHandle<Result<(), RemoteError>>>,
@@ -3284,7 +3308,11 @@ impl InputCleanupOwner {
     async fn run(mut self) {
         self.cancel_tx.send_replace(true);
         let lease_stop_failed = self.stop_lease().await;
+        // As in `close_with_reason_report`: when the guard is already closing
+        // the peer, this close returns at once and the join waits for it.
         let peer_close_failed = self.peer.close().await.is_err();
+        let guard_failed = join_peer_guard(&mut self.peer_guard).await;
+        let peer_close_failed = peer_close_failed || guard_failed;
         let input_worker_cleanup_failed =
             drain_input_worker(&mut self.input_worker, INPUT_WORKER_DRAIN_TIMEOUT).await;
         let data_worker_cleanup_failed =
@@ -3354,6 +3382,7 @@ impl Drop for InputCleanupOwner {
         self.cancel_tx.send_replace(true);
         let owner = InputCleanupOwner {
             peer: self.peer.clone(),
+            peer_guard: self.peer_guard.take(),
             cancel_tx: self.cancel_tx.clone(),
             lease: self.lease.take(),
             lease_stop_worker: self.lease_stop_worker.take(),
@@ -5237,6 +5266,8 @@ mod tests {
     mod ice_socket_release_tests;
     #[path = "input_renewal_tests.rs"]
     mod input_renewal_tests;
+    #[path = "peer_guard_close_tests.rs"]
+    mod peer_guard_close_tests;
     #[path = "turn_fallback_tests.rs"]
     mod turn_fallback_tests;
     #[path = "video_tests.rs"]
@@ -5596,8 +5627,27 @@ mod tests {
         host_identity: &DeviceIdentity,
         controller_key: [u8; 32],
     ) -> TestResult<WebRtcHostPeer> {
-        let (peer, video_track, audio_track, video_sender) =
+        let (peer, video_track, _, video_sender) =
             make_peer_with_mdns(permit, false, MulticastDnsMode::Disabled).await?;
+        test_host_peer_with(
+            peer,
+            video_track,
+            video_sender,
+            permit,
+            host_identity,
+            controller_key,
+        )
+    }
+
+    /// Host state around `peer` without audio, a lease, workers or a peer guard.
+    fn test_host_peer_with(
+        peer: Arc<RTCPeerConnection>,
+        video_track: Arc<TrackLocalStaticRTP>,
+        video_sender: Option<Arc<webrtc::rtp_transceiver::rtp_sender::RTCRtpSender>>,
+        permit: &VerifiedPermit,
+        host_identity: &DeviceIdentity,
+        controller_key: [u8; 32],
+    ) -> TestResult<WebRtcHostPeer> {
         let (permit_tx, permit_rx) = watch::channel(permit.clone());
         let (_state_tx, state_rx) = watch::channel(peer.connection_state());
         let (cancel_tx, _) = watch::channel(false);
@@ -5650,12 +5700,12 @@ mod tests {
             controller_key,
             media: None,
             video_track,
-            audio_track,
+            audio_track: None,
             video_sender,
             video_preflight: None,
             video_format: VideoFormat::Vp8,
             media_started: false,
-            stop_monitor: tokio::spawn(std::future::pending()),
+            stop_monitor: None,
             lease_stop_worker: None,
             lease_stop_failed: None,
             input_worker: None,
@@ -6047,7 +6097,7 @@ mod tests {
             video_preflight: None,
             video_format: VideoFormat::Vp8,
             media_started: false,
-            stop_monitor: tokio::spawn(std::future::pending()),
+            stop_monitor: None,
             lease_stop_worker: None,
             lease_stop_failed: None,
             input_worker: None,
@@ -6477,7 +6527,7 @@ mod tests {
             video_preflight: None,
             video_format: VideoFormat::Vp8,
             media_started: false,
-            stop_monitor: tokio::spawn(std::future::pending()),
+            stop_monitor: None,
             lease_stop_worker: None,
             lease_stop_failed: None,
             input_worker: None,
