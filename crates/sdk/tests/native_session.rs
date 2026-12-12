@@ -46,6 +46,15 @@ fn trust(deployment_id: &str, issuer: [u8; 32]) -> DeploymentTrust {
 }
 
 fn interface_address() -> Result<IpAddr> {
+    // Match the app-core fixtures on hosts with a VPN or a virtual default route.
+    if let Some(value) = std::env::var_os("NESTLINK_TEST_PRIVATE_IPV4") {
+        let address: std::net::Ipv4Addr = value.to_str().ok_or("Invalid IPv4 override")?.parse()?;
+        if !address.is_private() {
+            return Err("Test interface must be a private IPv4 address".into());
+        }
+        std::net::UdpSocket::bind((address, 0))?;
+        return Ok(IpAddr::V4(address));
+    }
     if_addrs::get_if_addrs()?
         .into_iter()
         .find(|interface| {

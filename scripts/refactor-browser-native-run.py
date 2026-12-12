@@ -327,10 +327,18 @@ def validate_workspace_ui(ui):
         permissions = {}
     for field in ("toggled_through_ui", "requested_values_preserved"):
         require(permissions.get(field) is True, "permissions-" + field)
+    # Authorization is visible before the optional permissions; transport comes last.
+    def selected(control, expected):
+        return (control.get("tag") == "SELECT" and control.get("type") == "select-one"
+                and control.get("value") == expected)
+
     values = permissions.get("before")
     require(isinstance(values, list) and len(values) == 8
-            and all(isinstance(value, dict) and value.get("tag") == tag
-                    for value, tag in zip(values, ["INPUT"] * 6 + ["SELECT"] * 2)), "permission-controls")
+            and all(isinstance(control, dict) for control in values)
+            and selected(values[0], "local_approval") and selected(values[-1], "direct_only")
+            and all(control.get("tag") == "INPUT" and control.get("type") == "checkbox"
+                    and type(control.get("checked")) is bool for control in values[1:-1]),
+            "permission-controls")
     require(geometry_complete(ui.get("pending_frame"), UI_VIEWPORTS[0], ("card", "cancel"), ("cancel",)),
             "pending-card-and-cancel")
     clicks = ui.get("trusted_clicks")

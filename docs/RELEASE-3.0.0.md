@@ -30,6 +30,14 @@
 
 开发回归覆盖：授权与网络策略、设备登记、组网成员和邀请、会话恢复、媒体及输入释放、真实本机 HTTP 控制面与 QUIC/TCP 转发和停止、服务审批与取消、向导输入校验、Android 地址边界、桌面界面与 IPC 夹具。界面夹具只验证交互与布局，不代表双机远控。Windows 原生网络用例需要可绑定的私网网卡；若默认路由是基准测试虚拟网卡，可为测试显式设置 `NESTLINK_TEST_PRIVATE_IPV4`，不改变生产策略。
 
+### 发行前实测记录
+
+- [x] 布局调整后的桌面回归：[Windows 与 Linux 工作流](https://github.com/ZHanry/NestLink/actions/runs/48921397745)通过。使用模拟数据的 Windows 工作台检查了首页、授权、穿透、组网、登录、深色和窄窗口；它不验证真实设备在线情况。
+- [x] 在本地 HTTPS 测试环境用 Edge 加载 GitHub Actions 生成的 Web 包，以测试账号检查 320、390、430、844 像素宽的 28 个页面状态，并在独立会话验证真实文件传输。这里用的是移动视口，不是 Android 设备。
+- [x] Android 地址限制测试、APK 签名与对齐检查。应用 ID 为 `org.nestlink.client`，证书 SHA-256 为 `da3439aca076d2a1ca9ec431eaf30d7635a6bf1a95e760835c556e71bec80c47`；不能覆盖不同应用 ID 的旧客户端。
+- [ ] [布局调整后的浏览器回归](https://github.com/ZHanry/NestLink/actions/runs/48921397726)中 Chrome、Firefox、Edge 都完成约 36 秒、约 10 fps 的合成桌面测试，但旧校验器仍按旧顺序读取授权控件，任务判失败。已同步校验器并增加反例，最终重跑结果见发布说明。
+- [ ] Windows 本地合成桌面测试协商到 AV1，未通过限定 VP8 的检查。指定物理私网网卡后原生 SDK 常规会话可用，专用 MiniRTC 用例实际选择 QUIC，未通过强制 WebRTC 的断言。不能据此承诺所有环境都使用 WebRTC。
+
 本地 SDK `private_services` 并行测试两轮分别出现一次 QUIC 端点提前退出、一次多路复用租约测试失败；改为单线程复跑 32 项通过、3 项专用 Windows 权限测试跳过。尚未排除并发时序问题，不将其计作稳定性通过。
 
 以下项目必须独立记录，未经实测不得视为通过：

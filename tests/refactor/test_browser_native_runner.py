@@ -25,7 +25,12 @@ def completed_workspace_ui():
           "pending_frame": geometry(RUNNER.UI_VIEWPORTS[0], ("card", "cancel")),
           "steady_layout_samples": [geometry(RUNNER.UI_VIEWPORTS[0], session) for _ in range(3)],
           "permissions": {"toggled_through_ui": True, "requested_values_preserved": True,
-              "before": [{"tag": tag} for tag in ["INPUT"] * 6 + ["SELECT"] * 2],
+              "before": [
+                  {"tag": "SELECT", "type": "select-one", "value": "local_approval", "checked": None},
+                  *({"tag": "INPUT", "type": "checkbox", "value": "on", "checked": checked}
+                    for checked in (True, True, True, True, False, False)),
+                  {"tag": "SELECT", "type": "select-one", "value": "direct_only", "checked": None},
+              ],
               "initial_frame": geometry(RUNNER.UI_VIEWPORTS[0], session),
               "reopened_frame": geometry(RUNNER.UI_VIEWPORTS[0], session)},
           "trusted_clicks": [{"selector": selector, "trusted": True} for selector in RUNNER.UI_REQUIRED_CLICKS],
@@ -333,6 +338,20 @@ class NativeRunnerTests(unittest.TestCase):
         partial = copy.deepcopy(valid)
         partial["trusted_clicks"][0]["trusted"] = False
         self.assertIn("workspace-ui-trusted-action-coverage", RUNNER.validate_workspace_ui(partial))
+
+    def test_workspace_permission_controls_require_order_types_and_defaults(self):
+        ui = completed_workspace_ui()
+        controls = ui["permissions"]["before"]
+        for name, invalid in (
+            ("old-order", controls[1:-1] + [controls[0], controls[-1]]),
+            ("missing-checkbox", controls[:2] + controls[3:]),
+            ("swapped-selects", [controls[-1], *controls[1:-1], controls[0]]),
+            ("not-a-checkbox", [controls[0], dict(controls[1], type="text"), *controls[2:]]),
+            ("no-check-state", [controls[0], dict(controls[1], checked=None), *controls[2:]]),
+        ):
+            with self.subTest(case=name):
+                ui["permissions"]["before"] = invalid
+                self.assertIn("workspace-ui-permission-controls", RUNNER.validate_workspace_ui(ui))
 
     def test_browser_success_requires_every_native_cleanup_receipt(self):
         self.assertEqual(RUNNER.validate_receipts(*completed_receipts()), [])
