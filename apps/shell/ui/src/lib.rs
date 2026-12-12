@@ -1,3 +1,4 @@
+use nestlink_web_ui::{DeviceMatch, resolve_device};
 mod device_options;
 mod host;
 mod native;
@@ -578,36 +579,26 @@ fn DeviceHome(
     let connection_ready = move || {
         viewer_ready() && local_device.with(|device| device.state == LocalDeviceState::Registered)
     };
-    let destination = Memo::new(move |_| {
-        let term = query.get().trim().to_lowercase();
-        if term.is_empty() {
-            return None;
-        }
+    let lookup = Memo::new(move |_| {
+        let own_code = local_device.with(|local| local.connection_code);
         devices.with(|rows| {
-            if let Some(device) = rows
-                .iter()
-                .find(|device| device.id.eq_ignore_ascii_case(&term))
-            {
-                return Some(device.clone());
-            }
-            let short_code = parse_device_code(&term);
-            if let Some(code) = short_code {
-                return only_device(
-                    rows.iter()
-                        .filter(|device| device.connection_code == Some(code)),
-                );
-            }
-            let mut exact = rows
-                .iter()
-                .filter(|device| device.name.to_lowercase() == term);
-            if let Some(device) = exact.next() {
-                return exact.next().is_none().then(|| device.clone());
-            }
-            only_device(
-                rows.iter()
-                    .filter(|device| device.name.to_lowercase().contains(&term)),
+            resolve_device(
+                &query.get(),
+                own_code,
+                rows.iter().map(|row| {
+                    (
+                        row.id.as_str(),
+                        row.name.as_str(),
+                        row.connection_code,
+                        true,
+                    )
+                }),
             )
         })
+    });
+    let destination = Memo::new(move |_| match lookup.get() {
+        DeviceMatch::Directory(index) => devices.with(|rows| rows.get(index).cloned()),
+        _ => None,
     });
     let connect = move |device: &Device, files: bool| {
         if connection_ready() && device.online && (!files || device.file_access) {
@@ -618,10 +609,9 @@ fn DeviceHome(
             });
         }
     };
-    let external_code = move || {
-        let code = query.with(|text| parse_device_code(text))?;
-        let own_code = local_device.with(|local| local.connection_code);
-        (Some(code) != own_code).then_some(code)
+    let external_code = move || match lookup.get() {
+        DeviceMatch::External(code) => Some(code),
+        _ => None,
     };
     let rdp_address = RwSignal::new(String::new());
     let selected_device = move || {
@@ -637,6 +627,64 @@ fn DeviceHome(
     view! {
                 <div class="desktop-workspace">
                     <div class="home-hero">
+                        <form class="device-open shell-connect" on:submit=move |event: leptos::ev::SubmitEvent| {
+                            event.prevent_default();
+                            if let Some(device) = destination.get_untracked() {
+                                connect(&device, files.get_untracked());
+                            } else if connection_ready() && let Some(code) = external_code() {
+                                code_prompt.set(Some((code, files.get_untracked())));
+                            }
+                        }>
+                            <div class="launch-heading"><h2>{t("快速连接", "Quick connect")}</h2>
+                                <button type="button" class="text-button" on:click=move |_| open_settings()><Glyph icon=Icon::Lock />{t("无人值守", "Unattended")}</button>
+                            </div>
+                            <div class="home-segment" role="group" aria-label=t("会话类型", "Session type")>
+                                <button type="button" aria-pressed=move || (!files.get()).to_string()
+                                    on:click=move |_| files.set(false)><Glyph icon=Icon::Monitor />{t("远程桌面", "Remote desktop")}</button>
+                                <button type="button" aria-pressed=move || files.get().to_string()
+                                    on:click=move |_| files.set(true)><Glyph icon=Icon::Folder />{t("文件传输", "File transfer")}</button>
+                            </div>
+                            <label class="device-search">
+                                <Glyph icon=Icon::Monitor />
+                                <span class="visually-hidden">{t("设备名称或识别码", "Device name or code")}</span>
+                                <input type="search" aria-describedby="connection-hint" node_ref=search placeholder=t("输入设备识别码或名称", "Enter a device code or name")
+                                    list="shell-device-suggestions" autocomplete="off"
+                                    on:input=move |event| query.set(event_target_value(&event)) prop:value=move || query.get() />
+                            </label>
+                            <datalist id="shell-device-suggestions">
+                                {move || devices.with(|rows| rows.iter()
+                                    .filter(|row| row.online && (!files.get() || row.file_access))
+                                    .map(|row| view! { <option value=row.name.clone()></option> })
+                                    .collect_view())}
+                            </datalist>
+                            <button type="submit" class="primary connect-submit"
+                                disabled=move || !connection_ready() || !destination.with(|device| match device.as_ref() {
+                                    Some(device) => device.online && (!files.get() || device.file_access),
+                                    None => external_code().is_some(),
+                                })>
+                                {t("连接", "Connect")}<Glyph icon=Icon::Arrow />
+                            </button>
+                            <p class="muted" id="connection-hint" aria-live="polite">
+                                <Glyph icon=Icon::Shield />
+                                {move || if local_device.with(|device| device.state != LocalDeviceState::Registered) {
+                                    t("请先在本机安全设置中登记这台电脑。", "Register this PC in local security settings first.").to_owned()
+                                } else if !viewer_ready() {
+                                    t("远控窗口不可用或已有会话。", "Viewer unavailable or another session is active.").to_owned()
+                                } else if let Some(device) = destination.get() {
+                                    let action = if !device.online { t("离线，请先在该电脑登录", "Offline. Sign in on that PC first.") }
+                                    else if files.get() && !device.file_access { t("请切换为远程桌面", "Switch to Remote desktop.") }
+                                    else { t("在线，点击连接发起请求", "Online. Connect to request access.") };
+                                    format!("{} · {}", device.name, action)
+                                } else { nestlink_web_ui::lookup_hint(lookup.get(), t).to_owned() }}
+                            </p>
+                            <Show when=move || lookup.get() == DeviceMatch::Ambiguous>
+                                <button type="button" class="text-button matching-devices" on:click=move |_| {
+                                    directory_query.set(query.get_untracked().trim().to_owned());
+                                    directory_filter.set(DeviceFilter::All);
+                                    filtering.set(true);
+                                }>{move || t("在列表中查看匹配设备", "Show matches in the directory")}</button>
+                            </Show>
+                        </form>
                         <article class="home-identity shell-identity">
                             <header>
                                 <strong>{move || local_device.with(|device| {
@@ -680,8 +728,8 @@ fn DeviceHome(
                                         } else { "—" }}</strong>
                                         <button type="button" class="reference-icon-button"
                                             disabled=move || local_device.with(|device| device.password.is_none())
-                                            aria-label=t("管理临时密码", "Manage temporary password")
-                                            title=t("管理临时密码", "Manage temporary password")
+                                            aria-label=t("管理无人值守密码", "Manage unattended password")
+                                            title=t("管理无人值守密码", "Manage unattended password")
                                             on:click=move |_| password_editor.set(true)><Glyph icon=Icon::Lock /></button>
                                     </div>
                                 </div>
@@ -712,59 +760,6 @@ fn DeviceHome(
                                 </button>
                             </footer>
                         </article>
-                        <form class="device-open shell-connect" on:submit=move |event: leptos::ev::SubmitEvent| {
-                            event.prevent_default();
-                            if let Some(device) = destination.get_untracked() {
-                                connect(&device, files.get_untracked());
-                            } else if connection_ready() && let Some(code) = external_code() {
-                                code_prompt.set(Some((code, files.get_untracked())));
-                            }
-                        }>
-                            <div class="launch-heading"><h2>{t("远程控制设备", "Control a device")}</h2>
-                                <button type="button" class="text-button" on:click=move |_| open_settings()><Glyph icon=Icon::Lock />{t("无人值守", "Unattended")}</button>
-                            </div>
-                            <label class="device-search">
-                                <Glyph icon=Icon::Monitor />
-                                <span class="visually-hidden">{t("设备名称或识别码", "Device name or code")}</span>
-                                <input type="search" node_ref=search placeholder=t("输入设备识别码或名称", "Enter a device code or name")
-                                    list="shell-device-suggestions" autocomplete="off"
-                                    on:input=move |event| query.set(event_target_value(&event)) prop:value=move || query.get() />
-                            </label>
-                            <datalist id="shell-device-suggestions">
-                                {move || devices.with(|rows| rows.iter()
-                                    .filter(|row| row.online && (!files.get() || row.file_access))
-                                    .map(|row| view! { <option value=row.name.clone()></option> })
-                                    .collect_view())}
-                            </datalist>
-                            <div class="home-segment" role="group" aria-label=t("会话类型", "Session type")>
-                                <button type="button" aria-pressed=move || (!files.get()).to_string()
-                                    on:click=move |_| files.set(false)><Glyph icon=Icon::Monitor />{t("远程桌面", "Remote desktop")}</button>
-                                <button type="button" aria-pressed=move || files.get().to_string()
-                                    on:click=move |_| files.set(true)><Glyph icon=Icon::Folder />{t("文件传输", "File transfer")}</button>
-                            </div>
-                            <button type="submit" class="primary connect-submit"
-                                disabled=move || !connection_ready() || !destination.with(|device| match device.as_ref() {
-                                    Some(device) => device.online && (!files.get() || device.file_access),
-                                    None => external_code().is_some(),
-                                })>
-                                {t("连接", "Connect")}<Glyph icon=Icon::Arrow />
-                            </button>
-                            <p class="muted" aria-live="polite">
-                                <Glyph icon=Icon::Shield />
-                                {move || {
-                                    if local_device.with(|device| device.state == LocalDeviceState::Unregistered) {
-                                        t("请先登记这台电脑。", "Register this PC first.")
-                                    } else if destination.with(|device| device.as_ref().is_some_and(|device| !device.online)) {
-                                        t("所选设备已离线。", "The selected device is offline.")
-                                    } else if files.get() && destination.with(|device| device.as_ref().is_some_and(|device| !device.file_access)) {
-                                        t("所选设备暂不支持文件传输。", "The selected device does not support file transfer.")
-                                    } else {
-                                        t("可直接向同账号设备发起连接。连接其他设备需输入临时密码。",
-                                            "Connect to devices on this account directly. Other devices require a temporary password.")
-                                    }
-                                }}
-                            </p>
-                        </form>
                     </div>
                     <details class="os-handoff">
                         <summary>{t("目标已锁屏？使用 Windows 远程桌面", "Locked PC? Use Windows Remote Desktop")}</summary>
@@ -858,7 +853,6 @@ fn DeviceHome(
                                 view! {
                                     <DeviceCard
                                         row_id=format!("host-row-{id}")
-                                        palette=id.bytes().map(usize::from).sum()
                                         thumbnail=Signal::derive_local(move || thumbnail.get().flatten().and_then(|(generation, timestamp, jpeg)| {
                                             (image_key.get() == Some((generation, timestamp))).then_some(jpeg)
                                         }))
@@ -899,11 +893,6 @@ fn DeviceHome(
                 </div>
                 <panels::DeviceCodePrompt selection=code_prompt submit />
     }
-}
-
-fn only_device<'a>(mut matches: impl Iterator<Item = &'a Device>) -> Option<Device> {
-    let device = matches.next()?;
-    matches.next().is_none().then(|| device.clone())
 }
 
 fn device_status(device: &Device) -> String {

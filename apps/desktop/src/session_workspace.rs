@@ -67,6 +67,9 @@ impl DesktopApp {
                         .inner_margin(egui::Margin::symmetric(12, 5)),
                 )
                 .show_inside(ui, |ui| {
+                    // The session strip is 38 px including its margins. Do not
+                    // let the workspace's larger form controls expand it.
+                    ui.spacing_mut().interact_size.y = 28.;
                     ui.horizontal_centered(|ui| {
                         egui::Frame::new()
                             .fill(egui::Color32::from_rgb(37, 39, 50))
@@ -322,6 +325,7 @@ impl DesktopApp {
                     })
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 2.;
+                        ui.spacing_mut().interact_size.y = 34.;
                         ui.horizontal(|ui| {
                             self.session_tool(
                                 ui,

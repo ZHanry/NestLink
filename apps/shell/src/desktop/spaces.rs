@@ -146,3 +146,39 @@ pub(super) fn command(
     };
     Ok((attempt, Action::Space { context, action }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_snapshot_cannot_select_or_join_an_arbitrary_space() {
+        let snapshot = Snapshot::default();
+        for action in [
+            DesktopAction::ReadSpace {
+                id: "other".into(),
+                attempt: 1,
+            },
+            DesktopAction::JoinLocalSpace {
+                id: "other".into(),
+                revision: 1,
+                attempt: 2,
+            },
+        ] {
+            assert!(matches!(
+                command(&snapshot, action),
+                Err(Problem::StaleView)
+            ));
+        }
+        assert!(matches!(
+            command(
+                &snapshot,
+                DesktopAction::CreateSpace {
+                    name: "   ".into(),
+                    attempt: 3
+                }
+            ),
+            Err(Problem::InvalidDeviceName)
+        ));
+    }
+}

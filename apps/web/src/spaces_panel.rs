@@ -333,7 +333,7 @@ pub(super) fn SpacesPanel(
                     .devices()
                     .await?
                     .into_iter()
-                    .filter(|device| !device.revoked)
+                    .filter(|device| !device.revoked && device.device.platform != "linux-tui")
                     .map(|device| (device.device.id, device.device.name))
                     .collect::<Vec<_>>();
                 Ok((Some(listing), selected, Some(choices), issued))
@@ -507,7 +507,7 @@ pub(super) fn SpacesPanel(
                 <Show when=move || !problem.get().is_empty()><p role="alert" class="error-message">{move || problem.get()}</p></Show>
                 <p role="status">{move || message.get()}</p>
                 <div class="space-layout"><aside class="space-list">
-                    <button type="button" class="text-button" disabled=move || busy.get() on:click=move |_| request.run(Command::List)>{move || t("刷新空间", "Refresh spaces")}</button>
+                    <button type="button" class="text-button refresh-button" disabled=move || busy.get() on:click=move |_| request.run(Command::List)>{move || t("刷新空间", "Refresh spaces")}</button>
                     <Show when=move || busy.get() && spaces.with(Vec::is_empty)>
                         <p class="muted" role="status">{move || t("正在加载空间…", "Loading spaces…")}</p>
                     </Show>
@@ -527,6 +527,9 @@ pub(super) fn SpacesPanel(
                         <option value="">{move || t("选择设备", "Choose a device")}</option>
                         {move || devices.get().into_iter().map(|(id, name)| view! { <option value=id>{name}</option> }).collect_view()}
                     </select></label>
+                    <Show when=move || !busy.get() && devices.with(Vec::is_empty)>
+                        <p class="muted">{move || t("没有可加入的设备。请在 Windows 电脑登录并登记，再刷新空间。", "No eligible device. Sign in and register a Windows PC, then refresh spaces.")}</p>
+                    </Show>
                     <button type="button" class="primary" disabled=move || busy.get() || installation.get().is_empty() || details.get().is_none_or(|details| details.space.archived) on:click=move |_| request.run(Command::JoinDevice)>{move || t("加入或重新加入此设备", "Join or rejoin device")}</button>
                     {move || details.get().into_iter().flat_map(|details| details.devices).map(|device| {
                         let id = device.installation_id;

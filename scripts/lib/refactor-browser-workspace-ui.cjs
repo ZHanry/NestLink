@@ -197,11 +197,14 @@ async function workspaces(page, args, report) {
       await namedClick(page, '.back-to-devices', ['返回设备', 'Back to devices']);
       const search = page.locator('#device-search').setTimeout(3000);
       await search.fill(code + '-missing');
+      await page.waitForFunction(() => document.querySelector('#connection-hint')?.textContent.includes('No match'), { timeout: 3000 });
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('.connect-submit').disabled
         && document.querySelector('.desktop-detail').hidden && !document.querySelector('#remote-session'));
       await search.fill(code);
       await page.waitForFunction(() => !document.querySelector('.connect-submit').disabled);
+      check(await page.$eval('#connection-hint', (hint, name) => hint.textContent.includes(name), title),
+        'The quick-connect form must name the matched host before submission');
       // The fixture appears offline until the test explicitly requests a
       // session, so its code opens access review before any request is sent.
       await page.keyboard.press('Enter');
@@ -253,10 +256,11 @@ async function workspaces(page, args, report) {
       check(await page.$eval('.desktop-detail', element => getComputedStyle(element).display) === 'none',
         'Narrow back navigation must return to the device directory');
     }
-    await namedClick(page, '.sidebar nav button:nth-of-type(2)', ['内网穿透', 'Tunnels']);
+    await namedClick(page, '.sidebar nav button:nth-of-type(2)', ['穿透', 'Tunnels']);
     await page.waitForFunction(() => document.querySelector('.sidebar nav button:nth-of-type(2)')?.getAttribute('aria-current') === 'page' &&
       document.querySelector('.tunnel-records')?.getAttribute('aria-busy') === 'false' &&
       document.querySelector('.tunnel-records .empty-state, .tunnel-record'), { timeout: 5000 });
+    await page.waitForSelector('.tunnel-tools input[type="search"]', { visible: true, timeout: 3000 });
     const tunnels = await geometry(page, { create: '.tunnel-heading > button.primary' });
     assertVisibleGeometry(tunnels, ['create']);
     await namedClick(page, '.tunnel-heading > button.primary', ['新建隧道', 'New tunnel']);
@@ -301,7 +305,7 @@ async function workspaces(page, args, report) {
       await namedClick(page, '.task-dialog[open] > button.danger', ['放弃修改', 'Discard changes']);
     }
     await page.waitForFunction(() => !document.querySelector('.task-dialog[open]'), { timeout: 5000 });
-    await namedClick(page, '.sidebar nav button:nth-of-type(1)', ['远程桌面', 'Remote desktop']);
+    await namedClick(page, '.sidebar nav button:nth-of-type(1)', ['远控', 'Remote desktop']);
     await page.waitForFunction(() => document.querySelector('.sidebar nav button:nth-of-type(1)')?.getAttribute('aria-current') === 'page' &&
       !document.querySelector('.desktop-workspace')?.classList.contains('has-selection'), { timeout: 5000 });
     await page.waitForSelector('.desktop-directory .host-identity', { visible: true, timeout: 5000 });
@@ -316,7 +320,7 @@ async function workspaces(page, args, report) {
 
 async function permissions(page, report) {
   check(await page.$('#remote-session') === null, 'Selecting a device must not start a request');
-  const before = await permissionValues(page, '.desktop-detail .access-fields');
+  const before = await permissionValues(page, '.desktop-detail .desktop-detail-body');
   check(before.length === 8, 'Expected six permission checkboxes and two connection choices');
   state.get(page).requested = before;
   const launch = await geometry(page, { connect: '.desktop-detail-actions > button.primary' });

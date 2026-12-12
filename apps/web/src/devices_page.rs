@@ -1,7 +1,7 @@
 use super::{
     AccessFields, Api, Record, RemoteDestination, RemoteTarget, Section, SessionOptions,
-    WorkspaceIcon, format_device_code, i18n, open_remote_target, parse_device_code,
-    permission_summary, remote_access, t,
+    WorkspaceIcon, format_device_code, i18n, open_remote_target, permission_summary, remote_access,
+    t,
 };
 use crate::device_activity::DeviceActivity;
 use leptos::prelude::*;
@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use nestlink_web::localized_format;
 use nestlink_web_ui::{ConnectionPath, DeviceCard, DeviceFilter, Glyph, Icon};
+use nestlink_web_ui::{DeviceMatch, resolve_device};
 
 // Pointer selection transfers focus if the responsive layout hides the list.
 pub(super) fn focus_page_element(previous: Option<&'static str>, destination: String) {
@@ -122,49 +123,31 @@ pub(super) fn DesktopWorkspace(
                 .collect::<Vec<_>>()
         })
     });
-    let search_target = Memo::new(move |_| {
-        let value = query.get();
-        let term = value.trim();
-        if term.is_empty() {
-            return None;
-        }
-        let lower = term.to_lowercase();
-        let wants_files = file_mode.get();
+    let lookup = Memo::new(move |_| {
         rows.with(|rows| {
-            if let Some(code) = parse_device_code(term) {
-                let mut matching = rows
-                    .iter()
-                    .filter(|row| row.connectable && row.connection_code == Some(code));
-                if let Some(first) = matching.next() {
-                    return matching.next().is_none().then(|| first.clone());
-                }
-            }
-            let matches = |row: &&Record| {
-                row.connectable
-                    && (!wants_files || row.file_session)
-                    && row.matches_device_query(&lower)
-            };
-            let mut available = rows.iter().filter(matches);
-            let first = available.next()?;
-            if available.next().is_none() {
-                Some(first.clone())
-            } else {
-                rows.iter()
-                    .filter(matches)
-                    .find(|row| {
-                        row.id.eq_ignore_ascii_case(term) || row.title.eq_ignore_ascii_case(term)
-                    })
-                    .cloned()
-            }
+            resolve_device(
+                &query.get(),
+                None,
+                rows.iter().map(|row| {
+                    (
+                        row.id.as_str(),
+                        row.title.as_str(),
+                        row.connection_code,
+                        row.connectable,
+                    )
+                }),
+            )
         })
     });
-    let external_code = Memo::new(move |_| {
-        if loading.get() || search_target.with(Option::is_some) {
-            return None;
+    let search_target = Memo::new(move |_| match lookup.get() {
+        DeviceMatch::Directory(index) if !loading.get() => {
+            rows.with(|rows| rows.get(index).cloned())
         }
-        let code = query.with(|term| parse_device_code(term))?;
-        rows.with(|rows| rows.iter().all(|row| row.connection_code != Some(code)))
-            .then_some(code)
+        _ => None,
+    });
+    let external_code = Memo::new(move |_| match lookup.get() {
+        DeviceMatch::External(code) if !loading.get() => Some(code),
+        _ => None,
     });
     let open_device = move |row: &Record, previous| {
         if selected.with_untracked(|chosen| chosen.as_ref() != Some(row)) {
@@ -203,26 +186,7 @@ pub(super) fn DesktopWorkspace(
     };
     view! {
         <div class="desktop-workspace" class:has-selection=move || selected.with(Option::is_some)>
-            <div class="home-hero">
-                <article class="home-identity">
-                    <header>
-                        <span><Glyph icon=Icon::Monitor />{move || t("当前设备", "This device")}</span>
-                        <span class="identity-badge"><i class:online=move || connected.get()></i>
-                            {move || if connected.get() { t("已连接", "Connected") } else { t("正在连接", "Connecting") }}
-                        </span>
-                    </header>
-                    <h2>{move || t("此浏览器", "This browser")}</h2>
-                    <div class="identity-stats">
-                        <div><span>{move || t("我的设备", "My devices")}</span><strong>{move || counts.get().0}</strong></div>
-                        <div><span>{move || t("在线设备", "Online devices")}</span><strong>{move || counts.get().1}</strong></div>
-                    </div>
-                    <footer>
-                        <span>{move || t("从这里连接你的设备", "Connect to your devices here")}</span>
-                        <button type="button" on:click=move |_| load.run(Section::Security.key().to_owned())>
-                            {move || t("安全设置", "Security settings")}<Glyph icon=Icon::Arrow />
-                        </button>
-                    </footer>
-                </article>
+            <div class="home-hero browser-hero">
                 <form class="device-open" role="search" aria-label=move || t("远程控制设备", "Control a device") on:submit=move |event: leptos::ev::SubmitEvent| {
                     event.prevent_default();
                     if let Some(host) = search_target.get_untracked() {
@@ -242,20 +206,9 @@ pub(super) fn DesktopWorkspace(
                     }
                 }>
                     <div class="launch-heading">
-                        <h2>{move || t("远程控制设备", "Control a device")}</h2>
+                        <h2>{move || t("快速连接", "Quick connect")}</h2>
                         <button type="button" class="text-button" on:click=move |_| load.run(Section::Diagnostics.key().to_owned())>{move || t("连接诊断", "Diagnostics")}<Glyph icon=Icon::Arrow /></button>
                     </div>
-                    <label class="device-search" for="device-search">
-                        <Glyph icon=Icon::Monitor />
-                        <span class="visually-hidden">{move || t("搜索设备名或识别码", "Search device name or code")}</span>
-                        <input id="device-search" type="search" list="remote-device-suggestions" placeholder=move || t("输入设备识别码或名称", "Enter a device code or name")
-                            autocomplete="off" prop:value=move || query.get() on:input=move |event| query.set(event_target_value(&event)) />
-                    </label>
-                    <datalist id="remote-device-suggestions">
-                        {move || rows.with(|rows| rows.iter().filter(|row| row.connectable && (!file_mode.get() || row.file_session))
-                            .map(|row| view! { <option value=row.title.clone()></option> })
-                            .collect_view())}
-                    </datalist>
                     <div class="home-segment" role="group" aria-label=move || t("会话类型", "Session type")>
                         <button type="button" aria-pressed=move || (!file_mode.get()).to_string() on:click=move |_| file_mode.set(false)>
                             <Glyph icon=Icon::Monitor />{move || t("远程桌面", "Remote desktop")}
@@ -264,11 +217,39 @@ pub(super) fn DesktopWorkspace(
                             <Glyph icon=Icon::Folder />{move || t("文件传输", "File transfer")}
                         </button>
                     </div>
+                    <label class="device-search" for="device-search">
+                        <Glyph icon=Icon::Monitor />
+                        <span class="visually-hidden">{move || t("搜索设备名或识别码", "Search device name or code")}</span>
+                        <input id="device-search" aria-describedby="connection-hint" type="search" list="remote-device-suggestions" placeholder=move || t("输入设备识别码或名称", "Enter a device code or name")
+                            autocomplete="off" prop:value=move || query.get() on:input=move |event| query.set(event_target_value(&event)) />
+                    </label>
+                    <datalist id="remote-device-suggestions">
+                        {move || rows.with(|rows| rows.iter().filter(|row| row.connectable && (!file_mode.get() || row.file_session))
+                            .map(|row| view! { <option value=row.title.clone()></option> })
+                            .collect_view())}
+                    </datalist>
                     <button class="primary connect-submit" type="submit" disabled=move || search_target.with(Option::is_none) && external_code.with(Option::is_none)>
-                        {move || t("连接", "Connect")}<Glyph icon=Icon::Arrow />
+                        {move || if search_target.with(|host| host.as_ref().is_some_and(|row| row.online == Some(false) || (file_mode.get() && !row.file_session))) {
+                            t("查看设备", "View device")
+                        } else { t("连接", "Connect") }}<Glyph icon=Icon::Arrow />
                     </button>
-                    <p><Glyph icon=Icon::Shield />{move || t("可直接向同账号设备发起连接。连接其他设备需输入临时密码。",
-                        "Connect to devices on this account directly. Other devices require a temporary password.")}</p>
+                    <p id="connection-hint" aria-live="polite"><Glyph icon=Icon::Shield />
+                        {move || if loading.get() || (!connected.get() && lookup.get() == DeviceMatch::Empty) {
+                            t("正在更新设备状态…", "Updating devices…").to_owned()
+                        } else if let Some(row) = search_target.get() {
+                            let action = if row.online == Some(false) { t("离线，请先在该电脑登录", "Offline. Sign in on that PC first.") }
+                            else if file_mode.get() && !row.file_session { t("不支持文件传输，请切换为远程桌面", "File transfer unavailable. Switch to Remote desktop.") }
+                            else { t("在线，点击连接发起请求", "Online. Connect to request access.") };
+                            format!("{} · {}", row.title, action)
+                        } else { nestlink_web_ui::lookup_hint(lookup.get(), t).to_owned() }}
+                    </p>
+                    <Show when=move || lookup.get() == DeviceMatch::Ambiguous>
+                        <button type="button" class="text-button matching-devices" on:click=move |_| {
+                            directory_query.set(query.get_untracked().trim().to_owned());
+                            device_filter.set(DeviceFilter::All);
+                            searching.set(true);
+                        }>{move || t("在列表中查看匹配设备", "Show matches in the directory")}</button>
+                    </Show>
                 </form>
             </div>
             <section class="desktop-directory" id="device-directory" aria-label=move || t("可连接设备", "Remote devices")>
@@ -325,7 +306,6 @@ pub(super) fn DesktopWorkspace(
                     </Show>
                     <For each=move || hosts.get() key=String::clone children=move |key| {
                         let row_id = format!("host-row-{key}");
-                        let palette = key.bytes().map(usize::from).sum::<usize>() % 4;
                         let row = Memo::new(move |_| rows.with(|rows| rows.iter().find(|row| row.key == key).cloned()));
                         let image_key = Memo::new(move |_| row.with(|row| row.as_ref().and_then(|row| {
                             Some((row.id.clone(), row.thumbnail_unix_ms?))
@@ -356,7 +336,7 @@ pub(super) fn DesktopWorkspace(
                             }
                         });
                         view! {
-                            <DeviceCard row_id palette translate=t details connect
+                            <DeviceCard row_id translate=t details connect
                                 thumbnail=Signal::derive_local(move || thumbnail.get().flatten().and_then(|(session, id, timestamp, jpeg)| {
                                     (session == session_revision.get() && image_key.get() == Some((id, timestamp)))
                                         .then_some(jpeg)

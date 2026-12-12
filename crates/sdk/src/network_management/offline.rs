@@ -9,7 +9,12 @@ use std::collections::BTreeSet;
 
 /// Opaque online-consume receipt. Importing a signed file or constructing an
 /// identity primitive cannot manufacture the production carrier admission.
-pub struct ConsumedOfflineBundle(OfflineAdmission, [u8; 32]);
+pub struct ConsumedOfflineBundle(
+    OfflineAdmission,
+    // Only native carriers can activate an offline transport. The Web
+    // management client still performs the same admission verification.
+    #[cfg(not(target_arch = "wasm32"))] [u8; 32],
+);
 impl std::ops::Deref for ConsumedOfflineBundle {
     type Target = OfflineAdmission;
     fn deref(&self) -> &Self::Target {
@@ -21,6 +26,7 @@ impl std::ops::DerefMut for ConsumedOfflineBundle {
         &mut self.0
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl ConsumedOfflineBundle {
     pub(crate) fn into_admission(self) -> (OfflineAdmission, [u8; 32]) {
         (self.0, self.1)
@@ -207,6 +213,7 @@ impl Sdk {
             verify_offline_bundle(consumed.signed.as_ref().ok_or(SdkError::Invalid)?, &context)?;
         Ok(ConsumedOfflineBundle(
             process.activate(verified, &context, approved_digest)?,
+            #[cfg(not(target_arch = "wasm32"))]
             *authority,
         ))
     }

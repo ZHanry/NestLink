@@ -5,6 +5,8 @@ mod pages;
 pub use pages::*;
 mod host;
 pub use host::*;
+mod device_lookup;
+pub use device_lookup::{DeviceMatch, resolve_device};
 mod device_preferences;
 pub use device_preferences::*;
 mod session_history;

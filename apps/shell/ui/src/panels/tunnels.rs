@@ -172,15 +172,6 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                 <header class="tunnel-heading">
                     <div class="tunnel-heading-title"><h1>{t("内网穿透", "Tunnels")}</h1>
                         <p>{t("选择主机和入口 → 确认内网目标 → 查看发布状态。", "Choose host and ingress → Approve the target → Verify status.")}</p></div>
-                    <div class="host-filters" role="group" aria-label=t("状态筛选", "Status filter")>
-                        {[(0, "全部", "All"), (1, "运行中", "Running"), (2, "需处理", "Needs attention")]
-                            .into_iter().map(|(id, zh, en)| view! {
-                                <button type="button" aria-pressed=move || (filter.get() == id).to_string()
-                                    on:click=move |_| filter.set(id)>
-                                    {move || format!("{} {}", t(zh, en), counts.get()[usize::from(id)])}
-                                </button>
-                            }).collect_view()}
-                    </div>
                     <button class="primary" type="button" disabled=move || context.pending()
                         on:click=move |_| {
                             let choices = hosts.get_untracked();
@@ -191,21 +182,25 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                             });
                         }><Glyph icon=Icon::Plus />{t("新建隧道", "New tunnel")}</button>
                 </header>
-                <Show when=move || search.with(|query| !query.is_empty())>
-                    <div class="palette-tunnel-filter">
-                        <span>{move || format!("{} · {}", t("筛选隧道", "Filter tunnels"), search.get())}</span>
-                        <button class="text-button" type="button" on:click=move |_| search.set(String::new())>
-                            {t("清除", "Clear")}
-                        </button>
+                <div class="tunnel-tools">
+                    <div class="host-filters" role="group" aria-label=t("状态筛选", "Status filter")>
+                        {[(0, "全部", "All"), (1, "运行中", "Running"), (2, "需处理", "Needs attention")]
+                            .into_iter().map(|(id, zh, en)| view! {
+                                <button type="button" aria-pressed=move || (filter.get() == id).to_string()
+                                    on:click=move |_| filter.set(id)>
+                                    {move || format!("{} {}", t(zh, en), counts.get()[usize::from(id)])}
+                                </button>
+                            }).collect_view()}
                     </div>
-                </Show>
+                    <nestlink_web_ui::TunnelSearch query=search translate=t />
+                </div>
                 {move || copied.get().map(|copied| view! { <p class="muted" role="status">{if copied {
                     t("已复制入口地址。", "Ingress address copied.")
                 } else { t("无法访问剪贴板。", "Couldn't access the clipboard.") }}</p> })}
                 <div class="tunnel-records">
                     {move || if let Some((state, mut rows, more)) = directory.get() {
                         let selection = filter.get();
-                        let term = search.get().to_lowercase();
+                        let term = search.get().trim().to_lowercase();
                         rows.retain(|row| {
                             let status_matches = match selection {
                                 1 => row.state == TunnelState::Running,
@@ -215,6 +210,7 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                             status_matches && (term.is_empty()
                                 || row.draft.name.to_lowercase().contains(&term)
                                 || row.host_name.to_lowercase().contains(&term)
+                                || row.draft.ingress.to_lowercase().contains(&term)
                                 || row.address.as_ref().is_some_and(|address| address.to_lowercase().contains(&term)))
                         });
                         view! {
@@ -222,8 +218,8 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                             {if rows.is_empty() && state == LoadState::Ready {
                                 view! { <div class="empty-state"><Glyph icon=Icon::Link />
                                     <h2>{if selection == 0 && term.is_empty() { t("尚无穿透服务", "No tunnels yet") } else { t("没有匹配的隧道", "No matching tunnels") }}</h2>
-                                    {if selection != 0 { view! { <button class="secondary" type="button" on:click=move |_| filter.set(0)>{t("查看全部", "View all")}</button> }.into_any() }
-                                    else { ().into_any() }}
+                                    {if selection != 0 || !term.is_empty() { view! { <button class="secondary" type="button" on:click=move |_| { filter.set(0); search.set(String::new()); }>{t("查看全部", "View all")}</button> }.into_any() }
+                                    else { view! { <p>{t("在提供服务的电脑上新建隧道，可选择私有访问或公网入口。", "Create a private or public tunnel on the PC running your service.")}</p> }.into_any() }}
                                 </div> }.into_any()
                             } else { ().into_any() }}
                             {rows.into_iter().map(|row| {
@@ -245,21 +241,16 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                                 let menu = NodeRef::<html::Details>::new();
                                 view! {
                                     <TunnelCard tunnel=row translate=t copy review=review open_address=open_address>
-                                        <button class="tunnel-switch" role="switch" type="button" aria-checked=enabled.to_string()
-                                            aria-label=if enabled { t("停止隧道", "Stop tunnel") } else { t("启动隧道", "Start tunnel") }
-                                            disabled=move || context.pending() || (!can_start && !can_stop)
+                                        <button class="tunnel-switch" hidden=!can_stop role="switch" type="button" aria-checked=enabled.to_string()
+                                            aria-label=t("停止隧道", "Stop tunnel") disabled=move || context.pending() || !can_stop
                                             on:click=move |_| {
                                                 if let Some(record) = switch_key.clone() {
-                                                    if can_stop {
-                                                        context.submit.run(DesktopAction::StopTunnel { attempt: next_attempt(), record });
-                                                    } else if let Some(review) = review {
-                                                        review.run(());
-                                                    }
+                                                    context.submit.run(DesktopAction::StopTunnel { attempt: next_attempt(), record });
                                                 }
                                             }><span></span></button>
                                         {manageable.then(|| view! {
                                             <details class="tunnel-more" node_ref=menu>
-                                                <summary class="reference-icon-button" aria-label=t("更多操作", "More actions")><Glyph icon=Icon::More /></summary>
+                                                <summary class="tunnel-manage">{move || t("管理", "Manage")}<Glyph icon=Icon::Chevron /></summary>
                                                 <div>
                                                     <button class="text-button" type="button" on:click=move |_| {
                                                         if let Some(menu) = menu.get_untracked() { menu.set_open(false); }
@@ -316,6 +307,9 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                                     {move || options(hosts.get(), baseline.with(|draft| draft.as_ref().map(|draft| draft.host_id.clone())), t("当前设备", "Current device"))}
                                 </select>
                             </label>
+                            <Show when=move || is_new() && hosts.with(Vec::is_empty)>
+                                <p class="connection-note">{t("请先在 Windows 设备上登录并完成登记，返回后刷新。Linux 主机请使用终端向导。", "Register a Windows PC and refresh, or use the terminal wizard on Linux.")}</p>
+                            </Show>
                             <Show when=is_new>
                                 <label>{t("内网地址", "Local address")}
                                     <input id="shell-tunnel-new-target" maxlength="64" class="tunnel-local-address"

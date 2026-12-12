@@ -1,8 +1,9 @@
 use super::{Context, load_notice, next_attempt};
 use crate::t;
 use leptos::prelude::*;
+use nestlink_ui_model::LocalDeviceState;
 use nestlink_ui_model::{DesktopAction, PageView, WorkspacePage};
-use nestlink_web_ui::{Glyph, Icon};
+use nestlink_web_ui::{Glyph, Icon, SettingsGroup};
 
 #[component]
 pub(super) fn Spaces(context: Context) -> impl IntoView {
@@ -19,6 +20,12 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
             creation.set(None);
         }
     });
+    let registered = move || {
+        context.model.with(|view| {
+            view.as_ref()
+                .is_some_and(|view| view.local_device.state == LocalDeviceState::Registered)
+        })
+    };
     let open_web = move |_| context.submit.run(DesktopAction::OpenNetworkConsole);
     view! {
         <header class="shell-page-heading">
@@ -29,7 +36,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
         </header>
         <div class="network-grid">
             <section class="detail-pane network-panel">
-                <h2>{t("我的空间", "My spaces")}</h2>
+                <h2>{t("1 · 选择或新建空间", "1 · Choose or create a space")}</h2>
                 <form class="inline-action" on:submit=move |event: leptos::ev::SubmitEvent| {
                     event.prevent_default();
                     let value = name.get_untracked();
@@ -60,20 +67,35 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
                 {move || match page.get() {
                     Some(PageView::Spaces { selected: Some(space), .. }) => view! {
                         <h2>{space.name}</h2>
-                        <div class="inline-action">
-                            {if space.local_joined { view! { <strong>{t("本机已加入", "This PC is a member")}</strong> }.into_any() } else {
-                                view! { <button class="primary" disabled=move || context.pending() || !space.can_join on:click=move |_| context.submit.run(DesktopAction::JoinLocalSpace { id: space.id.clone(), revision: space.revision, attempt: next_attempt() })>{t("将本机加入空间", "Join with this PC")}</button> }.into_any()
+                        <div class="join-step">
+                            {if space.local_joined {
+                                view! { <strong>{t("本机已加入", "This PC is a member")}</strong>
+                                    <p>{t("要连接另一台电脑，请在那台电脑上加入同一空间，或邀请其他账号。服务需要单独授权。", "Join this space on a second PC or invite another account. Share services separately.")}</p>
+                                }.into_any()
+                            } else if !registered() {
+                                view! { <strong>{t("2 · 先登记这台电脑", "2 · Register this PC first")}</strong>
+                                    <button type="button" class="primary" on:click=move |_| {
+                                        context.settings_group.set(SettingsGroup::LocalSecurity);
+                                        context.go(WorkspacePage::Settings);
+                                    }>{t("前往本机安全设置", "Open local security")}</button>
+                                }.into_any()
+                            } else if !space.can_join {
+                                view! { <p role="status">{t("尚未拿到完整的成员状态。请刷新后重新选择空间，或在网页中核对成员。", "Membership is incomplete. Refresh and reselect this space or check members on the web.")}</p> }.into_any()
+                            } else {
+                                view! { <strong>{t("2 · 把这台电脑加入空间", "2 · Add this PC to the space")}</strong>
+                                    <p>{t("只登记成员身份，不会自动共享文件或端口。", "This adds a member only. Files and ports stay private.")}</p>
+                                    <button type="button" class="primary" disabled=move || context.pending() on:click=move |_| context.submit.run(DesktopAction::JoinLocalSpace { id: space.id.clone(), revision: space.revision, attempt: next_attempt() })>{t("将本机加入空间", "Join with this PC")}</button>
+                                }.into_any()
                             }}
-                            <button class="secondary" on:click=move |_| context.go(WorkspacePage::Tunnels)>{t("配置服务共享", "Share a service")}</button>
                         </div>
-                        <h3>{t("空间设备", "Member devices")}</h3>
-                        {space.devices.into_iter().map(|row| view! { <div class="space-row"><Glyph icon=Icon::Monitor /><strong>{row.name}</strong><code>{row.id}</code></div> }).collect_view()}
+                        <h3>{format!("{} ({})", t("空间设备", "Member devices"), space.devices.len())}</h3>
+                        {space.devices.into_iter().map(|row| view! { <details class="member-device"><summary><Glyph icon=Icon::Monitor />{row.name}</summary><code>{row.id}</code></details> }).collect_view()}
                         {space.more_devices.then_some(t("仅显示前 32 条记录，完整列表请到网页管理。", "First 32 entries. Open the web console for all devices."))}
                     }.into_any(),
                     _ => view! { <h2>{t("从一个空间开始", "Start with a space")}</h2>
                         <p class="muted">{t("在左侧创建或选择空间。如果有人邀请你，打开网页管理并使用邀请链接。", "Create or choose a space on the left. If invited, use your invitation in the web console.")}</p> }.into_any(),
                 }}
-                <button type="button" class="text-button" on:click=open_web>{t("网页管理 · 邀请成员与配置网络", "Web console · Invitations and networking")}<Glyph icon=Icon::External /></button>
+                <button type="button" class="text-button" on:click=open_web>{t("网页管理 · 邀请成员、服务授权与网络", "Web console · Invitations, service access and networking")}<Glyph icon=Icon::External /></button>
             </section>
         </div>
     }

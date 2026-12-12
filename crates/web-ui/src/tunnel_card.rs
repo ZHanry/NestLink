@@ -3,6 +3,18 @@ use leptos::prelude::*;
 use nestlink_ui_model::{Tunnel, TunnelProtocol, TunnelState};
 
 #[component]
+pub fn TunnelSearch(query: RwSignal<String>, translate: Translate) -> impl IntoView {
+    view! {
+        <label class="tunnel-search">
+            <Glyph icon=Icon::Search />
+            <input type="search" autocomplete="off" aria-label=move || translate("筛选本页隧道", "Filter tunnels on this page")
+                placeholder=move || translate("搜索本页名称、主机、入口", "Filter this page by name, host or ingress")
+                prop:value=move || query.get() on:input=move |event| query.set(event_target_value(&event)) />
+        </label>
+    }
+}
+
+#[component]
 pub fn TunnelCard(
     tunnel: Tunnel,
     translate: Translate,
@@ -41,6 +53,7 @@ pub fn TunnelCard(
         TunnelState::PendingApproval
             | TunnelState::ApprovalExpired
             | TunnelState::Stopping
+            | TunnelState::HostOffline
             | TunnelState::Failed
     );
     let pending = matches!(
@@ -78,14 +91,21 @@ pub fn TunnelCard(
                 } else if let Some(port) = running_port {
                     view! { <code>{port}</code> }.into_any()
                 } else {
-                    view! { <span>{if pending { translate("主机批准后可访问", "Available after host approval") }
-                        else if private { translate("私有访问", "Private access") }
-                        else { translate("尚未发布", "Unpublished") }}</span> }.into_any()
+                    let hint = match tunnel.state {
+                        TunnelState::HostOffline => translate("请先在主机登录", "Sign in on the host first"),
+                        TunnelState::Revoked => translate("如需恢复，请新建隧道", "Create a new tunnel to restore access"),
+                        TunnelState::Starting | TunnelState::Stopping => translate("请稍后刷新", "Refresh in a moment"),
+                        TunnelState::Running if private => translate("私有访问", "Private access"),
+                        _ if tunnel.can_start => translate("在本机确认目标并启动", "Review the target and start here"),
+                        _ if pending => translate("请在主机确认内网目标", "Approve the target on the host"),
+                        _ => translate("请在主机上启动", "Start on the host"),
+                    };
+                    view! { <span>{hint}</span> }.into_any()
                 }}
             </div>
-            {if let Some(review) = review.filter(|_| pending) {
+            {if let Some(review) = review.filter(|_| !tunnel.can_stop) {
                 view! { <button class="tunnel-pill tunnel-review attention" type="button"
-                    on:click=move |_| review.run(())><i></i>{status}</button> }.into_any()
+                    on:click=move |_| review.run(())><i></i>{if pending { translate("确认并启动", "Review and start") } else { translate("配置并启动", "Set up and start") }}</button> }.into_any()
             } else {
                 view! { <span class="tunnel-pill" class:running=tunnel.state == TunnelState::Running class:attention=attention>
                     <i></i>{status}

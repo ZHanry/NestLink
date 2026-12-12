@@ -15,6 +15,7 @@ import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -24,6 +25,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.util.Locale;
 
@@ -34,6 +36,7 @@ public final class MainActivity extends Activity {
     private WebView browser;
     private FrameLayout root;
     private boolean chinese;
+    private String pendingOrigin;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -97,7 +100,10 @@ public final class MainActivity extends Activity {
         address.setSingleLine();
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setHint("https://console.example.com");
-        address.setText(getPreferences(MODE_PRIVATE).getString("origin", ""));
+        address.setText(pendingOrigin != null ? pendingOrigin : getPreferences(MODE_PRIVATE).getString("origin", ""));
+        address.setSelection(address.length());
+        address.setTextColor(INK);
+        address.setHintTextColor(0xff52637b);
         address.setTextSize(16);
         panel.addView(address);
         if (error != null) label(panel, error, 14, false).setTextColor(0xffac3046);
@@ -116,7 +122,7 @@ public final class MainActivity extends Activity {
             address.setError(text("请输入完整的 HTTPS 服务器地址，不含路径。", "Enter an HTTPS origin without a path."));
             return;
         }
-        getPreferences(MODE_PRIVATE).edit().putString("origin", server.url).apply();
+        pendingOrigin = server.url;
         root.removeAllViews();
         WebView view = new WebView(this);
         browser = view;
@@ -129,6 +135,9 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setContentDescription(text("正在连接服务器…", "Connecting to the server…"));
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView current, WebResourceRequest request) {
                 return !server.permits(request.getUrl().toString());
@@ -141,6 +150,19 @@ public final class MainActivity extends Activity {
                 }
             }
 
+            @Override public void onPageFinished(WebView current, String url) {
+                if (current != browser || !server.permits(url)) return;
+                progress.setVisibility(View.GONE);
+                getPreferences(MODE_PRIVATE).edit().putString("origin", server.url).apply();
+            }
+
+            @Override public void onReceivedHttpError(WebView current, WebResourceRequest request,
+                    WebResourceResponse response) {
+                if (current != browser || !request.isForMainFrame()) return;
+                launcher(text("无法打开控制台，请检查服务器地址和 Web 部署。", "Check the server address and Web deployment.")
+                        + " (HTTP " + response.getStatusCode() + ")");
+            }
+
             @Override public void onReceivedError(WebView current, WebResourceRequest request, WebResourceError error) {
                 if (current == browser && request.isForMainFrame()) {
                     launcher(text("连接失败，请检查网络、地址和证书。", "Connection failed. Check the server, network and certificate."));
@@ -148,6 +170,7 @@ public final class MainActivity extends Activity {
             }
         });
         root.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        root.addView(progress, new FrameLayout.LayoutParams(-1, dp(5), Gravity.TOP));
         view.loadUrl(server.url + path);
     }
 

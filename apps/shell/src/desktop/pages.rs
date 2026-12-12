@@ -335,8 +335,8 @@ fn eligible_hosts(snapshot: &Snapshot) -> Vec<Choice> {
                     .capabilities
                     .iter()
                     .any(|value| value == "host" || value == "tunnel")
+                && view.device.platform != "linux-tui"
                 && (view.online
-                    || view.device.platform == "linux-tui"
                     || snapshot
                         .installation
                         .as_ref()

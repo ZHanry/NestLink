@@ -274,6 +274,7 @@ enum Outcome {
 
 #[derive(Clone)]
 struct TunnelHost {
+    can_create: bool,
     id: String,
     name: String,
     online: bool,
@@ -297,6 +298,7 @@ async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
                             .any(|c| c == "host" || c == "tunnel")
                 })
                 .map(|v| TunnelHost {
+                    can_create: v.device.platform != "linux-tui",
                     id: v.device.id,
                     name: v.device.name,
                     online: v.online,
@@ -374,6 +376,7 @@ pub(super) fn ServicesPanel(
     });
     let hosts = RwSignal::new(Vec::<TunnelHost>::new());
     let filter = RwSignal::new(TunnelFilter::All);
+    let tunnel_query = RwSignal::new(String::new());
     let focus_tunnel = StoredValue::new(None::<String>);
     let sharing_service = RwSignal::new(String::new());
     let sharing_open = move || active.get() && sharing_service.with(|id| !id.is_empty());
@@ -384,11 +387,15 @@ pub(super) fn ServicesPanel(
                     page.services.len(),
                     page.services
                         .iter()
-                        .filter(|service| TunnelFilter::Running.matches(service))
+                        .filter(|service| {
+                            hosts.with(|rows| TunnelFilter::Running.matches(service, rows))
+                        })
                         .count(),
                     page.services
                         .iter()
-                        .filter(|service| TunnelFilter::Attention.matches(service))
+                        .filter(|service| {
+                            hosts.with(|rows| TunnelFilter::Attention.matches(service, rows))
+                        })
                         .count(),
                 )
             })
@@ -410,6 +417,7 @@ pub(super) fn ServicesPanel(
         }
     });
     let busy = RwSignal::new(false);
+    let later_page = RwSignal::new(false);
     let alive = Arc::new(AtomicBool::new(true));
     let owner = alive.clone();
     on_cleanup(move || owner.store(false, Ordering::Release));
@@ -423,6 +431,7 @@ pub(super) fn ServicesPanel(
         let session = session_revision.get_untracked();
         let alive = alive.clone();
         let write = !matches!(&command, Command::List(_));
+        let has_previous = matches!(&command, Command::List(Some(_)));
         busy.set(true);
         error.set(String::new());
         notice.set(String::new());
@@ -441,6 +450,7 @@ pub(super) fn ServicesPanel(
             }
             match result {
                 Ok(Outcome::Page(value, host_options, edge_options)) => {
+                    later_page.set(has_previous);
                     hosts.set(host_options);
                     edges.set(edge_options);
                     editor.update(|draft| {
@@ -481,7 +491,10 @@ pub(super) fn ServicesPanel(
                         .into(),
                     );
                     match refreshed {
-                        Ok(value) => set_page.run(value),
+                        Ok(value) => {
+                            later_page.set(false);
+                            set_page.run(value);
+                        }
                         Err(problem) if authentication_lost(&problem) => {
                             auth_failure.run(sdk);
                             return;
@@ -501,7 +514,10 @@ pub(super) fn ServicesPanel(
                         .into(),
                     );
                     match refreshed {
-                        Ok(value) => set_page.run(value),
+                        Ok(value) => {
+                            later_page.set(false);
+                            set_page.run(value);
+                        }
                         Err(problem) if authentication_lost(&problem) => {
                             auth_failure.run(sdk);
                             return;
@@ -541,6 +557,7 @@ pub(super) fn ServicesPanel(
             if target.is_some() {
                 search.set(None);
                 filter.set(TunnelFilter::All);
+                tunnel_query.set(String::new());
             }
             focus_tunnel.set_value(target.as_ref().map(|target| target.id.clone()));
             submit.run(Command::List(target.and_then(|target| target.after)));
@@ -553,7 +570,7 @@ pub(super) fn ServicesPanel(
                 && !hosts.with_untracked(|hosts| {
                     hosts
                         .iter()
-                        .any(|host| host.id == value.host && host.online)
+                        .any(|host| host.id == value.host && host.online && host.can_create)
                 })
             {
                 error.set(t("请选择在线设备。", "Choose an online device.").into());
@@ -578,15 +595,10 @@ pub(super) fn ServicesPanel(
                         <h2>{move || t("内网穿透", "Tunnels")}</h2>
                         <p>{move || t("选择主机和入口 → 在主机确认目标 → 查看发布状态。", "Choose host and ingress → Approve the target on the host → Verify status.")}</p>
                     </div>
-                    <div class="host-filters tunnel-filters" role="group" aria-label=move || t("隧道状态", "Tunnel status")>
-                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::All).to_string() on:click=move |_| filter.set(TunnelFilter::All)>{move || localized_format!("全部 {}", "All {}", totals.get().0)}</button>
-                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::Running).to_string() on:click=move |_| filter.set(TunnelFilter::Running)>{move || localized_format!("运行中 {}", "Running {}", totals.get().1)}</button>
-                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::Attention).to_string() on:click=move |_| filter.set(TunnelFilter::Attention)>{move || localized_format!("需处理 {}", "Needs attention {}", totals.get().2)}</button>
-                    </div>
                     <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| {
                         let mut draft = Editor::new();
                         hosts.with_untracked(|rows| {
-                            let mut online = rows.iter().filter(|host| host.online);
+                            let mut online = rows.iter().filter(|host| host.online && host.can_create);
                             if let Some(only) = online.next() && online.next().is_none() {
                                 draft.host.clone_from(&only.id);
                             }
@@ -596,13 +608,28 @@ pub(super) fn ServicesPanel(
                         confirmation.set(None);
                     }><Glyph icon=Icon::Plus />{move || t("新建隧道", "New tunnel")}</button>
                 </header>
+                <div class="tunnel-tools">
+                    <div class="host-filters tunnel-filters" role="group" aria-label=move || t("隧道状态", "Tunnel status")>
+                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::All).to_string() on:click=move |_| filter.set(TunnelFilter::All)>{move || localized_format!("全部 {}", "All {}", totals.get().0)}</button>
+                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::Running).to_string() on:click=move |_| filter.set(TunnelFilter::Running)>{move || localized_format!("运行中 {}", "Running {}", totals.get().1)}</button>
+                        <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::Attention).to_string() on:click=move |_| filter.set(TunnelFilter::Attention)>{move || localized_format!("需处理 {}", "Needs attention {}", totals.get().2)}</button>
+                    </div>
+                    <nestlink_web_ui::TunnelSearch query=tunnel_query translate=t />
+                </div>
                 <div class="tunnel-records" aria-busy=move || busy.get().to_string()>
                     {move || page.get().map(|mut value| {
                         let current = filter.get();
                         let has_services = !value.services.is_empty();
-                        value.services.retain(|service| current.matches(service));
+                        let term = tunnel_query.get().trim().to_lowercase();
+                        hosts.with(|rows| value.services.retain(|service| {
+                            current.matches(service, rows) && (term.is_empty()
+                                || service.definition.name.to_lowercase().contains(&term)
+                                || ingress_label(&service.definition.requested_ingress).to_lowercase().contains(&term)
+                                || rows.iter().any(|host| host.id == service.definition.host_device_id && host.name.to_lowercase().contains(&term)))
+                        }));
                         if value.services.is_empty() && has_services {
-                            view! { <p class="empty-state">{move || t("本页没有匹配的服务。", "No matching services on this page.")}</p> }.into_any()
+                            view! { <div class="empty-state"><p>{move || t("本页没有匹配的服务。", "No matching services on this page.")}</p>
+                                <button type="button" class="secondary" on:click=move |_| { tunnel_query.set(String::new()); filter.set(TunnelFilter::All); }>{move || t("清除筛选", "Clear filters")}</button></div> }.into_any()
                         } else if value.services.is_empty() {
                         view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Services /><h3>{move || t("尚无穿透服务", "No tunnels yet")}</h3><p>{move || t("仅团队使用？选择私有访问。需要公网入口？请先让管理员配置边缘节点。", "Choose private access for your team. Public access requires a configured edge node.")}</p></div> }.into_any()
                     } else {
@@ -634,14 +661,16 @@ pub(super) fn ServicesPanel(
                             let running = service.publication == ServicePublicationStatus::Published;
                             let stopping = service.publication == ServicePublicationStatus::Stopping;
                             let waiting = service.approval == ServiceApprovalState::Pending;
-                            let offline = host.is_some_and(|device| !device.online);
+                            let terminal = host.as_ref().is_some_and(|device| !device.can_create);
+                            let offline = host.is_none_or(|device| !device.online);
                             let is_web = style == "http";
                             let ingress = ingress_label(&service.definition.requested_ingress);
                             let endpoint = running.then_some(ingress);
                             let label = move || {
                                 if running { t("运行中", "Running") }
                                 else if stopping { t("正在停止", "Stopping") }
-                                else if waiting { t("等待主机批准", "Waiting for host approval") }
+                                else if revoked { approval_label(service.approval) }
+                                else if waiting && !offline { t("等待主机批准", "Waiting for host approval") }
                                 else if offline { t("设备离线", "Device offline") }
                                 else { approval_label(service.approval) }
                             };
@@ -667,12 +696,17 @@ pub(super) fn ServicesPanel(
                                                     })}
                                                 }.into_any()
                                             }
-                                            None => view! { <span>{move || if waiting { t("主机批准后分配地址", "Address pending host approval") } else { t("尚未发布", "Unpublished") }}</span> }.into_any(),
+                                            None => view! { <span>{move || if revoked { t("此配置已撤销", "Configuration revoked") }
+                                                else if stopping { t("请稍后刷新", "Refresh in a moment") }
+                                                else if terminal { t("请在 Linux 终端新建穿透", "Create a new tunnel in the Linux terminal") }
+                                                else if offline { t("请先在主机登录", "Sign in on the host first") }
+                                                else if waiting || service.approval == ServiceApprovalState::Invalidated { t("请在主机确认目标并启动", "Approve and start on the host") }
+                                                else { t("请在主机上启动", "Start on the host") }}</span> }.into_any(),
                                         }}
                                     </div>
-                                    <span class="tunnel-pill" class:running=running class:attention=move || waiting || stopping><i></i>{label}</span>
+                                    <span class="tunnel-pill" class:running=running class:attention=move || !revoked && !running && (waiting || stopping || offline || service.approval == ServiceApprovalState::Invalidated)><i></i>{label}</span>
                                     <TunnelTrafficView traffic=usage translate=t />
-                                    <button class="tunnel-switch" type="button" role="switch" aria-checked=running.to_string()
+                                    <button class="tunnel-switch" hidden=!running type="button" role="switch" aria-checked=running.to_string()
                                         disabled=move || busy.get() || !running
                                         aria-label=move || t("停止发布", "Stop publication")
                                         title=move || if running { t("停止发布", "Stop publication") } else { t("请在运行设备上启动", "Start on the device") }
@@ -681,7 +715,7 @@ pub(super) fn ServicesPanel(
                                             submit.run(Command::StopPublication { id, revision });
                                         }><span></span></button>
                                     <details class="tunnel-more" node_ref=menu>
-                                        <summary class="reference-icon-button" aria-label=move || t("隧道选项", "Tunnel options")><Glyph icon=Icon::More /></summary>
+                                        <summary class="tunnel-manage">{move || t("管理", "Manage")}<Glyph icon=Icon::Chevron /></summary>
                                         <div>
                                             <button class="text-button" type="button" disabled=move || busy.get() || revoked on:click=move |_| {
                                                 let draft = Editor::from_view(&edit);
@@ -705,7 +739,7 @@ pub(super) fn ServicesPanel(
                         }
                     })}
                 </div>
-                <div class="audit-pagination" hidden=move || !page.with(|page| page.as_ref().is_some_and(|page| page.more || page.services.len() >= usize::from(TUNNEL_PAGE_SIZE)))>
+                <div class="audit-pagination" hidden=move || !later_page.get() && !page.with(|page| page.as_ref().is_some_and(|page| page.more || page.services.len() >= usize::from(TUNNEL_PAGE_SIZE)))>
                     <button class="secondary" type="button" disabled=move || busy.get() on:click=move |_| submit.run(Command::List(None))>{move || t("第一页", "First page")}</button>
                     <button class="secondary" type="button" disabled=move || busy.get() || !page.with(|page| page.as_ref().is_some_and(|page| page.more)) on:click=move |_| {
                         let after = page.with_untracked(|page| page.as_ref().and_then(|page| page.next_id.clone()));
@@ -757,10 +791,13 @@ pub(super) fn ServicesPanel(
                                     <option value="">{move || t("选择在线设备", "Choose an online device")}</option>
                                     <For each=move || {
                                         let current = editor.with(|v| v.as_ref().map(|v| v.host.clone()));
-                                        hosts.with(|hosts| hosts.iter().filter(|host| host.online || current.as_ref() == Some(&host.id)).cloned().collect::<Vec<_>>())
+                                        hosts.with(|hosts| hosts.iter().filter(|host| (host.online && host.can_create) || current.as_ref() == Some(&host.id)).cloned().collect::<Vec<_>>())
                                     } key=|host| host.id.clone() children=move |host| view! { <option value=host.id>{host.name}</option> } />
                                 </select>
                             </label>
+                            <Show when=move || editor.with(|draft| draft.as_ref().is_some_and(|draft| draft.revision.is_none())) && hosts.with(|rows| !rows.iter().any(|host| host.online && host.can_create))>
+                                <p class="connection-note">{move || t("没有在线主机。请先在 Windows 电脑登录并登记，Linux 使用终端向导。", "No eligible host online. Register a Windows PC, or use the Linux terminal wizard.")}</p>
+                            </Show>
                             <label>{move || t("访问方式", "Access")}
                                 <select prop:value=move || editor.with(|v| v.as_ref().map(|v| v.edge.clone()).unwrap_or_default())
                                     on:change=move |event| editor.update(|v| if let Some(v) = v { v.edge = event_target_value(&event); })>
@@ -905,7 +942,7 @@ enum TunnelFilter {
 }
 
 impl TunnelFilter {
-    fn matches(self, service: &ServiceView) -> bool {
+    fn matches(self, service: &ServiceView, hosts: &[TunnelHost]) -> bool {
         match self {
             Self::All => true,
             Self::Running => service.publication == ServicePublicationStatus::Published,
@@ -914,6 +951,11 @@ impl TunnelFilter {
                     service.approval,
                     ServiceApprovalState::Pending | ServiceApprovalState::Invalidated
                 ) || service.publication == ServicePublicationStatus::Stopping
+                    || (service.approval != ServiceApprovalState::Revoked
+                        && service.publication != ServicePublicationStatus::Published
+                        && !hosts.iter().any(|host| {
+                            host.id == service.definition.host_device_id && host.online
+                        }))
             }
         }
     }
