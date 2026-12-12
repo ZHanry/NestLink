@@ -359,8 +359,11 @@ async function activeLayouts(page, args, report) {
     check(await page.evaluate(() => {
       const bar = document.querySelector('.remote-toolbar');
       const rect = bar.getBoundingClientRect();
-      const top = document.querySelector('.remote-stage').getBoundingClientRect().top;
-      return rect.height <= 44 && rect.bottom <= top + 1 && bar.scrollWidth <= bar.clientWidth + 1 &&
+      const stage = document.querySelector('.remote-stage').getBoundingClientRect();
+      const session = document.querySelector('#remote-session').getBoundingClientRect();
+      return !document.querySelector('.remote-footer').getClientRects().length &&
+        stage.bottom >= session.bottom - 2 && rect.height <= 44 && rect.bottom <= stage.top + 1 &&
+        bar.scrollWidth <= bar.clientWidth + 1 &&
         [...bar.querySelectorAll('button')].filter(b => b.offsetWidth).every(b => {
           const r = b.getBoundingClientRect();
           return r.top >= rect.top - 1 && r.bottom <= rect.bottom + 1;
@@ -381,6 +384,8 @@ async function activeLayouts(page, args, report) {
     assertVisibleGeometry(toolsClose, ['close']);
     assertStable(baseline, drawer, ['fullscreen', 'canvas']);
     await toggle(page, TOOLS, false);
+    await page.locator('.session-network').click();
+    await page.waitForSelector('#remote-operation-center[open] .remote-performance .switch-route', { visible: true, timeout: 2000 });
     await toggle(page, OPTIONS, true);
     if (viewport === VIEWPORTS[0]) {
       const requested = await permissionValues(page, '#remote-permissions');
@@ -395,6 +400,7 @@ async function activeLayouts(page, args, report) {
     assertVisibleGeometry(optionsClose, ['close']);
     assertStable(baseline, options, Object.keys(SESSION));
     await toggle(page, OPTIONS, false);
+    await toggle(page, TOOLS, false);
     const restored = await geometry(page, SESSION);
     assertStable(baseline, restored, Object.keys(SESSION));
     facts.active_layouts.push({ viewport, baseline, drawer, toolsClose, options, optionsClose, restored });
@@ -418,6 +424,21 @@ async function activeLayouts(page, args, report) {
       check(clippedLabels.length === 0, 'Narrow session labels are clipped: ' + clippedLabels.join(', '));
       await page.screenshot({ path: picturePath(args, 'remote-narrow'), fullPage: false });
       facts.screenshots.push('remote-narrow');
+      const video = await page.$('#remote-view-video');
+      const before = await video.evaluate(el => ({ stream: el.srcObject.id, time: el.currentTime }));
+      await page.setViewport({ width: viewport.height, height: viewport.width });
+      await afterPaint(page);
+      const landscape = await geometry(page, SESSION);
+      assertVisibleGeometry(landscape, Object.keys(SESSION), ['stop', 'tools', 'fullscreen']);
+      const rotated = await video.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return { stream: el.srcObject.id, time: el.currentTime, playing: el.isConnected && !el.paused,
+          fullWidth: rect.width >= innerWidth - 1, reachesBottom: Math.abs(rect.bottom - innerHeight) <= 1 };
+      });
+      await video.dispose();
+      check(rotated.stream === before.stream && rotated.time >= before.time && rotated.playing &&
+        rotated.fullWidth && rotated.reachesBottom, 'Rotation must preserve the live video without a footer or outer margins');
+      facts.phone_landscape_canvas = landscape;
     }
   }
   await page.setViewport(VIEWPORTS[0]);

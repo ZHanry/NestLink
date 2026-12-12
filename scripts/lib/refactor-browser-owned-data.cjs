@@ -107,13 +107,13 @@ async function install(page, ready, args) {
     window.__ownedDataTrusted = { keydown: 0, pointerdown: 0, input: 0, untrusted: 0 };
     window.__ownedDataEvents = [];
     for (const type of ['keydown', 'pointerdown', 'input']) document.addEventListener(type, event => {
-      if (!['remote-view-video', 'remote-input-text'].includes(event.target?.id)) return;
+      if (!['remote-view-video', 'remote-ime'].includes(event.target?.id)) return;
       const facts = window.__ownedDataTrusted;
       if (event.isTrusted) facts[type]++; else facts.untrusted++;
     }, true);
     for (const type of ['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'compositionstart', 'compositionend']) {
       document.addEventListener(type, event => {
-        if (!['remote-view-video', 'remote-input-text'].includes(event.target?.id)) return;
+        if (!['remote-view-video', 'remote-ime'].includes(event.target?.id)) return;
         const observation = { type, target: event.target.id, trusted: event.isTrusted,
           code: event.code ?? null, key: event.key ?? null, input_type: event.inputType ?? null,
           key_code: event.keyCode ?? null, char_code: event.charCode ?? null,
@@ -214,7 +214,7 @@ async function exercise(page, ready, args, report) {
   check(report.renewals.length > 0, 'Input must be exercised after an actual signed management renewal');
   data.input_started_after_renewal_sequence = report.renewals.at(-1).lease_sequence;
   const video = '#remote-view-video';
-  const text = '#remote-input-text';
+  const text = '#remote-ime';
   await page.locator(video).click();
   data.input_focus_after_click = await page.evaluate(() => ({ active_element: document.activeElement?.id,
     document_focused: document.hasFocus(), trusted_events: window.__ownedDataTrusted }));
@@ -228,12 +228,13 @@ async function exercise(page, ready, args, report) {
     'The actual host did not hold C before video focus loss');
   check(!records(args).some(item => item.kind === 'release' && item.button_type === 'key' && item.code === focusLossKey),
     'The actual host released C before focus moved');
-  await page.locator(text).click();
-  await page.waitForFunction(() => document.activeElement?.id === 'remote-input-text', { timeout: 5000 });
+  await page.locator('.remote-actions button[title="Keyboard shortcuts"]').click();
+  await page.locator('#remote-operation-center[open] .system-keyboard').click();
+  await page.waitForFunction(() => document.activeElement?.id === 'remote-ime', { timeout: 5000 });
   await waitRecords(args, values => values.some(item => item.kind === 'release' && item.button_type === 'key' && item.code === focusLossKey),
     'The actual host did not receive release-all after video focus loss');
   await page.keyboard.up('c');
-  data.text_entry_action = 'Trusted ordinary click that removed focus from the remote video';
+  data.text_entry_action = 'Selected System keyboard from the production shortcut dialog';
   data.text_focus = await page.$eval(text, element => ({ active: document.activeElement === element,
     read_only: element.readOnly, disabled: element.disabled, tag: element.tagName, parent: element.parentElement.tagName,
     maximum_length: element.maxLength, minimum_length: element.minLength, selection_start: element.selectionStart,
@@ -246,7 +247,11 @@ async function exercise(page, ready, args, report) {
     ancestors: Array.from((function* () { for (let node = element; node; node = node.parentElement) yield node; })(), node => ({
       tag: node.tagName, namespace: node.namespaceURI, inert: node.inert, editable: node.contentEditable,
       disabled: node.disabled ?? null, user_modify: getComputedStyle(node).webkitUserModify })) }));
-  await page.type(text, ready.owned_data.expected_text, { delay: 5 });
+  check(await page.$eval(text, el => el.tabIndex === -1 && el.offsetWidth <= 1 && el.offsetHeight <= 1 &&
+    getComputedStyle(el).pointerEvents === 'none' && !document.querySelector('#remote-operation-center[open]')),
+  'The keyboard must not overlay the picture or leave the tools dialog open');
+  await page.keyboard.type(ready.owned_data.expected_text, { delay: 5 });
+  check(await page.$eval(text, el => el.value === ''), 'The remote keyboard must not retain committed text');
   data.browser_text_events = await page.evaluate(() => window.__ownedDataEvents);
   try {
     await waitRecords(args, values => values.filter(item => item.kind === 'text').map(item => item.text).join('') === ready.owned_data.expected_text,

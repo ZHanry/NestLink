@@ -1031,6 +1031,7 @@ pub fn RemotePanel(
             {
                 let _ = sender.send(BrowserInputEvent::ReleaseAll);
             }
+            tools_open.set(false);
             switch_dialog.set(true);
         }
     };
@@ -1326,6 +1327,37 @@ pub fn RemotePanel(
             }
         }
     };
+    // Both states expose the same actions. During playback they live in the
+    // route dialog; the disconnected and file-only views retain their footer.
+    let connection_actions = move || {
+        view! {
+            <div class="remote-permission-controls">
+                <button class="secondary" type="button" hidden=by_code aria-controls="remote-permissions" aria-haspopup="dialog"
+                    aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.set(true)>{move || t("权限", "Access")}</button>
+                <button type="button" class="secondary switch-route" hidden=move || !can_switch() aria-haspopup="dialog" on:click=ask_to_switch>{switch_label}</button>
+                <span>{move || approved_paths.with(|paths| if paths.is_empty() {
+                    t("权限按本次请求授予", "Access is granted per request").to_owned()
+                } else {
+                    localized_format!("获准路径：{}", "Approved paths: {}", approved_path_names(paths))
+                })}</span>
+            </div>
+        }
+    };
+    let ime = NodeRef::<leptos::html::Textarea>::new();
+    let focus_keyboard = move |_| {
+        if !untrack(can_send_shortcut) {
+            return;
+        }
+        // Close the modal synchronously: focus must stay within the tap's user
+        // activation for the system keyboard to open on a phone.
+        if let Some(dialog) = tools_dialog.get_untracked() {
+            dialog.close();
+        }
+        tools_open.set(false);
+        if let Some(input) = ime.get_untracked() {
+            let _ = input.focus();
+        }
+    };
     view! {
         <Show when=move || wake.pending.get() && target.with(Option::is_none)>
             <super::TaskDialog open=Signal::derive(move || wake.pending.get() && target.with(Option::is_none))
@@ -1409,11 +1441,11 @@ pub fn RemotePanel(
                         </div>
                         <p role="status">{move || status.get()}</p>
                         <super::BrandMark small=true />
-                        <button hidden=move || !picture.get() || route.with(Option::is_none) class="session-network" type="button"
+                        <button hidden=move || !picture.get() class="session-network" type="button" aria-haspopup="dialog"
                             title=move || statistics.with(|value| connection_summary(value.as_ref())) on:click=move |_| open_tool("remote-performance-title")>
                             <span class="presence-dot online"></span>
                             <span class="session-network-label">{move || {
-                                let Some(path) = route.get() else { return String::new() };
+                                let Some(path) = route.get() else { return t("连接", "Link").to_owned() };
                                 match path {
                                     SelectedPath::Direct => "P2P",
                                     SelectedPath::Relay => t("中转", "Relay"),
@@ -1434,6 +1466,7 @@ pub fn RemotePanel(
                                 });
                                 label
                             }}</span>
+                            <SessionGlyph path="M4 8h16l-4-4m4 12H4l4 4" />
                         </button>
                     </div>
                     <div class="remote-actions">
@@ -1528,6 +1561,8 @@ pub fn RemotePanel(
                         <section class="operation-section" aria-labelledby="remote-shortcuts-title">
                             <h3 id="remote-shortcuts-title">{move || t("键盘快捷键", "Keyboard shortcuts")}</h3>
                             <div class="host-preference-actions">
+                                <button type="button" class="secondary system-keyboard" disabled=move || !can_send_shortcut()
+                                    on:click=focus_keyboard><Glyph icon=Icon::Keyboard />{move || t("系统键盘", "System keyboard")}</button>
                                 {nestlink_protocol::input::SESSION_SHORTCUTS.into_iter().map(|(name, keys)| view! {
                                     <button class="secondary" type="button" disabled=move || !can_send_shortcut()
                                         on:click=move |_| send_shortcut(keys)>{name}</button>
@@ -1541,6 +1576,7 @@ pub fn RemotePanel(
                         <RemoteDataPanel owner=owner ready=data_ready />
                         <section class="remote-performance operation-section" aria-labelledby="remote-performance-title">
                             <h3 id="remote-performance-title">{move || t("连接与性能", "Connection and performance")}</h3>
+                            <Show when=move || picture.get()>{connection_actions}</Show>
                             {move || statistics.get().map(|stats| {
                                 let value = |number: Option<f64>, suffix: &str| number.map(|value| format!("{value:.1} {suffix}")).unwrap_or_else(|| t("未观测", "Not observed").into());
                                 let endpoints = stats.sample.endpoints.clone().unwrap_or_default();
@@ -1621,24 +1657,22 @@ pub fn RemotePanel(
                         <button class="primary" type="button" disabled=move || !can_switch() on:click=confirm_switch>{switch_label}</button>
                     </div>
                 </super::TaskDialog>
-                <footer class="remote-footer" class:has-remote-input=move || options.with(|v| v.permissions.input && !v.permissions.files_only) && active.get()>
-                    <div class="remote-permission-controls"><button class="secondary" type="button" hidden=by_code aria-controls="remote-permissions" aria-haspopup="dialog" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限", "Access")}</button>
-                        <button type="button" class="secondary switch-route" hidden=move || !can_switch() aria-haspopup="dialog" on:click=ask_to_switch>{switch_label}</button><span>{move || approved_paths.with(|paths| if paths.is_empty() {
-                        t("权限按本次请求授予", "Access is granted per request").to_owned()
-                    } else {
-                        localized_format!("获准路径：{}", "Approved paths: {}", approved_path_names(paths))
-                    })}</span></div>
-                    <Show when=move || options.with(|draft| draft.permissions.input && !draft.permissions.files_only) && active.get()>
-                        <textarea on:focus=move |_| toolbar_pinned.set(true) on:blur=move |_| toolbar_pinned.set(false) id="remote-input-text" class="remote-input-text" disabled=move || display_switching.get() || !data_ready.get() aria-label=move || t("发送到远程设备的文本", "Text to send to the remote device") placeholder=move || t("发送文字", "Type remotely") rows="1"></textarea>
-                    </Show>
-                    <super::TaskDialog open=Signal::derive(move || !by_code() && options_open.get())
-                        label=Signal::derive(move || t("会话权限", "Session permissions").to_owned())
-                        on_close=Callback::new(move |_| options_open.set(false))>
-                        <h2>{move || t("会话权限", "Session permissions")}</h2>
-                        <div id="remote-permissions" class="remote-permissions">
-                            <AccessFields options disabled=Signal::derive(move || active.get() || wake.pending.get()) />
-                        </div>
-                    </super::TaskDialog>
+                <Show when=move || options.with(|draft| draft.permissions.input && !draft.permissions.files_only) && active.get()>
+                    // An IME requires an editable target. Only an explicit keyboard
+                    // action focuses it; ordinary taps go directly to the video.
+                    <textarea id="remote-ime" node_ref=ime tabindex="-1" autocomplete="off" spellcheck="false"
+                        disabled=move || !can_send_shortcut() aria-label=move || t("远程键盘", "Remote keyboard") rows="1"></textarea>
+                </Show>
+                <super::TaskDialog open=Signal::derive(move || !by_code() && options_open.get())
+                    label=Signal::derive(move || t("会话权限", "Session permissions").to_owned())
+                    on_close=Callback::new(move |_| options_open.set(false))>
+                    <h2>{move || t("会话权限", "Session permissions")}</h2>
+                    <div id="remote-permissions" class="remote-permissions">
+                        <AccessFields options disabled=Signal::derive(move || active.get() || wake.pending.get()) />
+                    </div>
+                </super::TaskDialog>
+                <footer class="remote-footer">
+                    <Show when=move || !picture.get() || files_only()>{connection_actions}</Show>
                     <button class="primary" type="button" on:click=move |_| retry_connection() disabled=move || active.get() || switch_after_cleanup.get().is_some() || pending_cleanup.get() != 0 || !options.with(|draft| draft.permissions.valid())>{move || if route_failed.get() && !using_relay() { t("重试 P2P", "Retry P2P") } else { t("重新连接", "Reconnect") }}</button>
                 </footer>
                 <div class="remote-error-slot"><Show when=move || !problem.get().is_empty()><p class="error-message remote-error" role="alert" tabindex="0">{move || problem.get()}</p></Show></div>
@@ -2123,6 +2157,7 @@ async fn run_session(
             } else if let Some(selection) = snapshot.selected.as_ref()
                 && Some(selection) != selected_display.as_ref()
             {
+                drop(input_capture.take());
                 input_capture = attach_input_capture(&run, &peer, needs_input)?;
                 selected_display = Some(selection.clone());
                 peer.request_video_settings(None);
@@ -2278,15 +2313,9 @@ fn attach_input_capture(
         })?;
     let text = web_sys::window()
         .and_then(|window| window.document())
-        .and_then(|document| document.get_element_by_id("remote-input-text"))
+        .and_then(|document| document.get_element_by_id("remote-ime"))
         .and_then(|element| element.dyn_into::<HtmlTextAreaElement>().ok())
-        .ok_or_else(|| {
-            t(
-                "远程文本输入区不可用。",
-                "The remote text input field is unavailable.",
-            )
-            .to_owned()
-        })?;
+        .ok_or_else(|| t("远程键盘不可用。", "The remote keyboard is unavailable.").to_owned())?;
     let input_layout = BrowserInputLayout {
         left: layout.left,
         top: layout.top,
@@ -2426,7 +2455,13 @@ fn connection_summary(stats: Option<&MediaStatistics>) -> String {
     if let Some(ms) = stats.sample.rtt_ms {
         lines.push(format!("{}: {ms:.0} ms", t("延迟", "Latency")));
     }
-    lines.push(t("点击查看连接详情", "Click for connection details").into());
+    lines.push(
+        t(
+            "点击查看权限和切换线路",
+            "Click for access and route options",
+        )
+        .into(),
+    );
     lines.join("\n")
 }
 

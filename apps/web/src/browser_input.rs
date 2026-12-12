@@ -60,7 +60,7 @@ pub enum BrowserInputEvent {
 type InputSink = Rc<RefCell<Box<dyn FnMut(BrowserInputEvent)>>>;
 type Listener = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 
-/// Captures input only while the video or text field is focused. Pointer motion
+/// Captures input only while the video or system keyboard is focused. Pointer motion
 /// is coalesced at roughly 60 Hz; button transitions and key transitions are
 /// delivered immediately and are released when focus or page visibility ends.
 pub struct BrowserInputCapture {
@@ -91,6 +91,8 @@ impl BrowserInputCapture {
         let window = web_sys::window().ok_or("browser window unavailable")?;
         let document = window.document().ok_or("browser document unavailable")?;
         text.set_value("");
+        let _ = text.set_attribute("autocorrect", "off");
+        let _ = text.set_attribute("autocapitalize", "off");
         video
             .dyn_ref::<HtmlElement>()
             .ok_or("video element unavailable")?
@@ -356,8 +358,8 @@ impl BrowserInputCapture {
 
         let sink = self.sink.clone();
         let text = self.text.clone();
-        let composing = composing.clone();
-        let just_composed = just_composed.clone();
+        let composing_on_blur = composing.clone();
+        let composed_on_blur = just_composed.clone();
         let text_input = Closure::wrap(Box::new(move |event: Event| {
             let input_type = event
                 .dyn_into::<InputEvent>()
@@ -388,23 +390,6 @@ impl BrowserInputCapture {
         }) as Box<dyn FnMut(Event)>);
         self.listen(self.text.clone().into(), "input", text_input)?;
 
-        // Moving from the video into the text entry also ends physical input
-        // when the browser updates the active element without delivering blur.
-        let sink = self.sink.clone();
-        let pressed_keys = self.pressed_keys.clone();
-        let pressed_buttons = self.pressed_buttons.clone();
-        let input_document = document.clone();
-        let input_video: web_sys::Element = self.video.clone().into();
-        let switch_to_text = Closure::wrap(Box::new(move |_event: Event| {
-            if input_document
-                .active_element()
-                .is_some_and(|active| active == input_video)
-            {
-                release_all(&sink, &pressed_keys, &pressed_buttons);
-            }
-        }) as Box<dyn FnMut(Event)>);
-        self.listen(self.text.clone().into(), "pointerdown", switch_to_text)?;
-
         let sink = self.sink.clone();
         let pressed_keys = self.pressed_keys.clone();
         let pressed_buttons = self.pressed_buttons.clone();
@@ -416,7 +401,11 @@ impl BrowserInputCapture {
         let sink = self.sink.clone();
         let pressed_keys = self.pressed_keys.clone();
         let pressed_buttons = self.pressed_buttons.clone();
+        let text = self.text.clone();
         let focusout = Closure::wrap(Box::new(move |_event: Event| {
+            text.set_value("");
+            composing_on_blur.set(false);
+            composed_on_blur.set(false);
             release_all(&sink, &pressed_keys, &pressed_buttons);
         }) as Box<dyn FnMut(Event)>);
         self.listen(self.text.clone().into(), "blur", focusout)?;
@@ -437,18 +426,22 @@ impl BrowserInputCapture {
         }) as Box<dyn FnMut(Event)>);
         self.listen(document.clone().into(), "visibilitychange", hidden)?;
 
-        let sink = self.sink.clone();
-        let pressed_keys = self.pressed_keys.clone();
-        let pressed_buttons = self.pressed_buttons.clone();
-        let pending_pointer = self.pending_pointer.clone();
-        let fullscreen = Closure::wrap(Box::new(move |_event: Event| {
-            // Esc can leave fullscreen without delivering a matching keyup.
-            // Release owned input and discard coordinates sampled before the
-            // viewport geometry changed.
-            pending_pointer.borrow_mut().take();
-            release_all(&sink, &pressed_keys, &pressed_buttons);
-        }) as Box<dyn FnMut(Event)>);
-        self.listen(document.clone().into(), "fullscreenchange", fullscreen)?;
+        // Rotation, keyboard resizing and fullscreen changes invalidate sampled
+        // coordinates. A gesture started in the old viewport must not continue.
+        for (target, name) in [
+            (document.clone().into(), "fullscreenchange"),
+            (self.window.clone().into(), "resize"),
+        ] {
+            let sink = self.sink.clone();
+            let pressed_keys = self.pressed_keys.clone();
+            let pressed_buttons = self.pressed_buttons.clone();
+            let pending_pointer = self.pending_pointer.clone();
+            let resized = Closure::wrap(Box::new(move |_event: Event| {
+                pending_pointer.borrow_mut().take();
+                release_all(&sink, &pressed_keys, &pressed_buttons);
+            }) as Box<dyn FnMut(Event)>);
+            self.listen(target, name, resized)?;
+        }
 
         let sink = self.sink.clone();
         let pressed_keys = self.pressed_keys.clone();
@@ -513,6 +506,8 @@ impl BrowserInputCapture {
 impl Drop for BrowserInputCapture {
     fn drop(&mut self) {
         self.release();
+        self.text.set_value("");
+        self.video.remove_attribute("tabindex").ok();
         self.window.clear_interval_with_handle(self.pointer_timer);
         for (target, name, handler) in self.listeners.drain(..) {
             let _ =

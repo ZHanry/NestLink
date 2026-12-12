@@ -201,7 +201,14 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .remote-stage { position: absolute; inset: 0; display: grid; min-width: 0; min-height: 0; overflow: hidden; background: var(--media-canvas); }
 .remote-video { grid-area: 1 / 1; width: 100%; height: 100%; min-height: 0; object-fit: contain; visibility: hidden; }
 .remote-video.visible { visibility: visible; }
-.remote-input-text { width: 100%; min-width: 0; height: 38px; min-height: 38px; padding: 8px 12px; resize: none; font-size: 14px; }
+/* Focusable for the system keyboard, never a visible text composer or a hit target. */
+#remote-ime {
+  position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; min-width: 0; min-height: 0;
+  padding: 0; border: 0; clip-path: inset(50%); pointer-events: none; resize: none; font-size: 16px;
+}
+.remote-stage:not(.original-size) .remote-video[tabindex="0"] { touch-action: none; }
+.system-keyboard { display: inline-flex; align-items: center; gap: 6px; }
+.system-keyboard .workspace-icon { width: 16px; height: 16px; }
 .remote-wait { grid-area: 1 / 1; display: grid; align-content: center; justify-items: center; z-index: 1; min-height: 0; padding: 20px; overflow: auto; color: var(--media-foreground); text-align: center; }
 .remote-wait > .workspace-icon { width: 48px; height: 48px; margin-bottom: 16px; padding: 10px; border-radius: var(--radius-window); background: color-mix(in srgb, var(--media-foreground) 10%, var(--media-canvas)); }
 .remote-wait h3 { font-size: 17px; }
@@ -344,16 +351,15 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 }
 
 /* Keep every remote pixel reachable. Only fullscreen floats over the picture. */
-.remote-session.remote-streaming { --session-toolbar: 36px; --session-footer: 48px; }
+.remote-session.remote-streaming { --session-toolbar: 36px; --session-footer: 0px; }
 .remote-streaming:not(:has(.remote-error)) { --session-progress: 0px; }
 .remote-streaming .remote-progress-slot,
 .remote-streaming .remote-heading p,
 .remote-streaming .remote-identity > .workspace-icon,
 .remote-streaming .remote-actions .session-dismiss,
-.remote-streaming .remote-footer > .primary,
+.remote-streaming .remote-footer,
 .remote-session:not(.remote-streaming) .session-caption,
-.remote-session:not(.remote-streaming) .remote-heading .brand-mark,
-.remote-session:not(.remote-streaming) .remote-footer .remote-input-text { display: none; }
+.remote-session:not(.remote-streaming) .remote-heading .brand-mark { display: none; }
 .remote-streaming .remote-toolbar {
   grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1fr; gap: 8px;
   height: 36px; padding: 0 10px; z-index: 7; background: var(--paper); color: var(--ink);
@@ -364,8 +370,11 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .remote-streaming .remote-heading h2 { align-self: center; font-size: 13px; }
 .remote-heading .session-network {
   display: inline-flex; align-items: center; gap: 6px; min-height: 28px; min-width: 0;
-  padding: 0; max-width: 62%; font-size: 12px; color: var(--subtle); border: 0; background: none; cursor: pointer;
+  padding: 0 7px; max-width: 62%; font-size: 12px; color: var(--subtle); border: 0; border-radius: 6px;
+  background: color-mix(in srgb, var(--plum) 6%, var(--paper)); cursor: pointer;
 }
+.session-network .workspace-icon { flex: 0 0 14px; height: 14px; width: 14px; }
+.session-network:hover { color: var(--plum-ink); background: color-mix(in srgb, var(--plum) 12%, var(--paper)); }
 .session-network-label { flex-shrink: 0; }
 .session-stats { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .remote-streaming .remote-actions { gap: 2px; align-items: center; flex-wrap: nowrap; width: auto; }
@@ -382,19 +391,13 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .remote-streaming .remote-actions .session-disconnect:hover { background: color-mix(in srgb, var(--danger-text) 16%, var(--paper)); }
 .remote-streaming .session-fullscreen { order: 2; }
 .remote-streaming .remote-toolbar :focus-visible { outline-color: var(--focus); }
-.remote-streaming .remote-footer { display: flex; justify-content: space-between; gap: 10px; padding: 5px 16px; }
-.remote-streaming .remote-permission-controls { flex: 0 0 auto; gap: 8px; }
-.remote-streaming .remote-permission-controls > button { border: 0; min-height: 38px; padding-inline: 10px; }
-.remote-streaming .remote-permission-controls > span { margin-inline-start: 6px; }
-.remote-streaming .remote-input-text { max-width: 30rem; border-radius: 9px; }
-.remote-session.remote-streaming:fullscreen { --session-toolbar: 0px; --session-footer: 0px; }
-.remote-streaming:fullscreen .remote-toolbar, .remote-streaming:fullscreen .remote-footer,
+.remote-performance .remote-permission-controls { flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.remote-session.remote-streaming:fullscreen { --session-toolbar: 0px; }
+.remote-streaming:fullscreen .remote-toolbar,
 .remote-toolbar-handle {
   position: absolute; z-index: 7; inset: 8px auto auto 50%; width: min(1024px, calc(100% - 16px));
   transform: translateX(-50%); border-radius: 14px; box-shadow: 0 4px 22px #080d2333;
 }
-.remote-streaming:fullscreen .remote-footer { grid-area: auto; inset: auto auto 8px 50%; }
-.remote-streaming:fullscreen:has(.remote-toolbar[hidden]) .remote-footer { display: none; }
 .remote-toolbar-handle {
   top: 0; display: grid; place-items: center; width: 64px; height: 28px; border: 0;
   background: var(--paper); color: var(--ink); border-radius: 0 0 14px 14px; cursor: pointer;
@@ -409,28 +412,31 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .remote-operation-center[data-tool="remote-clipboard-title"] .remote-data-section:not([aria-labelledby="remote-clipboard-title"]),
 .remote-operation-center[data-tool="remote-files-title"] .remote-data-section[aria-labelledby="remote-clipboard-title"] { display: none; }
 @media (width < 930px) {
-  .remote-streaming .remote-permission-controls > span, .remote-streaming .session-caption { display: none; }
+  .remote-streaming .session-caption { display: none; }
   .remote-streaming .remote-actions .session-tool { width: 36px; padding: 0; }
   .remote-streaming .remote-actions .session-disconnect { margin-inline-start: 4px; }
 }
 @media (width < 680px), (pointer: coarse) {
-  .remote-session.remote-streaming:not(:fullscreen) { --session-toolbar: 44px; --session-footer: 44px; }
+  .remote-session.remote-streaming:not(:fullscreen) { --session-toolbar: 44px; }
   .remote-streaming .remote-toolbar { height: 44px; padding-inline: 5px; gap: 4px; }
   .remote-streaming .remote-heading { gap: 5px; }
   .remote-streaming .remote-actions { gap: 0; }
   .remote-streaming .remote-actions .session-tool, .remote-streaming .remote-actions .session-disconnect { min-width: 42px; height: 42px; }
   .remote-streaming .remote-actions .workspace-icon { flex-basis: 18px; width: 18px; height: 18px; }
-  .remote-streaming .remote-footer { gap: 6px; padding: 2px 8px; }
-  .remote-streaming .remote-permission-controls { gap: 3px; }
-  .remote-streaming .remote-permission-controls > button { padding-inline: 6px; }
-  .remote-streaming .remote-input-text { padding-inline: 8px; font-size: 16px; }
+  .remote-streaming .session-network { min-height: 40px; }
+}
+@media (orientation: landscape) and (height <= 500px), (orientation: landscape) and (pointer: coarse) {
+  .remote-session.remote-streaming { width: 100vw; max-width: none; height: 100dvh; border: 0; border-radius: 0; }
+  .remote-streaming .remote-toolbar {
+    padding-inline: max(5px, env(safe-area-inset-left)) max(5px, env(safe-area-inset-right));
+  }
 }
 @media (width < 600px) {
   /* More still exposes displays, quality and clipboard on a phone. */
   .remote-streaming .remote-heading .brand-mark, .remote-streaming .remote-actions .session-extra { display: none; }
   .remote-streaming .remote-actions .session-disconnect { padding-inline: 0; margin-inline-start: 1px; }
   .remote-streaming .session-end-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .remote-streaming .remote-heading .session-network { max-width: 54px; flex: 0 0 auto; }
+  .remote-streaming .remote-heading .session-network { max-width: none; flex: 0 0 auto; padding-inline: 5px; gap: 4px; }
   .remote-streaming .session-stats { display: none; }
 }
 

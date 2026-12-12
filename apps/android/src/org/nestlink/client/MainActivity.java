@@ -3,6 +3,7 @@ package org.nestlink.client;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.KeyguardManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -15,6 +16,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -38,6 +40,8 @@ public final class MainActivity extends Activity {
     private static final int TEAL = 0xff06766b;
     private WebView browser;
     private FrameLayout root;
+    private View fullscreen;
+    private WebChromeClient.CustomViewCallback fullscreenCallback;
     private boolean chinese;
     private String pendingOrigin;
     private ConsoleOrigin console;
@@ -180,6 +184,26 @@ public final class MainActivity extends Activity {
         ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
         progress.setContentDescription(text("正在连接服务器…", "Connecting to the server…"));
+        // WebView only offers the page's Fullscreen API if both callbacks exist.
+        // Keep the authenticated WebView mounted; rotation must not reload it.
+        view.setWebChromeClient(new WebChromeClient() {
+            @Override public void onShowCustomView(View content, CustomViewCallback callback) {
+                String url = view == browser ? view.getUrl() : null;
+                if (fullscreen != null || !foreground()
+                        || url == null || !server.permits(url)) {
+                    callback.onCustomViewHidden();
+                    return;
+                }
+                fullscreen = content;
+                fullscreenCallback = callback;
+                root.addView(content, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                content.requestFocus();
+            }
+
+            @Override public void onHideCustomView() {
+                if (view == browser) clearFullscreen();
+            }
+        });
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView current, WebResourceRequest request) {
                 return !server.permits(request.getUrl().toString());
@@ -226,6 +250,7 @@ public final class MainActivity extends Activity {
             @Override public boolean onRenderProcessGone(WebView current, RenderProcessGoneDetail detail) {
                 if (current != browser) return true;
                 // The old renderer can no longer load URLs or run JavaScript.
+                clearFullscreen();
                 browser = null;
                 root.removeAllViews();
                 current.destroy();
@@ -303,7 +328,21 @@ public final class MainActivity extends Activity {
         if (focused || !resumed) notifyVisibility();
     }
 
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        // The cutout and system bars can move to either edge in landscape.
+        root.requestApplyInsets();
+        root.requestLayout();
+    }
+
+    private void clearFullscreen() {
+        if (fullscreen != null) root.removeView(fullscreen);
+        fullscreen = null;
+        fullscreenCallback = null;
+    }
+
     private void closeConsole() {
+        clearFullscreen();
         WebView previous = browser;
         browser = null;
         root.removeAllViews();
@@ -314,7 +353,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (browser == null && console != null) {
+        if (fullscreenCallback != null) {
+            WebChromeClient.CustomViewCallback callback = fullscreenCallback;
+            clearFullscreen();
+            callback.onCustomViewHidden();
+        } else if (browser == null && console != null) {
             launcher(null);
         } else if (browser == null) {
             super.onBackPressed();
