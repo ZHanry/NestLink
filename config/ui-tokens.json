@@ -2,44 +2,44 @@
   "schema_version": 1,
   "product": "NestLink",
   "light": {
-    "primary": "#5146CE",
-    "primary_text": "#4338B5",
-    "canvas": "#F3F6FA",
-    "sidebar": "#EFEBFF",
+    "primary": "#06766B",
+    "primary_text": "#00685F",
+    "canvas": "#F2F6F6",
+    "sidebar": "#E1F3EE",
     "surface": "#FFFFFF",
-    "text": "#13223B",
-    "muted": "#55647A",
-    "border": "#DDE4EF",
+    "text": "#172D33",
+    "muted": "#556970",
+    "border": "#DCE5E5",
     "danger": "#AD3443",
-    "rail": "#EDF2F7",
-    "rail_text": "#1B2B42",
-    "rail_muted": "#506077",
-    "rail_selected": "#EFEEFF",
-    "rail_hover": "#F7F8FA",
-    "rail_focus": "#6A4BD6"
+    "rail": "#132C35",
+    "rail_text": "#FFFFFF",
+    "rail_muted": "#C7D8DB",
+    "rail_selected": "#23434A",
+    "rail_hover": "#EAF3F2",
+    "rail_focus": "#7FEBD3"
   },
   "dark": {
-    "primary": "#A698FF",
-    "primary_text": "#C5BCFF",
-    "canvas": "#0D1422",
-    "sidebar": "#29223F",
-    "surface": "#141E30",
-    "text": "#ECEDF2",
-    "muted": "#9CA2AF",
-    "border": "#2B3950",
+    "primary": "#68DCC2",
+    "primary_text": "#86E8D1",
+    "canvas": "#0E191E",
+    "sidebar": "#203B3B",
+    "surface": "#16262C",
+    "text": "#EFF7F7",
+    "muted": "#A7BCBF",
+    "border": "#314348",
     "danger": "#FFA7B1",
-    "rail": "#121923",
-    "rail_text": "#F1F4FA",
-    "rail_muted": "#ACBBCF",
-    "rail_selected": "#2D2B58",
-    "rail_hover": "#1D2941",
-    "rail_focus": "#9D82F5"
+    "rail": "#0B161C",
+    "rail_text": "#FFFFFF",
+    "rail_muted": "#C7D8DB",
+    "rail_selected": "#23434A",
+    "rail_hover": "#23393D",
+    "rail_focus": "#7FEBD3"
   },
   "type": {
     "body": 14,
     "small": 12,
-    "title": 22,
-    "section": 16,
+    "title": 26,
+    "section": 17,
     "family": "OS UI font with a system-installed Chinese fallback; no unreviewed fonts bundled",
     "css_family": "\"Segoe UI Variable Text\", \"Segoe UI\", \"HarmonyOS Sans SC\", \"MiSans\", \"Microsoft YaHei UI\", system-ui, sans-serif",
     "css_code_family": "ui-monospace, \"Cascadia Code\", Consolas, monospace"
@@ -65,10 +65,10 @@
     "web_mobile_padding": 16
   },
   "shape": {
-    "control": 9,
-    "panel": 14,
+    "control": 7,
+    "panel": 10,
     "window": 12,
-    "sheet": 18
+    "sheet": 14
   },
   "state": {
     "primary_action_text": {
@@ -76,16 +76,16 @@
       "dark": "#0F1015"
     },
     "focus": {
-      "light": "#6A4BD6",
-      "dark": "#9D82F5"
+      "light": "#087E77",
+      "dark": "#80E9D0"
     },
     "warning": {
       "light": "#895711",
       "dark": "#DFBC77"
     },
     "success": {
-      "light": "#137A47",
-      "dark": "#3DCB80"
+      "light": "#078162",
+      "dark": "#6FD9AE"
     },
     "danger_soft": {
       "light": "#FCEEF1",
@@ -105,14 +105,14 @@
     "foreground": "#F0F3F8"
   },
   "login": {
-    "start": "#122853",
-    "end": "#101730",
-    "glow": "#4338A1",
-    "edge": "#035254",
-    "preview": "#AD8EFF",
-    "plate": "#B6A6E5",
+    "start": "#132C35",
+    "end": "#10282F",
+    "glow": "#155751",
+    "edge": "#123942",
+    "preview": "#6EDEBD",
+    "plate": "#9AE2CD",
     "foreground": "#FFFFFF",
-    "secondary": "#DED4F6",
+    "secondary": "#C6DFDD",
     "display": 34,
     "padding": 44,
     "preview_offset": 110,
@@ -128,5 +128,5 @@
     "连接记录",
     "设置"
   ],
-  "principles": "Device-first remote sessions, tunnels, private networks and login management share a task-focused shell. Keep the original linked-N mark. Show observed connection state and explicitly granted session capabilities."
+  "principles": "Horizontal task navigation, a focused connection form, a readable device directory and a separate inbound-access panel. Keep the linked-N mark and show only observed connection state."
 }

@@ -33,6 +33,12 @@ pub enum Icon {
     Alert,
 }
 
+/// Decorative cover for incoming access and sign-in. No captured desktop data.
+#[component]
+pub fn LinkedScreens() -> impl IntoView {
+    view! { <div class="linked-screens" aria-hidden="true" inner_html=include_str!("../static/linked-screens.svg")></div> }
+}
+
 #[component]
 pub fn Glyph(icon: Icon) -> impl IntoView {
     let markup = match icon {

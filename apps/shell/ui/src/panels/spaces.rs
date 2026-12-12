@@ -36,7 +36,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
         </header>
         <div class="network-grid">
             <section class="detail-pane network-panel">
-                <h2>{t("1 · 选择或新建空间", "1 · Choose or create a space")}</h2>
+                <h2>{t("我的空间", "My spaces")}</h2>
                 <form class="inline-action" on:submit=move |event: leptos::ev::SubmitEvent| {
                     event.prevent_default();
                     let value = name.get_untracked();
@@ -73,7 +73,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
                                     <p>{t("要连接另一台电脑，请在那台电脑上加入同一空间，或邀请其他账号。服务需要单独授权。", "Join this space on a second PC or invite another account. Share services separately.")}</p>
                                 }.into_any()
                             } else if !registered() {
-                                view! { <strong>{t("2 · 先登记这台电脑", "2 · Register this PC first")}</strong>
+                                view! { <strong>{t("先登记这台电脑", "Register this PC first")}</strong>
                                     <button type="button" class="primary" on:click=move |_| {
                                         context.settings_group.set(SettingsGroup::LocalSecurity);
                                         context.go(WorkspacePage::Settings);
@@ -82,7 +82,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
                             } else if !space.can_join {
                                 view! { <p role="status">{t("尚未拿到完整的成员状态。请刷新后重新选择空间，或在网页中核对成员。", "Membership is incomplete. Refresh and reselect this space or check members on the web.")}</p> }.into_any()
                             } else {
-                                view! { <strong>{t("2 · 把这台电脑加入空间", "2 · Add this PC to the space")}</strong>
+                                view! { <strong>{t("这台电脑尚未加入", "This PC is not a member yet")}</strong>
                                     <p>{t("只登记成员身份，不会自动共享文件或端口。", "This adds a member only. Files and ports stay private.")}</p>
                                     <button type="button" class="primary" disabled=move || context.pending() on:click=move |_| context.submit.run(DesktopAction::JoinLocalSpace { id: space.id.clone(), revision: space.revision, attempt: next_attempt() })>{t("将本机加入空间", "Join with this PC")}</button>
                                 }.into_any()
@@ -93,7 +93,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
                         {space.more_devices.then_some(t("仅显示前 32 条记录，完整列表请到网页管理。", "First 32 entries. Open the web console for all devices."))}
                     }.into_any(),
                     _ => view! { <h2>{t("从一个空间开始", "Start with a space")}</h2>
-                        <p class="muted">{t("在左侧创建或选择空间。如果有人邀请你，打开网页管理并使用邀请链接。", "Create or choose a space on the left. If invited, use your invitation in the web console.")}</p> }.into_any(),
+                        <p class="muted">{t("创建或选择一个空间。如果有人邀请你，打开网页管理并使用邀请链接。", "Create or choose a space. If invited, use your invitation in the web console.")}</p> }.into_any(),
                 }}
                 <button type="button" class="text-button" on:click=open_web>{t("网页管理 · 邀请成员、服务授权与网络", "Web console · Invitations, service access and networking")}<Glyph icon=Icon::External /></button>
             </section>

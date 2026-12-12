@@ -1,4 +1,3 @@
-use nestlink_web_ui::{DeviceMatch, resolve_device};
 mod device_options;
 mod host;
 mod native;
@@ -14,7 +13,8 @@ use nestlink_ui_model::{
     Workspace, WorkspacePage, format_device_code, parse_device_code,
 };
 use nestlink_web_ui::{
-    DeviceCard, Glyph, Icon, SettingsGroup, SignInPage, SignInState, WorkspaceBackend,
+    DeviceCard, DeviceMatch, Glyph, Icon, SettingsGroup, SignInPage, SignInState, WorkspaceBackend,
+    resolve_device,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -127,6 +127,7 @@ pub fn start() {
 #[component]
 fn App() -> impl IntoView {
     let model = RwSignal::new(None::<Workspace>);
+    let active_page = panels::active_page(model);
     let transport_error = RwSignal::new(None::<Problem>);
     let busy = RwSignal::new(false);
     let changing_server = RwSignal::new(false);
@@ -325,10 +326,12 @@ fn App() -> impl IntoView {
                 if event.button() == 0 { window_control(WindowControl::Drag); }
             }><img src="icon.svg" class="brand-mark" alt="" />"NestLink"</span>
             <Show when=move || status() == SessionStatus::SignedIn>
+                {move || { language.track(); view! { <panels::MainNavigation current=active_page model submit /> } }}
                 <button type="button" class="shell-search" aria-keyshortcuts="Control+k"
+                    aria-label=move || { language.track(); t("搜索设备、隧道或操作", "Search devices, tunnels or actions") }
                     on:click=move |_| search_open.set(true)>
                     <Glyph icon=Icon::Search />
-                    <span>{move || { language.track(); t("搜索设备、隧道或操作", "Search devices, tunnels or actions") }}</span>
+                    <span>{move || { language.track(); t("搜索", "Search") }}</span>
                     <kbd>"Ctrl K"</kbd>
                 </button>
             </Show>
@@ -377,7 +380,7 @@ fn App() -> impl IntoView {
             language.track();
             match status() {
                 SessionStatus::SignedIn => view! {
-                    <panels::ShellWorkspace model submit language busy search_request tunnel_query settings_group problem=Signal::derive(problem) />
+                    <panels::ShellWorkspace current=active_page model submit language busy search_request tunnel_query settings_group problem=Signal::derive(problem) />
                     <palette::CommandPalette model submit open=search_open search_request tunnel_query />
                 }.into_any(),
                 SessionStatus::SignInRequired | SessionStatus::SigningIn if !changing_server.get() => view! {
@@ -472,7 +475,7 @@ fn DeviceHome(
     });
     on_cleanup(move || escape.remove());
     let copying = RwSignal::new(false);
-    let list = RwSignal::new(false);
+    let list = RwSignal::new(true);
     let files = RwSignal::new(false);
     let code_prompt = RwSignal::new(None::<(u32, bool)>);
     let search = NodeRef::<html::Input>::new();
@@ -609,10 +612,22 @@ fn DeviceHome(
             });
         }
     };
-    let external_code = move || match lookup.get() {
-        DeviceMatch::External(code) => Some(code),
-        _ => None,
-    };
+    // A missing name and an external code both have no directory row. Track the
+    // match itself so changing between them always updates the submit button.
+    let quick_target = Memo::new(move |_| {
+        if !connection_ready() {
+            return None;
+        }
+        let target = lookup.get();
+        match target {
+            DeviceMatch::External(_) => Some(target),
+            DeviceMatch::Directory(_) => {
+                let device = destination.get()?;
+                (device.online && (!files.get() || device.file_access)).then_some(target)
+            }
+            _ => None,
+        }
+    });
     let rdp_address = RwSignal::new(String::new());
     let selected_device = move || {
         selected.with(|selected| {
@@ -626,18 +641,20 @@ fn DeviceHome(
     };
     view! {
                 <div class="desktop-workspace">
-                    <div class="home-hero">
+                    <section class="home-hero">
                         <form class="device-open shell-connect" on:submit=move |event: leptos::ev::SubmitEvent| {
                             event.prevent_default();
-                            if let Some(device) = destination.get_untracked() {
-                                connect(&device, files.get_untracked());
-                            } else if connection_ready() && let Some(code) = external_code() {
-                                code_prompt.set(Some((code, files.get_untracked())));
+                            match quick_target.get_untracked() {
+                                Some(DeviceMatch::Directory(_)) => {
+                                    if let Some(device) = destination.get_untracked() {
+                                        connect(&device, files.get_untracked());
+                                    }
+                                }
+                                Some(DeviceMatch::External(code)) => code_prompt.set(Some((code, files.get_untracked()))),
+                                _ => {}
                             }
                         }>
-                            <div class="launch-heading"><h2>{t("快速连接", "Quick connect")}</h2>
-                                <button type="button" class="text-button" on:click=move |_| open_settings()><Glyph icon=Icon::Lock />{t("无人值守", "Unattended")}</button>
-                            </div>
+                            <h1>{t("连接其他设备", "Connect to a device")}</h1>
                             <div class="home-segment" role="group" aria-label=t("会话类型", "Session type")>
                                 <button type="button" aria-pressed=move || (!files.get()).to_string()
                                     on:click=move |_| files.set(false)><Glyph icon=Icon::Monitor />{t("远程桌面", "Remote desktop")}</button>
@@ -658,10 +675,7 @@ fn DeviceHome(
                                     .collect_view())}
                             </datalist>
                             <button type="submit" class="primary connect-submit"
-                                disabled=move || !connection_ready() || !destination.with(|device| match device.as_ref() {
-                                    Some(device) => device.online && (!files.get() || device.file_access),
-                                    None => external_code().is_some(),
-                                })>
+                                disabled=move || quick_target.with(Option::is_none)>
                                 {t("连接", "Connect")}<Glyph icon=Icon::Arrow />
                             </button>
                             <p class="muted" id="connection-hint" aria-live="polite">
@@ -685,96 +699,24 @@ fn DeviceHome(
                                 }>{move || t("在列表中查看匹配设备", "Show matches in the directory")}</button>
                             </Show>
                         </form>
-                        <article class="home-identity shell-identity">
-                            <header>
-                                <strong>{move || local_device.with(|device| {
-                                    if device.name.is_empty() { t("本机", "This PC").into() }
-                                    else { format!("{} · {}", t("本机", "This PC"), device.name) }
-                                })}</strong>
-                                <span class="shell-identity-os">"Windows"</span>
-                                <span class="identity-badge"><i class:online=move || local_device.with(|device| device.online && device.state == LocalDeviceState::Registered)></i>
-                                    {move || local_device.with(|device| match device.state {
-                                        LocalDeviceState::Registered if device.online => t("在线", "Online"),
-                                        LocalDeviceState::Registered => t("离线", "Offline"),
-                                        LocalDeviceState::Revoked => t("设备已撤销", "Device revoked"),
-                                        _ => t("待登记", "Registration needed"),
-                                    })}
-                                </span>
-                            </header>
-                            <div class="identity-stats">
-                                <div><span>{t("设备识别码", "Device code")}</span>
-                                    <div class="shell-identity-code">
-                                        <strong>{move || code.get().unwrap_or_else(|| "—".into())}</strong>
-                                        <button type="button" class="reference-icon-button" disabled=move || code.with(Option::is_none)
-                                            aria-label=t("复制识别码", "Copy device code") title=t("复制识别码", "Copy device code")
-                                            on:click=move |_| if let Some(value) = code.get_untracked() {
-                                                spawn_local(async move {
-                                                    let copied = NativeBackend::copy(value).await.is_ok();
-                                                    copying.set(copied);
-                                                    if copied {
-                                                        set_timeout(move || copying.set(false), Duration::from_secs(2));
-                                                    }
-                                                });
-                                            }>
-                                            <Glyph icon=Icon::Copy />
-                                        </button>
-                                        <span class="shell-copied" aria-hidden="true" class:visible=move || copying.get()>{t("已复制", "Copied")}</span>
-                                    </div>
-                                </div>
-                                <div><span>{t("无人值守密码", "Unattended password")}</span>
-                                    <div class="shell-identity-code">
-                                        <strong>{move || if local_device.with(|device| device.password.is_some_and(|password| password.active)) {
-                                            "••••••"
-                                        } else { "—" }}</strong>
-                                        <button type="button" class="reference-icon-button"
-                                            disabled=move || local_device.with(|device| device.password.is_none())
-                                            aria-label=t("管理无人值守密码", "Manage unattended password")
-                                            title=t("管理无人值守密码", "Manage unattended password")
-                                            on:click=move |_| password_editor.set(true)><Glyph icon=Icon::Lock /></button>
-                                    </div>
-                                </div>
-                            </div>
-                            <footer>
-                                <div class="shell-password-switch-row">
-                                    <button type="button" class="shell-password-switch" role="switch" id="shell-remote-switch"
-                                        aria-label=t("允许远程控制本机", "Allow remote control of this PC")
-                                        aria-checked=move || model.with(|view| view.as_ref().is_some_and(|view| !view.remote_control_paused)).to_string()
-                                        disabled=move || local_device.with(|device| device.state != LocalDeviceState::Registered)
-                                        on:click=move |_| {
-                                            let paused = model.with_untracked(|view| view.as_ref().is_some_and(|view| view.remote_control_paused));
-                                            submit.run(DesktopAction::AllowRemoteControl { enabled: paused });
-                                        }></button>
-                                    // The text toggles the switch too; the switch itself carries the accessible name and state.
-                                    <label for="shell-remote-switch" class="shell-remote-label" aria-hidden="true">
-                                        <span>{t("允许远程控制本机", "Allow remote control of this PC")}</span>
-                                        <Show when=move || model.with(|view| view.as_ref().is_some_and(|view| view.remote_control_paused))>
-                                            <small>{t("已暂停，其他设备暂时无法连接", "Paused. Other devices can't connect for now")}</small>
-                                        </Show>
-                                    </label>
-                                </div>
-                                <span class="visually-hidden" role="status">{move || if copying.get() { t("已复制识别码", "Device code copied") } else { "" }}</span>
-                                <button type="button" on:click=move |_| open_settings()>
-                                    {move || if local_device.with(|device| device.state == LocalDeviceState::Unregistered) {
-                                        t("登记这台设备", "Register this device")
-                                    } else { t("安全设置", "Security settings") }}<Glyph icon=Icon::ChevronRight />
-                                </button>
-                            </footer>
-                        </article>
-                    </div>
-                    <details class="os-handoff">
-                        <summary>{t("目标已锁屏？使用 Windows 远程桌面", "Locked PC? Use Windows Remote Desktop")}</summary>
-                        <p>{t("仅限已启用远程桌面且你有登录权限的电脑。通过可达的私网地址交给 Windows 验证账号；不是 NestLink 画面共享，可能断开本地桌面。", "For PCs configured for Remote Desktop that you are allowed to sign in to. Windows authenticates you over the private network. This is not screen sharing and can disconnect the local desktop.")}</p>
-                        <form on:submit=move |ev: leptos::ev::SubmitEvent| {
-                            ev.prevent_default(); submit.run(DesktopAction::OpenWindowsDesktop { address: rdp_address.get_untracked() });
-                        }>
-                            <input required aria-label=t("目标私网 IPv4", "Private IPv4") placeholder="192.168.1.20" prop:value=move || rdp_address.get() on:input=move |ev| rdp_address.set(event_target_value(&ev)) />
-                            <button type="submit" class="secondary" disabled={move || !rdp_address.get().trim().parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private())}>{t("在 Windows 中连接", "Connect in Windows")}</button>
-                        </form>
-                    </details>
+                        <details class="os-handoff">
+                            <summary>{t("目标已锁屏？使用 Windows 远程桌面", "Locked PC? Use Windows Remote Desktop")}</summary>
+                            <p>{t("仅限已启用远程桌面且你有登录权限的电脑。通过可达的私网地址交给 Windows 验证账号；不是 NestLink 画面共享，可能断开本地桌面。", "For PCs configured for Remote Desktop that you are allowed to sign in to. Windows authenticates you over the private network. This is not screen sharing and can disconnect the local desktop.")}</p>
+                            <form on:submit=move |ev: leptos::ev::SubmitEvent| {
+                                ev.prevent_default(); submit.run(DesktopAction::OpenWindowsDesktop { address: rdp_address.get_untracked() });
+                            }>
+                                <input required aria-label=t("目标私网 IPv4", "Private IPv4") placeholder="192.168.1.20" prop:value=move || rdp_address.get() on:input=move |ev| rdp_address.set(event_target_value(&ev)) />
+                                <button type="submit" class="secondary" disabled={move || !rdp_address.get().trim().parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private())}>{t("在 Windows 中连接", "Connect in Windows")}</button>
+                            </form>
+                        </details>
+                    </section>
                     <section class="desktop-directory">
                         <header class="directory-head">
                             <h2>{t("我的设备", "My devices")}</h2>
                             <span class="directory-count">{move || counts.get().0}</span>
+                            <button type="button" class="add-device-link text-button" on:click=move |_| submit.run(DesktopAction::OpenDownloads)>
+                                <Glyph icon=Icon::Plus />{t("添加设备", "Add device")}
+                            </button>
                             <div class="host-filters" role="group" aria-label=t("设备筛选", "Device filters")>
                                 {[(DeviceFilter::All, "全部", "All"),
                                     (DeviceFilter::Online, "在线", "Online"),
@@ -826,7 +768,7 @@ fn DeviceHome(
                                     if model.with(|value| value.as_ref().is_some_and(|value| value.reading_devices)) {
                                         t("正在读取设备", "Loading devices")
                                     } else if devices.with(Vec::is_empty) {
-                                        t("还没有远程设备", "No remote devices yet")
+                                        t("在另一台电脑安装 NestLink，登录同一账号后即可在这里找到它。", "Install NestLink on the other PC and sign in with this account to see it here.")
                                     } else { t("没有匹配的设备", "No matching devices") }
                                 }}</h3>
                                 <Show when=move || devices.with(|devices| !devices.is_empty())>
@@ -870,14 +812,81 @@ fn DeviceHome(
                                         connect=Callback::new(move |files| if let Some(device) = card.get_untracked() { connect(&device, files); }) />
                                 }
                             } />
-                            <button type="button" class="add-host" on:click=move |_| submit.run(DesktopAction::OpenDownloads)>
-                                <span><Glyph icon=Icon::Plus /></span>
-                                <strong>{t("添加设备", "Add device")}</strong>
-                                <small>{t("在另一台电脑安装 NestLink", "Install NestLink on another computer")}<br/>
-                                    {t("并登录同一账号", "and sign in to the same account")}</small>
-                            </button>
                         </div>
                     </section>
+                    <article class="home-identity shell-identity">
+                        <h2>{t("允许他人连接", "Allow access to this PC")}</h2>
+                        <nestlink_web_ui::LinkedScreens />
+                        <header>
+                            <strong>{move || local_device.with(|device| {
+                                if device.name.is_empty() { t("本机", "This PC").into() }
+                                else { device.name.clone() }
+                            })}</strong>
+
+                            <span class="identity-badge"><i class:online=move || local_device.with(|device| device.online && device.state == LocalDeviceState::Registered)></i>
+                                {move || local_device.with(|device| match device.state {
+                                    LocalDeviceState::Registered if device.online => t("在线", "Online"),
+                                    LocalDeviceState::Registered => t("离线", "Offline"),
+                                    LocalDeviceState::Revoked => t("设备已撤销", "Device revoked"),
+                                    _ => t("待登记", "Registration needed"),
+                                })}
+                            </span>
+                        </header>
+                        <div class="identity-stats">
+                            <div><span>{t("本机识别码", "This PC’s code")}</span>
+                                <div class="shell-identity-code">
+                                    <strong>{move || code.get().unwrap_or_else(|| "—".into())}</strong>
+                                    <button type="button" class="reference-icon-button" disabled=move || code.with(Option::is_none)
+                                        aria-label=t("复制识别码", "Copy device code") title=t("复制识别码", "Copy device code")
+                                        on:click=move |_| if let Some(value) = code.get_untracked() {
+                                            spawn_local(async move {
+                                                let copied = NativeBackend::copy(value).await.is_ok();
+                                                copying.set(copied);
+                                                if copied {
+                                                    set_timeout(move || copying.set(false), Duration::from_secs(2));
+                                                }
+                                            });
+                                        }>
+                                        <Glyph icon=Icon::Copy />
+                                    </button>
+                                    <span class="shell-copied" aria-hidden="true" class:visible=move || copying.get()>{t("已复制", "Copied")}</span>
+                                </div>
+                            </div>
+                            <button type="button" class="password-link"
+                                disabled=move || local_device.with(|device| device.password.is_none())
+                                on:click=move |_| password_editor.set(true)>
+                                <Glyph icon=Icon::Lock />{t("无人值守密码", "Unattended password")}
+                                <span>{move || if local_device.with(|device| device.password.is_some_and(|password| password.active)) {
+                                    t("已设置", "Set")
+                                } else { t("未设置", "Not set") }}</span><Glyph icon=Icon::ChevronRight />
+                            </button>
+                        </div>
+                        <footer>
+                            <div class="shell-password-switch-row">
+                                <button type="button" class="shell-password-switch" role="switch" id="shell-remote-switch"
+                                    aria-label=t("允许远程控制本机", "Allow remote control")
+                                    aria-checked=move || model.with(|view| view.as_ref().is_some_and(|view| !view.remote_control_paused)).to_string()
+                                    disabled=move || local_device.with(|device| device.state != LocalDeviceState::Registered)
+                                    on:click=move |_| {
+                                        let paused = model.with_untracked(|view| view.as_ref().is_some_and(|view| view.remote_control_paused));
+                                        submit.run(DesktopAction::AllowRemoteControl { enabled: paused });
+                                    }></button>
+                                // The text toggles the switch too; the switch itself carries the accessible name and state.
+                                <label for="shell-remote-switch" class="shell-remote-label" aria-hidden="true">
+                                    <span>{t("允许远程控制本机", "Allow remote control")}</span>
+                                    <Show when=move || model.with(|view| view.as_ref().is_some_and(|view| view.remote_control_paused))>
+                                        <small>{t("已暂停，其他设备暂时无法连接", "Paused. Other devices can't connect for now")}</small>
+                                    </Show>
+                                </label>
+                            </div>
+                            <span class="visually-hidden" role="status">{move || if copying.get() { t("已复制识别码", "Device code copied") } else { "" }}</span>
+                            <button type="button" on:click=move |_| open_settings()>
+                                {move || if local_device.with(|device| device.state == LocalDeviceState::Unregistered) {
+                                    t("登记这台设备", "Register this device")
+                                } else { t("管理授权与安全", "Access and security") }}<Glyph icon=Icon::ChevronRight />
+                            </button>
+                        </footer>
+                    </article>
                     <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected_device().is_none()
                         aria-label=t("设备详情", "Device details")>
                         <For each=move || {

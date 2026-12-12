@@ -1,4 +1,4 @@
-use crate::{Glyph, Icon, ScreenArt, Translate};
+use crate::{Glyph, Icon, LinkedScreens, Translate};
 use leptos::prelude::*;
 
 #[derive(Clone, Copy)]
@@ -31,17 +31,10 @@ pub fn SignInPage(
                     <span class="entry-mark" aria-hidden="true" inner_html=include_str!("../../../brand/icon.svg")></span>
                     <strong>"NestLink"</strong>
                 </div>
-                <div class="entry-preview"><ScreenArt /></div>
+                <LinkedScreens />
                 <div class="entry-brand-content">
-                    <p class="entry-tagline">{move || translate("设备与服务，一处连接", "Your devices, connected")}</p>
-                    <p>{move || translate("远程桌面、内网穿透与私有组网。", "Self-hosted remote desktop, tunnels and private networks.")}</p>
-                    <ul>
-                        <li><span><Glyph icon=Icon::Monitor /></span>{move || if desktop {
-                            translate("随时连接你的 Windows 电脑", "Connect to your Windows computers")
-                        } else { translate("浏览器即可远程控制 Windows 电脑", "Control a Windows computer from your browser") }}</li>
-                        <li><span><Glyph icon=Icon::Link /></span>{move || translate("发布内网服务，随取随用", "Publish a local service and access it anywhere")}</li>
-                        <li><span><Glyph icon=Icon::Network /></span>{move || translate("邀请同伴加入空间，按需共享服务", "Invite your team to a space and share selected services")}</li>
-                    </ul>
+                    <p class="entry-tagline">{move || translate("你的设备，随时连接。", "Your devices, within reach.")}</p>
+                    <p>{move || translate("远程控制 · 内网穿透 · 私有组网", "Remote desktop · Tunnels · Private networks")}</p>
                 </div>
             </aside>
             <section class="entry-panel" aria-labelledby="signin-title">

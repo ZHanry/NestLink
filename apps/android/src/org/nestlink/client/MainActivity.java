@@ -31,8 +31,8 @@ import java.util.Locale;
 
 /** A controller only: no capture, input injection, native JS bridge or permission grants. */
 public final class MainActivity extends Activity {
-    private static final int INK = 0xff162643;
-    private static final int PURPLE = 0xff5146ce;
+    private static final int INK = 0xff172d33;
+    private static final int TEAL = 0xff06766b;
     private WebView browser;
     private FrameLayout root;
     private boolean chinese;
@@ -43,7 +43,7 @@ public final class MainActivity extends Activity {
         chinese = Locale.getDefault().getLanguage().equals("zh");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         root = new FrameLayout(this);
-        root.setBackgroundColor(0xfff3f6fa);
+        root.setBackgroundColor(0xfff2f6f6);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
@@ -70,12 +70,12 @@ public final class MainActivity extends Activity {
     private void action(LinearLayout parent, String title, boolean primary, View.OnClickListener click) {
         Button button = new Button(this);
         GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(dp(12));
-        shape.setColor(primary ? PURPLE : Color.WHITE);
+        shape.setCornerRadius(dp(8));
+        shape.setColor(primary ? TEAL : Color.WHITE);
         button.setBackground(shape);
         button.setText(title);
         button.setAllCaps(false);
-        button.setTextColor(primary ? Color.WHITE : PURPLE);
+        button.setTextColor(primary ? Color.WHITE : TEAL);
         button.setOnClickListener(click);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(54));
         params.topMargin = dp(14);
@@ -103,7 +103,7 @@ public final class MainActivity extends Activity {
         address.setText(pendingOrigin != null ? pendingOrigin : getPreferences(MODE_PRIVATE).getString("origin", ""));
         address.setSelection(address.length());
         address.setTextColor(INK);
-        address.setHintTextColor(0xff52637b);
+        address.setHintTextColor(0xff556970);
         address.setTextSize(16);
         panel.addView(address);
         if (error != null) label(panel, error, 14, false).setTextColor(0xffac3046);

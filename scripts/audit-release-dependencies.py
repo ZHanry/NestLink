@@ -41,11 +41,14 @@ def audit(executable, offline):
         checked.write_text(policy.replace(marker, marker + "\n    " + exception))
         for manifest in manifests:
             command = [executable, "--manifest-path", str(manifest), "--locked", "--all-features", "--config", str(checked)]
-            if manifest == shell:
-                command.extend(["--workspace", "--target", "x86_64-pc-windows-msvc", "--target", "wasm32-unknown-unknown"])
             if offline:
                 command.append("--offline")
-            subprocess.run([*command, "check", "--hide-inclusion-graph"], check=True)
+            # cargo-deny accepts one target per invocation. Audit both the host
+            # and the UI graph and fail closed if either invocation fails.
+            targets = ("x86_64-pc-windows-msvc", "wasm32-unknown-unknown") if manifest == shell else (None,)
+            for target in targets:
+                platform = ["--workspace", "--target", target] if target else []
+                subprocess.run([*command, *platform, "check", "--hide-inclusion-graph"], check=True)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@
 
 .tunnel-heading {
   display: flex;
-  align-items: end;
+  align-items: center;
   gap: 16px;
   margin-bottom: 16px;
 }
@@ -45,7 +45,7 @@
 
 .tunnel-records {
   display: grid;
-  gap: 10px;
+  gap: 0;
 }
 .tunnel-records .empty-state {
   min-height: 130px;
@@ -55,14 +55,11 @@
 }
 .tunnel-record {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1.25fr) minmax(0, 1.5fr) minmax(128px, max-content) minmax(90px, max-content) 44px 32px;
   align-items: center;
   gap: 14px;
   padding: 14px 16px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
   background: var(--paper);
-  box-shadow: var(--surface-shadow);
 }
 .tunnel-record:hover { border-color: var(--selection-line); }
 
@@ -256,23 +253,7 @@
   .tunnel-protocol.udp { background: #12302a; color: #5fd9b0; }
 }
 
-@media (width < 1000px) {
-  .tunnel-heading { flex-wrap: wrap; }
-  .tunnel-heading-title { flex-basis: 100%; }
-  .tunnel-heading > .primary { margin-inline-start: auto; }
-  .tunnel-record {
-    grid-template-columns: 50px minmax(0, 1fr) max-content 32px;
-    gap: 8px 12px;
-  }
-  .tunnel-address { grid-column: 2; grid-row: 2; }
-  .tunnel-traffic { grid-column: 3 / -1; grid-row: 2; }
-  .tunnel-switch { grid-column: 1; grid-row: 2; }
-}
-
 @media (width < 540px) {
-  .tunnel-heading { justify-content: space-between; }
-  .tunnel-heading > .primary { margin-inline-start: 0; }
-  .tunnel-record { padding: 10px; }
   .tunnel-pill { font-size: 11px; }
   .task-dialog.task-drawer { border-radius: 0; }
 }

@@ -61,8 +61,52 @@ impl Context {
     }
 }
 
+pub(super) fn active_page(model: RwSignal<Option<Workspace>>) -> Memo<WorkspacePage> {
+    Memo::new(move |_| {
+        model.with(|model| {
+            model
+                .as_ref()
+                .map_or(WorkspacePage::Devices, |model| model.page.page())
+        })
+    })
+}
+
+#[component]
+pub(super) fn MainNavigation(
+    current: Memo<WorkspacePage>,
+    model: RwSignal<Option<Workspace>>,
+    submit: UnsyncCallback<DesktopAction>,
+) -> impl IntoView {
+    view! {
+        <aside class="sidebar"><nav aria-label=t("主导航", "Main navigation")>
+            {[
+                (WorkspacePage::Devices, Icon::Monitor, "远控", "Remote"),
+                (WorkspacePage::Tunnels, Icon::Link, "穿透", "Tunnels"),
+                (WorkspacePage::Spaces, Icon::Network, "组网", "Spaces"),
+                (WorkspacePage::History, Icon::History, "记录", "History"),
+                (WorkspacePage::Settings, Icon::Settings, "设置", "Settings"),
+            ].into_iter().map(|(page, icon, zh, en)| {
+                let selected = move || current.get() == page || (page == WorkspacePage::Settings && current.get() == WorkspacePage::Administration);
+                view! {
+                    <button class="nav-item" class:active=selected type="button"
+                        aria-current=move || selected().then_some("page")
+                        on:click=move |_| { if current.get_untracked() != page { submit.run(DesktopAction::OpenPage { page }); } }>
+                        <Glyph icon />{t(zh, en)}
+                    </button>
+                }
+            }).collect_view()}
+        </nav>
+        <div class="rail-tools">
+            <Show when=move || model.with(|view| view.as_ref().is_some_and(|v| v.is_admin))>
+                <button type="button" aria-label=t("管理中心", "Administration") title=t("管理中心", "Administration") on:click=move |_| submit.run(DesktopAction::OpenPage { page: WorkspacePage::Administration })><Glyph icon=Icon::Shield /><span>{t("管理中心", "Admin")}</span></button>
+            </Show>
+        </div></aside>
+    }
+}
+
 #[component]
 pub(super) fn ShellWorkspace(
+    current: Memo<WorkspacePage>,
     model: RwSignal<Option<Workspace>>,
     submit: UnsyncCallback<DesktopAction>,
     language: RwSignal<bool>,
@@ -80,59 +124,31 @@ pub(super) fn ShellWorkspace(
         problem,
         settings_group,
     };
-    let current = Memo::new(move |_| {
-        model.with(|model| {
-            model
-                .as_ref()
-                .map_or(WorkspacePage::Devices, |model| model.page.page())
-        })
-    });
     let password_editor = RwSignal::new(false);
     let main = NodeRef::<html::Main>::new();
-    let settings_open = Memo::new(move |_| {
-        matches!(
-            current.get(),
-            WorkspacePage::Settings | WorkspacePage::Administration
-        )
+    // Keep settings mounted when switching to administration, but invalidate the
+    // body on every other navigation, including transitions between two tasks.
+    let body_page = Memo::new(move |_| match current.get() {
+        WorkspacePage::Administration => WorkspacePage::Settings,
+        page => page,
+    });
+    Effect::new(move |_| {
+        current.track();
+        if let Some(main) = main.get() {
+            main.set_scroll_top(0);
+        }
     });
     view! {
         <div class="workspace shell-workspace">
-            <aside class="sidebar"><nav aria-label=t("主导航", "Main navigation")>
-                {[
-                    (WorkspacePage::Devices, Icon::Monitor, "远控", "Remote"),
-                    (WorkspacePage::Tunnels, Icon::Link, "穿透", "Tunnels"),
-                    (WorkspacePage::Spaces, Icon::Network, "组网", "Spaces"),
-                    (WorkspacePage::History, Icon::History, "记录", "History"),
-                    (WorkspacePage::Settings, Icon::Settings, "设置", "Settings"),
-                ].into_iter().map(|(page, icon, zh, en)| {
-                    let selected = move || current.get() == page || (page == WorkspacePage::Settings && current.get() == WorkspacePage::Administration);
-                    view! {
-                        <button class="nav-item" class:active=selected type="button"
-                            aria-current=move || selected().then_some("page")
-                            on:click=move |_| { if current.get_untracked() != page { context.go(page); } }>
-                            <Glyph icon />{t(zh, en)}
-                        </button>
-                    }
-                }).collect_view()}
-            </nav>
-            <div class="rail-tools">
-                <button type="button" on:click=move |_| { settings_group.set(SettingsGroup::LocalSecurity); context.go(WorkspacePage::Settings); }><Glyph icon=Icon::Lock />{t("无人值守", "Unattended")}</button>
-                <Show when=move || model.with(|view| view.as_ref().is_some_and(|v| v.is_admin))>
-                    <button type="button" on:click=move |_| context.go(WorkspacePage::Administration)><Glyph icon=Icon::Shield />{t("管理中心", "Administration")}</button>
-                </Show>
-            </div></aside>
             <main class="content" id="workspace-main" node_ref=main>
-                {move || {
-                    if settings_open.get() {
-                        return view! { <SettingsWorkspace context main current=Signal::derive(move || current.get()) password_editor /> }.into_any();
-                    }
-                    match current.get() {
-                        WorkspacePage::Devices => view! { <DeviceHome model submit language search_request password_editor settings_group /> }.into_any(),
-                        WorkspacePage::Tunnels => view! { <tunnels::Tunnels context search=tunnel_query /> }.into_any(),
-                        WorkspacePage::Spaces => view! { <spaces::Spaces context /> }.into_any(),
-                        WorkspacePage::History => view! { <History context /> }.into_any(),
-                        WorkspacePage::Settings | WorkspacePage::Administration => ().into_any(),
-                    }
+                {move || match body_page.get() {
+                    WorkspacePage::Devices => view! { <DeviceHome model submit language search_request password_editor settings_group /> }.into_any(),
+                    WorkspacePage::Tunnels => view! { <tunnels::Tunnels context search=tunnel_query /> }.into_any(),
+                    WorkspacePage::Spaces => view! { <spaces::Spaces context /> }.into_any(),
+                    WorkspacePage::History => view! { <History context /> }.into_any(),
+                    WorkspacePage::Settings | WorkspacePage::Administration => view! {
+                        <SettingsWorkspace context main current=Signal::derive(move || current.get()) password_editor />
+                    }.into_any(),
                 }}
             </main>
             <ConnectionProgress context />

@@ -1285,9 +1285,23 @@ fn App() -> impl IntoView {
                 view! {
                     <header class="app-topbar">
                         <Brand />
+                        <aside class="sidebar">
+                            <nav id="workspace-navigation" aria-label=move || t("主导航", "Main navigation")>
+                                <NavButton section current=Section::Desktop load />
+                                <NavButton section current=Section::Services load />
+                                <NavButton section current=Section::Spaces load />
+                                <NavButton section current=Section::Requests load />
+                                <NavButton section current=Section::General load />
+                            </nav>
+                            <div class="rail-tools">
+                                {is_admin.then(|| view! {
+                                    <button type="button" aria-label=move || t("管理中心", "Administration") title=move || t("管理中心", "Administration") on:click=move |_| load.run(Section::Accounts.key().to_owned())><Glyph icon=Icon::Shield /><span>{move || t("管理中心", "Admin")}</span></button>
+                                })}
+                            </div>
+                        </aside>
                         <button class="device-finder" type="button" on:click=move |_| search_menu_open.set(true)
                             aria-label=move || t("搜索设备、隧道、组网或操作", "Search devices, tunnels or actions")
-                            aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><Glyph icon=Icon::Search /><span>{move || t("搜索设备、隧道、组网或操作", "Search devices, tunnels or actions")}</span><kbd>"Ctrl K"</kbd></button>
+                            aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><Glyph icon=Icon::Search /><span>{move || t("搜索", "Search")}</span><kbd>"Ctrl K"</kbd></button>
                         <span class="topbar-context" title=move || display_origin.get_value()>
                             <span class="presence-dot" class:online=move || live.connected.get() aria-hidden="true"></span>
                             <span>{move || if live.connected.get() { t("已连接", "Connected") } else { t("正在连接实时更新", "Connecting live updates") }}</span>
@@ -1307,21 +1321,6 @@ fn App() -> impl IntoView {
                       choose=choose_search_result auth_failure />
                     <div class="workspace" class:device-selected=move || section.get() == Section::Desktop && selected.with(Option::is_some)>
                         <a class="skip-link" href="#workspace-main">{move || t("跳到页面内容", "Skip to page content")}</a>
-                        <aside class="sidebar">
-                            <nav id="workspace-navigation" aria-label=move || t("主导航", "Main navigation")>
-                                <NavButton section current=Section::Desktop load />
-                                <NavButton section current=Section::Services load />
-                                <NavButton section current=Section::Spaces load />
-                                <NavButton section current=Section::Requests load />
-                                <NavButton section current=Section::General load />
-                            </nav>
-                            <div class="rail-tools">
-                                <button type="button" on:click=move |_| load.run(Section::Diagnostics.key().to_owned())><WorkspaceIcon kind=Section::Diagnostics />{move || t("连接诊断", "Diagnostics")}</button>
-                                {is_admin.then(|| view! {
-                                    <button type="button" on:click=move |_| load.run(Section::Accounts.key().to_owned())><Glyph icon=Icon::Shield />{move || t("管理中心", "Administration")}</button>
-                                })}
-                            </div>
-                        </aside>
                         <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1"
                             data-active-section=move || section.get().key()>
                             <header class="page-head" class:home-head=move || section.get() == Section::Desktop class:tunnels-head=move || section.get() == Section::Services>
@@ -1329,7 +1328,7 @@ fn App() -> impl IntoView {
                                     <h1>{move || section.get().title()}</h1>
                                     <p>{move || section.get().description()}</p>
                                 </div>
-                                <Show when=move || !matches!(section.get(), Section::Desktop | Section::Spaces | Section::General | Section::About)><button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
+                                <Show when=move || !matches!(section.get(), Section::Desktop | Section::Services | Section::Spaces | Section::General | Section::About)><button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
                                     <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 4v5h-5 M20 9a8 8 0 1 0 .4 5" /></svg>
                                     <span>{refresh_label}</span>
                                 </button></Show>

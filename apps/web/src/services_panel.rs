@@ -595,6 +595,12 @@ pub(super) fn ServicesPanel(
                         <h2>{move || t("内网穿透", "Tunnels")}</h2>
                         <p>{move || t("选择主机和入口 → 在主机确认目标 → 查看发布状态。", "Choose host and ingress → Approve the target on the host → Verify status.")}</p>
                     </div>
+                    <Show when=move || active.get()>
+                        <button type="button" class="secondary refresh-button" disabled=move || busy.get()
+                            on:click=move |_| submit.run(Command::List(None))>
+                            {move || if busy.get() { t("正在更新…", "Updating…") } else { t("刷新", "Refresh") }}
+                        </button>
+                    </Show>
                     <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| {
                         let mut draft = Editor::new();
                         hosts.with_untracked(|rows| {

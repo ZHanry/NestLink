@@ -38,10 +38,10 @@ fn role(value: &str) -> Option<SpaceRole> {
 
 fn role_name(value: SpaceRole) -> &'static str {
     match value {
-        SpaceRole::Owner => "owner",
-        SpaceRole::Admin => "admin",
-        SpaceRole::Member => "member",
-        SpaceRole::Guest => "guest",
+        SpaceRole::Owner => t("所有者", "owner"),
+        SpaceRole::Admin => t("管理员", "admin"),
+        SpaceRole::Member => t("成员", "member"),
+        SpaceRole::Guest => t("访客", "guest"),
     }
 }
 
@@ -503,7 +503,19 @@ pub(super) fn SpacesPanel(
 
     view! {
             <section class="spaces-workspace" aria-label=move || t("网络空间", "Network spaces") aria-busy=move || busy.get().to_string()>
-                <div class="space-toolbar"><p class="info-callout">{move || t("有邀请链接？选择「加入空间」。自己组网？从「新建空间」开始。", "Have an invitation? Join a space. Otherwise, start with a new space.")}</p><button class="secondary" type="button" data-space-action="join" on:click=move |_| dialog.set(2)>{move || t("加入空间", "Join space")}</button><Show when=move || is_admin><button class="secondary" type="button" data-space-action="network" on:click=move |_| tab.set(2)>{move || t("受管网络", "Managed networks")}</button></Show><button class="primary" type="button" data-space-action="create" on:click=move |_| dialog.set(1)>{move || t("新建空间", "New space")}</button></div>
+                <div class="space-toolbar">
+                    <button class="secondary" type="button" data-space-action="join" on:click=move |_| dialog.set(2)>
+                        {move || t("加入空间", "Join space")}
+                    </button>
+                    <Show when=move || is_admin>
+                        <button class="secondary" type="button" data-space-action="network" on:click=move |_| tab.set(2)>
+                            {move || t("受管网络", "Managed networks")}
+                        </button>
+                    </Show>
+                    <button class="primary" type="button" data-space-action="create" on:click=move |_| dialog.set(1)>
+                        {move || t("新建空间", "New space")}
+                    </button>
+                </div>
                 <Show when=move || !problem.get().is_empty()><p role="alert" class="error-message">{move || problem.get()}</p></Show>
                 <p role="status">{move || message.get()}</p>
                 <div class="space-layout"><aside class="space-list">
@@ -514,12 +526,12 @@ pub(super) fn SpacesPanel(
                     {move || spaces.get().into_iter().map(|space| {
                         let id = space.space_id.clone();
                         let active_id = space.space_id;
-                        view! { <button type="button" class="space-card" class:active=move || details.with(|current| current.as_ref().is_some_and(|current| current.space.space_id == active_id)) disabled=move || busy.get() on:click=move |_| request.run(Command::Read(id.clone()))><super::WorkspaceIcon kind=super::Section::Spaces /><strong>{space.name}</strong><small>" · "{role_name(space.role)}{if space.archived { " · archived" } else { "" }}</small></button> }
+                        view! { <button type="button" class="space-card" class:active=move || details.with(|current| current.as_ref().is_some_and(|current| current.space.space_id == active_id)) disabled=move || busy.get() on:click=move |_| request.run(Command::Read(id.clone()))><super::WorkspaceIcon kind=super::Section::Spaces /><strong>{space.name}</strong><small><span class="visually-hidden">" · "</span>{move || role_name(space.role)}{move || if space.archived { t(" · 已归档", " · archived") } else { "" }}</small></button> }
                     }).collect_view()}
-                    <Show when=move || !busy.get() && spaces.with(Vec::is_empty)><p class="muted">{move || t("创建空间或接受邀请，开始连接你的设备。", "Create a space or accept an invitation to connect your devices.")}</p></Show>
+                    <Show when=move || !busy.get() && spaces.with(Vec::is_empty)><p class="muted">{move || t("有邀请链接请选「加入空间」，自己组网请选「新建空间」。", "Join with an invitation link or create a new space.")}</p></Show>
                 </aside><div class="space-detail">
-                    <Show when=move || details.get().is_some() fallback=move || view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Spaces /><h2>{move || t("选择网络空间", "Select a network space")}</h2><p>{move || t("从左侧选择空间，查看设备、成员与授权。", "Choose a space to review its devices, people and access.")}</p></div> }>
-                        <header class="space-detail-head"><div class="device-symbol"><super::WorkspaceIcon kind=super::Section::Spaces /></div><div><h2>{move || details.with(|current| current.as_ref().map(|current| current.space.name.clone()).unwrap_or_default())}</h2><p class="muted">{move || details.with(|current| current.as_ref().map(|current| format!("{} · revision {}", role_name(current.space.role), current.space.revision)).unwrap_or_default())}</p></div></header>
+                    <Show when=move || details.get().is_some() fallback=move || view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Spaces /><h2>{move || t("选择网络空间", "Select a network space")}</h2><p>{move || t("选择空间，查看设备、成员与授权。", "Choose a space to review its devices, people and access.")}</p></div> }>
+                        <header class="space-detail-head"><div class="device-symbol"><super::WorkspaceIcon kind=super::Section::Spaces /></div><div><h2>{move || details.with(|current| current.as_ref().map(|current| current.space.name.clone()).unwrap_or_default())}</h2><p class="muted">{move || details.with(|current| current.as_ref().map(|current| format!("{} · {} {}", role_name(current.space.role), t("版本", "revision"), current.space.revision)).unwrap_or_default())}</p></div></header>
                         <div class="workspace-tabs space-tabs" role="tablist" aria-label=move || t("空间页面", "Space pages")>
                             {[(0_u8,"空间设备","Devices"),(1,"空间成员","Members"),(2,"受管网络","Managed networks"),(3,"服务授权","Service access")].into_iter().map(|(value,zh,en)| view! { <button type="button" role="tab" class="nav-item" class:active=move || tab.get()==value aria-selected=move || (tab.get()==value).to_string() data-space-tab=value on:click=move |_| tab.set(value)>{move || t(zh,en)}</button> }).collect_view()}
                         </div>
@@ -534,14 +546,14 @@ pub(super) fn SpacesPanel(
                     {move || details.get().into_iter().flat_map(|details| details.devices).map(|device| {
                         let id = device.installation_id;
                         let epoch = device.membership_epoch;
-                        view! { <div><span>{device.name} " · " {role_name(device.role)} {if device.active { " · active" } else { " · revoked" }}</span><button type="button" class="secondary" disabled=move || busy.get() || !device.active on:click=move |_| request.run(Command::RemoveDevice(id.clone(), epoch))>{move || t("移除设备", "Remove device")}</button></div> }
+                        view! { <div><span>{device.name} " · " {role_name(device.role)} {if device.active { t(" · 生效中", " · active") } else { t(" · 已撤销", " · revoked") }}</span><button type="button" class="secondary" disabled=move || busy.get() || !device.active on:click=move |_| request.run(Command::RemoveDevice(id.clone(), epoch))>{move || t("移除设备", "Remove device")}</button></div> }
                     }).collect_view()}
     </div>
                         <div class="space-tab-body form-stack" role="tabpanel" hidden=move || tab.get()!=1>
                             <Show when=move || details.get().is_some_and(|current| !matches!(current.space.role, SpaceRole::Owner | SpaceRole::Admin))><p class="muted">{move || t("成员角色由空间所有者或管理员管理。", "Space owners and administrators manage member roles.")}</p>{move || details.get().into_iter().flat_map(|current| current.members).map(|member| view! { <div class="space-row"><strong>{member.name}</strong><span>{role_name(member.role)}</span></div> }).collect_view()}</Show>                <Show when=move || details.get().is_some_and(|details| matches!(details.space.role, SpaceRole::Owner | SpaceRole::Admin) && !details.space.archived)>
                         <label>{move || t("空间成员", "Space member")}<select data-space-field="account" prop:value=move || account.get() disabled=move || busy.get() on:change=move |event| account.set(event_target_value(&event))>
                             <option value="">{move || t("选择成员", "Choose a member")}</option>
-                            {move || details.get().into_iter().flat_map(|details| details.members).map(|member| view! { <option value=member.account_id>{member.name} " · " {role_name(member.role)} {if member.active { "" } else { " · revoked" }}</option> }).collect_view()}
+                            {move || details.get().into_iter().flat_map(|details| details.members).map(|member| view! { <option value=member.account_id>{member.name} " · " {role_name(member.role)} {if member.active { "" } else { t(" · 已撤销", " · revoked") }}</option> }).collect_view()}
                         </select></label>
                         <label>{move || t("成员或邀请角色", "Member or invitation role")}<select data-space-field="role" prop:value=move || selected_role.get() disabled=move || busy.get() on:change=move |event| selected_role.set(event_target_value(&event))>
                             <option value="member">"member"</option><option value="guest">"guest"</option>
@@ -556,7 +568,7 @@ pub(super) fn SpacesPanel(
                         <button type="button" class="primary" disabled=move || busy.get() || selected_role.get() == "owner" on:click=move |_| request.run(Command::Invite)>{move || t("生成一次性邀请", "Create one-use invitation")}</button>
                         {move || details.get().into_iter().flat_map(|details| details.invitations).map(|invitation| {
                             let id = invitation.invitation_id.clone();
-                            view! { <div><span>{invitation.invitation_id} " · " {role_name(invitation.role)} {if invitation.consumed { " · consumed" } else if invitation.revoked { " · revoked" } else { "" }}</span><button type="button" class="secondary" disabled=move || busy.get() || invitation.revoked || invitation.consumed on:click=move |_| request.run(Command::RevokeInvitation(id.clone()))>{move || t("撤销邀请", "Revoke invitation")}</button></div> }
+                            view! { <div><span>{invitation.invitation_id} " · " {role_name(invitation.role)} {if invitation.consumed { t(" · 已使用", " · consumed") } else if invitation.revoked { t(" · 已撤销", " · revoked") } else { "" }}</span><button type="button" class="secondary" disabled=move || busy.get() || invitation.revoked || invitation.consumed on:click=move |_| request.run(Command::RevokeInvitation(id.clone()))>{move || t("撤销邀请", "Revoke invitation")}</button></div> }
                         }).collect_view()}
                     </Show>
                     <Show when=move || details.get().is_some_and(|details| details.space.role == SpaceRole::Owner && !details.space.archived)>

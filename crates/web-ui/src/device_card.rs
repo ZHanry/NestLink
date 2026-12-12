@@ -50,13 +50,13 @@ pub fn DeviceCard(
             <Show when=move || !connection_available()>
                 <div class="host-actions host-help">
                     <button class="secondary" type="button" on:click=move |_| details.run(())>
-                        {move || translate("查看设备与权限", "Device details and access")}<Glyph icon=Icon::ChevronRight />
+                        {move || translate("查看详情", "Details")}<Glyph icon=Icon::ChevronRight />
                     </button>
                 </div>
             </Show>
             <div class="host-actions" hidden=move || !connection_available()>
                 <button type="button" class="primary" on:click=move |_| connect.run(false)>
-                    <Glyph icon=Icon::Monitor />{move || translate("远程桌面", "Remote desktop")}
+                    {move || translate("远控", "Connect")}<Glyph icon=Icon::Arrow />
                 </button>
                 <Show when=move || can_transfer.get()>
                     <button type="button" class="secondary" on:click=move |_| connect.run(true)>

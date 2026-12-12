@@ -1979,7 +1979,8 @@ mod input_queue_tests {
     use super::*;
 
     #[test]
-    fn entire_chord_fits_the_queue_or_none_of_it_is_enqueued() {
+    fn entire_chord_fits_the_queue_or_none_of_it_is_enqueued()
+    -> Result<(), tokio::sync::mpsc::error::TryRecvError> {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
         let mut bridge = Bridge::for_layout(Snapshot::default());
         bridge.input_commands = sender;
@@ -1997,16 +1998,17 @@ mod input_queue_tests {
         assert!(bridge.send_native_input(3, binding.clone(), existing.clone()));
         let (_, keys) = nestlink_protocol::input::SESSION_SHORTCUTS[1];
         assert!(!bridge.send_native_key_chord(3, &binding, keys));
-        assert_eq!(receiver.try_recv().unwrap().action, existing);
+        assert_eq!(receiver.try_recv()?.action, existing);
         assert!(receiver.try_recv().is_err());
         assert!(bridge.send_native_key_chord(3, &binding, keys));
         for (code, down) in nestlink_protocol::input::key_chord(keys) {
-            let entry = receiver.try_recv().unwrap();
+            let entry = receiver.try_recv()?;
             assert_eq!(entry.generation, 3);
             assert_eq!(entry.binding, binding);
             assert_eq!(entry.action, NativeInputAction::Key { code, down });
         }
         assert!(receiver.try_recv().is_err());
+        Ok(())
     }
 }
 

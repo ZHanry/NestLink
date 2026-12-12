@@ -81,7 +81,7 @@ pub(super) fn DesktopWorkspace(
     let query = RwSignal::new(String::new());
     let directory_query = RwSignal::new(String::new());
     let file_mode = RwSignal::new(false);
-    let list_mode = RwSignal::new(false);
+    let list_mode = RwSignal::new(true);
     let searching = RwSignal::new(false);
     let device_filter = RwSignal::new(DeviceFilter::All);
     let counts = Memo::new(move |_| {
@@ -205,10 +205,7 @@ pub(super) fn DesktopWorkspace(
                         }));
                     }
                 }>
-                    <div class="launch-heading">
-                        <h2>{move || t("快速连接", "Quick connect")}</h2>
-                        <button type="button" class="text-button" on:click=move |_| load.run(Section::Diagnostics.key().to_owned())>{move || t("连接诊断", "Diagnostics")}<Glyph icon=Icon::Arrow /></button>
-                    </div>
+                    <h2>{move || t("连接其他设备", "Connect to a device")}</h2>
                     <div class="home-segment" role="group" aria-label=move || t("会话类型", "Session type")>
                         <button type="button" aria-pressed=move || (!file_mode.get()).to_string() on:click=move |_| file_mode.set(false)>
                             <Glyph icon=Icon::Monitor />{move || t("远程桌面", "Remote desktop")}
@@ -251,11 +248,17 @@ pub(super) fn DesktopWorkspace(
                         }>{move || t("在列表中查看匹配设备", "Show matches in the directory")}</button>
                     </Show>
                 </form>
+                <button type="button" class="text-button connection-diagnostics" on:click=move |_| load.run(Section::Diagnostics.key().to_owned())>
+                    <Glyph icon=Icon::Settings />{move || t("连接诊断", "Connection diagnostics")}
+                </button>
             </div>
             <section class="desktop-directory" id="device-directory" aria-label=move || t("可连接设备", "Remote devices")>
                 <header class="directory-head">
                     <h2>{move || t("我的设备", "My devices")}</h2>
                     <span class="directory-count" aria-live="polite">{move || counts.get().0}<span class="visually-hidden">{move || t(" 台设备", " devices")}</span></span>
+                    <a class="add-device-link text-button" href="https://github.com/ZHanry/NestLink/releases" target="_blank" rel="noopener noreferrer">
+                        <Glyph icon=Icon::Plus />{move || t("添加设备", "Add device")}
+                    </a>
                     <div class="host-filters" role="group" aria-label=move || t("设备筛选", "Device filters")>
                         {[(DeviceFilter::All, "全部", "All"), (DeviceFilter::Online, "在线", "Online"),
                             (DeviceFilter::Offline, "离线", "Offline"), (DeviceFilter::Pinned, "已置顶", "Pinned"),
@@ -277,7 +280,8 @@ pub(super) fn DesktopWorkspace(
                             <svg class="reference-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg>
                         </button>
                         <button class="reference-icon-button" type="button" aria-controls="directory-device-search"
-                            aria-expanded=move || searching.get().to_string() title=move || t("筛选设备", "Filter devices")
+                            aria-expanded=move || searching.get().to_string() aria-label=move || t("筛选设备", "Filter devices")
+                            title=move || t("筛选设备", "Filter devices")
                             on:click=move |_| {
                                 searching.update(|value| *value = !*value);
                                 if searching.get_untracked() {
@@ -296,10 +300,10 @@ pub(super) fn DesktopWorkspace(
                 </header>
                 <div class="host-grid" class:list-mode=move || list_mode.get() aria-busy=move || loading.get().to_string()>
                     <Show when=move || hosts.with(Vec::is_empty)>
-                        <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if loading.get() { t("正在读取设备", "Loading devices") } else if counts.get().0 > 0 { t("没有匹配的设备", "No matching devices") } else { t("还没有远程设备", "No remote devices yet") }}</h3>
+                        <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if loading.get() { t("正在读取设备", "Loading devices") } else if counts.get().0 > 0 { t("没有匹配的设备", "No matching devices") } else { t("还没有可连接的电脑", "No computers yet") }}</h3>
 
                             <Show when=move || !loading.get() && counts.get().0 == 0>
-                                <p>{move || t("在目标 Windows 电脑登录同一服务器并允许远控，或输入对方分享的识别码。", "Sign in on the Windows PC and allow control, or enter a device code shared with you.")}</p>
+                                <p>{move || t("在另一台 Windows 电脑安装 NestLink 并登录同一账号，或在上方输入对方分享的识别码。", "Install NestLink and sign in with the same account on the other Windows PC, or enter a shared code above.")}</p>
                                 <button class="secondary" type="button" on:click=move |_| load.run(Section::Hosts.key().to_owned())>{move || t("检查主机与授权", "Check hosts and access")}</button>
                             </Show>
                         </div>
@@ -351,11 +355,6 @@ pub(super) fn DesktopWorkspace(
                                 }))) />
                         }
                     } />
-                    <a class="add-host" href="https://github.com/ZHanry/NestLink/releases" target="_blank" rel="noopener noreferrer">
-                        <span><Glyph icon=Icon::Plus /></span>
-                        <strong>{move || t("添加设备", "Add device")}</strong>
-                        <small>{move || t("在另一台电脑安装 NestLink 并登录", "Install NestLink and sign in on another computer")}</small>
-                    </a>
                 </div>
             </section>
             <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")

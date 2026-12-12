@@ -150,21 +150,32 @@ async function pages(page, args, report) {
   for (const name of ['desktop','services','spaces','devices','accounts','network','nodes','audit']) {
     await openSection(page, name);
     await page.waitForFunction(() => {
-      const refresh = document.querySelector('.page-head .refresh-button, .directory-controls .refresh-button');
+      const refresh = document.querySelector('.page-head .refresh-button, .directory-controls .refresh-button, .tunnel-heading .refresh-button');
       return !refresh || !refresh.disabled;
     });
     if (name === 'services') await page.waitForFunction(() => document.querySelector('.tunnel-records')?.getAttribute('aria-busy') === 'false');
     if (name === 'devices') await page.waitForFunction(() => document.querySelector('.login-devices')?.getAttribute('aria-busy') === 'false');
-    const layout = await page.evaluate(() => ({ horizontal_overflow: document.documentElement.scrollWidth > innerWidth + 1,
-      headings: document.querySelectorAll('.content > .page-head h1').length,
-      sidebar_width: document.querySelector('.sidebar').getBoundingClientRect().width,
-      dark: matchMedia('(prefers-color-scheme: dark)').matches,
-      sidebar_color: getComputedStyle(document.querySelector('.sidebar')).backgroundColor }));
-    check(!layout.horizontal_overflow && layout.headings === 1 && layout.sidebar_width === palette.layout.web_sidebar_width,
-      'Approved page frame is missing or overflows: ' + name);
-    const sidebar = palette[layout.dark ? 'dark' : 'light'].surface;
-    const rgb = sidebar.slice(1).match(/../g).map(value => parseInt(value, 16));
-    check(layout.sidebar_color === 'rgb(' + rgb.join(', ') + ')', 'Sidebar must use the shared surface token');
+    const layout = await page.evaluate(() => {
+      const bar = document.querySelector('.app-topbar');
+      const frame = bar.getBoundingClientRect();
+      const items = [...bar.querySelectorAll('#workspace-navigation button')].map(button => button.getBoundingClientRect());
+      return {
+        horizontal_overflow: document.documentElement.scrollWidth > innerWidth + 1 || bar.scrollWidth > bar.clientWidth + 1,
+        headings: document.querySelectorAll('.content > .page-head h1').length,
+        bar_width: frame.width,
+        horizontal_navigation: frame.left === 0 && frame.right === innerWidth && items.length === 5 &&
+          items.every((box, i) => box.width > 0 && box.height > 0 && box.top === items[0].top &&
+            box.top >= frame.top && box.bottom <= frame.bottom && box.left >= frame.left && box.right <= frame.right &&
+            (!i || box.left >= items[i - 1].right)),
+        dark: matchMedia('(prefers-color-scheme: dark)').matches,
+        navigation_color: getComputedStyle(bar.querySelector('.sidebar')).backgroundColor,
+      };
+    });
+    check(!layout.horizontal_overflow && layout.headings === 1 && layout.horizontal_navigation,
+      'The five workspace tasks must fit in one full-width header: ' + name);
+    const rail = palette[layout.dark ? 'dark' : 'light'].rail;
+    const rgb = rail.slice(1).match(/../g).map(value => parseInt(value, 16));
+    check(layout.navigation_color === 'rgb(' + rgb.join(', ') + ')', 'Navigation must use the shared rail token');
     await page.screenshot({ path: args.report.replace(/\.json$/, '-console-' + name + '.png'), fullPage: false });
     facts.pages.push({ name, ...layout });
     if (name === 'devices') {

@@ -19,7 +19,7 @@ pub use nestlink_ui_model::{
     ConnectionPath, DeviceFilter, DeviceMatch, DevicePreferences, SESSION_HISTORY_LIMIT,
     SessionRecord, SessionRoute, format_device_code, parse_device_code, resolve_device,
 };
-pub use reference::{Glyph, Icon, ScreenArt};
+pub use reference::{Glyph, Icon, LinkedScreens, ScreenArt};
 pub use session_history::SessionHistoryRow;
 pub use settings::{AboutSettings, SettingsGroup, SettingsNav, SettingsRow};
 pub use sign_in::{SignInPage, SignInState};
