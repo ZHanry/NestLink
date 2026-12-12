@@ -11,7 +11,6 @@ use nestlink_remote::{
 use nestlink_sdk::{DeviceIdentity, NetworkMonitor};
 use std::{
     io,
-    net::UdpSocket,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -165,12 +164,7 @@ async fn pair_with_gate(gate: Option<Arc<Gate>>) -> Result<Pair> {
     let controller_identity = DeviceIdentity::generate();
     let host_identity = DeviceIdentity::generate();
     let host_id = host_identity.device_id.clone();
-    let route = UdpSocket::bind("0.0.0.0:0")?;
-    route.connect("192.0.2.1:9")?;
-    let ip = route.local_addr()?.ip();
-    if !ip.is_ipv4() || ip.is_loopback() {
-        return Err("no routed non-loopback IPv4 test interface".into());
-    }
+    let ip = routed_ipv4()?;
     let controller_network = Arc::new(NetworkMonitor::start()?);
     let config = |network| {
         let mut config = NativeSessionConfig::new(network);

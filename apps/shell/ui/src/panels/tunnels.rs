@@ -171,7 +171,7 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
             <section class="tunnel-directory">
                 <header class="tunnel-heading">
                     <div class="tunnel-heading-title"><h1>{t("内网穿透", "Tunnels")}</h1>
-                        <p>{t("把家里或公司里的服务安全地发布出去，在任何地方访问。", "Publish services from home or work securely and access them from anywhere.")}</p></div>
+                        <p>{t("选择主机和入口 → 确认内网目标 → 查看发布状态。", "Choose host and ingress → Approve the target → Verify status.")}</p></div>
                     <div class="host-filters" role="group" aria-label=t("状态筛选", "Status filter")>
                         {[(0, "全部", "All"), (1, "运行中", "Running"), (2, "需处理", "Needs attention")]
                             .into_iter().map(|(id, zh, en)| view! {

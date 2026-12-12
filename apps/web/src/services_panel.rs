@@ -289,7 +289,13 @@ async fn execute(sdk: &Sdk, command: Command) -> Result<Outcome, SdkError> {
                 .devices()
                 .await?
                 .into_iter()
-                .filter(|v| !v.revoked && v.device.capabilities.iter().any(|c| c == "host"))
+                .filter(|v| {
+                    !v.revoked
+                        && v.device
+                            .capabilities
+                            .iter()
+                            .any(|c| c == "host" || c == "tunnel")
+                })
                 .map(|v| TunnelHost {
                     id: v.device.id,
                     name: v.device.name,
@@ -570,7 +576,7 @@ pub(super) fn ServicesPanel(
                 <header class="tunnel-heading">
                     <div class="tunnel-heading-title">
                         <h2>{move || t("内网穿透", "Tunnels")}</h2>
-                        <p>{move || t("安全发布内网服务，在任何地方访问。", "Publish your internal services and access them from anywhere.")}</p>
+                        <p>{move || t("选择主机和入口 → 在主机确认目标 → 查看发布状态。", "Choose host and ingress → Approve the target on the host → Verify status.")}</p>
                     </div>
                     <div class="host-filters tunnel-filters" role="group" aria-label=move || t("隧道状态", "Tunnel status")>
                         <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::All).to_string() on:click=move |_| filter.set(TunnelFilter::All)>{move || localized_format!("全部 {}", "All {}", totals.get().0)}</button>
@@ -578,7 +584,13 @@ pub(super) fn ServicesPanel(
                         <button type="button" aria-pressed=move || (filter.get() == TunnelFilter::Attention).to_string() on:click=move |_| filter.set(TunnelFilter::Attention)>{move || localized_format!("需处理 {}", "Needs attention {}", totals.get().2)}</button>
                     </div>
                     <button class="primary" type="button" disabled=move || busy.get() on:click=move |_| {
-                        let draft = Editor::new();
+                        let mut draft = Editor::new();
+                        hosts.with_untracked(|rows| {
+                            let mut online = rows.iter().filter(|host| host.online);
+                            if let Some(only) = online.next() && online.next().is_none() {
+                                draft.host.clone_from(&only.id);
+                            }
+                        });
                         baseline.set(draft.fingerprint());
                         editor.set(Some(draft));
                         confirmation.set(None);
@@ -592,7 +604,7 @@ pub(super) fn ServicesPanel(
                         if value.services.is_empty() && has_services {
                             view! { <p class="empty-state">{move || t("本页没有匹配的服务。", "No matching services on this page.")}</p> }.into_any()
                         } else if value.services.is_empty() {
-                        view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Services /><h3>{move || t("尚无穿透服务", "No tunnels yet")}</h3><p>{move || t("新建服务，选择主机、协议和入口，再到主机确认内网目标。", "Create a service, choose its host, protocol, and ingress, then approve the internal target on the host.")}</p></div> }.into_any()
+                        view! { <div class="empty-state"><super::WorkspaceIcon kind=super::Section::Services /><h3>{move || t("尚无穿透服务", "No tunnels yet")}</h3><p>{move || t("仅团队使用？选择私有访问。需要公网入口？请先让管理员配置边缘节点。", "Choose private access for your team. Public access requires a configured edge node.")}</p></div> }.into_any()
                     } else {
                         value.services.into_iter().map(|service| {
                             let usage = traffic.with(|data| data.iter().find_map(|data| {
@@ -773,6 +785,11 @@ pub(super) fn ServicesPanel(
                                 </div>
                             </div>
                             {field(editor, Field::Ingress, "入口域名或端口", "Ingress domain or port", 253)}
+                            <p class="muted">{move || editor.with(|v| if v.as_ref().is_some_and(|v| matches!(v.protocol.as_str(), "http" | "https")) {
+                                t("输入入口域名，不要填写协议或网址路径。", "Use the ingress hostname, without a scheme or path.")
+                            } else {
+                                t("填写分配给入口的端口，内网目标地址稍后在主机上确认。", "Enter the assigned ingress port. Choose the internal address on the host later.")
+                            })}</p>
                             </section>
                             <details class="form-section"><summary>{move || t("高级选项", "Advanced options")}</summary>
                             <label>{move || t("允许访问的网络（每行一项）", "Allowed networks (one per line)")}

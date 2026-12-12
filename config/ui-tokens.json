@@ -2,37 +2,37 @@
   "schema_version": 1,
   "product": "NestLink",
   "light": {
-    "primary": "#6A4BD6",
-    "primary_text": "#5634C2",
-    "canvas": "#F3F4F7",
+    "primary": "#5146CE",
+    "primary_text": "#4338B5",
+    "canvas": "#F3F6FA",
     "sidebar": "#EFEBFF",
     "surface": "#FFFFFF",
-    "text": "#15171C",
-    "muted": "#687080",
-    "border": "#E4E6ED",
+    "text": "#13223B",
+    "muted": "#55647A",
+    "border": "#DDE4EF",
     "danger": "#AD3443",
     "rail": "#EDF2F7",
     "rail_text": "#1B2B42",
     "rail_muted": "#506077",
-    "rail_selected": "#EFEBFF",
+    "rail_selected": "#EFEEFF",
     "rail_hover": "#F7F8FA",
     "rail_focus": "#6A4BD6"
   },
   "dark": {
-    "primary": "#8B6CF0",
-    "primary_text": "#BBA8FF",
-    "canvas": "#0F1015",
+    "primary": "#A698FF",
+    "primary_text": "#C5BCFF",
+    "canvas": "#0D1422",
     "sidebar": "#29223F",
-    "surface": "#181A21",
+    "surface": "#141E30",
     "text": "#ECEDF2",
     "muted": "#9CA2AF",
-    "border": "#2A2D38",
+    "border": "#2B3950",
     "danger": "#FFA7B1",
     "rail": "#121923",
     "rail_text": "#F1F4FA",
     "rail_muted": "#ACBBCF",
-    "rail_selected": "#29223F",
-    "rail_hover": "#1D1F28",
+    "rail_selected": "#2D2B58",
+    "rail_hover": "#1D2941",
     "rail_focus": "#9D82F5"
   },
   "type": {
@@ -51,10 +51,10 @@
     "minimum_height": 560,
     "sidebar_width": 214,
     "sidebar_width_compact": 76,
-    "web_sidebar_width": 72,
+    "web_sidebar_width": 182,
     "content_padding": 32,
     "row_height": 64,
-    "control_height": 36
+    "control_height": 40
   },
   "spacing": {
     "egui_item_horizontal": 10,
@@ -105,10 +105,10 @@
     "foreground": "#F0F3F8"
   },
   "login": {
-    "start": "#2C1F6B",
-    "end": "#1A1442",
-    "glow": "#584293",
-    "edge": "#205257",
+    "start": "#122853",
+    "end": "#101730",
+    "glow": "#4338A1",
+    "edge": "#035254",
     "preview": "#AD8EFF",
     "plate": "#B6A6E5",
     "foreground": "#FFFFFF",
@@ -124,8 +124,9 @@
   "navigation": [
     "远程桌面",
     "内网穿透",
-    "网络空间",
-    "设备管理"
+    "私有组网",
+    "连接记录",
+    "设置"
   ],
   "principles": "Device-first remote sessions, tunnels, private networks and login management share a task-focused shell. Keep the original linked-N mark. Show observed connection state and explicitly granted session capabilities."
 }

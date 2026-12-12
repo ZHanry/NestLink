@@ -2,7 +2,7 @@
   "schema_version": 1,
   "alpn": "nestlink/1",
   "api_base": "/api/v3",
-  "product_version": "2.3.0",
+  "product_version": "3.0.0",
   "limits": {
     "control_bytes": 262144,
     "input_bytes": 16384,

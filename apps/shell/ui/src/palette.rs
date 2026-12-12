@@ -90,6 +90,12 @@ pub(super) fn CommandPalette(
                 ),
                 (WorkspacePage::Tunnels, Icon::Link, "内网穿透", "Tunnels"),
                 (
+                    WorkspacePage::Spaces,
+                    Icon::Network,
+                    "私有组网 · 网络空间",
+                    "Network spaces",
+                ),
+                (
                     WorkspacePage::History,
                     Icon::History,
                     "连接记录",

@@ -27,7 +27,6 @@ use nestlink_sdk::{
 use std::{
     collections::HashMap,
     io,
-    net::UdpSocket,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -177,16 +176,6 @@ impl CaptureDevice for CaptureProbe {
     fn reset(&mut self) -> io::Result<()> {
         self.resets.fetch_add(1, Ordering::SeqCst);
         Ok(())
-    }
-}
-
-fn routed_ipv4() -> Result<std::net::Ipv4Addr> {
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    // UDP connect selects the OS route without sending a packet.
-    socket.connect("192.0.2.1:9")?;
-    match socket.local_addr()?.ip() {
-        std::net::IpAddr::V4(address) if !address.is_loopback() => Ok(address),
-        _ => Err("no non-loopback IPv4 route is available for the session test".into()),
     }
 }
 

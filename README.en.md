@@ -1,13 +1,15 @@
 # NestLink
 
-**Private-network tunneling + remote desktop.** NestLink provides authorized access to internal HTTP, HTTPS, TCP and UDP services alongside remote desktop sessions. The supported clients are **Windows desktop and Web**. The NestLink name and existing logo remain unchanged.
+**Remote access, tunnels and private networks.** Start with an authorized Windows desktop, publish a private service, or create a space for your devices. [3.0 guide and verification checklist](docs/RELEASE-3.0.0.md) (Chinese).
 
 [中文](README.md) · [GitHub build instructions](docs/refactor/CANDIDATE-BUILD.md) · [Remediation acceptance](docs/refactor/REMEDIATION-ACCEPTANCE.md) · [Changelog](CHANGELOG.md)
 
 | Component | Targets | Deliverables |
 | --- | --- | --- |
-| Windows desktop | Windows 10/11 x64 | Desktop installer and optional privilege broker package |
+| Windows | Windows 10/11 x64 | Remote host and controller, tunnels, spaces and administration |
 | Web | Current stable Chrome / Edge / Firefox | Device management, private services and browser remote desktop |
+| [Android](apps/android/README.md) | Android 10+ | Controller and tunnel management via the deployed Web console |
+| [Linux terminal](apps/tunnel/README.md) | Ubuntu 24.04 x64 / ARM64 | Add and run a single tunnel (`-tunnel.tar.gz`) |
 | Linux backend | Ubuntu 24.04 x64 / ARM64 | Server package (`nestlink-server`, `nestlink-daemon`, tar.gz) |
 
 Windows registers the local computer, publishes private services and hosts remote desktops. The Web client manages devices and connects to authorized services and desktops. A shared Rust core handles identity, authorization, sessions, media, files and channels. Tunnels and remote sessions have separate permissions and lifetimes; access supports local approval, trusted devices and passwords.
@@ -33,8 +35,8 @@ The shortest path to a first deployment. Each step links to the full instruction
 5. **Open up the connection policy.** New deployments start at `deny / direct_only / disabled`, so cross-network remote desktop and public services are off. Under Settings › Administration › Network policy and quotas, set forwarding to `allow` and the path to `direct_preferred` as needed; see [cross-network setup](docs/REMOTE-CONNECTION.md) (Chinese).
 6. **Install the Windows client.** Run the installer on each computer you want to reach, enter the same management address and sign in; the computer registers itself. You can then start remote sessions or publish local services from the Web or another Windows computer.
 
-The current source version is **2.3.0**. The Windows installer opens the WebView2 workspace by default and preserves local data from the 1.0 RC installer. See [GitHub Releases](https://github.com/ZHanry/NestLink/releases) for Windows, Linux and Web downloads, checksums and verification status.
+**3.0.0** adds a top-level Spaces page and puts unattended access on the Windows workspace. Approved controllers and valid temporary passwords can reconnect to a signed-in, unlocked desktop. For a locked PC, Windows can launch its separate Remote Desktop client for an authorized private-network login. This requires an RDP-capable, configured host. NestLink does not capture the secure desktop or bypass Windows sign-in.
 
-GitHub Actions builds and packages the Windows installer, Linux server and static Web client from the same commit. Releases include the MiniRTC corresponding source and a SHA-256 manifest. [product-scope.json](config/product-scope.json) defines the current scope. Android sources, JNI, APK production and CI have been removed; old platform evidence remains historical.
+[GitHub Releases](https://github.com/ZHanry/NestLink/releases) lists downloads, checksums and the actual verification scope. GitHub Actions builds the Windows installer, Linux servers and terminal clients, Web bundle, MiniRTC corresponding source and unsigned Android artifact. Only a signed APK is installable. See [product scope](config/product-scope.json).
 
 The internal `v15` protocol and state namespaces remain separate from the public version. First-party source is Apache-2.0; upstream licenses remain in source and release materials.

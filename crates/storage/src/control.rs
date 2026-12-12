@@ -1533,8 +1533,16 @@ fn validate_descriptor(device: &DeviceDescriptor) -> Result<(), StorageError> {
     if device.name.is_empty()
         || device.name.len() > 128
         || device.name.chars().any(char::is_control)
-        || !["windows", "linux-x11", "linux-wayland", "android", "web"]
-            .contains(&device.platform.as_str())
+        || ![
+            "windows",
+            "linux-x11",
+            "linux-wayland",
+            "linux-tui",
+            "android",
+            "web",
+        ]
+        .contains(&device.platform.as_str())
+        || (device.platform == "linux-tui" && device.capabilities != ["tunnel"])
         || device.capabilities.is_empty()
         || device.capabilities.len() > 32
         || device.capabilities.iter().enumerate().any(|(i, c)| {

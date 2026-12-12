@@ -1,13 +1,15 @@
 # NestLink
 
-**内网穿透 + 远程桌面。** NestLink 将内网 HTTP、HTTPS、TCP、UDP 服务发布和授权远控放在同一个工作台。客户端只保留 **Windows 桌面端与 Web 端**，产品名和既有 LOGO 保持不变。
+**远控、穿透、组网。** 从工作台直接连接 Windows 电脑、发布本机服务，或创建私有空间并加入设备。[3.0 使用指南与验收清单](docs/RELEASE-3.0.0.md)
 
 [English](README.en.md) · [GitHub 构建说明](docs/refactor/CANDIDATE-BUILD.md) · [整改验收](docs/refactor/REMEDIATION-ACCEPTANCE.md) · [更新记录](CHANGELOG.md)
 
 | 组件 | 目标范围 | 交付内容 |
 | --- | --- | --- |
-| Windows 桌面 | Windows 10/11 x64 | 桌面安装器、可选权限代理包 |
+| Windows | Windows 10/11 x64 | 被控与控制、穿透、组网、管理 |
 | Web | 当前稳定 Chrome / Edge / Firefox | 管理工作台、内网服务访问、浏览器远控 |
+| [Android](apps/android/README.md) | Android 10+ | 远控与穿透管理，使用已部署的 Web 工作台 |
+| [Linux 终端](apps/tunnel/README.md) | Ubuntu 24.04 x64 / ARM64 | 仅新增穿透并在前台运行（`-tunnel.tar.gz`） |
 | Linux 后端 | Ubuntu 24.04 x64 / ARM64 | 服务端程序包（`nestlink-server`、`nestlink-daemon`，tar.gz） |
 
 Windows 端登记本机、发布内网服务并提供远程桌面；Web 端用于管理设备、访问获准的服务和发起远控。Rust 共享核心负责设备身份、授权、会话、媒体、文件及通道。远控和内网穿透分别授权、启停，支持本机批准、受信设备和密码授权。
@@ -33,8 +35,8 @@ Windows 端登记本机、发布内网服务并提供远程桌面；Web 端用�
 5. **放开连接策略。** 新部署默认 `deny / direct_only / disabled`，跨网络远控和公开服务都不可用。在“设置 › 管理 › 网络策略与配额”中按需将转发设为 `allow`、路径设为 `direct_preferred`，见[跨网络连接说明](docs/REMOTE-CONNECTION.md)。
 6. **安装 Windows 客户端。** 在被控电脑运行安装器，填入同一管理地址并登录，本机自动登记；之后即可在 Web 或另一台 Windows 上发起远控、发布内网服务。
 
-当前源码版本为 **2.3.0**。Windows 安装器默认打开新版 WebView2 工作区，并保留 1.0 RC 的本机数据。Windows 客户端、Linux 服务端和 Web 静态包的下载、校验值与验收状态见 [GitHub Releases](https://github.com/ZHanry/NestLink/releases)。
+**3.0.0** 将组网放到主导航，在 Windows 工作台直接提供「无人值守」。已授权的控制端或有效的临时密码可重新连接已登录且未锁定的桌面。锁屏时可从 Windows 端单独打开系统远程桌面，通过私网登录已启用 RDP 的电脑；这不是 NestLink 原生锁屏控制，也不会绕过 Windows 登录。
 
-全部发行构建和打包在 GitHub Actions 执行。工作流从同一提交生成 Windows 安装器、Linux 服务端包和 Web 静态包，并附上 MiniRTC 对应源代码及 SHA-256 校验清单。当前平台范围以 [product-scope.json](config/product-scope.json) 为准；Android 源码、JNI、APK 和 CI 已移除，旧平台记录仅作为历史证据保留。
+[GitHub Releases](https://github.com/ZHanry/NestLink/releases) 提供下载、校验值和实际验收结果。GitHub Actions 从同一提交构建 Windows 安装器、Linux 服务端与终端工具、Web 静态包、MiniRTC 对应源代码和 Android 未签名中间件。手机请使用签名后的 APK。平台范围见 [product-scope.json](config/product-scope.json)。
 
 内部协议与本地状态的 `v15` 是兼容性命名空间，独立于公开版本号。第一方源码采用 Apache-2.0；上游原文许可证保留在对应源码和发行材料中。

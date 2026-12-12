@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "nestlink-shell"
-version = "2.3.0"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
@@ -13,16 +13,16 @@ publish = false
 
 [target.'cfg(windows)'.dependencies]
 clap = { version = "4.5.50", features = ["derive"] }
-nestlink-app-core = { path = "../../crates/app-core", version = "=2.3.0" }
-nestlink-app-ipc = { path = "../../crates/app-ipc", version = "=2.3.0" }
-nestlink-auth = { path = "../../crates/auth", version = "=2.3.0" }
-nestlink-desktop-bridge = { path = "../../crates/desktop-bridge", version = "=2.3.0" }
-nestlink-local-ipc = { path = "../../crates/local-ipc", version = "=2.3.0" }
-nestlink-platform-files = { path = "../../crates/platform-files", version = "=2.3.0" }
-nestlink-platform-security = { path = "../../crates/platform-security", version = "=2.3.0" }
-nestlink-platform-tray = { path = "../../crates/platform-tray", version = "=2.3.0" }
-nestlink-protocol = { path = "../../crates/protocol", version = "=2.3.0" }
-nestlink-ui-model = { path = "../../crates/ui-model", version = "=2.3.0" }
+nestlink-app-core = { path = "../../crates/app-core", version = "=3.0.0" }
+nestlink-app-ipc = { path = "../../crates/app-ipc", version = "=3.0.0" }
+nestlink-auth = { path = "../../crates/auth", version = "=3.0.0" }
+nestlink-desktop-bridge = { path = "../../crates/desktop-bridge", version = "=3.0.0" }
+nestlink-local-ipc = { path = "../../crates/local-ipc", version = "=3.0.0" }
+nestlink-platform-files = { path = "../../crates/platform-files", version = "=3.0.0" }
+nestlink-platform-security = { path = "../../crates/platform-security", version = "=3.0.0" }
+nestlink-platform-tray = { path = "../../crates/platform-tray", version = "=3.0.0" }
+nestlink-protocol = { path = "../../crates/protocol", version = "=3.0.0" }
+nestlink-ui-model = { path = "../../crates/ui-model", version = "=3.0.0" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "custom-protocol", "dynamic-acl"] }

@@ -3,6 +3,7 @@ use leptos::prelude::*;
 #[derive(Clone, Copy)]
 pub enum Icon {
     Monitor,
+    Network,
     Folder,
     Link,
     Search,
@@ -35,6 +36,9 @@ pub enum Icon {
 #[component]
 pub fn Glyph(icon: Icon) -> impl IntoView {
     let markup = match icon {
+        Icon::Network => {
+            r#"<rect x="9" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="16" width="6" height="6" rx="1.5"/><rect x="16" y="16" width="6" height="6" rx="1.5"/><path d="M12 8v4m-7 4v-4h14v4"/>"#
+        }
         Icon::Monitor => {
             r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#
         }

@@ -200,6 +200,28 @@ pub enum DesktopAction {
         remember: bool,
     },
     SignOut,
+    CreateSpace {
+        name: String,
+        attempt: u32,
+    },
+    ReadSpace {
+        id: String,
+        attempt: u32,
+    },
+    JoinLocalSpace {
+        id: String,
+        revision: u64,
+        attempt: u32,
+    },
+    OpenNetworkConsole,
+    OpenWindowsDesktop {
+        address: String,
+    },
+    RevokeController {
+        id: String,
+        revision: u64,
+        attempt: u32,
+    },
     RefreshDevices,
     OpenDownloads,
     OpenTunnelAccess {
@@ -315,6 +337,8 @@ pub enum DesktopAction {
         attempt: u32,
     },
     ConnectDevice {
+        #[serde(default)]
+        options: Option<DeviceConnectionOptions>,
         device_id: String,
         files: bool,
     },

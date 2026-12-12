@@ -113,9 +113,18 @@ pub(super) fn page_reads(snapshot: &Snapshot, page: WorkspacePage) -> Vec<Action
             .chain(is_admin(snapshot).then(|| load(Page::Nodes)))
             .chain(super::private_proxy::load(snapshot, false).ok())
             .collect(),
+        WorkspacePage::Spaces => vec![load(Page::Spaces)],
         WorkspacePage::History => vec![load(Page::Requests)],
         WorkspacePage::Settings => std::iter::once(load(Page::AccountSecurity))
             .chain(load_local_password(snapshot))
+            .chain(
+                snapshot
+                    .installation
+                    .as_ref()
+                    .map(|local| Action::LoadTrustedDevices {
+                        host_device_id: local.device_id.clone(),
+                    }),
+            )
             .collect(),
         WorkspacePage::Administration if is_admin(snapshot) => vec![
             load(Page::Accounts),
@@ -160,6 +169,7 @@ pub(super) fn page_view(snapshot: &Snapshot, page: WorkspacePage) -> PageView {
                 .is_some_and(|page| page.more),
             private_services: super::private_proxy::view(snapshot),
         },
+        WorkspacePage::Spaces => super::spaces::page(snapshot),
         WorkspacePage::History => PageView::History {
             state: load_state(&snapshot.requests),
             sessions: Vec::new(),
@@ -181,6 +191,32 @@ pub(super) fn page_view(snapshot: &Snapshot, page: WorkspacePage) -> PageView {
             let security = snapshot.security.data.as_deref();
             PageView::Settings {
                 state: load_state(&snapshot.security),
+                trusted: snapshot
+                    .trusted_devices
+                    .data
+                    .as_ref()
+                    .filter(|list| {
+                        snapshot.trusted_devices.error.is_none()
+                            && snapshot
+                                .installation
+                                .as_ref()
+                                .is_some_and(|local| local.device_id == list.host_device_id)
+                    })
+                    .map(|list| {
+                        list.devices
+                            .iter()
+                            .filter(|row| row.active && row.expires_at_unix_ms > now_ms())
+                            .map(|row| nestlink_ui_model::TrustedController {
+                                device: Choice {
+                                    id: row.controller_device_id.clone(),
+                                    name: device_name(snapshot, &row.controller_device_id)
+                                        .unwrap_or_else(|| row.controller_device_id.clone()),
+                                },
+                                revision: row.revision,
+                                expires_at_unix_ms: row.expires_at_unix_ms,
+                            })
+                            .collect()
+                    }),
                 sessions: security
                     .into_iter()
                     .flat_map(|state| &state.sessions)
@@ -294,8 +330,13 @@ fn eligible_hosts(snapshot: &Snapshot) -> Vec<Choice> {
         .flat_map(|devices| devices.iter())
         .filter(|view| {
             !view.revoked
-                && view.device.capabilities.iter().any(|value| value == "host")
+                && view
+                    .device
+                    .capabilities
+                    .iter()
+                    .any(|value| value == "host" || value == "tunnel")
                 && (view.online
+                    || view.device.platform == "linux-tui"
                     || snapshot
                         .installation
                         .as_ref()

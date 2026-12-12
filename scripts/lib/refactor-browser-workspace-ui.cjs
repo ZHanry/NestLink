@@ -146,8 +146,8 @@ async function phoneNavigation(page, args) {
     };
   });
   check(position.visible && position.bottomDock
-    && JSON.stringify(position.names) === JSON.stringify(['desktop', 'services', 'requests', 'general']),
-    'Phone navigation must expose the four primary destinations in the bottom dock');
+    && JSON.stringify(position.names) === JSON.stringify(['desktop', 'services', 'spaces', 'requests', 'general']),
+    'Phone navigation must expose the five primary destinations in the bottom dock');
   await page.screenshot({ path: picturePath(args, 'workspace-phone-menu'), fullPage: false });
 }
 

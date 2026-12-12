@@ -424,31 +424,24 @@
   font-weight: 600;
 }
 
-.host-actions {
-  position: absolute;
-  inset: 0;
+.host-actions:not([hidden]) {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
   gap: 6px;
-  background: rgb(10 12 20 / 45%);
-  backdrop-filter: blur(2px);
-  transition: opacity .18s;
+  padding: 0 12px 12px;
 }
 
 .host-actions > button {
+  flex: 1 0 auto;
   display: flex;
+  justify-content: center;
   align-items: center;
   gap: 4px;
   min-height: 32px;
   padding: 4px 8px;
   font-size: 12px;
-}
-
-.host-actions > button.secondary {
-  background: #fff;
-  color: #15171c;
 }
 
 .host-actions .reference-icon {
@@ -576,7 +569,12 @@
 }
 
 .host-grid.list-mode { grid-template-columns: 1fr; }
-.list-mode .host-card { display: grid; grid-template-columns: 130px minmax(0, 1fr); }
+.list-mode .host-card { display: grid; grid-template-columns: min(28%, 130px) minmax(0, 1fr) auto; align-items: center; }
+.list-mode .host-actions { padding: 8px 12px; }
+@media (width < 980px) {
+  .list-mode .host-card { grid-template-columns: min(28%, 130px) minmax(0, 1fr); }
+  .list-mode .host-actions { grid-column: 1 / -1; }
+}
 .list-mode .add-host { min-height: 96px; }
 
 .desktop-detail {
@@ -657,10 +655,6 @@
   border-radius: var(--radius-control);
 }
 
-@media (hover: hover) {
-  .host-card:not(:hover, :focus-within) .host-actions { opacity: 0; }
-}
-
 @media (width < 1100px) {
   .host-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -694,5 +688,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .host-card, .host-actions { transition: none; }
+  .host-card { transition: none; }
 }

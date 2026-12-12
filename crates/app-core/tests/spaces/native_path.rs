@@ -1,11 +1,7 @@
 use super::*;
 use nestlink_protocol::{Path, Permission, api::ApprovalChoice};
 use nestlink_sdk::NetworkMonitor;
-use std::{
-    net::{Ipv4Addr, UdpSocket},
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 struct Fixture {
     _server: Server,
@@ -20,16 +16,6 @@ struct Fixture {
     space_id: String,
     request_id: String,
     key: [u8; 32],
-}
-
-fn routed_ipv4() -> Result<Ipv4Addr> {
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    // Select an OS route without sending test traffic to the documentation IP.
-    socket.connect("192.0.2.1:9")?;
-    match socket.local_addr()?.ip() {
-        std::net::IpAddr::V4(address) if !address.is_loopback() => Ok(address),
-        _ => Err("no non-loopback IPv4 route for the real native connection".into()),
-    }
 }
 
 fn native_core(

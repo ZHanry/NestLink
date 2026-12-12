@@ -9,10 +9,6 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
-.tunnels-head.page-head.has-tabs {
-  grid-template-areas: "tabs refresh";
-  padding-bottom: 8px;
-}
 .tunnel-workspace {
   display: grid;
   gap: 16px;

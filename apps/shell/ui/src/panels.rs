@@ -1,3 +1,4 @@
+mod spaces;
 mod tunnels;
 
 use super::{DeviceHome, message, native, set_language, t};
@@ -100,6 +101,7 @@ pub(super) fn ShellWorkspace(
                 {[
                     (WorkspacePage::Devices, Icon::Monitor, "远控", "Remote"),
                     (WorkspacePage::Tunnels, Icon::Link, "穿透", "Tunnels"),
+                    (WorkspacePage::Spaces, Icon::Network, "组网", "Spaces"),
                     (WorkspacePage::History, Icon::History, "记录", "History"),
                     (WorkspacePage::Settings, Icon::Settings, "设置", "Settings"),
                 ].into_iter().map(|(page, icon, zh, en)| {
@@ -112,7 +114,13 @@ pub(super) fn ShellWorkspace(
                         </button>
                     }
                 }).collect_view()}
-            </nav></aside>
+            </nav>
+            <div class="rail-tools">
+                <button type="button" on:click=move |_| { settings_group.set(SettingsGroup::LocalSecurity); context.go(WorkspacePage::Settings); }><Glyph icon=Icon::Lock />{t("无人值守", "Unattended")}</button>
+                <Show when=move || model.with(|view| view.as_ref().is_some_and(|v| v.is_admin))>
+                    <button type="button" on:click=move |_| context.go(WorkspacePage::Administration)><Glyph icon=Icon::Shield />{t("管理中心", "Administration")}</button>
+                </Show>
+            </div></aside>
             <main class="content" id="workspace-main" node_ref=main>
                 {move || {
                     if settings_open.get() {
@@ -121,6 +129,7 @@ pub(super) fn ShellWorkspace(
                     match current.get() {
                         WorkspacePage::Devices => view! { <DeviceHome model submit language search_request password_editor settings_group /> }.into_any(),
                         WorkspacePage::Tunnels => view! { <tunnels::Tunnels context search=tunnel_query /> }.into_any(),
+                        WorkspacePage::Spaces => view! { <spaces::Spaces context /> }.into_any(),
                         WorkspacePage::History => view! { <History context /> }.into_any(),
                         WorkspacePage::Settings | WorkspacePage::Administration => ().into_any(),
                     }
@@ -553,7 +562,8 @@ fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView 
         <div class="settings-group" hidden=move || context.settings_group.get() != SettingsGroup::LocalSecurity>
             <LocalDeviceSettings context />
             <section id="shell-remote-password" class="detail-pane shell-surface">
-                <h2>{t("临时密码", "Temporary password")}</h2>
+                <h2>{t("无人值守访问", "Unattended access")}</h2>
+                <p class="muted">{t("在已登录、未锁定的桌面上，使用有效密码或已受信的设备重新连接，无需逐次批准。可随时暂停远控或撤销授权。", "An active password or trusted controller can reconnect to this signed-in, unlocked desktop without another prompt. Pause control or revoke access at any time.")}</p>
                 <div class="shell-setting-row">
                     <p class="muted">{move || {
                         context.model.with(|model| match model.as_ref().and_then(|view| view.local_device.password) {
@@ -567,6 +577,24 @@ fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView 
                         {t("管理临时密码", "Manage temporary password")}
                     </button>
                 </div>
+            </section>
+            <section class="detail-pane shell-surface">
+                <h2>{t("受信的控制端", "Trusted controllers")}</h2>
+                {move || {
+                    let rows = context.model.with(|model| match model.as_ref().map(|v| &v.page) {
+                        Some(PageView::Settings { trusted, .. }) => trusted.clone(), _ => None,
+                    });
+                    match rows {
+                        None => view! { <p class="muted">{t("暂无信任列表。请确认本机已登记并刷新。", "No list available. Check registration and refresh.")}</p> }.into_any(),
+                        Some(rows) if rows.is_empty() => view! { <p class="muted">{t("暂无有效授权。首次连接时可在批准窗口选择信任。", "No active grants. Trust a controller when approving its first connection.")}</p> }.into_any(),
+                        Some(rows) => rows.into_iter().map(move |grant| {
+                            let id = grant.device.id;
+                            view! { <div class="shell-setting-row"><div><strong>{grant.device.name}</strong><p class="muted">{local_time(context, grant.expires_at_unix_ms)}</p></div>
+                                <button type="button" class="secondary" disabled=move || context.pending() on:click=move |_| context.submit.run(DesktopAction::RevokeController { id: id.clone(), revision: grant.revision, attempt: next_attempt() })>{t("撤销信任", "Revoke trust")}</button>
+                            </div> }
+                        }).collect_view().into_any(),
+                    }
+                }}
             </section>
             <LocalNetworkSettings context />
         </div>
@@ -898,7 +926,6 @@ fn LocalNetworkSettings(context: Context) -> impl IntoView {
     let stun = RwSignal::new(false);
     let prefixes = RwSignal::new(String::new());
     let gateway = RwSignal::new(String::new());
-    let approved = RwSignal::new(false);
     let attempt = RwSignal::new(None::<u32>);
     let complete = RwSignal::new(false);
     let reset = UnsyncCallback::new(move |()| {
@@ -907,7 +934,6 @@ fn LocalNetworkSettings(context: Context) -> impl IntoView {
             stun.set(settings.use_deployment_stun);
             prefixes.set(settings.prefixes.join("\n"));
             gateway.set(settings.pcp_gateway.unwrap_or_default());
-            approved.set(false);
         }
     });
     Effect::new(move |_| {
@@ -937,7 +963,7 @@ fn LocalNetworkSettings(context: Context) -> impl IntoView {
             <h2>{t("本机网络", "Local network")}</h2>
             <form class="form-stack shell-network-form" on:submit=move |event: leptos::ev::SubmitEvent| {
                 event.prevent_default();
-                if approved.get_untracked() && !stale() && !context.pending() && let Some(revision) = revision.get_untracked() {
+                if (changed() || !saved()) && !stale() && !context.pending() && let Some(revision) = revision.get_untracked() {
                     let token = next_attempt();
                     attempt.set(Some(token));
                     complete.set(false);
@@ -950,24 +976,21 @@ fn LocalNetworkSettings(context: Context) -> impl IntoView {
                 }
             }>
                 <label class="checkbox-row"><input id="shell-use-stun" type="checkbox" prop:checked=move || stun.get()
-                    on:change=move |event| { stun.set(event_target_checked(&event)); approved.set(false); complete.set(false); } />
+                    on:change=move |event| { stun.set(event_target_checked(&event)); complete.set(false); } />
                     {t("使用已验证服务器提供的 STUN 发现", "Use STUN discovery from the verified server")}</label>
                 <label for="shell-pcp-gateway">{t("允许的 PCP 网关（选填）", "Approved PCP gateway (optional)")}</label>
                 <input id="shell-pcp-gateway" type="text" maxlength="15" placeholder="192.168.1.1"
                     prop:value=move || gateway.get()
-                    on:input=move |event| { gateway.set(event_target_value(&event)); approved.set(false); complete.set(false); } />
+                    on:input=move |event| { gateway.set(event_target_value(&event)); complete.set(false); } />
                 <label for="shell-private-prefixes">{t("允许本机访问的私有网段，用于直连和中继（每行一项）", "Private subnets approved for direct and relay connections (one per line)")}</label>
                 <textarea id="shell-private-prefixes" rows="3" maxlength="2048" placeholder="192.168.1.0/24"
                     prop:value=move || prefixes.get()
-                    on:input=move |event| { prefixes.set(event_target_value(&event)); approved.set(false); complete.set(false); }></textarea>
-                <label class="checkbox-row"><input id="shell-approve-network" type="checkbox" prop:checked=move || approved.get()
-                    on:change=move |event| approved.set(event_target_checked(&event)) />
-                    {t("我批准此设备使用以上网络设置", "I approve these network settings for this device")}</label>
+                    on:input=move |event| { prefixes.set(event_target_value(&event)); complete.set(false); }></textarea>
                 <Show when=stale>
                     <button class="secondary" type="button" on:click=move |_| reset.run(())>{t("读取当前设置", "Load current settings")}</button>
                 </Show>
-                <button class="primary" type="submit" disabled=move || !approved.get() || stale() || context.pending() || (!changed() && saved())>
-                    {t("保存本机批准", "Save local consent")}</button>
+                <button class="primary" type="submit" disabled=move || stale() || context.pending() || (!changed() && saved())>
+                    {t("批准并应用网络设置", "Approve and apply network settings")}</button>
                 <p role="status" class="muted">{move || if !saved() {
                     Some(t("设置已生效，尚未确认持久保存。", "Settings are active, but persistence is unconfirmed."))
                 } else { complete.get().then(|| t("本机网络设置已保存。", "Local network settings saved.")) }}</p>

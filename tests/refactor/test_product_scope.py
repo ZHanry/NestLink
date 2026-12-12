@@ -1,4 +1,4 @@
-"""Prevent retired clients from re-entering active CI and release boundaries."""
+"""Keep v3 clients distinct from backend and historical release producers."""
 import contextlib
 import importlib.util
 import io
@@ -22,15 +22,21 @@ class ProductScopeTests(unittest.TestCase):
     def test_client_scope_and_backend_are_distinct(self):
         scope = json.loads((ROOT / "config/product-scope.json").read_text(encoding="utf-8"))
         self.assertEqual(scope["product"], "NestLink")
-        self.assertEqual(scope["positioning"], ["内网穿透", "远程桌面"])
-        self.assertEqual(set(scope["clients"]), {"windows", "web"})
+        self.assertEqual(scope["positioning"], ["内网穿透", "远程桌面", "私有组网"])
+        self.assertEqual(set(scope["clients"]), {"windows", "web", "linux-tui", "android"})
         self.assertEqual(scope["backend"]["linux"]["architectures"], ["x86_64", "aarch64"])
         self.assertEqual(scope["distribution_builds"], "github-actions")
         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
         self.assertNotIn("crates/android-bridge", workspace["members"])
         self.assertTrue({"apps/desktop", "apps/web", "apps/server"} <= set(workspace["members"]))
-        self.assertFalse((ROOT / "apps/android/app/build.gradle.kts").exists())
-        self.assertFalse((ROOT / ".github/workflows/android.yml").exists())
+        self.assertIn("apps/tunnel", workspace["members"])
+        self.assertEqual(scope["clients"]["linux-tui"]["roles"], ["tunnel-add"])
+        self.assertEqual(scope["clients"]["android"]["roles"], ["controller", "tunnel-management"])
+        self.assertNotIn("android", scope["retired_clients"])
+        workflow = (ROOT / ".github/workflows/release-build.yml").read_text(encoding="utf-8")
+        self.assertIn("bash apps/android/build.sh", workflow)
+        self.assertIn("-p nestlink-tunnel", workflow)
+        self.assertTrue((ROOT / "apps/android/AndroidManifest.xml").is_file())
 
     def test_release_and_candidate_require_every_backend_without_retired_clients(self):
         candidate = module("refactor-candidate-producer")

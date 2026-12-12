@@ -612,6 +612,7 @@ fn DeviceHome(
     let connect = move |device: &Device, files: bool| {
         if connection_ready() && device.online && (!files || device.file_access) {
             submit.run(DesktopAction::ConnectDevice {
+                options: None,
                 device_id: device.id.clone(),
                 files,
             });
@@ -622,6 +623,7 @@ fn DeviceHome(
         let own_code = local_device.with(|local| local.connection_code);
         (Some(code) != own_code).then_some(code)
     };
+    let rdp_address = RwSignal::new(String::new());
     let selected_device = move || {
         selected.with(|selected| {
             devices.with(|devices| {
@@ -671,7 +673,7 @@ fn DeviceHome(
                                         <span class="shell-copied" aria-hidden="true" class:visible=move || copying.get()>{t("已复制", "Copied")}</span>
                                     </div>
                                 </div>
-                                <div><span>{t("临时密码", "Temporary password")}</span>
+                                <div><span>{t("无人值守密码", "Unattended password")}</span>
                                     <div class="shell-identity-code">
                                         <strong>{move || if local_device.with(|device| device.password.is_some_and(|password| password.active)) {
                                             "••••••"
@@ -718,7 +720,9 @@ fn DeviceHome(
                                 code_prompt.set(Some((code, files.get_untracked())));
                             }
                         }>
-                            <h2>{t("远程控制设备", "Control a device")}</h2>
+                            <div class="launch-heading"><h2>{t("远程控制设备", "Control a device")}</h2>
+                                <button type="button" class="text-button" on:click=move |_| open_settings()><Glyph icon=Icon::Lock />{t("无人值守", "Unattended")}</button>
+                            </div>
                             <label class="device-search">
                                 <Glyph icon=Icon::Monitor />
                                 <span class="visually-hidden">{t("设备名称或识别码", "Device name or code")}</span>
@@ -762,6 +766,16 @@ fn DeviceHome(
                             </p>
                         </form>
                     </div>
+                    <details class="os-handoff">
+                        <summary>{t("目标已锁屏？使用 Windows 远程桌面", "Locked PC? Use Windows Remote Desktop")}</summary>
+                        <p>{t("仅限已启用远程桌面且你有登录权限的电脑。通过可达的私网地址交给 Windows 验证账号；不是 NestLink 画面共享，可能断开本地桌面。", "For PCs configured for Remote Desktop that you are allowed to sign in to. Windows authenticates you over the private network. This is not screen sharing and can disconnect the local desktop.")}</p>
+                        <form on:submit=move |ev: leptos::ev::SubmitEvent| {
+                            ev.prevent_default(); submit.run(DesktopAction::OpenWindowsDesktop { address: rdp_address.get_untracked() });
+                        }>
+                            <input required aria-label=t("目标私网 IPv4", "Private IPv4") placeholder="192.168.1.20" prop:value=move || rdp_address.get() on:input=move |ev| rdp_address.set(event_target_value(&ev)) />
+                            <button type="submit" class="secondary" disabled={move || !rdp_address.get().trim().parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private())}>{t("在 Windows 中连接", "Connect in Windows")}</button>
+                        </form>
+                    </details>
                     <section class="desktop-directory">
                         <header class="directory-head">
                             <h2>{t("我的设备", "My devices")}</h2>
@@ -879,7 +893,7 @@ fn DeviceHome(
                             children=move |(_, id)| view! {
                                 <device_options::DeviceDetail id model selected submit
                                     connection_ready=Signal::derive(connection_ready)
-                                    connect=UnsyncCallback::new(move |(device, files)| connect(&device, files)) />
+                                    />
                             } />
                     </section>
                 </div>

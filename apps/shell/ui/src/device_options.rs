@@ -1,8 +1,6 @@
 use crate::{native::NativeBackend, t};
 use leptos::{prelude::*, task::spawn_local};
-use nestlink_ui_model::{
-    ConnectionPath, DesktopAction, Device, DeviceConnectionOptions, Workspace,
-};
+use nestlink_ui_model::{ConnectionPath, DesktopAction, DeviceConnectionOptions, Workspace};
 use nestlink_web_ui::{Glyph, Icon};
 
 type PermissionChoice = (
@@ -18,7 +16,6 @@ pub(super) fn DeviceDetail(
     selected: RwSignal<Option<String>>,
     submit: UnsyncCallback<DesktopAction>,
     connection_ready: Signal<bool>,
-    connect: UnsyncCallback<(Device, bool)>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
     let device = Memo::new(move |_| {
@@ -50,8 +47,13 @@ pub(super) fn DeviceDetail(
             && device.with(|device| device.as_ref().is_some_and(|device| device.online))
     };
     let launch = move |files| {
-        if let Some(device) = device.get_untracked() {
-            connect.run((device, files));
+        let options = draft.get_untracked();
+        if options.valid() && can_connect() {
+            submit.run(DesktopAction::ConnectDevice {
+                device_id: id.get_value(),
+                files,
+                options: Some(options),
+            });
         }
     };
     let pinned = move || {
@@ -129,6 +131,15 @@ pub(super) fn DeviceDetail(
                     {move || if pinned() { t("取消置顶", "Unpin device") } else { t("置顶设备", "Pin device") }}
                 </button>
             </div>
+            <label class="access-choice quick-authorization">
+                <span>{t("授权方式", "Access method")}</span>
+                <select prop:value=move || if draft.get().use_trust { "trusted" } else { "local" }
+                    on:change=move |ev| draft.update(|v| v.use_trust = event_target_value(&ev) == "trusted")>
+                    <option value="local">{t("本机批准或输入密码", "Host approval or password")}</option>
+                    <option value="trusted">{t("使用已有信任（免确认）", "Use existing trust")}</option>
+                </select>
+            </label>
+            <p class="muted">{t("本次直接应用所选权限。保存后，快捷连接也会使用这些设置。", "Connect with these choices now. Save to reuse them for quick connections.")}</p>
             <details class="host-connection-options">
                 <summary>{t("连接选项", "Connection options")}</summary>
                 <form on:submit=move |event: leptos::ev::SubmitEvent| {
@@ -182,11 +193,11 @@ pub(super) fn DeviceDetail(
             </details>
         </div>
         <footer class="desktop-detail-actions">
-            <button type="button" class="primary" disabled=move || !can_connect() on:click=move |_| launch(false)>
+            <button type="button" class="primary" disabled=move || !can_connect() || !draft.get().valid() on:click=move |_| launch(false)>
                 <Glyph icon=Icon::Monitor />{t("远程桌面", "Remote desktop")}
             </button>
             <Show when=file_access>
-                <button type="button" class="secondary" disabled=move || !can_connect() on:click=move |_| launch(true)>
+                <button type="button" class="secondary" disabled=move || !can_connect() || !draft.get().valid() on:click=move |_| launch(true)>
                     <Glyph icon=Icon::Folder />{t("文件传输", "Transfer files")}
                 </button>
             </Show>

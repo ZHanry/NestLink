@@ -7,6 +7,7 @@ mod private_access;
 mod private_proxy;
 mod publication;
 mod session_history;
+mod spaces;
 mod viewer;
 mod windows;
 
@@ -297,10 +298,82 @@ impl Desktop {
                 windows::open_downloads().map_err(|_| Problem::OperationFailed)?;
                 return Ok(());
             }
-            DesktopAction::ConnectDevice { device_id, files }
+            DesktopAction::OpenNetworkConsole
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Spaces =>
+            {
+                let origin = server_origin(
+                    &snapshot
+                        .server
+                        .as_ref()
+                        .ok_or(Problem::InvalidOrigin)?
+                        .origin,
+                )?;
+                windows::open_browser(&format!("{origin}/spaces"))
+                    .map_err(|_| Problem::OperationFailed)?;
+                return Ok(());
+            }
+            DesktopAction::OpenWindowsDesktop { address }
                 if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
             {
-                self.connect_device(&snapshot, &device_id, files)?;
+                windows::open_desktop(&address).map_err(|_| Problem::InvalidNetwork)?;
+                return Ok(());
+            }
+            DesktopAction::RevokeController {
+                id,
+                revision,
+                attempt: token,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Settings => {
+                let host = &snapshot
+                    .installation
+                    .as_ref()
+                    .ok_or(Problem::StaleView)?
+                    .device_id;
+                let grants = snapshot
+                    .trusted_devices
+                    .data
+                    .as_ref()
+                    .ok_or(Problem::StaleView)?;
+                if grants.host_device_id != *host
+                    || !grants.devices.iter().any(|grant| {
+                        grant.active
+                            && grant.controller_device_id == id
+                            && grant.revision == revision
+                    })
+                {
+                    return Err(Problem::StaleView);
+                }
+                attempt = Some(token);
+                Command::Submit {
+                    action: Action::RevokeDeviceTrust {
+                        host_device_id: host.clone(),
+                        controller_device_id: id,
+                        expected_revision: revision,
+                    },
+                }
+            }
+            operation @ (DesktopAction::CreateSpace { .. }
+            | DesktopAction::ReadSpace { .. }
+            | DesktopAction::JoinLocalSpace { .. })
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Spaces =>
+            {
+                let (token, action) = spaces::command(&snapshot, operation)?;
+                attempt = Some(token);
+                Command::Submit { action }
+            }
+            DesktopAction::ConnectDevice {
+                device_id,
+                files,
+                options,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices => {
+                if let Some(options) = options {
+                    if !options.valid() {
+                        return Err(Problem::DeviceUnavailable);
+                    }
+                    self.viewer
+                        .connect(&self.bridge, &snapshot, &device_id, files, options)?;
+                } else {
+                    self.connect_device(&snapshot, &device_id, files)?;
+                }
                 self.problem = None;
                 return Ok(());
             }

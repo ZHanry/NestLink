@@ -6,6 +6,7 @@ pub enum WorkspacePage {
     #[default]
     Devices,
     Tunnels,
+    Spaces,
     History,
     Settings,
     Administration,
@@ -46,6 +47,11 @@ pub enum PageView {
         more: bool,
         private_services: PrivateTunnels,
     },
+    Spaces {
+        state: LoadState,
+        spaces: Vec<Choice>,
+        selected: Option<SpaceOverview>,
+    },
     History {
         state: LoadState,
         entries: Vec<ConnectionRecord>,
@@ -58,6 +64,8 @@ pub enum PageView {
         can_manage_sessions: bool,
         local_network: LocalNetwork,
         network_saved: bool,
+        #[serde(default)]
+        trusted: Option<Vec<TrustedController>>,
     },
     Administration {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,11 +98,30 @@ impl PageView {
         match self {
             Self::Devices => WorkspacePage::Devices,
             Self::Tunnels { .. } => WorkspacePage::Tunnels,
+            Self::Spaces { .. } => WorkspacePage::Spaces,
             Self::History { .. } => WorkspacePage::History,
             Self::Settings { .. } => WorkspacePage::Settings,
             Self::Administration { .. } => WorkspacePage::Administration,
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SpaceOverview {
+    pub id: String,
+    pub name: String,
+    pub revision: u64,
+    pub devices: Vec<Choice>,
+    pub more_devices: bool,
+    pub local_joined: bool,
+    pub can_join: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TrustedController {
+    pub device: Choice,
+    pub revision: u64,
+    pub expires_at_unix_ms: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

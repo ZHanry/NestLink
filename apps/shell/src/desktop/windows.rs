@@ -31,6 +31,46 @@ pub(super) fn open_browser(url: &str) -> io::Result<()> {
     Ok(())
 }
 
+// The OS owns authentication and the entire RDP session. Only an explicit
+// private IPv4 literal is accepted, never a URL, executable, file or credential.
+fn private_target(address: &str) -> io::Result<std::net::Ipv4Addr> {
+    address
+        .trim()
+        .parse::<std::net::Ipv4Addr>()
+        .ok()
+        .filter(std::net::Ipv4Addr::is_private)
+        .ok_or_else(|| io::Error::other("A private IPv4 address is required"))
+}
+
+pub(super) fn open_desktop(address: &str) -> io::Result<()> {
+    let target = private_target(address)?;
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| io::Error::other("Windows directory unavailable"))?;
+    std::process::Command::new(root.join("System32").join("mstsc.exe"))
+        .arg(format!("/v:{target}"))
+        .arg("/prompt")
+        .spawn()?;
+    Ok(())
+}
+
+#[test]
+fn rdp_handoff_accepts_only_explicit_private_addresses() {
+    assert!(private_target("10.1.2.3").is_ok());
+    for value in [
+        "",
+        "127.0.0.1",
+        "1.2.3.4",
+        "10.1.2.3 /admin",
+        "192.168.0.1:3389",
+        "host.example",
+        "file.rdp",
+    ] {
+        assert!(private_target(value).is_err());
+    }
+}
+
 pub(super) struct Autostart {
     directory: PathBuf,
     value: Option<bool>,

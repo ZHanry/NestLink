@@ -23,6 +23,28 @@ use std::{
 use tokio::sync::Semaphore;
 
 pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Keep one /32 for all peer fixtures. VPNs may route documentation addresses
+/// over non-private test ranges; an override must be a real local private IP.
+pub fn routed_ipv4() -> Result<std::net::Ipv4Addr> {
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    if let Some(value) = std::env::var_os("NESTLINK_TEST_PRIVATE_IPV4") {
+        let address: Ipv4Addr = value.to_str().ok_or("Invalid IPv4 override")?.parse()?;
+        if !address.is_private() {
+            return Err("Test interface must be a private IPv4 address".into());
+        }
+        UdpSocket::bind((address, 0))?;
+        return Ok(address);
+    }
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    // Select the OS route without transmitting test traffic off the host.
+    socket.connect("192.0.2.1:9")?;
+    match socket.local_addr()?.ip() {
+        IpAddr::V4(address) if !address.is_loopback() => Ok(address),
+        _ => Err("No non-loopback IPv4 test interface".into()),
+    }
+}
+
 pub const PASSWORD: &str = "app-core-real-http-password";
 pub fn password() -> Secret {
     Secret::from_text(PASSWORD.into())

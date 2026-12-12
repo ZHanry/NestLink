@@ -9,7 +9,6 @@ use nestlink_remote::audio::{
 use nestlink_sdk::{DeviceIdentity, NetworkMonitor};
 use std::{
     io,
-    net::UdpSocket,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -28,16 +27,6 @@ struct AudioPair {
     host: CoreHandle,
     host_id: String,
     request_id: String,
-}
-
-fn routed_ipv4() -> Result<std::net::Ipv4Addr> {
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    // UDP connect selects the OS route without sending a packet.
-    socket.connect("192.0.2.1:9")?;
-    match socket.local_addr()?.ip() {
-        std::net::IpAddr::V4(address) if !address.is_loopback() => Ok(address),
-        _ => Err("no non-loopback IPv4 route is available for the audio session test".into()),
-    }
 }
 
 fn native_core(identity: DeviceIdentity, prefix: String) -> Result<AppCore> {

@@ -247,7 +247,11 @@ impl Viewer {
                 device_id: host.device.id.clone(),
                 permissions: permissions(files, options),
                 path_mode: options.path.as_str().into(),
-                access: RemoteAccess::LocalApproval,
+                access: if options.use_trust {
+                    RemoteAccess::TrustedDevice
+                } else {
+                    RemoteAccess::LocalApproval
+                },
                 relay_node_id: None,
             },
         );

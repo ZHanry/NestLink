@@ -62,6 +62,8 @@ impl Default for FilePermissions {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeviceConnectionOptions {
+    /// Requests existing, host-issued trust. Never creates or broadens a grant.
+    pub use_trust: bool,
     pub path: ConnectionPath,
     pub desktop: DesktopPermissions,
     pub files: FilePermissions,

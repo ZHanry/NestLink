@@ -30,16 +30,6 @@ pub fn DeviceCard(
                 <span class="host-tag"><i class:online=move || online.get()></i>
                     {move || if online.get() { translate("在线", "Online") } else { translate("离线", "Offline") }}
                 </span>
-                <div class="host-actions" hidden=move || !connection_available() on:dblclick=move |event| event.stop_propagation()>
-                    <button type="button" class="primary" on:click=move |_| connect.run(false)>
-                        <Glyph icon=Icon::Monitor />{move || translate("远程桌面", "Remote desktop")}
-                    </button>
-                    <Show when=move || can_transfer.get()>
-                        <button type="button" class="secondary" on:click=move |_| connect.run(true)>
-                            <Glyph icon=Icon::Folder />{move || translate("文件", "Files")}
-                        </button>
-                    </Show>
-                </div>
             </div>
             <div class="host-meta">
                 <button type="button" class="host-identity" id=row_id aria-controls="device-detail"
@@ -59,6 +49,16 @@ pub fn DeviceCard(
                     title=move || translate("设备选项", "Device options") on:click=move |_| details.run(())>
                     <Glyph icon=Icon::More />
                 </button>
+            </div>
+            <div class="host-actions" hidden=move || !connection_available()>
+                <button type="button" class="primary" on:click=move |_| connect.run(false)>
+                    <Glyph icon=Icon::Monitor />{move || translate("远程桌面", "Remote desktop")}
+                </button>
+                <Show when=move || can_transfer.get()>
+                    <button type="button" class="secondary" on:click=move |_| connect.run(true)>
+                        <Glyph icon=Icon::Folder />{move || translate("文件", "Files")}
+                    </button>
+                </Show>
             </div>
         </article>
     }

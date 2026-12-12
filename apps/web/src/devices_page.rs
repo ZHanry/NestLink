@@ -241,7 +241,10 @@ pub(super) fn DesktopWorkspace(
                         }));
                     }
                 }>
-                    <h2>{move || t("远程控制设备", "Control a device")}</h2>
+                    <div class="launch-heading">
+                        <h2>{move || t("远程控制设备", "Control a device")}</h2>
+                        <button type="button" class="text-button" on:click=move |_| load.run(Section::Diagnostics.key().to_owned())>{move || t("连接诊断", "Diagnostics")}<Glyph icon=Icon::Arrow /></button>
+                    </div>
                     <label class="device-search" for="device-search">
                         <Glyph icon=Icon::Monitor />
                         <span class="visually-hidden">{move || t("搜索设备名或识别码", "Search device name or code")}</span>
@@ -314,6 +317,10 @@ pub(super) fn DesktopWorkspace(
                     <Show when=move || hosts.with(Vec::is_empty)>
                         <div class="empty-state"><WorkspaceIcon kind=Section::Desktop /><h3>{move || if loading.get() { t("正在读取设备", "Loading devices") } else if counts.get().0 > 0 { t("没有匹配的设备", "No matching devices") } else { t("还没有远程设备", "No remote devices yet") }}</h3>
 
+                            <Show when=move || !loading.get() && counts.get().0 == 0>
+                                <p>{move || t("在目标 Windows 电脑登录同一服务器并允许远控，或输入对方分享的识别码。", "Sign in on the Windows PC and allow control, or enter a device code shared with you.")}</p>
+                                <button class="secondary" type="button" on:click=move |_| load.run(Section::Hosts.key().to_owned())>{move || t("检查主机与授权", "Check hosts and access")}</button>
+                            </Show>
                         </div>
                     </Show>
                     <For each=move || hosts.get() key=String::clone children=move |key| {

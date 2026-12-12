@@ -141,6 +141,16 @@ pub(super) fn AccessFields(
 ) -> impl IntoView {
     let files_only = move || options.with(|draft| draft.permissions.files_only);
     view! {
+        <label class="access-choice quick-authorization">
+            {move || t("授权方式", "Access method")}
+            <select name="access-method" disabled=move || disabled.get()
+                prop:value=move || options.with(|v| v.access_method.clone())
+                on:change=move |ev| options.update(|v| v.access_method = event_target_value(&ev))>
+                <option value="local_approval">{move || t("在被控设备批准", "Approve on the host")}</option>
+                <option value="trusted_device">{move || t("已受信设备 · 免确认", "Existing trusted-device approval")}</option>
+                <option value="password">{move || t("无人值守 · 访问密码", "Password for this request")}</option>
+            </select>
+        </label>
         <details class="connection-facts session-options" open=files_only>
         <summary>{move || t("会话选项", "Session options")}</summary>
         <fieldset class="access-fields" disabled=move || disabled.get()>
@@ -161,11 +171,6 @@ pub(super) fn AccessFields(
                         <option value="direct_preferred">{move || t("直连优先，允许中继", "Prefer direct, allow relay")}</option>
                         <option value="direct_only">{move || t("仅直连", "Direct only")}</option>
                         <option value="relay_only">{move || t("仅中继", "Relay only")}</option>
-                    </select></label>
-                    <label class="access-choice">{move || t("授权方式", "Access method")}<select name="access-method" disabled=move || disabled.get() prop:value=move || options.with(|v| v.access_method.clone()) on:change=move |ev| options.update(|v| v.access_method = event_target_value(&ev))>
-                        <option value="local_approval">{move || t("在被控设备批准", "Approve on the host")}</option>
-                        <option value="trusted_device">{move || t("已有受信设备授权", "Existing trusted-device approval")}</option>
-                        <option value="password">{move || t("本次密码授权", "Password for this request")}</option>
                     </select></label>
                 </div>
             </details>

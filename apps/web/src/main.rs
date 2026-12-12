@@ -84,7 +84,6 @@ enum Section {
 impl Section {
     fn navigation_group(self) -> Option<Self> {
         match self {
-            Self::Services | Self::Spaces => Some(Self::Services),
             page if page.settings_group().is_some() => Some(Self::General),
             _ => None,
         }
@@ -188,8 +187,8 @@ impl Section {
                 "Manage registered host identities and access.",
             ),
             Self::Spaces => t(
-                "管理私有组网中的设备、成员、受管网络和服务授权。",
-                "Manage devices, members, managed networks and service access in your private spaces.",
+                "先创建或加入空间，再添加设备。成员身份不会自动开放网络访问。",
+                "Create or join a space, then add devices. Membership alone does not grant network access.",
             ),
             Self::Diagnostics => t(
                 "按需检查当前连接配置和服务器返回的状态。",
@@ -617,10 +616,7 @@ fn App() -> impl IntoView {
                 requested != current || !navigating || spaces_panel::invitation_pending(),
             );
             section.set(current);
-            if navigating
-                && current.settings_group().is_some()
-                && let Some(main) = workspace_main.get_untracked()
-            {
+            if navigating && let Some(main) = workspace_main.get_untracked() {
                 main.set_scroll_top(0);
             }
             if current != Section::Desktop {
@@ -1285,14 +1281,13 @@ fn App() -> impl IntoView {
                 let is_admin = user.as_ref().is_some_and(|value| value.2);
                 let display_name = user.as_ref().map(|value| value.1.clone()).unwrap_or_default();
                 let account_initial = display_name.chars().next().unwrap_or('N').to_uppercase().to_string();
-                let group = move || section.get().navigation_group();
                 let refresh_label = move || if loading_records.get() { t("正在更新…", "Updating…") } else { t("刷新", "Refresh") };
                 view! {
                     <header class="app-topbar">
                         <Brand />
                         <button class="device-finder" type="button" on:click=move |_| search_menu_open.set(true)
-                            aria-label=move || t("搜索设备、隧道或操作", "Search devices, tunnels or actions")
-                            aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><Glyph icon=Icon::Search /><span>{move || t("搜索设备、隧道或操作", "Search devices, tunnels or actions")}</span><kbd>"Ctrl K"</kbd></button>
+                            aria-label=move || t("搜索设备、隧道、组网或操作", "Search devices, tunnels or actions")
+                            aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><Glyph icon=Icon::Search /><span>{move || t("搜索设备、隧道、组网或操作", "Search devices, tunnels or actions")}</span><kbd>"Ctrl K"</kbd></button>
                         <span class="topbar-context" title=move || display_origin.get_value()>
                             <span class="presence-dot" class:online=move || live.connected.get() aria-hidden="true"></span>
                             <span>{move || if live.connected.get() { t("已连接", "Connected") } else { t("正在连接实时更新", "Connecting live updates") }}</span>
@@ -1314,26 +1309,27 @@ fn App() -> impl IntoView {
                         <a class="skip-link" href="#workspace-main">{move || t("跳到页面内容", "Skip to page content")}</a>
                         <aside class="sidebar">
                             <nav id="workspace-navigation" aria-label=move || t("主导航", "Main navigation")>
-                                <NavButton section current=Section::Desktop load busy />
-                                <NavButton section current=Section::Services load busy />
-                                <NavButton section current=Section::Requests load busy />
-                                <NavButton section current=Section::General load busy />
+                                <NavButton section current=Section::Desktop load />
+                                <NavButton section current=Section::Services load />
+                                <NavButton section current=Section::Spaces load />
+                                <NavButton section current=Section::Requests load />
+                                <NavButton section current=Section::General load />
                             </nav>
+                            <div class="rail-tools">
+                                <button type="button" on:click=move |_| load.run(Section::Diagnostics.key().to_owned())><WorkspaceIcon kind=Section::Diagnostics />{move || t("连接诊断", "Diagnostics")}</button>
+                                {is_admin.then(|| view! {
+                                    <button type="button" on:click=move |_| load.run(Section::Accounts.key().to_owned())><Glyph icon=Icon::Shield />{move || t("管理中心", "Administration")}</button>
+                                })}
+                            </div>
                         </aside>
                         <main node_ref=workspace_main class="content" id="workspace-main" tabindex="-1"
                             data-active-section=move || section.get().key()>
-                            <header class="page-head" class:home-head=move || section.get() == Section::Desktop class:tunnels-head=move || section.get() == Section::Services class:has-tabs=move || group() == Some(Section::Services)>
+                            <header class="page-head" class:home-head=move || section.get() == Section::Desktop class:tunnels-head=move || section.get() == Section::Services>
                                 <div class="page-heading">
                                     <h1>{move || section.get().title()}</h1>
                                     <p>{move || section.get().description()}</p>
                                 </div>
-                                <Show when=move || group() == Some(Section::Services)>
-                                    <nav class="workspace-tabs" aria-label=move || t("穿透与共享", "Tunnels and sharing")>
-                                        <NavButton section current=Section::Services load busy workspace_tab=true />
-                                        <NavButton section current=Section::Spaces load busy workspace_tab=true />
-                                    </nav>
-                                </Show>
-                                <Show when=move || !matches!(section.get(), Section::Desktop | Section::General | Section::About)><button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
+                                <Show when=move || !matches!(section.get(), Section::Desktop | Section::Spaces | Section::General | Section::About)><button class="secondary refresh-button" type="button" title=refresh_label aria-label=refresh_label on:click=move |_| load.run(section.get_untracked().key().to_owned()) disabled=move || loading_records.get()>
                                     <svg class="workspace-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 4v5h-5 M20 9a8 8 0 1 0 .4 5" /></svg>
                                     <span>{refresh_label}</span>
                                 </button></Show>
@@ -1693,20 +1689,18 @@ fn NavButton(
     section: RwSignal<Section>,
     current: Section,
     load: Callback<String>,
-    busy: RwSignal<bool>,
-    #[prop(optional)] workspace_tab: bool,
 ) -> impl IntoView {
-    let _ = busy;
-    let label = move || match (workspace_tab, current) {
-        (false, Section::Desktop) => t("远控", "Remote desktop"),
-        (false, Section::Services) => t("穿透", "Tunnels"),
-        (false, Section::General) => t("设置", "Settings"),
-        (false, Section::Requests) => t("记录", "History"),
+    let label = move || match current {
+        Section::Desktop => t("远控", "Remote desktop"),
+        Section::Services => t("穿透", "Tunnels"),
+        Section::General => t("设置", "Settings"),
+        Section::Spaces => t("组网", "Spaces"),
+        Section::Requests => t("记录", "History"),
         _ => current.title(),
     };
     let in_group = move || {
         let group = section.get().navigation_group();
-        !workspace_tab && group == Some(current)
+        group == Some(current)
     };
     view! {
         <button
@@ -1718,17 +1712,13 @@ fn NavButton(
             aria-current=move || if section.get() == current { Some("page") } else if in_group() { Some("location") } else { None }
             on:click=move |_| load.run(current.key().to_owned())
         >
-            {if workspace_tab {
-                view! { <WorkspaceIcon kind=current /> }.into_any()
-            } else {
-                let icon = match current {
-                    Section::Desktop => Icon::Monitor,
-                    Section::Services => Icon::Link,
-                    Section::Requests => Icon::History,
-                    _ => Icon::Settings,
-                };
-                view! { <Glyph icon /> }.into_any()
-            }}
+            <Glyph icon=match current {
+                Section::Desktop => Icon::Monitor,
+                Section::Services => Icon::Link,
+                Section::Spaces => Icon::Network,
+                Section::Requests => Icon::History,
+                _ => Icon::Settings,
+            } />
             <span>{label}</span>
         </button>
     }

@@ -6,7 +6,7 @@ impl Section {
         match self {
             Self::Desktop => "/",
             Self::Services => "/tunnels",
-            Self::Spaces => "/tunnels/sharing",
+            Self::Spaces => "/spaces",
             Self::Requests => "/history",
             Self::General => "/settings/general",
             Self::Security => "/settings",
@@ -38,7 +38,7 @@ pub(super) fn current_section() -> Section {
     if let Some(path) = web_sys::window().and_then(|window| window.location().pathname().ok()) {
         return match path.trim_end_matches('/') {
             "/tunnels" => Section::Services,
-            "/tunnels/sharing" => Section::Spaces,
+            "/spaces" | "/tunnels/sharing" => Section::Spaces,
             "/history" => Section::Requests,
             "/settings" => Section::Security,
             "/settings/general" => Section::General,

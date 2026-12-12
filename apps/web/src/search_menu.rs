@@ -171,6 +171,25 @@ pub(super) fn SearchMenu(
                 ),
                 (Section::Services, Icon::Link, "内网穿透", "Tunnels"),
                 (
+                    Section::Spaces,
+                    Icon::Network,
+                    "私有组网 · 网络空间",
+                    "Network spaces",
+                ),
+                (Section::Hosts, Icon::Lock, "主机与授权", "Hosts and access"),
+                (
+                    Section::Diagnostics,
+                    Icon::Monitor,
+                    "连接诊断",
+                    "Diagnostics",
+                ),
+                (
+                    Section::Network,
+                    Icon::Network,
+                    "网络策略与配额",
+                    "Network policy and quotas",
+                ),
+                (
                     Section::Requests,
                     Icon::History,
                     "连接记录",

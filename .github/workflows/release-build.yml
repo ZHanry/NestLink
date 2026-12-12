@@ -11,6 +11,23 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test origin restrictions and build unsigned Android client
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+          bash apps/android/build.sh "$RUNNER_TEMP/android"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nestlink-android-unsigned-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/android/*-unsigned.apk
+          if-no-files-found: error
+
   minirtc:
     uses: ./.github/workflows/minirtc-windows.yml
     with:
@@ -86,12 +103,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes build-essential cmake ninja-build nasm perl pkg-config libpipewire-0.3-dev libasound2-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libudev-dev
           python3 -B scripts/refactor-native-codecs.py build --target "$TARGET" --cache-dir "$RUNNER_TEMP/codec-sources" --work-dir "$RUNNER_TEMP/native-codecs" --jobs 4
-          cargo build --locked --release --target "$TARGET" -p nestlink-server -p nestlink-daemon
+          cargo build --locked --release --target "$TARGET" -p nestlink-server -p nestlink-daemon -p nestlink-tunnel
+          cargo test --locked --release --target "$TARGET" -p nestlink-tunnel
           cargo test --locked --release --target "$TARGET" -p nestlink-server --lib signed_thumbnails_are_private
           version=$(cat VERSION)
           printf '%s' "$version" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+$'
           mkdir -p "$RUNNER_TEMP/release" "$RUNNER_TEMP/package"
           cp "$CARGO_TARGET_DIR/$TARGET/release/"{nestlink-server,nestlink-daemon} "$RUNNER_TEMP/package/"
+          mkdir -p "$RUNNER_TEMP/tunnel"
+          cp "$CARGO_TARGET_DIR/$TARGET/release/nestlink-tunnel" LICENSE apps/tunnel/README.md "$RUNNER_TEMP/tunnel/"
+          cp -R packaging/notices "$RUNNER_TEMP/tunnel/"
+          tar -C "$RUNNER_TEMP/tunnel" -czf "$RUNNER_TEMP/release/NestLink-$version-$PACKAGE_PLATFORM-tunnel.tar.gz" .
           cp LICENSE "$RUNNER_TEMP/package/"
           cp -R packaging/notices "$RUNNER_TEMP/package/"
           tar -C "$RUNNER_TEMP/package" -czf "$RUNNER_TEMP/release/NestLink-$version-$PACKAGE_PLATFORM.tar.gz" .
@@ -157,6 +179,8 @@ jobs:
           shopt -s nullglob
           version=$(cat "$GITHUB_WORKSPACE/VERSION")
           expected=(
+            "NestLink-$version-linux-arm64-tunnel.tar.gz"
+            "NestLink-$version-linux-x64-tunnel.tar.gz"
             "NestLink-$version-linux-arm64.tar.gz"
             "NestLink-$version-linux-x64.tar.gz"
             "NestLink-$version-web.tar.gz"

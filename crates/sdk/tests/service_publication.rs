@@ -41,17 +41,25 @@ fn wall() -> Result<u64> {
 #[tokio::test]
 async fn actual_http_quic_tcp_publication_retains_half_close_renews_and_physically_stops() -> Result
 {
-    tokio::time::timeout(Duration::from_secs(25), run(false)).await??;
+    tokio::time::timeout(Duration::from_secs(25), run(false, false)).await??;
     Ok(())
 }
 
 #[tokio::test]
 async fn space_publication_rule_is_enforced_by_real_http_quic_and_physical_ingress_teardown()
 -> Result {
-    tokio::time::timeout(Duration::from_secs(25), run(true)).await??;
+    tokio::time::timeout(Duration::from_secs(25), run(true, false)).await??;
     Ok(())
 }
-async fn run(space_policy: bool) -> Result {
+
+#[tokio::test]
+async fn tunnel_only_linux_installation_can_publish_without_remote_desktop_capabilities() -> Result
+{
+    tokio::time::timeout(Duration::from_secs(25), run(false, true)).await??;
+    Ok(())
+}
+
+async fn run(space_policy: bool, tunnel_only: bool) -> Result {
     let deployment = random_id();
     let signer = PermitSigner::generate();
     let issuer = signer.public_key();
@@ -133,11 +141,29 @@ async fn run(space_policy: bool) -> Result {
     })
     .await?;
     let host = Arc::new(DeviceIdentity::generate());
+    if tunnel_only {
+        for capability in ["host", "controller"] {
+            let invalid = sdk
+                .enroll(
+                    &host,
+                    "invalid tunnel enrollment".into(),
+                    "linux-tui".into(),
+                    vec!["tunnel".into(), capability.into()],
+                    "direct_only".into(),
+                )
+                .await;
+            assert!(invalid.is_err(), "linux-tui cannot claim {capability}");
+        }
+    }
     sdk.enroll(
         &host,
         "fixed local target host".into(),
-        "windows".into(),
-        vec!["host".into(), "vp8".into()],
+        if tunnel_only { "linux-tui" } else { "windows" }.into(),
+        if tunnel_only {
+            vec!["tunnel".into()]
+        } else {
+            vec!["host".into(), "vp8".into()]
+        },
         "direct_only".into(),
     )
     .await?;

@@ -3,7 +3,8 @@
   "product": "NestLink",
   "positioning": [
     "内网穿透",
-    "远程桌面"
+    "远程桌面",
+    "私有组网"
   ],
   "clients": {
     "windows": {
@@ -11,6 +12,14 @@
       "systems": [
         "Windows 10 22H2",
         "Windows 11"
+      ],
+      "roles": [
+        "remote-host",
+        "controller",
+        "tunnel-host",
+        "tunnel-management",
+        "spaces",
+        "administration"
       ]
     },
     "web": {
@@ -18,6 +27,29 @@
         "Chrome current stable",
         "Edge current stable",
         "Firefox current stable"
+      ],
+      "roles": [
+        "controller",
+        "tunnel-management",
+        "spaces",
+        "administration"
+      ]
+    },
+    "android": {
+      "minimum_api": 29,
+      "runtime": "Android System WebView",
+      "roles": [
+        "controller",
+        "tunnel-management"
+      ]
+    },
+    "linux-tui": {
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ],
+      "roles": [
+        "tunnel-add"
       ]
     }
   },
@@ -38,7 +70,6 @@
   },
   "distribution_builds": "github-actions",
   "retired_clients": [
-    "android",
     "linux-desktop",
     "macos-desktop"
   ],
@@ -47,6 +78,7 @@
     "desktop_frames_and_keyboard_mouse": "passed_targeted_regression_4407106",
     "tunnel_http_https_tcp_udp": "pending",
     "full_report_release_acceptance": "pending",
-    "targeted_regression_record": "docs/refactor/ORIGINAL-NETWORK-REGRESSION-2026-10-23.md"
+    "targeted_regression_record": "docs/refactor/ORIGINAL-NETWORK-REGRESSION-2026-10-23.md",
+    "v3_checklist": "docs/RELEASE-3.0.0.md"
   }
 }

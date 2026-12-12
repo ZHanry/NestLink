@@ -1,6 +1,6 @@
 # 参与开发 / Contributing
 
-NestLink 定位为内网穿透 + 远程桌面。产品客户端仅 Windows 桌面和 Web，Linux x64/ARM64 保留服务端部署。默认分支为 `main`，贡献按 [Apache-2.0](LICENSE) 提交；保留产品名和既有 LOGO。
+NestLink 提供远控、穿透与组网。Windows 提供完整工作台，Web 和 Android 可发起远控、管理穿透；Linux 终端工具仅新增穿透，独立于 x64/ARM64 服务端部署。默认分支为 `main`，贡献按 [Apache-2.0](LICENSE) 提交；保留产品名和既有 LOGO。
 
 说明要解决的问题、改动后的行为和实际验证范围。产品版本以 `Cargo.toml` 的 workspace package 为源，第一方依赖、`VERSION`、兼容性和 OpenAPI 元数据保持一致；内部协议命名空间独立于公开版本。
 
@@ -10,4 +10,4 @@ NestLink 定位为内网穿透 + 远程桌面。产品客户端仅 Windows 桌�
 
 验收结论必须绑定实际源码或固定产物。开发回归不替代真实桌面画面、键鼠、直连、内网服务、安装维护和长稳验收；未执行的项目保持 pending。0.8.1 RC 的 UI 发布授权要求先完成固定 Windows 产物的本机验证；既有网络、硬件、签名失败与 pending 记录按原范围保留，不能借改版标成通过。正式资格仍要求全部适用验收。
 
-English: contribute against `main`, describe the resulting behavior and actual validation, and retain the Apache-2.0 license. Windows and Web are the supported clients; Linux provides backend services. Distribution builds and packaging run on GitHub Actions. Keep versions consistent, secrets out of source, and acceptance claims limited to recorded evidence.
+English: contribute against `main`, describe the resulting behavior and actual validation, and retain the Apache-2.0 license. Windows, Web, Android and the tunnel-only Linux terminal client have distinct roles; Linux also provides backend services. Distribution builds and packaging run on GitHub Actions. Keep versions consistent, secrets out of source, and acceptance claims limited to recorded evidence.

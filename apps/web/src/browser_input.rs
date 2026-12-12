@@ -160,6 +160,9 @@ impl BrowserInputCapture {
             let Ok(event) = event.dyn_into::<PointerEvent>() else {
                 return;
             };
+            if event.pointer_type() == "touch" && !event.is_primary() {
+                return;
+            }
             let Some(button) = browser_button(event.button()) else {
                 return;
             };
@@ -188,6 +191,9 @@ impl BrowserInputCapture {
             let Ok(event) = event.dyn_into::<PointerEvent>() else {
                 return;
             };
+            if event.pointer_type() == "touch" && !event.is_primary() {
+                return;
+            }
             let Some(button) = browser_button(event.button()) else {
                 return;
             };
@@ -232,7 +238,9 @@ impl BrowserInputCapture {
             let Ok(event) = event.dyn_into::<PointerEvent>() else {
                 return;
             };
-            if let Some(point) = pointer_coordinates(&video, layout, &event, false) {
+            if (event.pointer_type() != "touch" || event.is_primary())
+                && let Some(point) = pointer_coordinates(&video, layout, &event, false)
+            {
                 *pending.borrow_mut() = Some(point);
             }
         }) as Box<dyn FnMut(Event)>);

@@ -2,7 +2,7 @@
 'use strict';
 function check(value, message) { if (!value) throw new Error('Console UI: ' + message); }
 const palette = require('../../config/ui-tokens.json');
-const railPages = ['desktop', 'services', 'requests', 'general'];
+const railPages = ['desktop', 'services', 'spaces', 'requests', 'general'];
 const adminRecordButtons = '.admin-table tbody .admin-record-button';
 const settingsPages = {
   devices: ['devices', 'devices'],
@@ -22,9 +22,6 @@ async function openSection(page, section) {
   if (await current() !== section) {
     if (railPages.includes(section)) {
       await page.locator('#workspace-navigation ' + sectionButton(section)).click();
-    } else if (section === 'spaces') {
-      await page.locator('#workspace-navigation ' + sectionButton('services')).click();
-      await page.locator('.workspace-tabs ' + sectionButton(section)).click();
     } else {
       check(settingsPages[section], 'Unknown workspace section ' + section);
       const [group, landing] = settingsPages[section];
@@ -93,7 +90,7 @@ async function openDevices(page) {
 async function sessions(page, sibling, args, report) {
   const facts = report.console_ui;
   check(JSON.stringify(await page.$$eval('.sidebar nav [data-section]', elements => elements.map(element => element.dataset.section))) === JSON.stringify(railPages),
-    'The rail must show the four primary destinations');
+    'The rail must show the five primary destinations');
   facts.navigation_matches_prototype = true;
   await openDevices(sibling);
   const siblingId = await sibling.$eval('.login-device-card:has(.current-device)', element => element.dataset.loginSession);
