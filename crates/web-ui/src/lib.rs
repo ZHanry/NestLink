@@ -12,7 +12,7 @@ mod tunnel_card;
 mod tunnel_traffic;
 pub use administration::AdminTable;
 pub use command_menu::{CommandItem, CommandMenu};
-pub use device_card::DeviceCard;
+pub use device_card::{DeviceCard, jpeg_data_url};
 pub use host_notice::{HostRequestCard, HostSessionBar};
 pub use nestlink_ui_model::TunnelTraffic;
 pub use nestlink_ui_model::{

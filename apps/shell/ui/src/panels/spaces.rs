@@ -28,15 +28,12 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
     };
     let open_web = move |_| context.submit.run(DesktopAction::OpenNetworkConsole);
     view! {
-        <header class="shell-page-heading">
-            <div><h1>{t("私有组网", "Network spaces")}</h1>
-                <p class="muted">{t("创建或选择空间，加入本机，再按需共享服务。加入不会自动开放端口或建立路由。", "Choose or create a space, join this PC, then share a service. Joining does not open ports or install routes.")}</p>
-            </div>
-            <button type="button" class="secondary" disabled=move || context.pending() on:click=move |_| context.go(WorkspacePage::Spaces)>{t("刷新", "Refresh")}</button>
-        </header>
         <div class="network-grid">
             <section class="detail-pane network-panel">
-                <h2>{t("我的空间", "My spaces")}</h2>
+                <header class="book-heading">
+                    <h1>{t("我的空间", "My spaces")}</h1>
+                    <button type="button" class="text-button" disabled=move || context.pending() on:click=move |_| context.go(WorkspacePage::Spaces)>{t("刷新", "Refresh")}</button>
+                </header>
                 <form class="inline-action" on:submit=move |event: leptos::ev::SubmitEvent| {
                     event.prevent_default();
                     let value = name.get_untracked();
@@ -45,7 +42,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
                     creation.set(Some(attempt));
                     context.submit.run(DesktopAction::CreateSpace { name: value, attempt });
                 }>
-                    <input required maxlength="128" aria-label=t("空间名称", "Space name") placeholder=t("例如：家庭网络", "e.g. Home network")
+                    <input required maxlength="128" aria-label=t("空间名称", "Space name") placeholder=t("新空间名称", "Space name")
                         prop:value=move || name.get() on:input=move |ev| name.set(event_target_value(&ev)) />
                     <button type="submit" class="primary" disabled=move || context.pending() || name.with(|v| v.trim().is_empty() || v.len() > 128)>{t("创建", "Create")}</button>
                 </form>
@@ -83,7 +80,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
                                 view! { <p role="status">{t("尚未拿到完整的成员状态。请刷新后重新选择空间，或在网页中核对成员。", "Membership is incomplete. Refresh and reselect this space or check members on the web.")}</p> }.into_any()
                             } else {
                                 view! { <strong>{t("这台电脑尚未加入", "This PC is not a member yet")}</strong>
-                                    <p>{t("只登记成员身份，不会自动共享文件或端口。", "This adds a member only. Files and ports stay private.")}</p>
+                                    <p>{t("加入只登记设备，不会自动共享文件、开放端口或建立路由。", "Joining registers this PC only. It does not share files, open ports or install routes.")}</p>
                                     <button type="button" class="primary" disabled=move || context.pending() on:click=move |_| context.submit.run(DesktopAction::JoinLocalSpace { id: space.id.clone(), revision: space.revision, attempt: next_attempt() })>{t("将本机加入空间", "Join with this PC")}</button>
                                 }.into_any()
                             }}
@@ -95,7 +92,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
                     _ => view! { <h2>{t("从一个空间开始", "Start with a space")}</h2>
                         <p class="muted">{t("创建或选择一个空间。如果有人邀请你，打开网页管理并使用邀请链接。", "Create or choose a space. If invited, use your invitation in the web console.")}</p> }.into_any(),
                 }}
-                <button type="button" class="text-button" on:click=open_web>{t("网页管理 · 邀请成员、服务授权与网络", "Web console · Invitations, service access and networking")}<Glyph icon=Icon::External /></button>
+                <button type="button" class="text-button" on:click=open_web>{t("在网页中邀请成员、管理服务和网络", "Web console · Invitations, service access and networking")}<Glyph icon=Icon::External /></button>
             </section>
         </div>
     }

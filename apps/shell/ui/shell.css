@@ -296,26 +296,6 @@
 .shell-connection-password button {
   flex: none;
 }
-.shell-workspace .desktop-detail { padding: 20px 22px; gap: 16px; }
-.shell-workspace .desktop-detail-head {
-  justify-content: space-between;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
-}
-.shell-workspace .desktop-detail-head h2 { font-size: 17px; overflow-wrap: anywhere; }
-.desktop-detail-body { display: grid; gap: 12px; }
-.desktop-detail-body > p { margin: 0; color: var(--subtle); }
-.desktop-detail-body code { font: 650 15px var(--font-mono); letter-spacing: .04em; }
-.desktop-detail-body .host-preference-actions [role="status"] { color: var(--success); font-size: var(--text-small); }
-.desktop-detail button:has(> .reference-icon) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-}
-.desktop-detail button > .reference-icon { flex: none; width: 16px; height: 16px; }
-.shell-workspace .desktop-detail-actions { padding-top: 14px; border-top: 1px solid var(--line); }
-.shell-workspace .desktop-detail-actions > button { flex: 1 1 0; }
 .shell-page-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
 .shell-page-heading h1 { margin: 0; }
 .shell-section-title {
@@ -543,57 +523,3 @@
   gap: 8px;
 }
 .shell-entry .shell-entry-retry { margin-top: 18px; }
-/* The local access panel is deliberately absent in the browser. */
-.shell-identity {
-  grid-area: incoming;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  padding: clamp(18px, 2vw, 26px);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
-  background: var(--paper);
-}
-.shell-identity h2 { margin: 0; font-size: 19px; font-weight: 660; }
-.shell-identity .linked-screens { margin-block: 20px; }
-.shell-identity header, .shell-identity-code, .password-link,
-.shell-identity footer > button, .identity-badge { display: flex; align-items: center; gap: 8px; }
-.shell-identity header { padding-block: 0 18px; border-bottom: 1px solid var(--line); }
-.shell-identity header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.identity-badge { flex: none; font-size: var(--text-small); margin-inline-start: auto; color: var(--subtle); }
-.identity-badge:has(.online) { color: var(--success); }
-.identity-badge i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.identity-stats { display: grid; grid-template-columns: minmax(0, 1fr); padding-top: 22px; }
-.identity-stats > div > span, .password-link span { color: var(--subtle); font-size: 13px; }
-.shell-identity-code { position: relative; justify-content: space-between; margin: 6px 0 20px; }
-.shell-identity-code strong { font: 650 clamp(21px, 2vw, 28px)/1.4 var(--font-mono); letter-spacing: .035em; overflow-wrap: anywhere; }
-.shell-identity-code button { color: var(--plum-ink); background: var(--selection); }
-.shell-copied {
-  position: absolute;
-  inset: auto 0 calc(100% + 2px) auto;
-  padding: 4px 8px;
-  border-radius: 5px;
-  font-size: 12px;
-  color: var(--rail-text);
-  background: var(--rail);
-  visibility: hidden;
-}
-.shell-copied.visible { visibility: visible; }
-.password-link, .shell-identity footer > button {
-  padding: 0;
-  border: 0;
-  font-size: 13px;
-  background: transparent;
-  cursor: pointer;
-  text-align: start;
-}
-.password-link { min-height: 50px; border-block: 1px solid var(--line); }
-.password-link span { flex: none; margin-inline-start: auto; }
-.password-link:hover:enabled, .shell-identity footer > button:hover { text-decoration: underline; color: var(--plum-ink); }
-.password-link .reference-icon, .shell-identity footer .reference-icon { width: 16px; height: 16px; }
-.shell-password-switch-row { flex-direction: row-reverse; justify-content: space-between; padding-block: 18px; }
-.shell-identity footer > button { color: var(--plum-ink); font-weight: 600; min-height: 32px; gap: 4px; }
-@media (width < 760px) {
-  .shell-identity .linked-screens { display: none; }
-  .shell-identity header { margin-top: 16px; }
-}

@@ -68,7 +68,8 @@ pub fn DeviceCard(
     }
 }
 
-pub(crate) fn jpeg_data_url(mut encoded: String) -> Option<String> {
+/// Validate an untrusted base64url thumbnail before using it in an image element.
+pub fn jpeg_data_url(mut encoded: String) -> Option<String> {
     if encoded.is_empty()
         || encoded.len() > 32 * 1024
         || encoded.len() % 4 == 1

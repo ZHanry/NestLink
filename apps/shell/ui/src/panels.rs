@@ -1,7 +1,7 @@
 mod spaces;
 mod tunnels;
 
-use super::{DeviceHome, message, native, set_language, t};
+use super::{device_home::DeviceHome, message, native, set_language, t};
 use leptos::{html, prelude::*};
 use nestlink_ui_model::{
     ActivityState, ConnectionPasswordStatus, ConnectionStage, DeploymentPolicy, DesktopAction,
@@ -86,7 +86,7 @@ pub(super) fn MainNavigation(
                 (WorkspacePage::History, Icon::History, "记录", "History"),
                 (WorkspacePage::Settings, Icon::Settings, "设置", "Settings"),
             ].into_iter().map(|(page, icon, zh, en)| {
-                let selected = move || current.get() == page || (page == WorkspacePage::Settings && current.get() == WorkspacePage::Administration);
+                let selected = move || current.get() == page;
                 view! {
                     <button class="nav-item" class:active=selected type="button"
                         aria-current=move || selected().then_some("page")
@@ -98,7 +98,8 @@ pub(super) fn MainNavigation(
         </nav>
         <div class="rail-tools">
             <Show when=move || model.with(|view| view.as_ref().is_some_and(|v| v.is_admin))>
-                <button type="button" aria-label=t("管理中心", "Administration") title=t("管理中心", "Administration") on:click=move |_| submit.run(DesktopAction::OpenPage { page: WorkspacePage::Administration })><Glyph icon=Icon::Shield /><span>{t("管理中心", "Admin")}</span></button>
+                <button type="button" class:active=move || current.get() == WorkspacePage::Administration
+                    aria-current=move || (current.get() == WorkspacePage::Administration).then_some("page") aria-label=t("管理中心", "Administration") title=t("管理中心", "Administration") on:click=move |_| submit.run(DesktopAction::OpenPage { page: WorkspacePage::Administration })><Glyph icon=Icon::Shield /><span>{t("管理", "Admin")}</span></button>
             </Show>
         </div></aside>
     }

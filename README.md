@@ -35,7 +35,7 @@ Windows 端登记本机、发布内网服务并提供远程桌面；Web 端用�
 5. **放开连接策略。** 新部署默认 `deny / direct_only / disabled`，跨网络远控和公开服务都不可用。在“设置 › 管理 › 网络策略与配额”中按需将转发设为 `allow`、路径设为 `direct_preferred`，见[跨网络连接说明](docs/REMOTE-CONNECTION.md)。
 6. **安装 Windows 客户端。** 在被控电脑运行安装器，填入同一管理地址并登录，本机自动登记；之后即可在 Web 或另一台 Windows 上发起远控、发布内网服务。
 
-**3.0.0** 在顶栏并列显示「远控」「穿透」「组网」，手机上使用底部导航。在 Windows 的「远控」页，左侧连接其他设备，右侧「允许他人连接」可复制本机识别码、设置无人值守密码或暂停远控。已授权的控制端或有效的临时密码可重新连接已登录且未锁定的桌面。锁屏时可从 Windows 端单独打开系统远程桌面，通过私网登录已启用 RDP 的电脑；这不是 NestLink 原生锁屏控制，也不会绕过 Windows 登录。
+**3.0.0** 的 Windows 客户端在左侧常驻「远控」「穿透」「组网」。在「远控」页可直接输入识别码，或从设备簿单击查看、双击发起所选类型的连接。底部可复制本机识别码、设置无人值守密码或暂停远控。Web 在顶栏切换任务，手机使用底部导航。已授权的控制端或有效的临时密码可重新连接已登录且未锁定的桌面。锁屏时可从 Windows 端单独打开系统远程桌面，通过私网登录已启用 RDP 的电脑；这不是 NestLink 原生锁屏控制，也不会绕过 Windows 登录。
 
 [GitHub Releases](https://github.com/ZHanry/NestLink/releases) 提供下载、校验值和实际验收结果。GitHub Actions 从同一提交构建 Windows 安装器、Linux 服务端与终端工具、Web 静态包、MiniRTC 对应源代码和 Android 未签名中间件。手机请使用签名后的 APK。平台范围见 [product-scope.json](config/product-scope.json)。
 

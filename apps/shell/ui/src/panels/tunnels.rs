@@ -170,8 +170,7 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
         <div class="tunnel-workspace">
             <section class="tunnel-directory">
                 <header class="tunnel-heading">
-                    <div class="tunnel-heading-title"><h1>{t("内网穿透", "Tunnels")}</h1>
-                        <p>{t("选择主机和入口 → 确认内网目标 → 查看发布状态。", "Choose host and ingress → Approve the target → Verify status.")}</p></div>
+                    <div class="tunnel-heading-title"><h1>{t("内网穿透", "Tunnels")}</h1></div>
                     <button class="primary" type="button" disabled=move || context.pending()
                         on:click=move |_| {
                             let choices = hosts.get_untracked();
