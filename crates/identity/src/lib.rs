@@ -247,7 +247,34 @@ mod signed_envelope_tests {
     }
 }
 
+/// Local-only authentication for a controller's suspended desktop intent. The
+/// derived key cannot sign as the device, and no secret is written to the page.
+pub struct BrowserResumeKey(SigningKey);
+
+impl BrowserResumeKey {
+    pub fn seal(&self, digest: &[u8; 32]) -> Vec<u8> {
+        self.0.sign(digest).to_bytes().to_vec()
+    }
+
+    pub fn authentic(&self, digest: &[u8; 32], signature: &[u8]) -> bool {
+        Signature::from_slice(signature).is_ok_and(|signature| {
+            self.0
+                .verifying_key()
+                .verify_strict(digest, &signature)
+                .is_ok()
+        })
+    }
+}
+
 impl InstallationIdentity {
+    pub fn browser_resume_key(&self) -> Option<BrowserResumeKey> {
+        let mut material = zeroize::Zeroizing::new([0; 32]);
+        hkdf::Hkdf::<Sha256>::new(None, self.key.as_bytes())
+            .expand(b"NestLink/local/browser-resume/v1", material.as_mut())
+            .ok()?;
+        Some(BrowserResumeKey(SigningKey::from_bytes(&material)))
+    }
+
     /// Short-lived copy for the TLS adapter, zeroized immediately after loading.
     pub fn tls_pkcs8(&self) -> Result<zeroize::Zeroizing<Vec<u8>>, ContractError> {
         use ed25519_dalek::pkcs8::EncodePrivateKey;

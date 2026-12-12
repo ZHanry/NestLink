@@ -590,7 +590,7 @@ pub(super) fn SpacesPanel(
                         <div class="space-tab-body" role="tabpanel" hidden=move || tab.get()!=3><SpaceServicesPanel api session_revision auth_failure details /></div>
                     </Show>
                         <div class="space-tab-body" role="tabpanel" hidden=move || tab.get()!=2>
-                            <Show when=move || is_admin fallback=move || view! { <p class="info-callout">{move || t("受管网络配置由控制中心管理员管理。", "Control center administrators manage network configuration.")}</p> }><details class="managed-network"><summary>{move || t("受管网络与高级配置", "Managed networks and advanced configuration")}</summary><super::network_membership_panel::NetworkMembershipPanel api session_revision auth_failure /></details></Show>
+                            <Show when=move || is_admin fallback=move || view! { <p class="info-callout">{move || t("受管网络配置由控制中心管理员管理。", "Control center administrators manage network configuration.")}</p> }><section class="managed-network"><h3>{move || t("受管网络与高级配置", "Managed networks and advanced configuration")}</h3><super::network_membership_panel::NetworkMembershipPanel api session_revision auth_failure /></section></Show>
                         </div>
                 </div></div>
                 <Show when=move || dialog.get()!=0>

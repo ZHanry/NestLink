@@ -129,6 +129,71 @@ impl Sdk {
     }
 
     /// Let a caller retain the request ID for cleanup after a lost response.
+    pub async fn request_code_access(
+        &self,
+        controller: &DeviceIdentity,
+        request_id: String,
+        code: u32,
+        permissions: Vec<i32>,
+        path_mode: String,
+        kind: CodeAccessKind,
+    ) -> Result<RemoteView, SdkError> {
+        if !valid_id(&request_id) || !(100_000_000..=999_999_999).contains(&code) {
+            return Err(SdkError::Invalid);
+        }
+        let challenge: EnrollmentChallenge = self
+            .required(Method::POST, "/devices/challenge", None::<&()>)
+            .await?;
+        if challenge.deployment_id != self.trust.deployment_id
+            || challenge.security_epoch != self.health.security_epoch
+        {
+            return Err(SdkError::Trust);
+        }
+        let actor = self.principal().ok_or(SdkError::SignIn)?;
+        let choice = RemoteCodeAccessChoice {
+            id: request_id,
+            controller_device_id: controller.device_id.clone(),
+            code,
+            permissions,
+            path_mode,
+            kind,
+        };
+        let proof = nestlink_identity::remote_password::code_access_transcript(
+            &challenge,
+            &actor.account_id,
+            &actor.session_id,
+            &choice,
+        )?;
+        let body = RemoteCodeAccessSubmission {
+            challenge_id: challenge.id,
+            choice,
+            signature: URL_SAFE_NO_PAD.encode(controller.identity.sign_action(&proof)?),
+        };
+        let view: RemoteView = self
+            .required(Method::POST, "/remote/device-code/access", Some(&body))
+            .await?;
+        if view.id != body.choice.id
+            || view.controller_device_id != controller.device_id
+            || view.host_device_id == controller.device_id
+            || !valid_id(&view.host_device_id)
+            || view.permissions != body.choice.permissions
+            || view.lease_sequence != 0
+            || view.password_revision.is_some()
+            || match kind {
+                CodeAccessKind::Trusted => {
+                    view.status != "approved" || view.trust_revision.is_none()
+                }
+                CodeAccessKind::Confirm => {
+                    view.status != "pending" || view.trust_revision.is_some()
+                }
+            }
+        {
+            return Err(SdkError::Trust);
+        }
+        Ok(view)
+    }
+
+    /// Let a caller retain the request ID for cleanup after a lost response.
     pub async fn request_remote_device_code_with_id(
         &self,
         controller: &DeviceIdentity,

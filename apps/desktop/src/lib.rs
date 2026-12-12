@@ -48,12 +48,14 @@ mod workspace;
 
 use bridge::{Bridge, InputLayoutUpdate, Notice, VideoUpdate};
 use eframe::egui;
+#[cfg(test)]
+use nestlink_app_core::NativeSessionCleanup;
 use nestlink_app_core::{
     Action, Authentication, BrowserHostStatus, NativeInputAction, NativeInputBinding,
-    NativeSessionCleanup, NativeSessionStatus, OperationId, OperationKind, OperationStatus, Page,
-    Snapshot,
+    NativeSessionStatus, OperationId, OperationKind, OperationStatus, Page, Snapshot,
 };
 use nestlink_app_ipc::wire::{Command, ExitResult, SensitiveReply};
+use nestlink_desktop_bridge::connection::{remote_request_is_terminal, session_cleanup_succeeded};
 use std::collections::BTreeSet;
 use std::{path::PathBuf, time::Duration};
 
@@ -154,7 +156,15 @@ enum RemoteViewportAction {
     Retry,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RouteControl {
+    Unavailable,
+    Available,
+    Confirm,
+}
+
 pub struct DesktopApp {
+    route_control: RouteControl,
     bridge: Bridge,
     directory: PathBuf,
     tokens: theme::Tokens,
@@ -326,6 +336,7 @@ impl DesktopApp {
             native_ime_composing: false,
             native_pointer_position: None,
             last_native_pointer_send: None,
+            route_control: RouteControl::Unavailable,
             remote_viewport_open: false,
             remote_tools_open: false,
             remote_toolbar_hidden: false,
@@ -2334,44 +2345,6 @@ fn snapshot_operation_status(
                 .find(|event| event.result.id == operation)
                 .map(|event| event.result.status)
         })
-}
-
-fn session_cleanup_succeeded(session: &nestlink_app_core::NativeSessionView) -> bool {
-    if !matches!(
-        session.status,
-        NativeSessionStatus::Stopped | NativeSessionStatus::Failed
-    ) {
-        return false;
-    }
-    match session.cleanup {
-        Some(NativeSessionCleanup::NotAttached) => true,
-        Some(NativeSessionCleanup::Succeeded) => session.stop_effects.is_some_and(|effects| {
-            effects.cancel_channels
-                && effects.release_inputs
-                && effects.discard_queues
-                && effects.close_allocations
-        }),
-        Some(NativeSessionCleanup::Failed) | None => false,
-    }
-}
-
-fn remote_request_is_terminal(snapshot: &Snapshot, request_id: &str) -> bool {
-    snapshot
-        .selected_request
-        .data
-        .as_ref()
-        .filter(|request| request.id == request_id)
-        .map(|request| request.status.as_str())
-        .or_else(|| {
-            snapshot
-                .requests
-                .data
-                .as_deref()?
-                .iter()
-                .find(|request| request.id == request_id)
-                .map(|request| request.status.as_str())
-        })
-        .is_some_and(|status| matches!(status, "revoked" | "denied" | "expired"))
 }
 
 fn native_input_layout_is_current(

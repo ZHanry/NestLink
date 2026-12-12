@@ -131,18 +131,15 @@ pub struct ConnectionView {
     pub files: bool,
     pub stage: ConnectionStage,
     pub can_cancel: bool,
-    pub password: Option<ConnectionPasswordStatus>,
+    #[serde(default)]
+    pub relay: bool,
+    #[serde(default)]
+    pub can_switch: bool,
+    #[serde(default)]
+    pub route_failed: bool,
     /// A failed attempt to a directory device can be started again as is.
     #[serde(default)]
     pub can_retry: bool,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConnectionPasswordStatus {
-    Checking,
-    Available,
-    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -152,6 +149,9 @@ pub enum ConnectionStage {
     Approval,
     Connecting,
     OpeningViewer,
+    Switching,
+    PasswordRequired,
+    CleanupFailed,
     InViewer,
     Finished,
     AccessEnded,
@@ -355,17 +355,12 @@ pub enum DesktopAction {
     ConnectDeviceCode {
         code: u32,
         files: bool,
-        #[serde(
-            serialize_with = "serialize_password",
-            deserialize_with = "deserialize_password"
-        )]
-        password: Zeroizing<String>,
     },
-    LoadConnectionPassword {
-        attempt: u32,
+    RequestCodeConfirmation,
+    SwitchConnection {
+        relay: bool,
     },
-    UseConnectionPassword {
-        attempt: u32,
+    ReconnectByCode {
         #[serde(
             serialize_with = "serialize_password",
             deserialize_with = "deserialize_password"

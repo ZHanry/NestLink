@@ -1,28 +1,18 @@
-/* Account menu and local page tabs. */
-.account-menu { position: relative; }
-.account-menu > summary {
+/* The avatar opens an account dialog rather than an anchored menu. */
+.account-menu {
   display: flex;
   align-items: center;
   gap: 7px;
   padding: 3px 5px;
+  color: inherit;
+  border: 0;
   border-radius: 999px;
-  list-style: none;
+  background: transparent;
   cursor: pointer;
 }
-.account-menu > summary:hover { background: var(--rail-selected); }
-.account-menu > summary .reference-icon { width: 14px; height: 14px; }
-.account-menu > summary::-webkit-details-marker { display: none; }
-.account-menu > div {
-  position: absolute;
-  inset: calc(100% + 5px) 0 auto auto;
-  min-width: 132px;
-  padding: 5px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--paper);
-  box-shadow: 0 10px 28px rgb(16 18 27 / 14%);
-}
-.account-menu > div button { width: 100%; min-height: 34px; }
+.account-menu:hover { background: var(--rail-selected); }
+.task-dialog:has(.account-display-name, .tunnel-action-list) { --task-dialog-width: 360px; }
+.account-display-name { margin: 12px 0 20px; color: var(--subtle); }
 
 .account-avatar {
   display: grid;
@@ -58,10 +48,8 @@
 .workspace-tabs .workspace-icon { width: 17px; height: 17px; }
 .policy-workspace { grid-template-columns: minmax(0, 860px); }
 .managed-network { margin-bottom: 24px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--paper); }
-.managed-network > summary { cursor: pointer; font-weight: 600; padding: 4px; }
-.managed-network[open] > summary { margin-bottom: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .setup-guide { margin-bottom: 28px; }
-.setup-guide > summary { padding: 18px 20px; }
+.setup-guide > h2 { margin: 0; padding: 18px 20px; }
 .setup-guide > section { max-width: 900px; margin-top: 0; padding: 24px; }
 .setup-guide > section > ul { list-style: none; margin: 4px 0; padding: 0; }
 .setup-guide li { padding: 14px 0; border-bottom: 1px solid var(--line); }
@@ -167,16 +155,10 @@
 .access-option input { margin: 0; }
 .access-group-title { padding: 0; margin: 0 0 9px; color: var(--ink); font-size: var(--text-section); font-weight: 650; }
 .access-settings { grid-column: 1 / -1; margin-top: 8px; }
-.access-settings > summary { display: flex; width: fit-content; min-height: 40px; align-items: center; gap: 8px; color: var(--plum-ink); cursor: pointer; }
-.access-settings > summary .workspace-icon { width: 17px; height: 17px; }
-.access-settings > summary::after { content: ""; width: 6px; height: 6px; margin-inline: 2px 4px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
-.access-settings[open] > summary::after { transform: rotate(225deg); }
-.access-settings-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 4px 0 6px; }
 .access-fields .access-choice { display: grid; gap: 6px; min-width: 0; color: var(--subtle); }
 .access-fields select { width: 100%; }
-.remote-permissions .access-fields { grid-column: 1 / -1; }
 .connection-facts { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--divider); }
-.connection-facts summary { width: fit-content; padding-block: 5px; color: var(--subtle); cursor: pointer; }
+.connection-facts h3 { font-size: var(--text-section); margin: 0; }
 .connection-facts .device-facts { margin: 8px 0; padding: 0; border: 0; }
 .device-presence {
   display: flex;
@@ -199,7 +181,6 @@
 @media (max-width: 680px) {
   .session-mode { margin-bottom: 10px; }
   .session-mode button { gap: 5px; min-height: 36px; padding-inline: 8px; white-space: nowrap; }
-  .access-settings-fields { grid-template-columns: minmax(0, 1fr); }
   .file-session-stage { padding: 10px 14px; }
 }
 @media (max-width: 420px) {

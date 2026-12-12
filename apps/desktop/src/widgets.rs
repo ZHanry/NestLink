@@ -408,28 +408,31 @@ pub fn section<T>(ui: &mut egui::Ui, section: &Section<T>, english: bool) {
         });
     }
 }
-pub fn permissions(values: &[i32], english: bool) -> String {
-    values
-        .iter()
-        .map(|value| match (value, english) {
+pub fn permission_labels(values: &[i32], english: bool) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for value in values {
+        let label = match (value, english) {
             (1, false) => "画面",
             (1, true) => "View",
             (2, false) => "输入",
             (2, true) => "Input",
             (3, false) => "音频",
             (3, true) => "Audio",
-            (4, false) => "读取文件",
-            (4, true) => "Read files",
-            (5, false) => "写入文件",
-            (5, true) => "Write files",
-            (6, false) => "读取剪贴板",
-            (6, true) => "Read clipboard",
-            (7, false) => "写入剪贴板",
-            (7, true) => "Write clipboard",
+            (4 | 5, false) => "文件传输",
+            (4 | 5, true) => "File transfer",
+            (6 | 7, false) => "剪贴板共享",
+            (6 | 7, true) => "Clipboard sharing",
             _ => "?",
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+pub fn permissions(values: &[i32], english: bool) -> String {
+    permission_labels(values, english).join(" · ")
 }
 
 #[cfg(test)]

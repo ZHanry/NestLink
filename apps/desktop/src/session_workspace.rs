@@ -1,10 +1,14 @@
 //! Remote viewport presentation. Session authority and native resource ownership stay unchanged.
 use crate::{
-    DesktopApp, NativeSessionStatus, RemoteViewportAction, cleanup_phase, icons, theme, widgets,
+    DesktopApp, NativeSessionStatus, RemoteViewportAction, RouteControl, cleanup_phase, icons,
+    widgets,
 };
 use eframe::egui;
+
+mod toolbar;
 use nestlink_app_core::Snapshot;
 use std::time::Duration;
+use toolbar::{Bar, Tool};
 
 impl DesktopApp {
     pub(crate) fn remote_viewport_contents(
@@ -14,7 +18,9 @@ impl DesktopApp {
     ) -> RemoteViewportAction {
         let fullscreen = ui.input(|input| input.viewport().fullscreen.unwrap_or(false));
         let mut fullscreen_change = ui.input_mut(|input| {
-            if input.consume_key(egui::Modifiers::NONE, egui::Key::F11) {
+            if self.remote_tools_open || self.route_control == RouteControl::Confirm {
+                None
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::F11) {
                 Some(!fullscreen)
             } else if fullscreen && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
                 Some(false)
@@ -57,61 +63,30 @@ impl DesktopApp {
                 self.t("远程桌面", "Remote desktop")
             });
         let mut action = RemoteViewportAction::None;
-        if !fullscreen || files_only {
-            egui::Panel::top("session-tab")
-                .exact_size(38.)
+        if files_only {
+            egui::Panel::top("transfer-header")
+                .exact_size(54.)
                 .resizable(false)
                 .frame(
                     egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(20, 21, 28))
-                        .inner_margin(egui::Margin::symmetric(12, 5)),
+                        .fill(ui.visuals().window_fill)
+                        .inner_margin(egui::Margin::symmetric(18, 7)),
                 )
                 .show_inside(ui, |ui| {
-                    // The session strip is 38 px including its margins. Do not
-                    // let the workspace's larger form controls expand it.
-                    ui.spacing_mut().interact_size.y = 28.;
                     ui.horizontal_centered(|ui| {
-                        egui::Frame::new()
-                            .fill(egui::Color32::from_rgb(37, 39, 50))
-                            .corner_radius(8)
-                            .inner_margin(egui::Margin::symmetric(12, 3))
-                            .show(ui, |ui| {
-                                ui.set_max_width((ui.available_width() - 100.).clamp(80., 290.));
-                                ui.horizontal(|ui| {
-                                    let connected = session.is_some_and(|s| {
-                                        s.status == NativeSessionStatus::Connected
-                                    });
-                                    let dot = if connected {
-                                        egui::Color32::from_rgb(61, 203, 128)
-                                    } else {
-                                        egui::Color32::from_rgb(154, 160, 173)
-                                    };
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(8., 8.),
-                                        egui::Sense::hover(),
-                                    );
-                                    ui.painter().circle_filled(rect.center(), 3.5, dot);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(name)
-                                                .color(egui::Color32::from_rgb(236, 237, 242)),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(name);
-                                });
-                            });
-                        if files_only {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if self.session_end_button(ui) {
-                                        action = RemoteViewportAction::Close;
-                                    }
-                                },
-                            );
-                        }
-                    });
+                        icons::badge(ui, icons::Icon::Files, 34.);
+                        ui.add_sized(
+                            [(ui.available_width() - 340.).clamp(88., 300.), 32.],
+                            egui::Label::new(egui::RichText::new(name).strong()).truncate(),
+                        )
+                        .on_hover_text(name);
+                        self.session_route_button(ui, snapshot);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.session_end_button(ui) {
+                                action = RemoteViewportAction::Close;
+                            }
+                        });
+                    })
                 });
         }
         if let Some(cleanup) = &self.remote_window_cleanup {
@@ -169,16 +144,25 @@ impl DesktopApp {
             return action;
         }
         let input = self.session_input(snapshot);
+        let modal_was_open = self.remote_tools_open || self.route_control == RouteControl::Confirm;
+        let network = self.session_network_label(session.map(AsRef::as_ref));
+        let bar = Bar {
+            name,
+            network: &network,
+            fullscreen,
+            online: session.is_some_and(|s| s.status == NativeSessionStatus::Connected),
+            input_ready: self.session_input_ready(input.as_ref()),
+        };
+        let (toolbar, clicked) = self.session_toolbar(ui, &bar);
+        match clicked {
+            Some(Tool::Disconnect) => action = RemoteViewportAction::Close,
+            Some(Tool::Fullscreen) => fullscreen_change = Some(!fullscreen),
+            Some(Tool::Control) => self.toggle_session_input(input.as_ref()),
+            Some(Tool::Dialog(tool)) => self.toggle_session_tool(tool),
+            None => {}
+        }
         if self.remote_tools_open && self.remote_window_cleanup.is_none() {
             self.session_inspector(ui, snapshot, input.as_ref());
-        }
-        let network = self.session_network_label(session.map(AsRef::as_ref));
-        let (toolbar, clicked, toggle_fullscreen) = self.session_toolbar(ui, fullscreen, &network);
-        if clicked != RemoteViewportAction::None {
-            action = clicked;
-        }
-        if toggle_fullscreen {
-            fullscreen_change = Some(!fullscreen);
         }
         if let Some(next) = fullscreen_change {
             self.release_native_control();
@@ -187,8 +171,47 @@ impl DesktopApp {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(next));
         }
-        self.video_panel(ui, snapshot, input.as_ref(), toolbar);
+        // Never send a click or keystroke from a modal (including its closing frame) to the PC.
+        let allow_input = !modal_was_open && !self.remote_tools_open && clicked.is_none();
+        self.video_panel(
+            ui,
+            snapshot,
+            input.as_ref().filter(|_| allow_input),
+            toolbar,
+        );
         action
+    }
+
+    fn session_route_button(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        if self.route_control == RouteControl::Unavailable || self.remote_window_cleanup.is_some() {
+            return;
+        }
+        let Some(session) = snapshot.native_session.data.as_ref().filter(|s| {
+            s.status == NativeSessionStatus::Connected
+                && snapshot.native_offline.is_none()
+                && self.remote_viewport_target.as_ref().is_some_and(|owner| {
+                    owner.request_id == s.request_id
+                        && owner.connection_generation == s.connection_generation
+                })
+        }) else {
+            return;
+        };
+        let label = if session.path == Some(2) {
+            self.t("中转  ·  切回 P2P", "Relay  ·  Use P2P")
+        } else {
+            self.t("P2P  ·  改用中转", "P2P  ·  Use relay")
+        };
+        if ui
+            .add(
+                egui::Button::new(egui::RichText::new(label).color(egui::Color32::WHITE))
+                    .fill(egui::Color32::from_rgb(52, 57, 78))
+                    .corner_radius(8),
+            )
+            .clicked()
+        {
+            self.release_native_control();
+            self.route_control = RouteControl::Confirm;
+        }
     }
 
     fn session_end_button(&self, ui: &mut egui::Ui) -> bool {
@@ -217,8 +240,8 @@ impl DesktopApp {
             return self.t("正在恢复连接", "Reconnecting").into();
         }
         let route = match session.and_then(|s| s.path) {
-            Some(1) => self.t("直连", "Direct"),
-            Some(2) => self.t("中继", "Relay"),
+            Some(1) => self.t("P2P 直连", "P2P direct"),
+            Some(2) => self.t("中转", "Relay"),
             _ => self.t("正在连接", "Connecting"),
         };
         let mut label = route.to_owned();
@@ -244,12 +267,8 @@ impl DesktopApp {
         label
     }
 
-    fn session_toolbar(
-        &mut self,
-        ui: &mut egui::Ui,
-        fullscreen: bool,
-        network: &str,
-    ) -> (egui::Rect, RemoteViewportAction, bool) {
+    fn session_toolbar(&mut self, ui: &mut egui::Ui, bar: &Bar<'_>) -> (egui::Rect, Option<Tool>) {
+        let fullscreen = bar.fullscreen;
         let viewport = ui.available_rect_before_wrap();
         let overlay_id = ui.id().with("floating-toolbar");
         let (now, moved_to_top, active) = ui.input(|input| {
@@ -259,11 +278,13 @@ impl DesktopApp {
                     matches!(event, egui::Event::PointerMoved(pos)
                         if viewport.contains(*pos) && pos.y < viewport.top() + 20.)
                 }),
-                !input.events.is_empty(),
+                input.pointer.hover_pos().is_some_and(|p| {
+                    viewport.contains(p) && p.y < viewport.top() + toolbar::HEIGHT + 10.
+                }),
             )
         });
         let cleanup = self.remote_window_cleanup.is_some();
-        if cleanup || (fullscreen && moved_to_top) {
+        if !fullscreen || cleanup || moved_to_top {
             self.remote_toolbar_hidden = false;
         }
         if !fullscreen || active || self.remote_tools_open || cleanup {
@@ -279,155 +300,40 @@ impl DesktopApp {
                     .request_repaint_after(Duration::from_secs_f64(3. - idle));
             }
         }
-        let mut action = RemoteViewportAction::None;
-        let mut toggle_fullscreen = false;
-        let hidden = self.remote_toolbar_hidden;
+        let mut clicked = None;
+        // Windowed: reserve the strip outside the video, so no remote pixels or
+        // controls are covered. Fullscreen: a transient top dock, no layout shift.
+        if !fullscreen {
+            let strip = egui::Panel::top("session-command-bar")
+                .exact_size(toolbar::HEIGHT)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(ui.visuals().window_fill))
+                .show_inside(ui, |ui| clicked = self.draw_bar(ui, bar));
+            return (strip.response.rect, clicked);
+        }
+        if self.remote_toolbar_hidden
+            || self.remote_tools_open
+            || self.route_control == RouteControl::Confirm
+        {
+            return (egui::Rect::NOTHING, None);
+        }
+        let width = (viewport.width() - 20.).clamp(0., 886.);
         let area = egui::Area::new(overlay_id)
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::CENTER_TOP)
-            .fixed_pos(egui::pos2(
-                viewport.center().x,
-                viewport.top() + if hidden { 0. } else { 14. },
-            ))
+            .fixed_pos(egui::pos2(viewport.center().x, viewport.top() + 8.))
             .constrain_to(viewport)
             .show(ui.ctx(), |ui| {
-                *ui.visuals_mut() = egui::Visuals::dark();
-                let backdrop = egui::Color32::from_rgba_unmultiplied(18, 19, 27, 228);
-                if hidden {
-                    let label = self.t("显示工具栏", "Show toolbar");
-                    let handle = ui
-                        .add(
-                            egui::Button::new("")
-                                .fill(backdrop)
-                                .min_size(egui::vec2(64., 14.))
-                                .corner_radius(8),
-                        )
-                        .on_hover_text(label);
-                    handle.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                    });
-                    if handle.clicked() {
-                        self.remote_toolbar_hidden = false;
-                        self.remote_toolbar_activity = Some(now);
-                    }
-                    return;
-                }
                 egui::Frame::new()
-                    .fill(backdrop)
-                    .corner_radius(14)
-                    .stroke(egui::Stroke::new(1., egui::Color32::from_white_alpha(20)))
-                    .inner_margin(5.)
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
-                        spread: 0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
+                    .fill(ui.visuals().window_fill)
+                    .corner_radius(9)
+                    .shadow(ui.visuals().popup_shadow)
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.;
-                        ui.spacing_mut().interact_size.y = 34.;
-                        ui.horizontal(|ui| {
-                            self.session_tool(
-                                ui,
-                                icons::Icon::Monitor,
-                                self.t("选择显示器", "Choose display"),
-                                3,
-                            );
-                            if icons::tool_button(
-                                ui,
-                                icons::Icon::Fullscreen,
-                                if fullscreen {
-                                    self.t("退出全屏 (Esc)", "Exit fullscreen (Esc)")
-                                } else {
-                                    self.t("全屏 (F11)", "Fullscreen (F11)")
-                                },
-                            )
-                            .clicked()
-                            {
-                                toggle_fullscreen = true;
-                            }
-                            ui.separator();
-                            self.session_tool(
-                                ui,
-                                icons::Icon::Keyboard,
-                                self.t("键盘快捷键", "Keyboard shortcuts"),
-                                4,
-                            );
-                            self.session_tool(
-                                ui,
-                                icons::Icon::Clipboard,
-                                self.t("会话剪贴板", "Session clipboard"),
-                                2,
-                            );
-                            self.session_tool(
-                                ui,
-                                icons::Icon::Files,
-                                self.t("会话文件", "Session files"),
-                                1,
-                            );
-                            let quality = self.t("画质", "Quality");
-                            if ui
-                                .add_enabled(
-                                    !cleanup,
-                                    egui::Button::new(quality)
-                                        .frame(false)
-                                        .min_size(egui::vec2(46., 32.)),
-                                )
-                                .clicked()
-                            {
-                                self.toggle_session_tool(6);
-                            }
-                            if viewport.width() >= 620. {
-                                ui.separator();
-                                let badge = egui::WidgetText::from(format!("●  {network}"));
-                                if ui
-                                    .add_enabled(
-                                        !cleanup,
-                                        egui::Button::new(badge)
-                                            .frame(false)
-                                            .min_size(egui::vec2(62., 30.)),
-                                    )
-                                    .on_hover_text(
-                                        self.t("查看连接详情", "Show connection details"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.toggle_session_tool(7);
-                                }
-                            }
-                            self.session_tool(
-                                ui,
-                                icons::Icon::More,
-                                self.t("会话设置", "Session settings"),
-                                0,
-                            );
-                            let label = self.t("收起工具栏", "Hide toolbar");
-                            let enabled = !cleanup && !self.remote_tools_open;
-                            if ui
-                                .add_enabled_ui(enabled, |ui| {
-                                    icons::tool_button(ui, icons::Icon::ChevronUp, label).clicked()
-                                })
-                                .inner
-                            {
-                                self.release_native_control();
-                                self.remote_toolbar_hidden = true;
-                            }
-                            if self.session_end_button(ui) {
-                                action = RemoteViewportAction::Close;
-                            }
-                        });
+                        ui.set_width(width);
+                        clicked = self.draw_bar(ui, bar);
                     });
             });
-        (area.response.rect, action, toggle_fullscreen)
-    }
-
-    fn session_tool(&mut self, ui: &mut egui::Ui, icon: icons::Icon, label: &str, tool: usize) {
-        let selected = self.remote_tools_open && self.workspace.remote_session_tool == tool;
-        ui.add_enabled_ui(self.remote_window_cleanup.is_none(), |ui| {
-            if icons::selectable_tool_button(ui, icon, label, selected).clicked() {
-                self.toggle_session_tool(tool);
-            }
-        });
+        (area.response.rect, clicked)
     }
 
     fn toggle_session_tool(&mut self, tool: usize) {
@@ -443,10 +349,13 @@ impl DesktopApp {
         snapshot: &Snapshot,
         input: Option<&crate::InputLayoutUpdate>,
     ) {
-        let tools_width = (ui.available_width() * 0.32).clamp(260., 360.);
-        egui::Panel::right("remote-session-tools").exact_size(tools_width).resizable(false)
-            .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(16.))
-            .show_inside(ui, |ui| {
+        let tool = self.workspace.remote_session_tool;
+        let width: f32 = if tool == 1 { 640. } else { 462. };
+        let available = ui.ctx().content_rect().size();
+        let dialog = egui::Modal::new(egui::Id::new(("session-command", tool)))
+            .frame(widgets::modal_frame(ui.ctx()))
+            .show(ui.ctx(), |ui| {
+                ui.set_width(width.min(available.x - 88.));
                 let title = match self.workspace.remote_session_tool {
                     1 => self.t("文件传输", "File transfer"),
                     2 => self.t("剪贴板", "Clipboard"),
@@ -456,13 +365,9 @@ impl DesktopApp {
                     7 => self.t("连接详情", "Connection details"),
                     _ => self.t("会话设置", "Session settings"),
                 };
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 48.).max(1.);
-                    ui.add_sized([width, 32.], egui::Label::new(egui::RichText::new(title).font(theme::heading_font(16.))).truncate());
-                    if icons::tool_button(ui, icons::Icon::Close, self.t("收起会话面板", "Close session panel")).clicked() { self.remote_tools_open = false; }
-                });
-                ui.separator();
-                egui::ScrollArea::vertical().id_salt(("remote-tools-scroll", self.workspace.remote_session_tool)).show(ui, |ui| {
+                widgets::modal_heading(ui, title, self.english);
+                egui::ScrollArea::vertical().max_height((available.y - 164.).max(150.))
+                    .id_salt(("remote-tools-scroll", tool)).show(ui, |ui| {
                     match self.workspace.remote_session_tool {
                         1 => {
                             if self.file_panel.session().is_none_or(|session| !session.read && !session.write) {
@@ -477,18 +382,12 @@ impl DesktopApp {
                         3 => self.native_display_panel(ui, snapshot),
                         4 => {
                             let ready = self.session_input_ready(input);
-                            let label = if self.native_control_enabled {
-                                self.t("停止控制", "Stop control")
-                            } else {
-                                self.t("启用键鼠控制", "Enable keyboard and mouse")
-                            };
-                            if ui.add_enabled(self.native_control_enabled || self.session_input_ready(input), egui::Button::new(label)).clicked() {
-                                self.toggle_session_input(input);
-                            }
-                            ui.small(self.t("点击画面后使用键鼠。失去焦点会释放按键。", "Click the screen to use keyboard and mouse. Losing focus releases held inputs."));
-                            ui.separator();
+                            ui.small(if ready { self.t("快捷键会发送到远程电脑。", "Shortcuts are sent to the remote PC.") }
+                                else { self.t("需要键鼠权限和就绪的远程画面。", "Keyboard and mouse access and live video are required.") });
+                            ui.add_space(6.);
+                            let size = egui::vec2(ui.available_width(), 36.);
                             for (label, keys) in nestlink_protocol::input::SESSION_SHORTCUTS {
-                                if ui.add_enabled(ready, egui::Button::new(label)).clicked()
+                                if ui.add_enabled(ready, egui::Button::new(label).min_size(size)).clicked()
                                     && let Some(input) = input
                                     && self.release_native_inputs_for_text(input.ui_generation, &input.layout.binding)
                                     && !self.bridge.send_native_key_chord(input.ui_generation, &input.layout.binding, keys)
@@ -496,7 +395,7 @@ impl DesktopApp {
                                     self.set_message(self.t("快捷键未发送，请重试。", "Shortcut could not be sent. Try again.").into(), crate::MessageTone::Danger);
                                 }
                             }
-                            ui.add_enabled(false, egui::Button::new("Ctrl+Alt+Del"))
+                            ui.add_enabled(false, egui::Button::new("Ctrl+Alt+Del").min_size(size))
                                 .on_disabled_hover_text(self.t("Windows 仅允许通过安全通道触发此组合键。", "Windows requires a secure attention channel for this shortcut."));
                         }
                         6 => {
@@ -507,6 +406,7 @@ impl DesktopApp {
                             }
                         }
                         7 => {
+                            self.session_route_button(ui, snapshot);
                             if let Some(session) = snapshot.native_session.data.as_ref() {
                                 self.native_path_quality_panel(ui, session);
                             }
@@ -531,11 +431,16 @@ impl DesktopApp {
                                 ui.label(self.t("本次会话未授权音频", "Audio is off for this session"));
                             }
                             ui.add_space(12.);
-                            ui.collapsing(self.t("连接诊断", "Connection diagnostics"), |ui| self.session_diagnostics(ui));
+                            if ui.button(self.t("查看连接详情", "Connection details")).clicked() {
+                                self.workspace.remote_session_tool = 7;
+                            }
                         }
                     }
                 });
             });
+        if dialog.should_close() || self.route_control == RouteControl::Confirm {
+            self.remote_tools_open = false;
+        }
     }
 
     fn session_diagnostics(&mut self, ui: &mut egui::Ui) {

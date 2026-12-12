@@ -1,10 +1,11 @@
 //! Controller-side progression through the daemon's existing remote actions.
 use crate::Bridge;
 use nestlink_app_core::{
-    Action, Failure, NativeSessionStatus, OperationKind, OperationResult, OperationStatus,
-    PublicOutput, RemoteAccess, Snapshot,
+    Action, Failure, FailureKind, NativeSessionCleanup, NativeSessionStatus, OperationKind,
+    OperationResult, OperationStatus, PublicOutput, RemoteAccess, Snapshot,
 };
 use nestlink_app_ipc::wire::Command;
+use nestlink_protocol::ErrorCode;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +42,17 @@ pub struct ReadySession {
     pub connection_generation: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Revocation {
+    NotRequested,
+    Pending(u64),
+    Succeeded,
+    Failed,
+}
+
 pub struct ConnectionFlow {
+    route_timed_out: bool,
+    revocation: Revocation,
     stage: Stage,
     request: Option<String>,
     submission: Option<u64>,
@@ -77,6 +88,8 @@ impl ConnectionFlow {
         let submission = bridge.submit_tracked(snapshot.generation, Command::Submit { action });
         let now = Instant::now();
         Self {
+            route_timed_out: false,
+            revocation: Revocation::NotRequested,
             stage: if submission.is_some() {
                 Stage::Requesting
             } else {
@@ -107,11 +120,29 @@ impl ConnectionFlow {
         self.error.as_ref()
     }
 
+    /// Do not send the user to a relay for rejected credentials, consent,
+    /// expiration, codecs or an unavailable control service.
+    pub fn route_failed(&self) -> bool {
+        match self.error() {
+            Some(ConnectionError::Session(error)) => route_failure(error),
+            Some(ConnectionError::Operation(result)) => {
+                result.kind == OperationKind::StartNativeSession
+                    && result.failure.as_ref().is_some_and(route_failure)
+            }
+            Some(ConnectionError::TimedOut) => self.route_timed_out,
+            _ => false,
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
         !matches!(self.stage, Stage::Failed | Stage::Connected | Stage::Ended)
     }
 
     pub fn reject(&mut self, submission: u64, reason: Option<String>) -> bool {
+        if self.revocation == Revocation::Pending(submission) {
+            self.revocation = Revocation::Failed;
+            return true;
+        }
         if self.submission != Some(submission) {
             return false;
         }
@@ -120,6 +151,16 @@ impl ConnectionFlow {
     }
 
     pub fn complete(&mut self, submission: u64, result: &OperationResult) -> bool {
+        if self.revocation == Revocation::Pending(submission) {
+            self.revocation = if result.kind == OperationKind::RevokeRemote
+                && result.status == OperationStatus::Succeeded
+            {
+                Revocation::Succeeded
+            } else {
+                Revocation::Failed
+            };
+            return true;
+        }
         if self.submission != Some(submission) {
             return false;
         }
@@ -173,7 +214,8 @@ impl ConnectionFlow {
             && (self.is_busy() || (self.stage == Stage::Connected && !self.opened))
             && (self.request.is_some() || self.submission.is_none())
         {
-            self.cancel(bridge, snapshot);
+            self.route_timed_out = matches!(self.stage, Stage::Connecting | Stage::Connected);
+            self.prepare_restart(bridge, snapshot);
             self.fail(ConnectionError::TimedOut);
             return None;
         }
@@ -229,16 +271,82 @@ impl ConnectionFlow {
     }
 
     pub fn cancel(&self, bridge: &Bridge, snapshot: &Snapshot) -> bool {
-        let Some(request_id) = &self.request else {
-            return false;
+        self.cancel_tracked(bridge, snapshot).is_some()
+    }
+
+    /// A second request must not race the original permit, native owner or
+    /// revocation. In particular, reuse the receipt of a timed-out attempt.
+    pub fn prepare_restart(&mut self, bridge: &Bridge, snapshot: &Snapshot) {
+        if self.revocation != Revocation::NotRequested {
+            return;
+        }
+        if self
+            .request
+            .as_deref()
+            .is_none_or(|id| remote_request_is_terminal(snapshot, id))
+        {
+            self.revocation = Revocation::Succeeded;
+        } else {
+            self.revocation = self
+                .cancel_tracked(bridge, snapshot)
+                .map_or(Revocation::Failed, Revocation::Pending);
+        }
+    }
+
+    /// None while the daemon has not yet confirmed the previous request ended.
+    pub fn restart_ready(&self, snapshot: &Snapshot) -> Option<bool> {
+        match self.revocation {
+            Revocation::Failed => return Some(false),
+            Revocation::Succeeded => (),
+            _ => return None,
+        }
+        let Some(id) = self.request_id() else {
+            return Some(true);
         };
+        if !remote_request_is_terminal(snapshot, id) || snapshot.native_session.loading.is_some() {
+            return None;
+        }
+        let Some(session) = snapshot
+            .native_session
+            .data
+            .as_deref()
+            .filter(|s| s.request_id == id)
+        else {
+            return Some(!self.opened);
+        };
+        matches!(
+            session.status,
+            NativeSessionStatus::Failed | NativeSessionStatus::Stopped
+        )
+        .then(|| {
+            // A failed/cancelled dial never installed a media owner. The
+            // core retains the initial Establishing record with no cleanup
+            // effects; an attached session always requires its full receipt.
+            session_cleanup_succeeded(session)
+                || (!self.opened
+                    && session.path.is_none()
+                    && session.cleanup.is_none()
+                    && session.stop_effects.is_none()
+                    && session.recovery_chain_origin_generation.is_none()
+                    && session.failure.as_ref().is_some_and(|error| {
+                        route_failure(error) || error.kind == FailureKind::NativeSessionCancelled
+                    }))
+        })
+    }
+
+    fn cancel_tracked(&self, bridge: &Bridge, snapshot: &Snapshot) -> Option<u64> {
+        let request_id = self.request.as_ref()?;
         if self.stage == Stage::Connecting
             && let Some(operation) = snapshot.native_session.loading
         {
             bridge.submit(snapshot.generation, Command::Cancel { operation });
         }
         if let Some(session) = snapshot.native_session.data.as_ref().filter(|session| {
-            session.request_id == *request_id && session.status == NativeSessionStatus::Connected
+            session.request_id == *request_id
+                && matches!(
+                    session.status,
+                    NativeSessionStatus::Establishing | NativeSessionStatus::Connected
+                )
         }) {
             bridge.submit(
                 snapshot.generation,
@@ -250,7 +358,7 @@ impl ConnectionFlow {
                 },
             );
         }
-        bridge.submit(
+        bridge.submit_tracked(
             snapshot.generation,
             Command::Submit {
                 action: Action::RevokeRemote {
@@ -264,5 +372,142 @@ impl ConnectionFlow {
         self.submission = None;
         self.stage = Stage::Failed;
         self.error = Some(error);
+    }
+}
+
+pub fn session_cleanup_succeeded(session: &nestlink_app_core::NativeSessionView) -> bool {
+    if !matches!(
+        session.status,
+        NativeSessionStatus::Stopped | NativeSessionStatus::Failed
+    ) {
+        return false;
+    }
+    match session.cleanup {
+        Some(NativeSessionCleanup::NotAttached) => true,
+        Some(NativeSessionCleanup::Succeeded) => session.stop_effects.is_some_and(|effects| {
+            effects.cancel_channels
+                && effects.release_inputs
+                && effects.discard_queues
+                && effects.close_allocations
+        }),
+        Some(NativeSessionCleanup::Failed) | None => false,
+    }
+}
+
+pub fn remote_request_is_terminal(snapshot: &Snapshot, request_id: &str) -> bool {
+    snapshot
+        .selected_request
+        .data
+        .as_ref()
+        .filter(|request| request.id == request_id)
+        .map(|request| request.status.as_str())
+        .or_else(|| {
+            snapshot
+                .requests
+                .data
+                .as_deref()?
+                .iter()
+                .find(|request| request.id == request_id)
+                .map(|request| request.status.as_str())
+        })
+        .is_some_and(|status| matches!(status, "revoked" | "denied" | "expired"))
+}
+
+fn route_failure(failure: &Failure) -> bool {
+    failure.status.is_none()
+        && matches!(
+            (failure.kind, failure.code),
+            (
+                FailureKind::Transport,
+                Some(
+                    ErrorCode::DirectUnavailable
+                        | ErrorCode::TurnUnreachable
+                        | ErrorCode::RelayUnavailable
+                )
+            ) | (
+                FailureKind::IceConnection | FailureKind::Timeout | FailureKind::NetworkChanged,
+                None
+            )
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restart_waits_for_revocation_and_fails_closed_on_rejection() {
+        let mut bridge = Bridge::for_layout(Snapshot::default());
+        bridge.layout_enable_commands();
+        let snapshot = Snapshot::default();
+        let mut flow = ConnectionFlow::start(
+            &bridge,
+            &snapshot,
+            ConnectionOptions {
+                device_id: "host".into(),
+                permissions: vec![1],
+                path_mode: "direct_only".into(),
+                access: RemoteAccess::LocalApproval,
+                relay_node_id: None,
+            },
+        );
+        assert!(
+            matches!(bridge.layout_submission(), Some((_, Command::Submit {
+            action: Action::RequestRemote { path_mode, .. }
+        })) if path_mode == "direct_only")
+        );
+        flow.stage = Stage::Approval;
+        flow.request = Some("old".into());
+        flow.submission = None;
+        flow.prepare_restart(&bridge, &snapshot);
+        flow.prepare_restart(&bridge, &snapshot);
+        let Some((
+            receipt,
+            Command::Submit {
+                action: Action::RevokeRemote { request_id },
+            },
+        )) = bridge.layout_submission()
+        else {
+            panic!("expected a tracked revocation")
+        };
+        assert_eq!(request_id, "old");
+        assert!(bridge.layout_submission().is_none());
+        assert!(!flow.reject(receipt + 1, None));
+        assert_eq!(flow.restart_ready(&snapshot), None);
+        assert!(flow.reject(receipt, None));
+        assert_eq!(flow.restart_ready(&snapshot), Some(false));
+        assert!(bridge.layout_submission().is_none());
+    }
+
+    #[test]
+    fn route_suggestions_are_limited_to_transport_errors() {
+        let failure = |kind| Failure {
+            kind,
+            status: None,
+            code: None,
+        };
+        assert!(route_failure(&failure(FailureKind::IceConnection)));
+        assert!(route_failure(&failure(FailureKind::NetworkChanged)));
+        assert!(route_failure(&Failure {
+            code: Some(ErrorCode::DirectUnavailable),
+            ..failure(FailureKind::Transport)
+        }));
+        assert!(!route_failure(&Failure {
+            code: Some(ErrorCode::IdentityMismatch),
+            ..failure(FailureKind::Transport)
+        }));
+        for kind in [
+            FailureKind::Rejected,
+            FailureKind::SignInRequired,
+            FailureKind::PermitExpired,
+            FailureKind::NativeSessionCancelled,
+            FailureKind::Trust,
+            FailureKind::Invalid,
+        ] {
+            assert!(!route_failure(&failure(kind)));
+        }
+        assert!(!route_failure(&Failure {
+            status: Some(403),
+            ..failure(FailureKind::Transport)
+        }));
     }
 }

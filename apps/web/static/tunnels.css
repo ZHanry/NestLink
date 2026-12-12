@@ -211,31 +211,23 @@
   border-radius: 50%;
   background: #fff;
 }
-.tunnel-more { position: relative; }
-.tunnel-more > summary { list-style: none; }
-.tunnel-more > summary::-webkit-details-marker { display: none; }
-.tunnel-more > div {
-  position: absolute;
-  z-index: 5;
-  inset: 100% 0 auto auto;
-  min-width: 135px;
-  padding: 5px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--paper);
-  box-shadow: 0 10px 28px rgb(16 18 27 / 14%);
-}
-.tunnel-more > div button { width: 100%; min-height: 34px; }
-.tunnel-experimental > summary { cursor: pointer; color: var(--subtle); font-size: 13px; }
+.tunnel-action-list { display: grid; gap: 8px; }
+.tunnel-action-list button { width: 100%; min-height: 42px; background: var(--canvas); }
+.tunnel-action-list button:last-child { color: var(--danger-text); }
+.tunnel-action-list button:hover:not(:disabled) { background: var(--selection); }
+.tunnel-more .task-dialog { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.tunnel-experimental { justify-self: start; color: var(--subtle); font-size: 13px; }
 
 .task-dialog.task-drawer {
-  inset: 0 0 0 auto;
-  width: min(456px, 100vw);
-  height: 100dvh;
-  max-height: none;
+  inset: 0;
+  width: min(540px, calc(100vw - 20px));
+  max-width: none;
+  margin: auto;
+  max-height: calc(100dvh - 24px);
+}
+.task-dialog.task-drawer:has(.service-editor) {
+  height: min(730px, calc(100dvh - 24px));
   padding: 0;
-  margin: 0;
-  border-radius: 18px 0 0 18px;
   overflow: hidden;
 }
 .task-drawer .service-editor {
@@ -255,5 +247,4 @@
 
 @media (width < 540px) {
   .tunnel-pill { font-size: 11px; }
-  .task-dialog.task-drawer { border-radius: 0; }
 }

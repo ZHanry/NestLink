@@ -2,7 +2,7 @@ use crate::{Glyph, Icon, Translate};
 use leptos::prelude::*;
 use nestlink_ui_model::{
     HostAction, HostPermission, HostRequestView, HostSessionPermission, HostSessionPhase,
-    HostSessionView, Problem, format_device_code,
+    HostSessionView, HostTrust, Problem, format_device_code,
 };
 
 #[component]
@@ -16,7 +16,7 @@ pub fn HostRequestCard(
 ) -> impl IntoView {
     let initial = view.with_untracked(|request| initial_grant(&request.permissions));
     let permissions = RwSignal::new(initial);
-    let trust = RwSignal::new(false);
+    let trust = RwSignal::new(None::<HostTrust>);
     let remaining = move || {
         view.with(|request| {
             request
@@ -29,7 +29,7 @@ pub fn HostRequestCard(
         busy.get() || remaining() == 0 || view.with(|request| request.busy || !request.review_ready)
     };
     let peer = move || view.with(|request| peer_name(&request.peer, translate));
-    let requested = view.with_untracked(|request| request.permissions.clone());
+    let requested = view.with_untracked(|request| permission_groups(&request.permissions));
     view! {
         <article class="host-request-card" aria-labelledby="host-request-title">
             <div class="host-request-main">
@@ -51,7 +51,7 @@ pub fn HostRequestCard(
                 </header>
                 <div class="host-permissions" role="group"
                     aria-label=translate("请求权限", "Requested permissions")>
-                    {requested.into_iter().map(|permission| {
+                    {requested.into_iter().map(|(permission, paired)| {
                         let (icon, label) = permission_display(permission, translate);
                         view! {
                             <button type="button" class="host-permission-chip"
@@ -66,8 +66,8 @@ pub fn HostRequestCard(
                                 disabled=move || busy.get() || remaining() == 0 || view.with(|request| request.busy)
                                     || permission == HostPermission::Screen
                                 on:click=move |_| permissions.update(|set| {
-                                    if set.contains(&permission) { set.retain(|option| *option != permission); }
-                                    else { set.push(permission); }
+                                    toggle_permission(set, permission, paired);
+
                                 })>
                                 <Glyph icon />{label}
                             </button>
@@ -76,17 +76,21 @@ pub fn HostRequestCard(
                 </div>
                 {move || view.with(|request| {
                     (!request.media_formats.is_empty()).then(|| view! {
-                        <details class="host-review-formats">
-                            <summary>{translate("视频格式", "Video formats")}</summary>
-                            <ul>{request.media_formats.iter().map(|format| view! { <li>{format.clone()}</li> }).collect_view()}</ul>
-                        </details>
+                        <p class="host-review-formats">{translate("视频格式：", "Video: ")}{request.media_formats.join(", ")}</p>
                     })
                 })}
                 <label class="host-trust">
-                    <input type="checkbox" prop:checked=move || trust.get()
-                        disabled=move || busy.get() || view.with(|request| request.busy)
-                        on:change=move |event| trust.set(event_target_checked(&event)) />
-                    {translate("在 1 小时内信任此设备", "Trust this device for one hour")}
+                    {translate("此设备的访问权限", "Access for this device")}
+                    <select disabled=move || busy.get() || view.with(|request| request.busy)
+                        on:change=move |event| trust.set(match event_target_value(&event).as_str() {
+                            "hour" => Some(HostTrust::OneHour),
+                            "twelve" => Some(HostTrust::TwelveHours),
+                            _ => None,
+                        })>
+                        <option value="once">{translate("仅本次", "Once only")}</option>
+                        <option value="hour">{translate("信任 1 小时", "Trust for 1 hour")}</option>
+                        <option value="twelve">{translate("信任 12 小时，允许自动重连", "Trust for 12 hours, allow reconnect")}</option>
+                    </select>
                 </label>
             </div>
             <p class="host-notice-status" role="status">
@@ -162,7 +166,7 @@ pub fn HostSessionBar(
             <div class="host-session-permissions" aria-label=translate("本次会话权限", "Current session permissions")>
                 {[
                     (Icon::Mouse, HostSessionPermission::Input, "键鼠控制", "Keyboard and mouse"),
-                    (Icon::Clipboard, HostSessionPermission::Clipboard, "剪贴板", "Clipboard"),
+                    (Icon::Clipboard, HostSessionPermission::Clipboard, "剪贴板共享", "Clipboard sharing"),
                     (Icon::Folder, HostSessionPermission::Files, "文件传输", "File transfer"),
                 ].into_iter().map(|(icon, permission, zh, en)| {
                     let enabled = move || view.with(|session| permission.granted(&session.permissions));
@@ -234,14 +238,51 @@ fn permission_display(permission: HostPermission, translate: Translate) -> (Icon
         HostPermission::Screen => (Icon::Monitor, translate("查看屏幕", "View screen")),
         HostPermission::Input => (Icon::Mouse, translate("键鼠控制", "Keyboard and mouse")),
         HostPermission::Audio => (Icon::Volume, translate("声音", "Audio")),
-        HostPermission::ReadFiles => (Icon::Folder, translate("读取文件", "Read files")),
-        HostPermission::WriteFiles => (Icon::Folder, translate("写入文件", "Write files")),
-        HostPermission::ReadClipboard => {
-            (Icon::Clipboard, translate("读取剪贴板", "Read clipboard"))
+        HostPermission::ReadFiles | HostPermission::WriteFiles => {
+            (Icon::Folder, translate("文件传输", "File transfer"))
         }
-        HostPermission::WriteClipboard => {
-            (Icon::Clipboard, translate("写入剪贴板", "Write clipboard"))
+        HostPermission::ReadClipboard | HostPermission::WriteClipboard => (
+            Icon::Clipboard,
+            translate("剪贴板共享", "Clipboard sharing"),
+        ),
+    }
+}
+
+// A group contains only directions the controller actually requested. Legacy
+// one-way requests must never turn into a two-way grant on the accepting host.
+fn permission_groups(
+    requested: &[HostPermission],
+) -> Vec<(HostPermission, Option<HostPermission>)> {
+    use HostPermission::*;
+    let mut groups = Vec::new();
+    for &permission in requested {
+        let pair = match permission {
+            ReadFiles => Some(WriteFiles),
+            WriteFiles => Some(ReadFiles),
+            ReadClipboard => Some(WriteClipboard),
+            WriteClipboard => Some(ReadClipboard),
+            _ => None,
+        };
+        if !groups
+            .iter()
+            .any(|&(first, second)| first == permission || second == Some(permission))
+        {
+            groups.push((permission, pair.filter(|item| requested.contains(item))));
         }
+    }
+    groups
+}
+
+fn toggle_permission(
+    granted: &mut Vec<HostPermission>,
+    first: HostPermission,
+    second: Option<HostPermission>,
+) {
+    let was_allowed = granted.contains(&first);
+    granted.retain(|permission| *permission != first && Some(*permission) != second);
+    if !was_allowed {
+        granted.push(first);
+        granted.extend(second);
     }
 }
 
@@ -249,6 +290,26 @@ fn permission_display(permission: HostPermission, translate: Translate) -> (Icon
 mod tests {
     use super::*;
     use HostPermission::*;
+
+    #[test]
+    fn paired_controls_do_not_grant_the_missing_direction() {
+        let groups = permission_groups(&[Screen, WriteFiles, WriteClipboard, ReadClipboard]);
+        assert_eq!(
+            groups,
+            [
+                (Screen, None),
+                (WriteFiles, None),
+                (WriteClipboard, Some(ReadClipboard))
+            ]
+        );
+        let mut grant = vec![Screen];
+        for &(first, second) in &groups[1..] {
+            toggle_permission(&mut grant, first, second);
+        }
+        assert_eq!(grant, [Screen, WriteFiles, WriteClipboard, ReadClipboard]);
+        toggle_permission(&mut grant, groups[2].0, groups[2].1);
+        assert_eq!(grant, [Screen, WriteFiles]);
+    }
 
     #[test]
     fn accept_grants_the_requested_desktop_controls_but_not_files() {

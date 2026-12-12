@@ -30,7 +30,6 @@ body:has(.app-topbar, .shell-topbar) { padding-top: var(--bar-height); min-heigh
 }
 .shell-topbar { padding-inline-end: 0; }
 .entry-topbar { justify-content: flex-end; }
-:is(.app-topbar, .shell-topbar):has(.account-menu[open]) { z-index: 95; }
 :is(.app-topbar, .shell-topbar) .brand {
   flex: none;
   color: inherit;
@@ -90,7 +89,6 @@ body:has(.app-topbar, .shell-topbar) { padding-top: var(--bar-height); min-heigh
 :is(.app-topbar, .shell-topbar) .language-selector button { color: var(--rail-muted); }
 :is(.app-topbar, .shell-topbar) .language-selector [aria-pressed="true"] { color: var(--rail-text); background: var(--rail-selected); }
 .account-avatar + span { max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.account-menu > div { color: var(--ink); }
 .linked-screens svg { display: block; width: 100%; height: auto; }
 
 /* A short screen may scroll without obscuring any of the five destinations. */
@@ -112,7 +110,7 @@ body:has(.app-topbar, .shell-topbar) { padding-top: var(--bar-height); min-heigh
 }
 @media (width < 1040px) {
   :root { --bar-height: 56px; --page-gutter: 22px; }
-  :is(.shell-search, .device-finder) span, .account-menu summary .reference-icon { display: none; }
+  :is(.shell-search, .device-finder) span { display: none; }
   .shell-search, .device-finder { justify-content: center; padding: 0; width: 34px; border-color: transparent; }
   .app-topbar, .shell-topbar { gap: 6px; padding-inline-start: 12px; }
   :is(.app-topbar, .shell-topbar) .brand { font-size: 16px; gap: 6px; margin-inline-end: 5px; }
@@ -152,7 +150,7 @@ body:has(.app-topbar, .shell-topbar) { padding-top: var(--bar-height); min-heigh
   .sidebar .nav-item.active svg { color: inherit; }
   .sidebar .nav-item svg { width: 20px; height: 20px; }
   .rail-tools button { padding-inline: 7px; }
-  .account-menu > summary { padding-inline: 3px; }
+  .account-menu { padding-inline: 3px; }
   .app-topbar .language-selector button { min-height: 36px; }
 }
 @media (width < 430px) {
@@ -198,7 +196,6 @@ body:has(.app-topbar, .shell-topbar) { padding-top: var(--bar-height); min-heigh
   cursor: pointer;
 }
 .tunnel-manage > .reference-icon { width: 15px; height: 15px; }
-.tunnel-more[open] .tunnel-manage { text-decoration: underline; }
 .tunnel-address.address-empty { height: auto; min-height: 34px; padding: 7px 10px; }
 .tunnel-address.address-empty > span, .tunnel-record .tunnel-pill { white-space: normal; overflow-wrap: anywhere; }
 .tunnel-record .tunnel-review { cursor: pointer; min-height: 36px; border: 1px solid currentColor; }

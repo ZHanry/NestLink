@@ -213,11 +213,7 @@ impl Desktop {
             share_device_thumbnail: signed_in && snapshot.share_device_thumbnail,
             remote_control_paused: signed_in && snapshot.remote_control_paused,
             viewer_available: signed_in && self.viewer.available(),
-            connection: if signed_in {
-                self.viewer.view(&snapshot)
-            } else {
-                None
-            },
+            connection: if signed_in { self.viewer.view() } else { None },
             tunnel_setup: if signed_in && self.page == WorkspacePage::Tunnels {
                 self.publication.view(&snapshot)
             } else {
@@ -398,19 +394,20 @@ impl Desktop {
                 self.problem = None;
                 return Ok(());
             }
-            DesktopAction::ConnectDeviceCode {
-                code,
-                files,
-                mut password,
-            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices => {
-                if !(100_000_000..=999_999_999).contains(&code)
-                    || !(12..=1024).contains(&password.len())
-                {
-                    return Err(Problem::ConnectionPasswordRejected);
+            DesktopAction::ConnectDeviceCode { code, files }
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
+            {
+                if !(100_000_000..=999_999_999).contains(&code) {
+                    return Err(Problem::DeviceUnavailable);
                 }
-                let password = nestlink_auth::Secret::from_text(std::mem::take(&mut *password));
                 self.viewer
-                    .connect_by_code(&self.bridge, &snapshot, code, files, password)?;
+                    .connect_by_code(&self.bridge, &snapshot, code, files)?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::RequestCodeConfirmation if status == SessionStatus::SignedIn => {
+                self.viewer
+                    .reconnect_by_code(&self.bridge, &snapshot, None)?;
                 self.problem = None;
                 return Ok(());
             }
@@ -420,35 +417,26 @@ impl Desktop {
                 return Ok(());
             }
             DesktopAction::RetryConnection if status == SessionStatus::SignedIn => {
-                let (device_id, files) = self
-                    .viewer
-                    .retry_target()
-                    .ok_or(Problem::DeviceUnavailable)?;
-                self.viewer.dismiss(&self.bridge, &snapshot)?;
-                self.connect_device(&snapshot, &device_id, files)?;
+                self.viewer.restart(&self.bridge, &snapshot, None)?;
                 self.problem = None;
                 return Ok(());
             }
-            DesktopAction::LoadConnectionPassword { attempt: token }
+            DesktopAction::SwitchConnection { relay } if status == SessionStatus::SignedIn => {
+                self.viewer.restart(&self.bridge, &snapshot, Some(relay))?;
+                self.problem = None;
+                return Ok(());
+            }
+            DesktopAction::ReconnectByCode { mut password }
                 if status == SessionStatus::SignedIn =>
             {
-                attempt = Some(token);
-                Command::Submit {
-                    action: self.viewer.load_password(&snapshot)?,
-                }
-            }
-            DesktopAction::UseConnectionPassword {
-                attempt: token,
-                mut password,
-            } if status == SessionStatus::SignedIn => {
                 if !(12..=1024).contains(&password.len()) {
                     return Err(Problem::ConnectionPasswordRejected);
                 }
                 let password = nestlink_auth::Secret::from_text(std::mem::take(&mut *password));
-                attempt = Some(token);
-                Command::Submit {
-                    action: self.viewer.use_password(&snapshot, password)?,
-                }
+                self.viewer
+                    .reconnect_by_code(&self.bridge, &snapshot, Some(password))?;
+                self.problem = None;
+                return Ok(());
             }
             DesktopAction::ChooseServer { origin }
                 if status == SessionStatus::ChooseServer

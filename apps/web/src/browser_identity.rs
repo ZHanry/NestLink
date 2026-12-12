@@ -38,7 +38,28 @@ pub async fn load_or_register(sdk: &mut Sdk) -> Result<DeviceIdentity, BrowserId
     let slot = format!("{}:{}", sdk.health().deployment_id, principal.account_id);
     let _lock = IdentityLock::acquire(&slot).await?;
     let identity = load_or_create_locked(&slot).await?;
-    ensure_registered(sdk, &identity).await?;
+    ensure_registered(sdk, &identity, true).await?;
+    Ok(identity)
+}
+
+/// An automatic reconnect cannot create a replacement controller or enroll a
+/// different key when the browser data or the server registration disappeared.
+pub async fn existing_controller(
+    sdk: &mut Sdk,
+    expected: &str,
+) -> Result<DeviceIdentity, BrowserIdentityError> {
+    let principal = sdk.principal().ok_or(SdkError::SignIn)?;
+    let slot = format!("{}:{}", sdk.health().deployment_id, principal.account_id);
+    let _lock = IdentityLock::acquire(&slot).await?;
+    let db = open_database().await?;
+    let saved = read_record(&db, &slot).await;
+    db.close();
+    let record = saved?.ok_or(BrowserIdentityError::Mismatch)?;
+    let identity = decrypt_record(&slot, record).await?;
+    if identity.device_id != expected {
+        return Err(BrowserIdentityError::Mismatch);
+    }
+    ensure_registered(sdk, &identity, false).await?;
     Ok(identity)
 }
 
@@ -78,6 +99,7 @@ async fn load_or_create_locked(scope: &str) -> Result<DeviceIdentity, BrowserIde
 async fn ensure_registered(
     sdk: &mut Sdk,
     identity: &DeviceIdentity,
+    enroll: bool,
 ) -> Result<(), BrowserIdentityError> {
     let devices = sdk.devices().await?;
     let existing = devices
@@ -156,6 +178,9 @@ async fn ensure_registered(
         return Ok(());
     }
 
+    if !enroll {
+        return Err(BrowserIdentityError::Revoked);
+    }
     // A second tab can finish enrollment between the list call and POST. The
     // Web Lock serializes this origin's tabs, while this read-after-error also
     // keeps recovery safe if a browser loses its lock service mid-request.

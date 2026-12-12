@@ -310,14 +310,21 @@ def validate_workspace_ui(ui):
             require(type(row.get("native_body_scroll_observed")) is bool, f"navigation-{index}-scroll-observation")
         require(len(navigation) == 4 and isinstance(navigation[-1], dict)
                 and navigation[-1].get("draft_preserved") is True, "narrow-draft-preserved")
-    session_keys, session_hits = ("stop", "close", "request", "canvas"), ("stop", "close", "request")
+    session_keys, session_hits = ("stop", "tools", "fullscreen", "canvas"), ("stop", "tools", "fullscreen")
     if isinstance(active, list):
         for index, row in enumerate(active):
             if not isinstance(row, dict) or index >= len(UI_VIEWPORTS):
                 continue
-            for field in ("baseline", "drawer", "options", "restored"):
+            for field in ("baseline", "restored"):
                 require(geometry_complete(row.get(field), UI_VIEWPORTS[index], session_keys, session_hits),
                         f"active-{index}-{field}")
+            for field, dismiss in (("drawer", "toolsClose"), ("options", "optionsClose")):
+                # Native modal dialogs make the background inert. Measure its
+                # stability and hit-test the foreground dismiss action instead.
+                require(geometry_complete(row.get(field), UI_VIEWPORTS[index], session_keys, ()),
+                        f"active-{index}-{field}")
+                require(geometry_complete(row.get(dismiss), UI_VIEWPORTS[index], ("close",)),
+                        f"active-{index}-{dismiss}")
     steady = ui.get("steady_layout_samples")
     require(isinstance(steady, list) and len(steady) >= 3
             and all(geometry_complete(item, UI_VIEWPORTS[0], session_keys, session_hits) for item in steady),
@@ -327,17 +334,14 @@ def validate_workspace_ui(ui):
         permissions = {}
     for field in ("toggled_through_ui", "requested_values_preserved"):
         require(permissions.get(field) is True, "permissions-" + field)
-    # Authorization is visible before the optional permissions; transport comes last.
-    def selected(control, expected):
-        return (control.get("tag") == "SELECT" and control.get("type") == "select-one"
-                and control.get("value") == expected)
-
+    # Route and authentication are not pre-connect permission controls.
     values = permissions.get("before")
-    require(isinstance(values, list) and len(values) == 8
+    require(isinstance(values, list) and len(values) == 4
             and all(isinstance(control, dict) for control in values)
-            and selected(values[0], "local_approval") and selected(values[-1], "direct_only")
+            and [control.get("name") for control in values] == [
+                "system-audio", "keyboard-input", "file-transfer", "clipboard-sharing"]
             and all(control.get("tag") == "INPUT" and control.get("type") == "checkbox"
-                    and type(control.get("checked")) is bool for control in values[1:-1]),
+                    and type(control.get("checked")) is bool for control in values),
             "permission-controls")
     require(geometry_complete(ui.get("pending_frame"), UI_VIEWPORTS[0], ("card", "cancel"), ("cancel",)),
             "pending-card-and-cancel")
@@ -380,7 +384,7 @@ def validate_receipts(browser, host, data, database, exit_codes, expected_browse
             sha256((ROOT / "scripts/lib/refactor-browser-edge-namespace.cjs").read_bytes()),
             "edge-namespace-helper-source")
     setup = browser.get("setup_guide_ui", {})
-    for field in ("passed", "read_only", "existing_space_and_remote_navigation", "collapsed_after_checks", "logout_during_read_no_followup"):
+    for field in ("passed", "read_only", "existing_space_and_remote_navigation", "visible_after_checks", "logout_during_read_no_followup"):
         require(isinstance(setup, dict) and setup.get(field) is True, "setup-guide-" + field)
     modes = setup.get("modes", []) if isinstance(setup, dict) else []
     require(isinstance(modes, list) and len(modes) == 4
@@ -515,7 +519,7 @@ def validate_file_receipts(browser, host, data, database, exit_codes, expected_b
         require(host.get(field) is False, field)
     owned = browser.get("owned_data", {})
     for field in ("passed", "files_only", "upload_acknowledged_by_actual_ui", "private_stage_removed",
-                  "panel_close_revoked_approvals", "owned_saved_file_removed", "browser_storage_lock_released",
+                  "file_toggle_revoked_approvals", "owned_saved_file_removed", "browser_storage_lock_released",
                   "download_observers_closed"):
         require(owned.get(field) is True, field)
     negotiated = owned.get("negotiated", {})

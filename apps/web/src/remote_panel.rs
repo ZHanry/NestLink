@@ -12,12 +12,11 @@ use gloo_timers::{
 };
 use leptos::{prelude::*, task::spawn_local};
 use nestlink_auth::Secret;
-use nestlink_protocol::api::{RemotePasswordView, RemoteRequest, RemoteView};
+use nestlink_protocol::api::{CodeAccessKind, RemoteRequest};
 use nestlink_protocol::diagnostics::{
     ConnectionFailure, ConnectionStage, ConnectionTimeline, ControlAttempt,
 };
 use nestlink_protocol::webrtc_data::WebRtcDataChannel;
-use nestlink_sdk::DeviceIdentity;
 use nestlink_web::browser_clipboard::BrowserClipboard;
 use nestlink_web::browser_data::{LocalDataApproval, LocalDataConsent};
 use nestlink_web::browser_diagnostics::BrowserConnectionDiagnostics;
@@ -46,6 +45,8 @@ use web_sys::{
 use zeroize::Zeroizing;
 
 mod data_panel;
+pub(crate) mod recovery;
+use crate::wake::Intent;
 use data_panel::RemoteDataPanel;
 mod display_selector;
 mod video_settings;
@@ -120,7 +121,6 @@ fn release_clean_run(run: &RemoteRun) {
 enum AccessMethod {
     LocalApproval,
     TrustedDevice,
-    Password,
 }
 
 impl AccessMethod {
@@ -128,42 +128,15 @@ impl AccessMethod {
         match value {
             "local_approval" => Some(Self::LocalApproval),
             "trusted_device" => Some(Self::TrustedDevice),
-            "password" => Some(Self::Password),
             _ => None,
         }
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct PasswordOffer {
-    request_id: String,
-    request_nonce: String,
-    policy_revision: u64,
-    connection_generation: u64,
-    password_revision: u64,
-    permissions: Vec<i32>,
-    paths: Vec<i32>,
-    expires_at_unix_ms: u64,
-}
-
-impl PasswordOffer {
-    fn new(request: &RemoteView, settings: &RemotePasswordView) -> Self {
-        Self {
-            request_id: request.id.clone(),
-            request_nonce: request.nonce.clone(),
-            policy_revision: request.policy_revision,
-            connection_generation: request.connection_generation,
-            password_revision: settings.revision,
-            permissions: settings.permissions.clone(),
-            paths: settings.paths.clone(),
-            expires_at_unix_ms: settings.expires_at_unix_ms,
-        }
-    }
-}
-
-struct PasswordSubmission {
-    offer: PasswordOffer,
-    password: Secret,
+enum CodeCredential {
+    Trusted,
+    Confirm,
+    Password(Secret),
 }
 
 #[derive(Clone, Copy)]
@@ -178,7 +151,6 @@ struct SessionUi {
     audio_ready: RwSignal<bool>,
     displays: RwSignal<Option<PeerDisplaySnapshot>>,
     display_switching: RwSignal<bool>,
-    password_offer: RwSignal<Option<PasswordOffer>>,
     route: RwSignal<Option<SelectedPath>>,
     statistics: RwSignal<Option<MediaStatistics>>,
     quality: RwSignal<QualitySnapshot>,
@@ -207,7 +179,14 @@ struct RemoteRun {
     cleanup_busy: Cell<bool>,
     peer: RefCell<Option<PeerCancellation>>,
     request_created: Cell<bool>,
-    reconnect_after_cleanup: Cell<bool>,
+    original: RemoteTarget,
+    replacement: Option<Intent>,
+    grant: RefCell<Option<Intent>>,
+    resume_key: RefCell<Option<nestlink_identity::BrowserResumeKey>>,
+    presented: Cell<bool>,
+    verified: Cell<u64>,
+    frame_time: Cell<u64>,
+    wake: recovery::Recovery,
     display_request: Cell<Option<u32>>,
     quality_request: Cell<Option<QualityOperation>>,
     input_paused: Rc<Cell<bool>>,
@@ -217,12 +196,18 @@ struct RemoteRun {
     files: RefCell<Option<BrowserFiles>>,
     clipboard: RefCell<Option<BrowserClipboard>>,
     data_consent: [LocalDataApproval; 4],
-    password_submission: RefCell<Option<PasswordSubmission>>,
+    prompt_after_cleanup: Cell<bool>,
 }
 
 enum SessionTarget {
-    Device { id: String, access: AccessMethod },
-    Code { code: u32, password: Secret },
+    Device {
+        id: String,
+        access: AccessMethod,
+    },
+    Code {
+        code: u32,
+        credential: CodeCredential,
+    },
 }
 
 impl RemoteRun {
@@ -250,6 +235,15 @@ impl RemoteRun {
         });
     }
 
+    fn first_failure(&self) -> Option<ConnectionFailure> {
+        let snapshot = self.diagnostic_snapshot(None);
+        snapshot
+            .peer
+            .and_then(|trace| trace.first_failure)
+            .or(snapshot.preflight.first_failure)
+            .and_then(|event| event.failure)
+    }
+
     fn diagnostic_snapshot(&self, receiver: Option<MediaStatistics>) -> RemoteDiagnosticSnapshot {
         RemoteDiagnosticSnapshot {
             control_attempt: self.control_attempt.borrow().clone(),
@@ -270,7 +264,6 @@ impl RemoteRun {
         }
         self.display_request.set(None);
         self.quality_request.set(None);
-        self.password_submission.borrow_mut().take();
         self.input_paused.set(true);
         for approval in &self.data_consent {
             approval.revoke();
@@ -414,7 +407,7 @@ fn data_index(kind: WebRtcDataChannel) -> Option<usize> {
     }
 }
 
-fn password_paths(paths: &[i32]) -> String {
+fn approved_path_names(paths: &[i32]) -> String {
     paths
         .iter()
         .map(|path| match path {
@@ -516,9 +509,27 @@ pub fn RemotePanel(
     history: BrowserHistory,
 ) -> impl IntoView {
     let options = RwSignal::new(SessionOptions::default());
+    // A route change is a new authorized request, never an ICE policy downgrade.
+    let switch_dialog = RwSignal::new(false);
+    let route_failed = RwSignal::new(false);
+    let switch_after_cleanup = RwSignal::new(None::<(u64, u64)>);
+    let using_relay = move || options.with(|draft| draft.path_mode == "relay_only");
+    let switch_label = move || {
+        if using_relay() {
+            t("切回 P2P", "Use P2P")
+        } else {
+            t("改用中转", "Use relay")
+        }
+    };
+    let switch_title = move || match (using_relay(), route_failed.get()) {
+        (false, true) => t(
+            "P2P 直连失败，是否改用中转？",
+            "P2P connection failed. Use a relay?",
+        ),
+        (false, false) => t("改用中转连接？", "Switch to a relay?"),
+        (true, _) => t("切回 P2P 直连？", "Switch back to P2P?"),
+    };
     let files_only = move || options.with(|draft| draft.permissions.files_only);
-    let password_offer = RwSignal::new(None::<PasswordOffer>);
-    let remote_password = RwSignal::new(Zeroizing::new(String::new()));
     let code_password_valid = RwSignal::new(false);
     let code_password = NodeRef::<leptos::html::Input>::new();
     let code_dialog = NodeRef::<leptos::html::Dialog>::new();
@@ -554,7 +565,8 @@ pub fn RemotePanel(
     let toolbar_timeout = StoredValue::new_local(None::<Timeout>);
     let toolbar_pinned = RwSignal::new(false);
     let tools_toggle = NodeRef::<leptos::html::Button>::new();
-    let options_open = RwSignal::new(true);
+    let options_open = RwSignal::new(false);
+    let tools_dialog = super::modal_ref(tools_open.into());
     let pending_cleanup = RwSignal::new(retained_count());
     let status = RwSignal::new(
         t(
@@ -565,7 +577,7 @@ pub fn RemotePanel(
     );
     let problem = RwSignal::new(String::new());
     let generation = RwSignal::new(0_u64);
-    let reconnect_generation = RwSignal::new(None::<u64>);
+    let wake = recovery::Recovery::new();
     let owner: StoredValue<Option<Rc<RemoteRun>>, LocalStorage> = StoredValue::new_local(None);
     // Only redacted values outlive cleanup. No peer, key or permission owner is retained.
     let last_diagnostic: StoredValue<Option<RemoteDiagnosticSnapshot>, LocalStorage> =
@@ -577,8 +589,11 @@ pub fn RemotePanel(
         code_password_valid.set(false);
     };
     let reset = move || {
+        switch_after_cleanup.set(None);
+        switch_dialog.set(false);
+        route_failed.set(false);
         generation.update(|value| *value = value.saturating_add(1));
-        reconnect_generation.set(None);
+        wake.clear();
         if let Some(run) = owner.get_value() {
             run.cancel();
         }
@@ -601,11 +616,10 @@ pub fn RemotePanel(
         statistics.set(None);
         quality.set(QualitySnapshot::default());
         tools_open.set(false);
+        options_open.set(false);
         toolbar_hidden.set(false);
         toolbar_pinned.set(false);
         toolbar_timeout.set_value(None);
-        password_offer.set(None);
-        remote_password.set(Zeroizing::new(String::new()));
         clear_code_password();
         exit_remote_fullscreen();
     };
@@ -617,10 +631,25 @@ pub fn RemotePanel(
         let _ = fullscreen_observer.try_update_value(|observer| *observer = None);
     });
 
-    let start = move |password: Option<Secret>| {
+    let show_code_prompt = move || {
+        clear_code_password();
+        if let Some(prompt) = code_dialog.get_untracked()
+            && let Some(dialog) = remote_dialog.get_untracked()
+            && dialog.open()
+            && prompt.show_modal().is_ok()
+        {
+            dialog.close();
+        }
+    };
+    let start = move |credential: Option<CodeCredential>, replacement: Option<Intent>| {
+        if replacement.is_none() {
+            wake.clear();
+        }
         if active.get_untracked() {
             return;
         }
+        route_failed.set(false);
+        switch_dialog.set(false);
         phase.set(0);
         if retained_count() != 0 {
             pending_cleanup.set(retained_count());
@@ -639,27 +668,25 @@ pub fn RemotePanel(
         };
         let selected = options.get_untracked();
         if !selected.permissions.valid() {
-            problem.set(
-                t(
-                    "请选择至少一个文件传输方向。",
-                    "Select at least one file direction.",
-                )
-                .into(),
-            );
+            problem.set(t("请勾选文件传输。", "Enable file transfer.").into());
             return;
         }
-        let session_target = match (host.destination, password) {
+        let original = RemoteTarget {
+            options: selected.clone(),
+            ..host.clone()
+        };
+        let session_target = match (host.destination, credential) {
             (RemoteDestination::Device(id), None) => {
                 let Some(access) = AccessMethod::parse(&selected.access_method) else {
-                    problem
-                        .set(t("请选择有效的授权方式。", "Choose a valid access method.").into());
+                    problem.set(t("请重新发起连接。", "Start a new connection.").into());
                     return;
                 };
                 SessionTarget::Device { id, access }
             }
-            (RemoteDestination::Code(code), Some(password)) => {
-                SessionTarget::Code { code, password }
-            }
+            (RemoteDestination::Code(code), credential) => SessionTarget::Code {
+                code,
+                credential: credential.unwrap_or(CodeCredential::Trusted),
+            },
             _ => return,
         };
         let video = web_sys::window()
@@ -730,7 +757,14 @@ pub fn RemotePanel(
             cleanup_busy: Cell::new(false),
             peer: RefCell::new(None),
             request_created: Cell::new(false),
-            reconnect_after_cleanup: Cell::new(false),
+            original,
+            replacement,
+            wake,
+            grant: RefCell::new(None),
+            resume_key: RefCell::new(None),
+            presented: Cell::new(false),
+            verified: Cell::new(0),
+            frame_time: Cell::new(0),
             display_request: Cell::new(None),
             quality_request: Cell::new(None),
             input_paused: Rc::new(Cell::new(true)),
@@ -740,7 +774,7 @@ pub fn RemotePanel(
             files: RefCell::new(None),
             clipboard: RefCell::new(None),
             data_consent: std::array::from_fn(|_| LocalDataApproval::default()),
-            password_submission: RefCell::new(None),
+            prompt_after_cleanup: Cell::new(false),
         });
         RETAINED_RUNS.with(|runs| runs.borrow_mut().push(run.clone()));
         pending_cleanup.set(retained_count());
@@ -780,7 +814,6 @@ pub fn RemotePanel(
                     audio_ready,
                     displays,
                     display_switching,
-                    password_offer,
                     route,
                     statistics,
                     quality,
@@ -792,6 +825,12 @@ pub fn RemotePanel(
                                 .try_with_untracked(|scope| scope == &activity_scope)
                                 == Some(true)
                         {
+                            observation.frame_time.set(js_sys::Date::now() as u64);
+                            if !observation.presented.replace(true)
+                                && observation.replacement.is_some()
+                            {
+                                wake.clear();
+                            }
                             let route = match path {
                                 SelectedPath::Direct => Some(SessionRoute::Direct),
                                 SelectedPath::Relay => Some(SessionRoute::Relay),
@@ -820,6 +859,9 @@ pub fn RemotePanel(
                 attempt.stopped = true;
             }
             let was_cancelled = run.cancelled.get();
+            if generation.try_get_untracked() == Some(revision) {
+                wake.ended(&run, result.is_err());
+            }
             if was_cancelled {
                 run.diagnostics.failure(ConnectionFailure::Cancelled);
             } else if result.is_err()
@@ -834,6 +876,9 @@ pub fn RemotePanel(
             {
                 peer.record_unclassified_failure();
             }
+            let path_error = !was_cancelled
+                && result.is_err()
+                && crate::wake::route_failure(run.first_failure());
             run.cancel();
             run.diagnostics.mark(ConnectionStage::Stopped);
             if generation.try_get_untracked() == Some(revision) {
@@ -850,33 +895,19 @@ pub fn RemotePanel(
                 let _ = route.try_set(None);
                 let _ = statistics.try_set(None);
                 let _ = quality.try_set(QualitySnapshot::default());
-                let _ = password_offer.try_set(None);
-                let _ = remote_password.try_set(Zeroizing::new(String::new()));
                 let _ = status.try_set(t("连接已停止。", "Connection stopped.").into());
                 if !was_cancelled && let Err(error) = result {
                     let _ = problem.try_set(error);
                 }
             }
-            // MiniRTC pins its selected pair and DTLS lifetime. A changed route
-            // starts a fresh approval flow only after the previous owner is gone.
-            if run.reconnect_after_cleanup.get() && generation.try_get_untracked() == Some(revision)
+            // Access tokens are shorter lived than a phone lock. Revalidate
+            // before cleanup as well as before creating a replacement.
+            if generation.try_get_untracked() == Some(revision)
+                && wake.pending.get_untracked()
+                && window().navigator().on_line()
             {
-                let _ = status.try_set(
-                    t(
-                        "网络已变化，正在等待联网并重新申请会话…",
-                        "Network changed. Waiting to reconnect and request a new session…",
-                    )
-                    .into(),
-                );
-                for _ in 0..120 {
-                    if !run.reconnect_after_cleanup.get()
-                        || generation.try_get_untracked() != Some(revision)
-                        || web_sys::window().is_some_and(|w| w.navigator().on_line())
-                    {
-                        break;
-                    }
-                    TimeoutFuture::new(250).await;
-                }
+                let mut sdk = run.sdk.lock().await;
+                let _ = recovery::refresh_if_due(&mut sdk).await;
             }
             let cleanup = run.cleanup().await;
             release_clean_run(&run);
@@ -885,15 +916,53 @@ pub fn RemotePanel(
                 let _ = active.try_set(false);
                 if !run.has_pending_cleanup() {
                     let _ = owner.try_set_value(None);
-                    if !was_cancelled
-                        && run.reconnect_after_cleanup.get()
-                        && cleanup.is_empty()
-                        && web_sys::window().is_some_and(|w| w.navigator().on_line())
-                    {
-                        let _ = reconnect_generation.try_set(Some(revision));
-                    }
+                }
+                // Do not open a stale prompt after cancellation, sign-out, route
+                // change, a replacement run or an uncertain create response.
+                if run.prompt_after_cleanup.get()
+                    && !was_cancelled
+                    && !wake.pending.get_untracked()
+                    && run.replacement.is_none()
+                    && switch_after_cleanup.get_untracked().is_none()
+                    && session_revision.try_get_untracked() == Some(account_session)
+                    && owner.get_value().is_none()
+                    && retained_count() == 0
+                    && cleanup.is_empty()
+                    && target
+                        .get_untracked()
+                        .is_some_and(|host| host.destination == run.original.destination)
+                {
+                    show_code_prompt();
+                    return;
+                }
+                if wake.pending.get_untracked() {
+                    status.set(
+                        t(
+                            "等待网络恢复后继续远程桌面…",
+                            "Waiting to resume the remote desktop…",
+                        )
+                        .into(),
+                    );
+                }
+                // A suspended old peer gets its normal wake attempt first. If
+                // the replacement itself cannot connect, ask rather than loop.
+                if path_error
+                    && (!wake.pending.get_untracked() || run.replacement.is_some())
+                    && recovery::foreground()
+                    && window().navigator().on_line()
+                    && retained_count() == 0
+                    && cleanup.is_empty()
+                {
+                    wake.clear();
+                    route_failed.set(true);
+                    tools_open.set(false);
+                    options_open.set(false);
+                    switch_dialog.set(!using_relay());
+                } else if switch_after_cleanup.get_untracked().is_none() {
+                    switch_dialog.set(false);
                 }
                 if !cleanup.is_empty() {
+                    switch_after_cleanup.set(None);
                     let _ = problem.try_update(|message| {
                         let previous = std::mem::take(message);
                         *message = i18n::join_feedback(
@@ -906,16 +975,13 @@ pub fn RemotePanel(
         });
     };
 
-    let stop = move |_| {
-        reconnect_generation.set(None);
+    let stop_session = move || {
+        wake.clear();
         if let Some(run) = owner.get_value() {
-            run.reconnect_after_cleanup.set(false);
             run.cancel();
         }
         picture.set(false);
         data_ready.set(false);
-        password_offer.set(None);
-        remote_password.set(Zeroizing::new(String::new()));
         status.set(
             t(
                 "画面已停止，正在清理授权…",
@@ -923,6 +989,11 @@ pub fn RemotePanel(
             )
             .into(),
         );
+    };
+    let stop = move |_| {
+        switch_after_cleanup.set(None);
+        switch_dialog.set(false);
+        stop_session();
     };
     let retry_cleanup = move |_| {
         let runs = RETAINED_RUNS.with(|runs| runs.borrow().clone());
@@ -944,35 +1015,92 @@ pub fn RemotePanel(
         target.set(None);
     };
     let close = move |_| close_connection();
-    let show_code_prompt = move || {
-        clear_code_password();
-        if let Some(prompt) = code_dialog.get_untracked() {
-            if let Some(dialog) = remote_dialog.get_untracked() {
-                dialog.close();
+    let retry_connection = move || start(None, None);
+    let can_switch = move || {
+        switch_after_cleanup.get().is_none()
+            && (active.get()
+                || (pending_cleanup.get() == 0
+                    && (route_failed.get()
+                        || (using_relay() && problem.with(|message| !message.is_empty())))))
+            && !wake.pending.get()
+    };
+    let ask_to_switch = move |_| {
+        if untrack(can_switch) {
+            if let Some(run) = owner.get_value()
+                && let Some(sender) = run.shortcut_sender.borrow().as_ref()
+            {
+                let _ = sender.send(BrowserInputEvent::ReleaseAll);
             }
-            let _ = prompt.show_modal();
+            switch_dialog.set(true);
         }
     };
-    let retry_connection = move || {
-        if by_code() {
-            show_code_prompt();
-        } else {
-            start(None);
+    let confirm_switch = move |_| {
+        if !switch_dialog.get_untracked() || !untrack(can_switch) {
+            return;
+        }
+        switch_dialog.set(false);
+        switch_after_cleanup.set(Some((
+            generation.get_untracked(),
+            session_revision.get_untracked(),
+        )));
+        if active.get_untracked() {
+            stop_session();
+        }
+    };
+    Effect::new(move |_| {
+        let Some((attempt, account)) = switch_after_cleanup.get() else {
+            return;
+        };
+        if active.get() {
+            return;
+        }
+        untrack(|| {
+            switch_after_cleanup.set(None);
+            if generation.get_untracked() != attempt
+                || session_revision.get_untracked() != account
+                || target.get_untracked().is_none()
+                || retained_count() != 0
+                || pending_cleanup.get_untracked() != 0
+                || !recovery::foreground()
+            {
+                return;
+            }
+            options.update(|draft| {
+                draft.path_mode = if draft.path_mode == "relay_only" {
+                    "direct_only"
+                } else {
+                    "relay_only"
+                }
+                .into()
+            });
+            problem.set(String::new());
+            route_failed.set(false);
+            retry_connection();
+        });
+    });
+    let continue_code = move |credential| {
+        if !active.get_untracked()
+            && untrack(by_code)
+            && let Some(prompt) = code_dialog.get_untracked()
+            && prompt.open()
+            && let Some(dialog) = remote_dialog.get_untracked()
+            && dialog.show_modal().is_ok()
+        {
+            clear_code_password();
+            prompt.close();
+            problem.set(String::new());
+            start(Some(credential), None);
         }
     };
     let submit_code_password = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        if let Some(input) = code_password.get_untracked()
-            && let Some(prompt) = code_dialog.get_untracked()
-            && let Some(dialog) = remote_dialog.get_untracked()
-        {
+        if let Some(input) = code_password.get_untracked() {
             let mut password = Zeroizing::new(input.value());
-            if !(12..=1024).contains(&password.len()) || dialog.show_modal().is_err() {
-                return;
+            if (12..=1024).contains(&password.len()) {
+                continue_code(CodeCredential::Password(Secret::from_text(std::mem::take(
+                    &mut *password,
+                ))));
             }
-            clear_code_password();
-            prompt.close();
-            start(Some(Secret::from_text(std::mem::take(&mut *password))));
         }
     };
     let play = move || {
@@ -994,46 +1122,6 @@ pub fn RemotePanel(
             set_playback_muted.run(false);
         }
     });
-    let submit_password = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        if !active.get_untracked() {
-            return;
-        }
-        let Some(offer) = password_offer.get_untracked() else {
-            return;
-        };
-        let Some(run) = owner.get_value() else {
-            return;
-        };
-        if run.check().is_err() || run.password_submission.borrow().is_some() {
-            return;
-        }
-        if !remote_password.with(|value| (1..=1024).contains(&value.len())) {
-            problem.set(
-                t(
-                    "请输入不超过 1024 个 UTF-8 字节的远控密码。",
-                    "Enter a remote access password of at most 1024 UTF-8 bytes.",
-                )
-                .into(),
-            );
-            return;
-        }
-        let mut password = String::new();
-        remote_password.update(|value| password = std::mem::take(&mut **value));
-        *run.password_submission.borrow_mut() = Some(PasswordSubmission {
-            offer,
-            password: Secret::from_text(password),
-        });
-        password_offer.set(None);
-        problem.set(String::new());
-        status.set(
-            t(
-                "正在核验本次请求的密码授权…",
-                "Verifying password authorization for this request…",
-            )
-            .into(),
-        );
-    };
     let toggle_fullscreen = move |_| {
         let revision = generation.get_untracked();
         match change_remote_fullscreen() {
@@ -1097,16 +1185,22 @@ pub fn RemotePanel(
         }
     });
 
-    Effect::new(move |_| {
-        if let Some(revision) = reconnect_generation.get() {
-            untrack(|| {
-                reconnect_generation.set(None);
-                if generation.get_untracked() == revision && !active.get_untracked() {
-                    retry_connection();
-                }
-            });
-        }
-    });
+    recovery::Monitor {
+        api,
+        owner,
+        active,
+        generation,
+        target,
+        pending_cleanup,
+        status,
+        problem,
+        playback_blocked,
+        resume: UnsyncCallback::new(move |(intent, host): (Intent, RemoteTarget)| {
+            options.set(host.options);
+            start(None, Some(intent));
+        }),
+    }
+    .install(wake, activity.scope);
     // A launch comes from the device action. Mount the media element before starting,
     // and consume the intent once even if the dialog or another signal notifies again.
     Effect::new(move |previous: Option<Option<(u64, RemoteDestination)>>| {
@@ -1136,13 +1230,18 @@ pub fn RemotePanel(
             }
             let key = (revision, host.destination);
             if previous.as_ref() != Some(&key) {
-                reset();
+                let cold = wake.cold.get_value().filter(|intent| {
+                    host.options == intent.target(String::new()).options
+                        && key.1 == RemoteDestination::Device(intent.device.clone())
+                });
+                wake.cold.set_value(None);
+                if cold.is_none() {
+                    reset();
+                }
                 options.set(host.options);
                 problem.set(String::new());
-                if use_code {
-                    show_code_prompt();
-                } else if dialog.open() || dialog.show_modal().is_ok() {
-                    start(None);
+                if dialog.open() || dialog.show_modal().is_ok() {
+                    start(None, cold);
                 }
             }
             Some(key)
@@ -1199,31 +1298,10 @@ pub fn RemotePanel(
         toolbar_hidden.set(false);
         schedule_toolbar();
     };
-    let open_tool = move |section: &'static str, data_panel: bool| {
+    let current_tool = RwSignal::new("");
+    let open_tool = move |section: &'static str| {
+        current_tool.set(section);
         tools_open.set(true);
-        request_animation_frame(move || {
-            if let Some(document) = web_sys::window().and_then(|window| window.document()) {
-                if data_panel
-                    && let Ok(Some(details)) =
-                        document.query_selector("#remote-operation-center .remote-data-panel")
-                {
-                    let _ = details.set_attribute("open", "");
-                }
-                if let Some(element) = document.get_element_by_id(section) {
-                    element.scroll_into_view();
-                }
-            }
-        });
-    };
-    let toolbar_handle = NodeRef::<leptos::html::Button>::new();
-    let collapse_toolbar = move |_| {
-        toolbar_timeout.set_value(None);
-        toolbar_hidden.set(true);
-        request_animation_frame(move || {
-            if let Some(handle) = toolbar_handle.get() {
-                let _ = handle.focus();
-            }
-        });
     };
     let can_send_shortcut =
         move || picture.get() && shortcuts_ready.get() && !display_switching.get();
@@ -1249,6 +1327,15 @@ pub fn RemotePanel(
         }
     };
     view! {
+        <Show when=move || wake.pending.get() && target.with(Option::is_none)>
+            <super::TaskDialog open=Signal::derive(move || wake.pending.get() && target.with(Option::is_none))
+                label=Signal::derive(move || t("恢复连接", "Resume connection").to_owned())
+                on_close=Callback::new(move |_| wake.clear())>
+                <h2>{move || t("正在恢复远程桌面…", "Resuming desktop…")}</h2>
+                <p role="status">{move || status.get()}</p>
+                <button class="secondary" type="button" on:click=move |_| wake.clear()>{move || t("取消恢复", "Cancel reconnect")}</button>
+            </super::TaskDialog>
+        </Show>
         <Show when=move || target.get().is_some()>
             <dialog id="remote-code-password" node_ref=code_dialog class="task-dialog"
                 aria-labelledby="remote-code-heading"
@@ -1266,36 +1353,44 @@ pub fn RemotePanel(
                         } />
                     <p class="form-error" role="alert">{move || problem.get()}</p>
                     <div class="remote-code-actions">
-                        <button class="secondary" type="button" on:click=close>{move || t("取消", "Cancel")}</button>
+                        <button class="secondary request-confirmation" type="button" on:click=move |_| continue_code(CodeCredential::Confirm)>{move || t("请求确认", "Request confirmation")}</button>
                         <button class="primary" type="submit" disabled=move || !code_password_valid.get()>{move || t("连接", "Connect")}</button>
                     </div>
                 </form>
             </dialog>
-            <dialog node_ref=remote_dialog id="remote-session" class="remote-session"
-                class:remote-streaming=move || picture.get() && !files_only()
-                class:remote-tools-open=move || tools_open.get()
-                class:remote-connecting=connecting
+            <dialog node_ref=remote_dialog class="remote-frame"
                 aria-label=move || target.get().map(|host| host.name).unwrap_or_else(|| t("远程会话", "Remote session").into())
                 on:click=move |_| unlock_sound.run(())
                 on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); reset(); target.set(None); }>
-                <Show when=move || picture.get() && !files_only() && !fullscreen.get()>
-                    <div class="remote-title-row">
-                        <span class="remote-tab"><span class="presence-dot online"></span>
-                            {move || target.get().map(|host| host.name).unwrap_or_default()}
-                        </span>
-                    </div>
-                </Show>
+                // HTML dialogs cannot enter fullscreen. Keep the modal for focus and
+                // Escape handling, but fullscreen its content, including all tools.
+                <div id="remote-session" class="remote-session"
+                    class:remote-streaming=move || picture.get() && !files_only()
+                    class:remote-tools-open=move || tools_open.get()
+                    class:remote-connecting=connecting>
                 <Show when=move || !toolbar_shown()>
-                    <button type="button" node_ref=toolbar_handle class="remote-toolbar-handle" title=move || t("显示会话工具", "Show session tools")
+                    <button type="button" class="remote-toolbar-handle" title=move || t("显示会话工具", "Show session tools")
                         aria-label=move || t("显示会话工具", "Show session tools")
-                        on:pointerenter=move |_| { if fullscreen.get_untracked() { show_toolbar(); } }
+                        on:pointerenter=move |event: leptos::ev::PointerEvent| {
+                            // Touch produces pointerenter before click. Keep the handle
+                            // under the finger until click so it cannot trigger a tool.
+                            if event.pointer_type() == "mouse" && fullscreen.get_untracked() {
+                                show_toolbar();
+                            }
+                        }
                         on:click=move |_| show_toolbar()>
                         <SessionGlyph path="M5 9l7 7 7-7" />
                     </button>
                 </Show>
                 <header class="remote-toolbar" hidden=move || !toolbar_shown()
                     on:pointermove=move |_| schedule_toolbar()
-                    on:focusin=move |_| toolbar_pinned.set(true)
+                    on:focusin=move |event: leptos::ev::FocusEvent| {
+                        let keyboard_focus = event.target()
+                            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+                            .is_some_and(|element| element.matches(":focus-visible").unwrap_or(true));
+                        toolbar_pinned.set(keyboard_focus);
+                    }
+                    on:keydown=move |_| toolbar_pinned.set(true)
                     on:focusout=move |event: leptos::ev::FocusEvent| {
                         let remains_in_toolbar = event.related_target()
                             .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
@@ -1313,38 +1408,20 @@ pub fn RemotePanel(
                             <h2 id="remote-session-title" title=move || target.get().map(|host| host.name).unwrap_or_default()>{move || target.get().map(|host| host.name).unwrap_or_default()}</h2>
                         </div>
                         <p role="status">{move || status.get()}</p>
-                    </div>
-                    <div class="remote-actions">
-                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
-                            aria-label=move || t("显示器", "Displays") title=move || t("显示器", "Displays")
-                            on:click=move |_| open_tool("remote-playback-title", false)><Glyph icon=Icon::Monitor /></button>
-                        <span class="retry-cleanup-slot"><Show when=move || pending_cleanup.get() != 0 && !active.get()><button class="secondary session-tool" type="button" title=move || t("重试清理", "Retry cleanup") on:click=retry_cleanup><SessionGlyph path="M20 5v5h-5 M20 10a8 8 0 1 0 0 5" /><span class="visually-hidden">{move || t("重试清理", "Retry cleanup")}</span></button></Show></span>
-                        <button class="secondary session-tool" type="button" title=move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") } on:click=toggle_fullscreen>
-                            <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=move || if fullscreen.get() { "M3 9h6V3 M21 9h-6V3 M3 15h6v6 M21 15h-6v6" } else { "M9 3H3v6 M15 3h6v6 M3 15v6h6 M21 15v6h-6" } /></svg>
-                            <span class="visually-hidden">{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</span>
-                        </button>
-                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
-                            aria-label=move || t("键盘快捷键", "Keyboard shortcuts") title=move || t("键盘快捷键", "Keyboard shortcuts")
-                            on:click=move |_| open_tool("remote-shortcuts-title", false)><Glyph icon=Icon::Keyboard /></button>
-                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
-                            aria-label=move || t("剪贴板", "Clipboard") title=move || t("剪贴板", "Clipboard")
-                            on:click=move |_| open_tool("remote-clipboard-title", true)><Glyph icon=Icon::Copy /></button>
-                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
-                            aria-label=move || t("文件传输", "File transfer") title=move || t("文件传输", "File transfer")
-                            on:click=move |_| open_tool("remote-files-title", true)><Glyph icon=Icon::Folder /></button>
-                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
-                            aria-label=move || t("画质", "Quality") title=move || t("画质", "Quality")
-                            on:click=move |_| open_tool("remote-video-quality", false)><SessionGlyph path="M4 18a8 8 0 1 1 16 0m-8-2 4-6" /></button>
-                        <button hidden=move || !picture.get() || route.with(Option::is_none) class="secondary session-network" type="button"
-                            title=move || statistics.with(|value| connection_summary(value.as_ref())) on:click=move |_| open_tool("remote-performance-title", false)>
+                        <super::BrandMark small=true />
+                        <button hidden=move || !picture.get() || route.with(Option::is_none) class="session-network" type="button"
+                            title=move || statistics.with(|value| connection_summary(value.as_ref())) on:click=move |_| open_tool("remote-performance-title")>
                             <span class="presence-dot online"></span>
                             <span class="session-network-label">{move || {
                                 let Some(path) = route.get() else { return String::new() };
-                                let mut label = match path {
-                                    SelectedPath::Direct => t("直连", "Direct"),
-                                    SelectedPath::Relay => t("中继", "Relay"),
-                                    SelectedPath::Mixed => t("混合路径", "Mixed route"),
-                                }.to_owned();
+                                match path {
+                                    SelectedPath::Direct => "P2P",
+                                    SelectedPath::Relay => t("中转", "Relay"),
+                                    SelectedPath::Mixed => t("混合", "Mixed"),
+                                }.to_owned()
+                            }}</span>
+                            <span class="session-stats">{move || {
+                                let mut label = String::new();
                                 statistics.with(|value| {
                                     if let Some(stats) = value {
                                         if let Some(ms) = stats.sample.rtt_ms {
@@ -1358,18 +1435,35 @@ pub fn RemotePanel(
                                 label
                             }}</span>
                         </button>
-                        <button hidden=files_only node_ref=tools_toggle class="secondary session-tool" type="button" title=move || t("会话工具", "Session tools") aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| tools_open.update(|open| *open = !*open)><Glyph icon=Icon::More /><span class="visually-hidden">{move || t("会话工具", "Session tools")}</span></button>
-                        <button hidden=move || !picture.get() class="secondary session-tool" type="button"
-                            disabled=move || tools_open.get() title=move || t("收起工具栏", "Collapse toolbar") on:click=collapse_toolbar>
-                            <SessionGlyph path="M5 15l7-7 7 7" />
-                            <span class="visually-hidden">{move || t("收起工具栏", "Collapse toolbar")}</span>
+                    </div>
+                    <div class="remote-actions">
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut session-extra" type="button"
+                            aria-label=move || t("显示器", "Displays") title=move || t("显示器", "Displays")
+                            on:click=move |_| open_tool("remote-playback-title")><Glyph icon=Icon::Monitor /><span class="session-caption" aria-hidden="true">{move || t("显示器", "Screen")}</span></button>
+                        <span class="retry-cleanup-slot"><Show when=move || pending_cleanup.get() != 0 && !active.get()><button class="secondary session-tool" type="button" title=move || t("重试清理", "Retry cleanup") on:click=retry_cleanup><SessionGlyph path="M20 5v5h-5 M20 10a8 8 0 1 0 0 5" /><span class="visually-hidden">{move || t("重试清理", "Retry cleanup")}</span></button></Show></span>
+                        <button class="secondary session-tool session-fullscreen" type="button" aria-label=move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") } title=move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") } on:click=toggle_fullscreen>
+                            <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d=move || if fullscreen.get() { "M3 9h6V3 M21 9h-6V3 M3 15h6v6 M21 15h-6v6" } else { "M9 3H3v6 M15 3h6v6 M3 15v6h6 M21 15v6h-6" } /></svg>
+                            <span class="session-caption">{move || if fullscreen.get() { t("退出全屏", "Exit fullscreen") } else { t("全屏", "Fullscreen") }}</span>
                         </button>
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
+                            aria-label=move || t("键盘快捷键", "Keyboard shortcuts") title=move || t("键盘快捷键", "Keyboard shortcuts")
+                            on:click=move |_| open_tool("remote-shortcuts-title")><Glyph icon=Icon::Keyboard /><span class="session-caption" aria-hidden="true">{move || t("快捷键", "Keys")}</span></button>
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut session-extra" type="button"
+                            aria-label=move || t("剪贴板", "Clipboard") title=move || t("剪贴板", "Clipboard")
+                            on:click=move |_| open_tool("remote-clipboard-title")><Glyph icon=Icon::Copy /><span class="session-caption" aria-hidden="true">{move || t("剪贴板", "Clipboard")}</span></button>
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut" type="button"
+                            aria-label=move || t("文件传输", "File transfer") title=move || t("文件传输", "File transfer")
+                            on:click=move |_| open_tool("remote-files-title")><Glyph icon=Icon::Folder /><span class="session-caption" aria-hidden="true">{move || t("文件", "Files")}</span></button>
+                        <button hidden=move || !picture.get() class="secondary session-tool session-shortcut session-extra" type="button"
+                            aria-label=move || t("画质", "Quality") title=move || t("画质", "Quality")
+                            on:click=move |_| open_tool("remote-video-quality")><SessionGlyph path="M4 18a8 8 0 1 1 16 0m-8-2 4-6" /><span class="session-caption" aria-hidden="true">{move || t("画质", "Quality")}</span></button>
+                        <button hidden=files_only node_ref=tools_toggle class="secondary session-tool session-more" type="button" title=move || t("会话工具", "Session tools") aria-haspopup="dialog" aria-expanded=move || tools_open.get().to_string() aria-controls="remote-operation-center" on:click=move |_| { current_tool.set(""); tools_open.update(|open| *open = !*open); }><Glyph icon=Icon::More /><span class="visually-hidden">{move || t("会话工具", "Session tools")}</span><span class="session-caption" aria-hidden="true">{move || t("更多", "More")}</span></button>
                         <button class="danger session-disconnect" type="button"
-                            on:click=stop disabled=move || !active.get()>
-                            <SessionGlyph path="M7 7h10v10H7z" />
-                            {move || if picture.get() || files_only() && data_ready.get() { t("断开", "Disconnect") } else { t("取消连接", "Cancel connection") }}
+                            on:click=stop disabled=move || !active.get() && !wake.pending.get()>
+                            <SessionGlyph path="M12 2v10 M7 4.6a9 9 0 1 0 10 0" />
+                            <span class="session-end-text">{move || if picture.get() || files_only() && data_ready.get() { t("断开", "Disconnect") } else { t("取消连接", "Cancel connection") }}</span>
                         </button>
-                        <button class="secondary session-tool" type="button" title=move || t("关闭", "Close") on:click=close><SessionGlyph path="M6 6l12 12 M18 6 6 18" /><span class="visually-hidden">{move || t("关闭", "Close")}</span></button>
+                        <button class="secondary session-tool session-dismiss" type="button" title=move || t("关闭", "Close") on:click=close><SessionGlyph path="M6 6l12 12 M18 6 6 18" /><span class="visually-hidden">{move || t("关闭", "Close")}</span></button>
                     </div>
                 </header>
                 <div class="remote-progress-slot">
@@ -1396,16 +1490,17 @@ pub fn RemotePanel(
                             }
                         }}</p>
                         <ol class="connection-steps" aria-label=move || t("连接进度", "Connection progress")>
-                            {[("对方接受", "Approval"), ("建立加密通道", "Secure channel"), ("加载画面", "First frame")].into_iter().enumerate().map(|(index, (zh, en))| view! {
+                            {[("验证访问", "Verify access"), ("建立加密通道", "Secure channel"), ("加载画面", "First frame")].into_iter().enumerate().map(|(index, (zh, en))| view! {
                                 <li class:reached={move || usize::from(phase.get()) >= index}
                                     aria-current=move || (usize::from(phase.get()) == index).then_some("step")>
                                     <i></i>{move || t(zh, en)}
                                 </li>
                             }).collect_view()}
                         </ol>
-                        <time>{move || { let seconds = connection_seconds.get(); format!("{:02}:{:02}", seconds / 60, seconds % 60) }}</time>
+                        <time>{move || { let seconds = connection_seconds.get(); let path = if using_relay() { t("中转", "Relay") } else { "P2P" }; format!("{path} · {:02}:{:02}", seconds / 60, seconds % 60) }}</time>
                         <div class="connection-card-actions">
                             <button type="button" class="secondary" on:click=close>{move || t("取消", "Cancel")}</button>
+                            <button type="button" class="secondary switch-route" aria-haspopup="dialog" disabled=move || !can_switch() on:click=ask_to_switch>{switch_label}</button>
                             <Show when=move || playback_blocked.get()>
                                 <button class="primary" type="button" on:click=move |_| play()>{move || t("开始播放", "Start playback")}</button>
                             </Show>
@@ -1413,11 +1508,12 @@ pub fn RemotePanel(
                     </section>
                 </Show>
                 <Show when=move || tools_open.get() && !files_only()>
-                    <section id="remote-operation-center" class="remote-operation-center" aria-label=move || t("会话工具", "Session tools")>
+                    <dialog node_ref=tools_dialog id="remote-operation-center" class="remote-operation-center" data-tool=move || current_tool.get() aria-label=move || t("会话工具", "Session tools")
+                        on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); tools_open.set(false); }>
                         <header class="operation-center-head"><h3>{move || t("会话工具", "Session tools")}</h3><button class="text-button" type="button" on:click=move |_| {
                             tools_open.set(false);
                             if let Some(toggle) = tools_toggle.get() { let _ = toggle.focus(); }
-                        }>{move || t("收起", "Hide")}</button></header>
+                        }>{move || t("关闭", "Close")}</button></header>
                         <section class="operation-section" aria-labelledby="remote-playback-title">
                         <h3 id="remote-playback-title">{move || t("显示与播放", "Display and playback")}</h3>
                         <RemoteDisplaySelector snapshot=displays switching=display_switching active select=select_display />
@@ -1479,7 +1575,7 @@ pub fn RemotePanel(
                                 }
                             }>{move || t("导出脱敏诊断", "Export redacted diagnostics")}</button>
                         </section>
-                    </section>
+                    </dialog>
                 </Show>
                 <Show when=files_only><section class="file-session-stage" aria-label=move || t("仅传文件", "Files only")><RemoteDataPanel owner=owner ready=data_ready files_only=true /></section></Show>
                 <div hidden=files_only class="remote-stage" class:original-size=move || original_size.get() && picture.get()
@@ -1488,12 +1584,10 @@ pub fn RemotePanel(
                         on:loadedmetadata=move |_| play()
                         on:playing=move |_| playback_blocked.set(false)
                         class=move || if picture.get() { "remote-video visible" } else { "remote-video" } aria-label=move || t("远程屏幕", "Remote screen") />
-                    <Show when=move || options.with(|draft| draft.permissions.input) && active.get()>
-                        <textarea id="remote-input-text" class="remote-input-text" disabled=move || display_switching.get() || !data_ready.get() aria-label=move || t("发送到远程设备的文本", "Text to send to the remote device") placeholder=move || t("点击后输入文本或使用输入法", "Click to type text or use your input method") rows="1"></textarea>
-                    </Show>
                     <Show when=move || !picture.get() || playback_blocked.get()>
                         <div class="remote-wait"><super::WorkspaceIcon kind=super::Section::Desktop /><h3>{move || {
-                            if !active.get() { t("会话未连接", "Session disconnected") }
+                            if !active.get() && wake.pending.get() { t("正在恢复连接…", "Resuming connection…") }
+                            else if !active.get() { t("会话未连接", "Session disconnected") }
                             else if playback_blocked.get() { t("浏览器需要你手动开始播放", "Your browser requires you to start playback") }
                             else if display_switching.get() { t("正在切换显示器", "Switching displays") }
                             else { match phase.get() {
@@ -1509,31 +1603,46 @@ pub fn RemotePanel(
                         </div>
                     </Show>
                 </div>
-                <Show when=move || password_offer.get().is_some() && active.get()>
-                    <form class="policy-form remote-password" on:submit=submit_password>
-                        <h3>{move || t("用密码授权本次访问", "Authorize this request with a password")}</h3>
-                        <p>{move || t("请输入远程设备的访问密码。", "Enter the remote device's access password.")}</p>
-                        <label for="remote-access-password">{move || t("远控密码", "Remote access password")}</label>
-                        <input id="remote-access-password" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="1024" prop:value=move || remote_password.with(|value| value.to_string()) on:input=move |event| {
-                            let value = Zeroizing::new(event_target_value(&event));
-                            if value.len() <= 1024 { remote_password.set(value); }
-                        } />
-                        <button class="primary" type="submit" disabled=move || remote_password.with(|value| value.is_empty())>{move || t("仅授权本次请求", "Authorize this request only")}</button>
-                    </form>
-                </Show>
                 </div>
-                <footer class="remote-footer">
-                    <div class="remote-permission-controls"><button class="secondary" type="button" hidden=by_code aria-controls="remote-permissions" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限与连接方式", "Access and connection")}</button><span>{move || approved_paths.with(|paths| if paths.is_empty() {
+                <super::TaskDialog open=switch_dialog.into()
+                    label=Signal::derive(move || switch_title().to_owned())
+                    on_close=Callback::new(move |_| switch_dialog.set(false))>
+                    <h2>{switch_title}</h2>
+                    <p>{move || if !active.get() && using_relay() {
+                        t("将重新申请 P2P 直连，仍需获得对方授权。", "A new P2P request still requires authorization.")
+                    } else if route_failed.get() {
+                        t("中转会通过服务器转发加密数据，仅用于本次连接。", "A server forwards encrypted traffic for this connection only.")
+                    } else {
+                        t("切换将先断开当前连接，再重新申请访问。未完成的文件传输会停止。", "This disconnects the current session and requests access again. Pending file transfers will stop.")
+                    }}</p>
+                    <p hidden=move || !by_code()>{move || t("如果需要，请重新输入密码或请求对方确认。", "If needed, re-enter the password or ask for confirmation.")}</p>
+                    <div class="remote-code-actions route-confirm">
+                        <button class="secondary" type="button" on:click=move |_| switch_dialog.set(false)>{move || t("取消", "Cancel")}</button>
+                        <button class="primary" type="button" disabled=move || !can_switch() on:click=confirm_switch>{switch_label}</button>
+                    </div>
+                </super::TaskDialog>
+                <footer class="remote-footer" class:has-remote-input=move || options.with(|v| v.permissions.input && !v.permissions.files_only) && active.get()>
+                    <div class="remote-permission-controls"><button class="secondary" type="button" hidden=by_code aria-controls="remote-permissions" aria-haspopup="dialog" aria-expanded=move || options_open.get().to_string() on:click=move |_| options_open.update(|open| *open = !*open)>{move || t("权限", "Access")}</button>
+                        <button type="button" class="secondary switch-route" hidden=move || !can_switch() aria-haspopup="dialog" on:click=ask_to_switch>{switch_label}</button><span>{move || approved_paths.with(|paths| if paths.is_empty() {
                         t("权限按本次请求授予", "Access is granted per request").to_owned()
                     } else {
-                        localized_format!("获准路径：{}", "Approved paths: {}", password_paths(paths))
+                        localized_format!("获准路径：{}", "Approved paths: {}", approved_path_names(paths))
                     })}</span></div>
-                    <div id="remote-permissions" class="remote-permissions" hidden=move || by_code() || !options_open.get()>
-                        <AccessFields options disabled=Signal::derive(move || active.get()) />
-                    </div>
-                    <button class="primary" type="button" on:click=move |_| retry_connection() disabled=move || active.get() || !options.with(|draft| draft.permissions.valid())>{move || t("重新连接", "Reconnect")}</button>
+                    <Show when=move || options.with(|draft| draft.permissions.input && !draft.permissions.files_only) && active.get()>
+                        <textarea on:focus=move |_| toolbar_pinned.set(true) on:blur=move |_| toolbar_pinned.set(false) id="remote-input-text" class="remote-input-text" disabled=move || display_switching.get() || !data_ready.get() aria-label=move || t("发送到远程设备的文本", "Text to send to the remote device") placeholder=move || t("发送文字", "Type remotely") rows="1"></textarea>
+                    </Show>
+                    <super::TaskDialog open=Signal::derive(move || !by_code() && options_open.get())
+                        label=Signal::derive(move || t("会话权限", "Session permissions").to_owned())
+                        on_close=Callback::new(move |_| options_open.set(false))>
+                        <h2>{move || t("会话权限", "Session permissions")}</h2>
+                        <div id="remote-permissions" class="remote-permissions">
+                            <AccessFields options disabled=Signal::derive(move || active.get() || wake.pending.get()) />
+                        </div>
+                    </super::TaskDialog>
+                    <button class="primary" type="button" on:click=move |_| retry_connection() disabled=move || active.get() || switch_after_cleanup.get().is_some() || pending_cleanup.get() != 0 || !options.with(|draft| draft.permissions.valid())>{move || if route_failed.get() && !using_relay() { t("重试 P2P", "Retry P2P") } else { t("重新连接", "Reconnect") }}</button>
                 </footer>
                 <div class="remote-error-slot"><Show when=move || !problem.get().is_empty()><p class="error-message remote-error" role="alert" tabindex="0">{move || problem.get()}</p></Show></div>
+                </div>
             </dialog>
         </Show>
     }
@@ -1551,30 +1660,15 @@ where
     })
 }
 
-async fn run_session(
-    run: Rc<RemoteRun>,
-    target: SessionTarget,
-    requested: RequestedPermissions,
-    path_mode: String,
-    ui: SessionUi,
-) -> Result<(), String> {
-    let mode = PeerPathMode::parse(&path_mode).map_err(|problem| {
-        run.diagnostics.failure(problem.diagnostic_failure());
-        i18n::peer_error(&problem)
-    })?;
-    let identity = {
-        let mut sdk = run.sdk.lock().await;
-        browser_identity::load_or_register(&mut sdk)
-            .await
-            .map_err(|problem| -> String {
-                run.diagnostics.failure(match &problem {
-                    BrowserIdentityError::Management(problem) => problem.diagnostic_failure(),
-                    BrowserIdentityError::Storage => ConnectionFailure::IdentityStorageUnavailable,
-                    BrowserIdentityError::Corrupt => ConnectionFailure::IdentityInvalid,
-                    BrowserIdentityError::Revoked => ConnectionFailure::AuthorizationRevoked,
-                    BrowserIdentityError::Mismatch => ConnectionFailure::EndpointMismatch,
-                });
-                match problem {
+fn identity_error(run: &RemoteRun, problem: BrowserIdentityError) -> String {
+    run.diagnostics.failure(match &problem {
+        BrowserIdentityError::Management(problem) => problem.diagnostic_failure(),
+        BrowserIdentityError::Storage => ConnectionFailure::IdentityStorageUnavailable,
+        BrowserIdentityError::Corrupt => ConnectionFailure::IdentityInvalid,
+        BrowserIdentityError::Revoked => ConnectionFailure::AuthorizationRevoked,
+        BrowserIdentityError::Mismatch => ConnectionFailure::EndpointMismatch,
+    });
+    match problem {
                 BrowserIdentityError::Management(problem) => i18n::sdk_error(&problem).into(),
                 BrowserIdentityError::Storage => t(
                     "此浏览器无法提供受保护的持久身份存储。",
@@ -1596,31 +1690,113 @@ async fn run_session(
                     "The saved browser key does not match the enrolled device.",
                 )
                 .into(),
-            } })?
+            }
+}
+
+async fn run_session(
+    run: Rc<RemoteRun>,
+    target: SessionTarget,
+    requested: RequestedPermissions,
+    path_mode: String,
+    ui: SessionUi,
+) -> Result<(), String> {
+    let mode = PeerPathMode::parse(&path_mode).map_err(|problem| {
+        run.diagnostics.failure(problem.diagnostic_failure());
+        i18n::peer_error(&problem)
+    })?;
+    let (identity, binding) = {
+        let mut sdk = run.sdk.lock().await;
+        let binding = recovery::identity(&sdk)
+            .ok_or_else(|| t("请重新登录。", "Sign in again.").to_owned())?;
+        let identity = if let Some(intent) = &run.replacement {
+            if !intent.valid(js_sys::Date::now() as u64, binding) {
+                return Err(t("恢复请求已过期。", "Resume request expired.").into());
+            }
+            browser_identity::existing_controller(&mut sdk, &intent.controller).await
+        } else {
+            browser_identity::load_or_register(&mut sdk).await
+        };
+        let identity = identity.map_err(|problem| identity_error(&run, problem))?;
+        let key = identity.identity.browser_resume_key();
+        if let Some(intent) = &run.replacement
+            && !key
+                .as_ref()
+                .is_some_and(|key| intent.authentic(recovery::activity_id().as_deref(), key))
+        {
+            run.diagnostics.failure(ConnectionFailure::IdentityInvalid);
+            return Err(t(
+                "无法验证上次会话，请重新连接。",
+                "Could not verify the previous session. Reconnect manually.",
+            )
+            .into());
+        }
+        *run.resume_key.borrow_mut() = key;
+        (identity, binding)
     };
     run.diagnostics.mark(ConnectionStage::IdentityReady);
     run.check()?;
     let permissions = requested.scope();
-    run.request_created.set(true);
     run.diagnostics.mark(ConnectionStage::RequestSubmitting);
     let access_method = match &target {
         SessionTarget::Device { access, .. } => Some(*access),
         SessionTarget::Code { .. } => None,
     };
-    let creation = async {
+    let probing = matches!(
+        &target,
+        SessionTarget::Code {
+            credential: CodeCredential::Trusted,
+            ..
+        }
+    );
+    let validating = matches!(
+        &target,
+        SessionTarget::Code {
+            credential: CodeCredential::Password(_),
+            ..
+        }
+    );
+    let creation = {
         let sdk = run.sdk.lock().await;
+        run.check()?;
+        if let Some(intent) = &run.replacement
+            && (!recovery::foreground()
+                || !window().navigator().on_line()
+                || !recovery::identity(&sdk)
+                    .is_some_and(|current| intent.valid(js_sys::Date::now() as u64, current)))
+        {
+            run.cancel();
+            return Ok(());
+        }
+        run.request_created.set(true);
         match target {
-            SessionTarget::Code { code, password } => {
-                sdk.request_remote_device_code_with_id(
-                    &identity,
-                    run.id.clone(),
-                    code,
-                    permissions,
-                    path_mode,
-                    password,
-                )
-                .await
-            }
+            SessionTarget::Code { code, credential } => match credential {
+                CodeCredential::Password(password) => {
+                    sdk.request_remote_device_code_with_id(
+                        &identity,
+                        run.id.clone(),
+                        code,
+                        permissions,
+                        path_mode,
+                        password,
+                    )
+                    .await
+                }
+                CodeCredential::Trusted | CodeCredential::Confirm => {
+                    sdk.request_code_access(
+                        &identity,
+                        run.id.clone(),
+                        code,
+                        permissions,
+                        path_mode,
+                        if probing {
+                            CodeAccessKind::Trusted
+                        } else {
+                            CodeAccessKind::Confirm
+                        },
+                    )
+                    .await
+                }
+            },
             SessionTarget::Device { id, access } => {
                 let request = RemoteRequest {
                     id: run.id.clone(),
@@ -1631,14 +1807,11 @@ async fn run_session(
                 };
                 match access {
                     AccessMethod::TrustedDevice => sdk.create_trusted_remote(request).await,
-                    AccessMethod::LocalApproval | AccessMethod::Password => {
-                        sdk.create_remote(request).await
-                    }
+                    AccessMethod::LocalApproval => sdk.create_remote(request).await,
                 }
             }
         }
-    }
-    .await;
+    };
     let view = match creation {
         Ok(view) => view,
         Err(problem) => {
@@ -1654,7 +1827,18 @@ async fn run_session(
                 {
                     run.request_created.set(false);
                 }
-                if access_method.is_none() && matches!(status.as_u16(), 401 | 403) {
+                if mode == PeerPathMode::RelayOnly
+                    && access_method.is_some()
+                    && status.as_u16() == 403
+                {
+                    return Err(t("未获准中转。请检查访问权限和中转策略，或切回 P2P。", "Relay request denied. Check access and relay policies or switch back to P2P.").into());
+                }
+                if probing && status.as_u16() == 403 {
+                    run.prompt_after_cleanup.set(true);
+                    return Err(String::new());
+                }
+                if validating && matches!(status.as_u16(), 401 | 403) {
+                    run.prompt_after_cleanup.set(true);
                     return Err(t(
                         "无法验证设备识别码和临时密码。请检查后重试。",
                         "Couldn't verify the device code and temporary password. Check both and try again.",
@@ -1667,21 +1851,16 @@ async fn run_session(
     run.diagnostics.mark(ConnectionStage::RequestSubmitted);
     run.check()?;
     run.diagnostics.mark(ConnectionStage::AwaitApproval);
-    if access_method == Some(AccessMethod::Password) {
-        authorize_password(&run, &identity, &view, ui).await?;
-    }
-    ui.status(match access_method {
-        Some(AccessMethod::LocalApproval) => t(
-            "等待被控设备批准本次访问权限…",
-            "Waiting for the remote device to approve this request…",
-        ),
-        Some(AccessMethod::TrustedDevice) => {
-            t("正在核验受信设备授权…", "Checking trusted-device approval…")
-        }
-        Some(AccessMethod::Password) | None => t(
-            "正在核验本次密码授权…",
-            "Checking password approval for this request…",
-        ),
+    ui.status(if view.status == "pending" {
+        t(
+            "正在等待对方确认…",
+            "Waiting for the other device to confirm…",
+        )
+    } else {
+        t(
+            "正在验证本次访问权限…",
+            "Verifying access for this session…",
+        )
     });
     let approval_deadline = performance_ms()? + 60_000.0;
     loop {
@@ -1770,6 +1949,12 @@ async fn run_session(
             .into());
         }
     }
+    *run.grant.borrow_mut() = Intent::desktop(
+        &run.original,
+        &identity.device_id,
+        binding,
+        &permit.claims().permissions,
+    );
     run.diagnostics.bind_authority(permit.claims());
     run.diagnostics.mark(ConnectionStage::PermitReceived);
     run.check()?;
@@ -1888,18 +2073,18 @@ async fn run_session(
     let mut last_media_time = run.video.current_time();
     let mut previous_media_sample = None;
     loop {
+        if ui.generation.try_get_untracked() != Some(ui.revision) {
+            return Err(t("连接页面已更换。", "The connection page changed.").into());
+        }
         if peer.host_is_offerer()
             && network.generation.get() != observed_network
             && !run.cancelled.get()
         {
             run.diagnostics.mark(ConnectionStage::IceRestart);
-            run.reconnect_after_cleanup.set(true);
+            run.wake.suspend(&run);
             return Ok(());
         }
         run.check()?;
-        if ui.generation.try_get_untracked() != Some(ui.revision) {
-            return Err(t("连接页面已更换。", "The connection page changed.").into());
-        }
         if let Some(operation) = run.quality_request.take() {
             match operation {
                 QualityOperation::Query => peer.request_video_settings(None),
@@ -2027,6 +2212,7 @@ async fn run_session(
             peer.check_control_status()
                 .await
                 .map_err(|problem| diagnosed_peer_error(&peer, problem))?;
+            run.verified.set(js_sys::Date::now() as u64);
             last_control_check = now;
             // Diagnostics are optional observations. An unavailable statistic
             // cannot extend a lease or turn a healthy session into an error.
@@ -2070,115 +2256,6 @@ async fn run_session(
         }
         TimeoutFuture::new(150).await;
     }
-}
-
-async fn authorize_password(
-    run: &RemoteRun,
-    identity: &DeviceIdentity,
-    request: &RemoteView,
-    ui: SessionUi,
-) -> Result<(), String> {
-    let settings = managed_request(run, async {
-        run.sdk.lock().await.remote_password_offer(&run.id).await
-    })
-    .await?;
-    run.check()?;
-    if request.status != "pending"
-        || !settings.active
-        || !request
-            .permissions
-            .iter()
-            .all(|permission| settings.permissions.contains(permission))
-    {
-        run.diagnostics
-            .failure(ConnectionFailure::InvalidAuthorization);
-        return Err(t(
-            "主机密码授权未启用，或不允许本次请求的权限。请重新选择权限并创建请求。",
-            "The host's password authorization is inactive or does not cover the requested permissions. Choose permissions and create a new request.",
-        )
-        .into());
-    }
-    let offer = PasswordOffer::new(request, &settings);
-    let _ = ui.password_offer.try_set(Some(offer.clone()));
-    ui.status(t(
-        "核对主机允许的权限和路径，然后输入远控密码授权本次请求。",
-        "Review the host's allowed permissions and paths, then enter its remote access password for this request.",
-    ));
-    let deadline = performance_ms()? + 60_000.0;
-    let submitted = loop {
-        run.check()?;
-        if ui.generation.try_get_untracked() != Some(ui.revision) {
-            return Err(t("连接页面已更换。", "The connection page changed.").into());
-        }
-        if performance_ms()? >= deadline {
-            run.diagnostics.failure(ConnectionFailure::ApprovalTimeout);
-            return Err(t(
-                "本次密码授权等待超时，请重新请求。",
-                "Password authorization timed out. Submit a new request.",
-            )
-            .into());
-        }
-        if let Some(submitted) = run.password_submission.borrow_mut().take() {
-            break submitted;
-        }
-        TimeoutFuture::new(100).await;
-    };
-    let _ = ui.password_offer.try_set(None);
-    if submitted.offer != offer {
-        run.diagnostics
-            .failure(ConnectionFailure::InvalidAuthorization);
-        return Err(t(
-            "密码不再对应当前请求，请重新请求。",
-            "The password no longer belongs to the current request. Submit a new request.",
-        )
-        .into());
-    }
-    // Never submit a credential captured for an older nonce, policy, connection
-    // generation or host configuration revision. The signed SDK request and
-    // server CAS then enforce the same boundary through the final transaction.
-    let (current, current_settings) = managed_request(run, async {
-        let sdk = run.sdk.lock().await;
-        let current = sdk.remote(&run.id).await?;
-        let settings = sdk.remote_password_offer(&run.id).await?;
-        Ok((current, settings))
-    })
-    .await?;
-    run.check()?;
-    if current.status != "pending"
-        || !current_settings.active
-        || PasswordOffer::new(&current, &current_settings) != offer
-    {
-        run.diagnostics
-            .failure(ConnectionFailure::InvalidAuthorization);
-        return Err(t(
-            "本次请求或主机密码配置已变化，密码未提交。请重新请求。",
-            "The request or host password configuration changed. The password was not submitted. Create a new request.",
-        )
-        .into());
-    }
-    let approved = managed_request(run, async {
-        run.sdk
-            .lock()
-            .await
-            .authorize_remote_password(
-                identity,
-                &current,
-                offer.password_revision,
-                submitted.password,
-            )
-            .await
-    })
-    .await?;
-    run.check()?;
-    if approved.id != run.id || approved.status != "approved" {
-        run.diagnostics.failure(ConnectionFailure::InvalidResponse);
-        return Err(t(
-            "服务器未确认本次密码授权。",
-            "The server did not confirm password authorization for this request.",
-        )
-        .into());
-    }
-    Ok(())
 }
 
 fn attach_input_capture(

@@ -65,15 +65,17 @@ impl DesktopApp {
                 ui.label(self.t("已消耗连接尝试", "Connection attempts spent"));
                 ui.label(offline.budget.connection_attempts.to_string()); ui.end_row();
                 ui.label(self.t("已批准操作", "Approved operations"));
-                let operations: Vec<_> = offline.operations.iter().map(|operation| match operation {
+                let mut operations = Vec::new();
+                for operation in &offline.operations {
+                    let name = match operation {
                     OfflineRemoteOperation::View => self.t("查看屏幕", "View"),
                     OfflineRemoteOperation::Input => self.t("输入控制", "Input"),
                     OfflineRemoteOperation::Audio => self.t("音频", "Audio"),
-                    OfflineRemoteOperation::FileRead => self.t("文件读取", "File read"),
-                    OfflineRemoteOperation::FileWrite => self.t("文件写入", "File write"),
-                    OfflineRemoteOperation::ClipboardRead => self.t("剪贴板读取", "Clipboard read"),
-                    OfflineRemoteOperation::ClipboardWrite => self.t("剪贴板写入", "Clipboard write"),
-                }).collect();
+                    OfflineRemoteOperation::FileRead | OfflineRemoteOperation::FileWrite => self.t("文件传输", "File transfer"),
+                    OfflineRemoteOperation::ClipboardRead | OfflineRemoteOperation::ClipboardWrite => self.t("剪贴板共享", "Clipboard sharing"),
+                    };
+                    if !operations.contains(&name) { operations.push(name); }
+                }
                 ui.label(operations.join(" · ")); ui.end_row();
             });
             if offline.budget.stopped {

@@ -790,6 +790,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v3/remote/trusted", post(trusted::connect))
         .route(
+            "/api/v3/remote/device-code/access",
+            post(remote_password::code_access),
+        )
+        .route(
             "/api/v3/remote/device-code",
             post(remote_password::authorize_device_code),
         )

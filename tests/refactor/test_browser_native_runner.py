@@ -20,16 +20,15 @@ def completed_workspace_ui():
             key: {"count": 1, "visible": True, "hit": True,
                   "rect": {"x": 1, "y": 2, "width": 30, "height": 40}} for key in keys}}
 
-    session = ("stop", "close", "request", "canvas")
+    session = ("stop", "tools", "fullscreen", "canvas")
     ui = {"passed": True, "navigation": [], "active_layouts": [],
           "pending_frame": geometry(RUNNER.UI_VIEWPORTS[0], ("card", "cancel")),
           "steady_layout_samples": [geometry(RUNNER.UI_VIEWPORTS[0], session) for _ in range(3)],
           "permissions": {"toggled_through_ui": True, "requested_values_preserved": True,
               "before": [
-                  {"tag": "SELECT", "type": "select-one", "value": "local_approval", "checked": None},
-                  *({"tag": "INPUT", "type": "checkbox", "value": "on", "checked": checked}
-                    for checked in (True, True, True, True, False, False)),
-                  {"tag": "SELECT", "type": "select-one", "value": "direct_only", "checked": None},
+                  *({"name": name, "tag": "INPUT", "type": "checkbox", "value": "on", "checked": checked}
+                    for name, checked in zip(("system-audio", "keyboard-input", "file-transfer", "clipboard-sharing"),
+                                             (True, True, True, False))),
               ],
               "initial_frame": geometry(RUNNER.UI_VIEWPORTS[0], session),
               "reopened_frame": geometry(RUNNER.UI_VIEWPORTS[0], session)},
@@ -42,7 +41,8 @@ def completed_workspace_ui():
             "tunnels": geometry(viewport, ("create",)), "editor": geometry(viewport, ("save", "close")),
             "after_scroll": geometry(viewport, ("save", "close")), "native_body_scroll_observed": True,
             "draft_preserved": True if viewport["width"] == 390 else None})
-        ui["active_layouts"].append({"viewport": viewport, **{
+        ui["active_layouts"].append({"viewport": viewport,
+            "toolsClose": geometry(viewport, ("close",)), "optionsClose": geometry(viewport, ("close",)), **{
             field: geometry(viewport, session) for field in ("baseline", "drawer", "options", "restored")}})
     return ui
 
@@ -65,7 +65,7 @@ def completed_receipts():
         "edge_namespace_ui_helper_sha256": RUNNER.sha256(
             (ROOT / "scripts/lib/refactor-browser-edge-namespace.cjs").read_bytes()),
         "setup_guide_ui": {"passed": True, "read_only": True, "existing_space_and_remote_navigation": True, "logout_during_read_no_followup": True,
-            "collapsed_after_checks": True, "modes": [{"mode": mode, "actual_readback": True}
+            "visible_after_checks": True, "modes": [{"mode": mode, "actual_readback": True}
                 for mode in ("remote", "private", "public", "network")]},
         "setup_ui_helper_sha256": RUNNER.sha256((ROOT / "scripts/lib/refactor-browser-setup.cjs").read_bytes()),
         "network_membership_ui": {field: True for field in RUNNER.MEMBERSHIP_UI_FIELDS},
@@ -290,7 +290,7 @@ class NativeRunnerTests(unittest.TestCase):
             receipts = completed_receipts()
             receipts[0]["setup_guide_ui"] = replacement
             self.assertIn("setup-guide-all-modes", RUNNER.validate_receipts(*receipts))
-        for field in ("read_only", "existing_space_and_remote_navigation", "collapsed_after_checks", "logout_during_read_no_followup"):
+        for field in ("read_only", "existing_space_and_remote_navigation", "visible_after_checks", "logout_during_read_no_followup"):
             receipts = completed_receipts()
             receipts[0]["setup_guide_ui"][field] = False
             self.assertIn("setup-guide-" + field, RUNNER.validate_receipts(*receipts))
@@ -343,9 +343,10 @@ class NativeRunnerTests(unittest.TestCase):
         ui = completed_workspace_ui()
         controls = ui["permissions"]["before"]
         for name, invalid in (
+            ("preselected-access", [{"tag": "SELECT", "type": "select-one", "value": "local_approval"}, *controls]),
             ("old-order", controls[1:-1] + [controls[0], controls[-1]]),
             ("missing-checkbox", controls[:2] + controls[3:]),
-            ("swapped-selects", [controls[-1], *controls[1:-1], controls[0]]),
+            ("preselected-route", [*controls, dict(controls[0], value="relay_only")]),
             ("not-a-checkbox", [controls[0], dict(controls[1], type="text"), *controls[2:]]),
             ("no-check-state", [controls[0], dict(controls[1], checked=None), *controls[2:]]),
         ):

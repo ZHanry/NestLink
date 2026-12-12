@@ -162,169 +162,156 @@ impl ClipboardPanel {
         let pending = self.pending.is_some();
         let mut outgoing = None;
 
-        egui::CollapsingHeader::new(label(english, "剪贴板", "Clipboard"))
-            .id_salt("native-clipboard-panel")
-            .show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.label(label(
+                english,
+                "不会自动读取或同步文本；每次传输都需要你明确点击。",
+                "Text is never read or synced automatically. Click for each transfer.",
+            ));
+            let Some(status) = status.as_ref() else {
                 ui.label(label(
                     english,
-                    "不会自动读取或同步文本；每次传输都需要你明确点击。",
-                    "Text is never read or synced automatically. Click for each transfer.",
+                    "当前会话没有可用的剪贴板许可。",
+                    "Clipboard permission is unavailable for this session.",
                 ));
-                let Some(status) = status.as_ref() else {
-                    ui.label(label(
-                        english,
-                        "当前会话没有可用的剪贴板许可。",
-                        "Clipboard permission is unavailable for this session.",
-                    ));
-                    return;
-                };
-                if !binding_matches_session(&session, &status.binding) {
-                    ui.label(label(
-                        english,
-                        "剪贴板状态属于其他会话。",
-                        "Clipboard status belongs to another session.",
-                    ));
-                    return;
-                }
+                return;
+            };
+            if !binding_matches_session(&session, &status.binding) {
+                ui.label(label(
+                    english,
+                    "剪贴板状态属于其他会话。",
+                    "Clipboard status belongs to another session.",
+                ));
+                return;
+            }
 
-                ui.label(match status.endpoint {
-                    NativeClipboardEndpoint::Host => {
-                        label(english, "本机是被控端", "This device is the host")
-                    }
-                    NativeClipboardEndpoint::Controller => {
-                        label(english, "本机是控制端", "This device is the controller")
-                    }
-                });
-                let draft = self
-                    .direction_draft
-                    .as_ref()
-                    .filter(|draft| draft.binding == status.binding)
-                    .cloned()
-                    .unwrap_or_else(|| DirectionDraft {
-                        binding: status.binding.clone(),
-                        read: status.local_read,
-                        write: status.local_write,
-                    });
-                let mut read = draft.read;
-                let mut write = draft.write;
-                let can_add = !status.ready && !status.session_restart_required;
-                let read_changed = ui
-                    .add_enabled(
-                        !pending && (can_add || (status.ready && read)),
-                        egui::Checkbox::new(
-                            &mut read,
-                            label(
-                                english,
-                                "允许读取本机剪贴板",
-                                "Allow reading this device's clipboard",
-                            ),
-                        ),
-                    )
-                    .changed();
-                let write_changed = ui
-                    .add_enabled(
-                        !pending && (can_add || (status.ready && write)),
-                        egui::Checkbox::new(
-                            &mut write,
-                            label(
-                                english,
-                                "允许写入本机剪贴板",
-                                "Allow writing this device's clipboard",
-                            ),
-                        ),
-                    )
-                    .changed();
-                if read_changed || write_changed {
-                    self.direction_draft = Some(DirectionDraft {
-                        binding: status.binding.clone(),
-                        read,
-                        write,
-                    });
+            ui.label(match status.endpoint {
+                NativeClipboardEndpoint::Host => {
+                    label(english, "本机是被控端", "This device is the host")
                 }
-
-                let directions_dirty = read != status.local_read || write != status.local_write;
-                let adds_direction = (read && !status.local_read) || (write && !status.local_write);
-                let can_apply_directions = !pending
-                    && directions_dirty
-                    && (!status.ready || !adds_direction)
-                    && !status.session_restart_required;
-                if ui
-                    .add_enabled(
-                        can_apply_directions,
-                        egui::Button::new(label(
-                            english,
-                            "应用本机剪贴板权限",
-                            "Apply local clipboard permissions",
-                        )),
-                    )
-                    .clicked()
-                {
-                    self.pending = Some(Pending::Directions(status.binding.clone()));
-                    self.pending_since = Some(Instant::now());
-                    outgoing = Some(Command::SetNativeClipboardDirections {
-                        binding: status.binding.clone(),
-                        read,
-                        write,
-                    });
-                    return;
-                }
-
-                if status.session_restart_required {
-                    ui.label(label(
-                        english,
-                        "新增剪贴板方向需要重新建立本机会话。",
-                        "Adding a clipboard direction requires a new native session.",
-                    ));
-                }
-                if pending {
-                    ui.spinner();
-                }
-                let copy_enabled = !pending
-                    && status.ready
-                    && status.permitted_read
-                    && local_allows(status, NativeClipboardAction::CopyRemoteToLocal);
-                if ui
-                    .add_enabled(
-                        copy_enabled,
-                        egui::Button::new(label(
-                            english,
-                            "复制远端剪贴板到本机",
-                            "Copy remote clipboard to this device",
-                        )),
-                    )
-                    .clicked()
-                {
-                    self.pending = Some(Pending::Action(status.binding.clone()));
-                    self.pending_since = Some(Instant::now());
-                    outgoing = Some(Command::RunNativeClipboardAction {
-                        binding: status.binding.clone(),
-                        action: NativeClipboardAction::CopyRemoteToLocal,
-                    });
-                    return;
-                }
-                let send_enabled = !pending
-                    && status.ready
-                    && status.permitted_write
-                    && local_allows(status, NativeClipboardAction::SendLocalToRemote);
-                if ui
-                    .add_enabled(
-                        send_enabled,
-                        egui::Button::new(label(
-                            english,
-                            "发送本机剪贴板到远端",
-                            "Send this device's clipboard to the remote device",
-                        )),
-                    )
-                    .clicked()
-                {
-                    self.pending = Some(Pending::Action(status.binding.clone()));
-                    self.pending_since = Some(Instant::now());
-                    outgoing = Some(Command::RunNativeClipboardAction {
-                        binding: status.binding.clone(),
-                        action: NativeClipboardAction::SendLocalToRemote,
-                    });
+                NativeClipboardEndpoint::Controller => {
+                    label(english, "本机是控制端", "This device is the controller")
                 }
             });
+            let draft = self
+                .direction_draft
+                .as_ref()
+                .filter(|draft| draft.binding == status.binding)
+                .cloned()
+                .unwrap_or_else(|| DirectionDraft {
+                    binding: status.binding.clone(),
+                    read: status.local_read,
+                    write: status.local_write,
+                });
+            let mut read = draft.read;
+            let mut write = draft.write;
+            let scope = if status.ready || status.session_restart_required {
+                (status.local_read, status.local_write)
+            } else {
+                match status.endpoint {
+                    NativeClipboardEndpoint::Host => {
+                        (status.permitted_read, status.permitted_write)
+                    }
+                    // Receiving the host's clipboard writes to the controller, and vice versa.
+                    NativeClipboardEndpoint::Controller => {
+                        (status.permitted_write, status.permitted_read)
+                    }
+                }
+            };
+            if let Some(next) = sharing_control(
+                ui,
+                english,
+                pending || status.session_restart_required,
+                scope,
+                (read, write),
+            ) {
+                (read, write) = next;
+                self.direction_draft = Some(DirectionDraft {
+                    binding: status.binding.clone(),
+                    read,
+                    write,
+                });
+            }
+
+            let directions_dirty = read != status.local_read || write != status.local_write;
+            let adds_direction = (read && !status.local_read) || (write && !status.local_write);
+            let can_apply_directions = !pending
+                && directions_dirty
+                && (!status.ready || !adds_direction)
+                && !status.session_restart_required;
+            if ui
+                .add_enabled(
+                    can_apply_directions,
+                    egui::Button::new(label(english, "应用共享设置", "Apply sharing settings")),
+                )
+                .clicked()
+            {
+                self.pending = Some(Pending::Directions(status.binding.clone()));
+                self.pending_since = Some(Instant::now());
+                outgoing = Some(Command::SetNativeClipboardDirections {
+                    binding: status.binding.clone(),
+                    read,
+                    write,
+                });
+                return;
+            }
+
+            if status.session_restart_required {
+                ui.label(label(
+                    english,
+                    "重新连接后才能再次开启剪贴板共享。",
+                    "Reconnect to enable clipboard sharing again.",
+                ));
+            }
+            if pending {
+                ui.spinner();
+            }
+            let copy_enabled = !pending
+                && status.ready
+                && status.permitted_read
+                && local_allows(status, NativeClipboardAction::CopyRemoteToLocal);
+            if ui
+                .add_enabled(
+                    copy_enabled,
+                    egui::Button::new(label(
+                        english,
+                        "复制远端剪贴板到本机",
+                        "Copy remote clipboard to this device",
+                    )),
+                )
+                .clicked()
+            {
+                self.pending = Some(Pending::Action(status.binding.clone()));
+                self.pending_since = Some(Instant::now());
+                outgoing = Some(Command::RunNativeClipboardAction {
+                    binding: status.binding.clone(),
+                    action: NativeClipboardAction::CopyRemoteToLocal,
+                });
+                return;
+            }
+            let send_enabled = !pending
+                && status.ready
+                && status.permitted_write
+                && local_allows(status, NativeClipboardAction::SendLocalToRemote);
+            if ui
+                .add_enabled(
+                    send_enabled,
+                    egui::Button::new(label(
+                        english,
+                        "发送本机剪贴板到远端",
+                        "Send this device's clipboard to the remote device",
+                    )),
+                )
+                .clicked()
+            {
+                self.pending = Some(Pending::Action(status.binding.clone()));
+                self.pending_since = Some(Instant::now());
+                outgoing = Some(Command::RunNativeClipboardAction {
+                    binding: status.binding.clone(),
+                    action: NativeClipboardAction::SendLocalToRemote,
+                });
+            }
+        });
 
         if let Some(message) = self.message {
             ui.label(message_for_language(english, message));
@@ -355,6 +342,35 @@ impl ClipboardPanel {
             });
         }
     }
+}
+
+/// A single switch never grants a direction outside the current permit.
+/// Partial legacy approvals are active and can be revoked in one click.
+pub(crate) fn sharing_control(
+    ui: &mut egui::Ui,
+    english: bool,
+    pending: bool,
+    scope: (bool, bool),
+    current: (bool, bool),
+) -> Option<(bool, bool)> {
+    let mut enabled = current.0 || current.1;
+    let change = ui.add_enabled(
+        !pending && (enabled || scope.0 || scope.1),
+        egui::Checkbox::new(
+            &mut enabled,
+            label(english, "剪贴板共享", "Clipboard sharing"),
+        ),
+    );
+    if scope.0 != scope.1 || current.0 != current.1 {
+        ui.small(label(
+            english,
+            "仅限已授权的方向。",
+            "Limited to the approved direction.",
+        ));
+    }
+    change
+        .changed()
+        .then_some(if enabled { scope } else { (false, false) })
 }
 
 fn local_allows(status: &NativeClipboardStatus, action: NativeClipboardAction) -> bool {
@@ -389,7 +405,7 @@ fn rejection_message(reason: NativeClipboardRejection) -> &'static str {
             "Select the local clipboard direction before using it."
         }
         NativeClipboardRejection::ReestablishSession => {
-            "Adding a clipboard direction requires a new native session."
+            "Reconnect to enable clipboard sharing again."
         }
         NativeClipboardRejection::PlatformUnavailable => {
             "The local clipboard is unavailable on this desktop session."
@@ -418,9 +434,7 @@ fn message_for_language(english: bool, message: &'static str) -> &'static str {
             "Clipboard session changed; refresh its status." => "剪贴板会话已变化，请刷新状态。",
             "This clipboard direction is not permitted." => "当前剪贴板方向未获许可。",
             "Select the local clipboard direction before using it." => "请先选择本机剪贴板方向。",
-            "Adding a clipboard direction requires a new native session." => {
-                "新增剪贴板方向需要重新建立本机会话。"
-            }
+            "Reconnect to enable clipboard sharing again." => "重新连接后才能再次开启剪贴板共享。",
             "The local clipboard is unavailable on this desktop session." => {
                 "当前桌面会话无法使用本机剪贴板。"
             }

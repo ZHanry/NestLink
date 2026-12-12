@@ -6652,7 +6652,9 @@ fn unix_millis() -> Option<u64> {
 }
 fn map_dial_failure(error: DialError) -> Failure {
     match error {
-        DialError::Cleanup { primary, .. } => map_dial_failure(*primary),
+        // An owner that failed to clean up is not a route failure. Do not
+        // turn its primary transport error into an invitation to reconnect.
+        DialError::Cleanup { .. } => Failure::local(FailureKind::NativeSessionUnavailable),
         DialError::NetworkChanged => Failure::local(FailureKind::NetworkChanged),
         DialError::Expired => Failure::local(FailureKind::PermitExpired),
         DialError::Cancelled => Failure::local(FailureKind::NativeSessionCancelled),
@@ -6702,9 +6704,8 @@ fn map_establish_failure(error: SessionEstablishError) -> Failure {
         SessionEstablishError::Dial(error) => map_dial_failure(error),
         SessionEstablishError::PermitChanged => Failure::local(FailureKind::Trust),
         SessionEstablishError::Cancelled => Failure::local(FailureKind::NativeSessionCancelled),
-        SessionEstablishError::Binding | SessionEstablishError::NoCandidates => {
-            Failure::local(FailureKind::NativeSessionUnavailable)
-        }
+        SessionEstablishError::Binding => Failure::local(FailureKind::NativeSessionUnavailable),
+        SessionEstablishError::NoCandidates => Failure::local(FailureKind::IceConnection),
         SessionEstablishError::RelaySelectionInvalid => Failure::local(FailureKind::Invalid),
         SessionEstablishError::SelectedRelayUnavailable(_) => {
             Failure::local(FailureKind::NativeSessionUnavailable)

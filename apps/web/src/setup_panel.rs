@@ -186,8 +186,8 @@ pub(super) fn SetupPanel(
         });
     });
     view! {
-        <details class="setup-guide" aria-label=move || t("连接检查", "Connection checks")>
-            <summary>{move || t("读取连接状态", "Read connection state")}</summary>
+        <section class="setup-guide" aria-label=move || t("连接检查", "Connection checks")>
+            <h2>{move || t("连接检查", "Connection checks")}</h2>
             <section class="form-stack" aria-busy=move || busy.get().to_string()>
                 <p class="muted">{move || t("选择用途，再读取当前状态。这里使用已验证的管理连接；读取配置不会启用中继、虚拟网卡或公网发布。", "Choose a purpose, then read current state. Checks use the verified management connection. Reading configuration does not enable relays, virtual adapters or public publishing.")}</p>
                 <label for="setup-purpose">{move || t("用途", "Purpose")}</label>
@@ -226,6 +226,6 @@ pub(super) fn SetupPanel(
                     }.into_any(),
                 }}
             </section>
-        </details>
+        </section>
     }
 }

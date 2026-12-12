@@ -257,26 +257,9 @@ impl HostDataRuntime {
             }
         }
 
-        while !self.workers.is_empty() {
-            let mut worker = self.workers.remove(0);
-            match tokio::time::timeout_at(deadline, &mut worker).await {
-                Ok(Ok(Ok(()))) => {}
-                Ok(Ok(Err(error))) => {
-                    return Err(error);
-                }
-                Ok(Err(_)) => {
-                    return Err(io::Error::other("WebRTC data worker task failed").into());
-                }
-                Err(_) => {
-                    self.workers.insert(0, worker);
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "WebRTC data workers are still cleaning up",
-                    )
-                    .into());
-                }
-            }
-        }
+        let stopped = self.external.lease_control().subscribe_stopped();
+        let lease_stopped = stopped.borrow().is_some();
+        join_data_workers(&mut self.workers, deadline, lease_stopped).await?;
 
         match tokio::time::timeout_at(deadline, self.external.wait_stopped()).await {
             Ok(Ok(())) => Ok(()),
@@ -288,6 +271,43 @@ impl HostDataRuntime {
             .into()),
         }
     }
+}
+
+/// The worker already records the transport failure and closes its peer. When
+/// the lease is confirmed stopped, expiry is a reason for exiting, not a failed
+/// cleanup. Still join every owner and verify the external queues separately.
+async fn join_data_workers(
+    workers: &mut Vec<JoinHandle<Result<(), RemoteError>>>,
+    deadline: tokio::time::Instant,
+    lease_stopped: bool,
+) -> Result<(), RemoteError> {
+    let mut failure = None;
+    while let Some(worker) = workers.last_mut() {
+        // Await by reference: neither timeout nor cancellation may detach a task.
+        let result = tokio::time::timeout_at(deadline, worker)
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "WebRTC data workers are still cleaning up",
+                )
+            })?;
+        workers.pop();
+        match result {
+            Ok(Ok(())) => (),
+            Ok(Err(RemoteError::Authorization(error)))
+                if lease_stopped && error.code == nestlink_protocol::ErrorCode::LeaseExpired => {}
+            Ok(Err(error)) => {
+                failure.get_or_insert(error);
+            }
+            Err(_) => {
+                failure.get_or_insert_with(|| {
+                    io::Error::other("WebRTC data worker task failed").into()
+                });
+            }
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 pub(super) fn authorized_channels(permit: &VerifiedPermit) -> Vec<WebRtcDataChannel> {
@@ -544,6 +564,61 @@ pub(super) fn validate_sctp_message_size(sdp: &str) -> Result<(), WebRtcHostErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn data_shutdown_distinguishes_expired_authority_from_cleanup_errors() {
+        let expired = || {
+            tokio::spawn(async {
+                Err(RemoteError::Authorization(
+                    nestlink_protocol::ContractError::new(
+                        nestlink_protocol::ErrorCode::LeaseExpired,
+                        "test lease expired",
+                    ),
+                ))
+            })
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        assert!(
+            join_data_workers(&mut vec![expired()], deadline, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            join_data_workers(&mut vec![expired(), expired()], deadline, true)
+                .await
+                .is_ok()
+        );
+        let failure =
+            tokio::spawn(async { Err(RemoteError::Cleanup(io::Error::other("cleanup failed"))) });
+        let mut workers = vec![expired(), failure];
+        assert!(matches!(
+            join_data_workers(&mut workers, deadline, true).await,
+            Err(RemoteError::Cleanup(_))
+        ));
+        assert!(workers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn data_shutdown_keeps_the_join_owner_after_timeout() {
+        let (send, wait) = tokio::sync::oneshot::channel();
+        let mut workers = vec![tokio::spawn(async {
+            wait.await.map_err(|_| RemoteError::Stopped)
+        })];
+        assert!(
+            join_data_workers(&mut workers, tokio::time::Instant::now(), true)
+                .await
+                .is_err()
+        );
+        assert_eq!(workers.len(), 1);
+        assert!(send.send(()).is_ok());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        assert!(
+            join_data_workers(&mut workers, deadline, true)
+                .await
+                .is_ok()
+        );
+        assert!(workers.is_empty());
+    }
 
     #[test]
     fn business_data_before_endpoint_proof_is_rejected_not_buffered() {

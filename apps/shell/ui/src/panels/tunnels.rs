@@ -7,7 +7,7 @@ use crate::{
     native::{self, NativeBackend},
     t,
 };
-use leptos::{html, prelude::*, task::spawn_local};
+use leptos::{prelude::*, task::spawn_local};
 use nestlink_ui_model::{
     Choice, DesktopAction, LoadState, PageView, TunnelDraft, TunnelPrivateTarget, TunnelProtocol,
     TunnelRecordKey, TunnelState, TunnelTarget,
@@ -26,7 +26,7 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
     let local_address = RwSignal::new(String::new());
     let public_access = RwSignal::new(false);
     let selected_members = RwSignal::new(false);
-    let ingress_settings = NodeRef::<html::Details>::new();
+    let manage = RwSignal::new(None::<TunnelDraft>);
     let is_new =
         move || editor.with(|draft| draft.as_ref().is_some_and(|draft| draft.record.is_none()));
     let web_ingress = Memo::new(move |_| {
@@ -223,21 +223,18 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                             } else { ().into_any() }}
                             {rows.into_iter().map(|row| {
                                 let draft = row.draft.clone();
-                                let name = draft.name.clone();
                                 let key = draft.record.clone();
                                 let manageable = row.state != TunnelState::Revoked;
                                 let can_start = row.can_start;
                                 let can_stop = row.can_stop;
                                 let enabled = matches!(row.state, TunnelState::Running | TunnelState::Starting | TunnelState::Stopping);
                                 let switch_key = key.clone();
-                                let access_key = key.clone();
                                 let review = key.clone().filter(|_| can_start).map(|record| UnsyncCallback::new(move |()| {
                                     context.submit.run(DesktopAction::OpenTunnelSetup { record: record.clone(), address: None, selected_members: false });
                                 }));
                                 let open_address = key.clone().filter(|_| row.address.is_some()).map(|record| UnsyncCallback::new(move |()| {
                                     context.submit.run(DesktopAction::OpenTunnelAddress { record: record.clone() });
                                 }));
-                                let menu = NodeRef::<html::Details>::new();
                                 view! {
                                     <TunnelCard tunnel=row translate=t copy review=review open_address=open_address>
                                         <button class="tunnel-switch" hidden=!can_stop role="switch" type="button" aria-checked=enabled.to_string()
@@ -248,28 +245,7 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                                                 }
                                             }><span></span></button>
                                         {manageable.then(|| view! {
-                                            <details class="tunnel-more" node_ref=menu>
-                                                <summary class="tunnel-manage">{move || t("管理", "Manage")}<Glyph icon=Icon::Chevron /></summary>
-                                                <div>
-                                                    <button class="text-button" type="button" on:click=move |_| {
-                                                        if let Some(menu) = menu.get_untracked() { menu.set_open(false); }
-                                                        show_editor.run(draft.clone());
-                                                    }>{t("编辑", "Edit")}</button>
-                                                    <button class="text-button" type="button" on:click=move |_| {
-                                                        if let Some(menu) = menu.get_untracked() { menu.set_open(false); }
-                                                        if let Some(record) = access_key.clone() {
-                                                            context.submit.run(DesktopAction::OpenTunnelAccess { record });
-                                                        }
-                                                    }>{t("访问授权", "Manage access")}</button>
-                                                    <button class="text-button" type="button" on:click=move |_| {
-                                                        if let Some(menu) = menu.get_untracked() { menu.set_open(false); }
-                                                        if let Some(key) = key.clone() {
-                                                            attempt.set(None);
-                                                            revoke.set(Some((name.clone(), key)));
-                                                        }
-                                                    }>{t("撤销", "Revoke")}</button>
-                                                </div>
-                                            </details>
+                                            <button type="button" class="tunnel-manage tunnel-more" aria-haspopup="dialog" on:click=move |_| manage.set(Some(draft.clone()))>{move || t("管理", "Manage")}</button>
                                         })}
                                     </TunnelCard>
                                 }
@@ -283,6 +259,27 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                 </div>
             </section>
         </div>
+        <Modal open=Signal::derive(move || manage.with(Option::is_some)) label=t("管理隧道", "Manage tunnel") close=UnsyncCallback::new(move |()| manage.set(None))>
+            <h2>{move || manage.with(|draft| draft.as_ref().map(|draft| draft.name.clone()))}</h2>
+            <div class="manage-choices">
+                <button class="secondary" type="button" on:click=move |_| {
+                    if let Some(draft) = manage.get_untracked() { manage.set(None); show_editor.run(draft); }
+                }>{t("编辑", "Edit")}</button>
+                <button class="secondary" type="button" on:click=move |_| {
+                    if let Some(record) = manage.get_untracked().and_then(|draft| draft.record) {
+                        manage.set(None);
+                        context.submit.run(DesktopAction::OpenTunnelAccess { record });
+                    }
+                }>{t("访问授权", "Manage access")}</button>
+                <button class="danger" type="button" on:click=move |_| {
+                    if let Some(draft) = manage.get_untracked() && let Some(key) = draft.record {
+                        manage.set(None);
+                        attempt.set(None);
+                        revoke.set(Some((draft.name, key)));
+                    }
+                }>{t("撤销", "Revoke")}</button>
+            </div>
+        </Modal>
         <Modal open=Signal::derive(move || editor.with(Option::is_some)) label=t("隧道配置", "Tunnel configuration") close=close_editor drawer=true>
             <form class="service-editor tunnel-draft-editor" on:submit=save>
                 <header class="dialog-head">
@@ -359,9 +356,8 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                                     <span><strong>{t("公网访问", "Public access")}</strong><small>{t("通过公网入口访问，可限制来源", "Use a public endpoint with optional source restrictions")}</small></span>
                                 </label>
                             </div>
-                            <details class="tunnel-draft-advanced" node_ref=ingress_settings
-                                prop:open=move || public_access.get() || web_ingress.get()>
-                                <summary><Glyph icon=Icon::ChevronRight />{t("高级：入口、来源与流量上限", "Advanced: ingress, sources and traffic limits")}</summary>
+                            <section class="tunnel-draft-advanced">
+                                <h3>{t("入口、来源与流量上限", "Ingress, sources and traffic limits")}</h3>
                                 <div class="form-section">
                                     <Show when=move || public_access.get()>
                                         <label>{t("公网入口节点", "Public edge")}
@@ -388,11 +384,6 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                                         t("入口域名", "Ingress hostname")
                                     } else { t("固定端口", "Fixed port") }}
                                         <input id="shell-tunnel-ingress" required maxlength="253"
-                                            on:invalid=move |_| {
-                                                if let Some(details) = ingress_settings.get_untracked() {
-                                                    details.set_open(true);
-                                                }
-                                            }
                                             prop:value=move || editor.with(|draft| draft.as_ref().map(|draft| draft.ingress.clone()).unwrap_or_default())
                                             on:input=move |event| editor.update(|draft| if let Some(draft) = draft { draft.ingress = event_target_value(&event); }) />
                                     </label>
@@ -418,7 +409,7 @@ pub(super) fn Tunnels(context: Context, search: RwSignal<String>) -> impl IntoVi
                                     set=|draft, value| draft.limits.idle_seconds = value as u16 />
                             </div>
                             </div>
-                        </details>
+                        </section>
                     </fieldset>
                 </div>
                 <footer class="dialog-actions">

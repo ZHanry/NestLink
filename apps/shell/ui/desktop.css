@@ -1,15 +1,15 @@
-/* Windows window chrome and task panes. WebView2 owns one viewport; only the
-   active task and its address book scroll, never the window title or controls. */
+/* A compact Windows utility: one connection surface, a stable task rail and
+   modal editors. Only the task area scrolls; the title bar is always draggable. */
 :root {
   --bar-height: 44px;
   --dock: 0px;
-  --tools-width: 74px;
+  --tools-width: 166px;
   --book-width: clamp(222px, 24vw, 292px);
   --page-gutter: clamp(22px, 3vw, 40px);
-  --plum: #3164eb;
-  --plum-ink: #275acf;
+  --plum: #1664eb;
+  --plum-ink: #165bd2;
   --lavender: #e2edff;
-  --rail: #eff3fa;
+  --rail: #f2f5fa;
   --rail-selected: #dde6f5;
   --rail-hover: #eaf0fa;
   --rail-focus: #3869de;
@@ -51,16 +51,14 @@
     --selection: #2c4067;
   }
 }
+
 body { background: var(--rail); }
 body:has(.shell-workspace) { height: 100dvh; overflow: hidden; }
-body .shell-topbar { padding-inline: 16px 0; gap: 6px; user-select: none; }
-body .shell-topbar .brand { font-size: 13px; font-weight: 600; gap: 9px; letter-spacing: 0; }
-.shell-topbar .brand-mark { width: 19px; height: 19px; -webkit-user-drag: none; }
-.shell-topbar .shell-search { width: 32px; min-height: 30px; justify-content: center; padding: 0; border: none; }
-.shell-topbar .account-menu summary { margin-inline-end: 9px; }
-.shell-topbar .account-avatar { width: 23px; height: 23px; background: #526ac6; color: white; }
-.shell-topbar .account-avatar + span { display: block; max-width: 145px; font-size: 12px; color: var(--rail-muted); }
-.shell-topbar .account-menu summary .reference-icon { display: block; }
+body .shell-topbar { padding-inline: 22px 0; gap: 6px; user-select: none; }
+body:has(.shell-workspace) .shell-topbar { background: linear-gradient(to right, var(--rail) var(--tools-width), var(--paper) var(--tools-width)); }
+body .shell-topbar .brand { font-size: 18px; font-weight: 650; gap: 9px; letter-spacing: -.5px; }
+.shell-topbar .brand-mark { width: 24px; height: 24px; -webkit-user-drag: none; }
+.shell-topbar .shell-search { width: 34px; min-height: 30px; justify-content: center; padding: 0; border: none; }
 .shell-window-controls button { width: 46px; color: var(--ink); }
 .shell-window-controls button.close:hover { background: #c42b1c; }
 .shell-topbar .language-selector button { font-size: 12px; min-height: 28px; }
@@ -68,9 +66,9 @@ body .sidebar {
   position: fixed;
   inset: var(--bar-height) auto 0 0;
   width: var(--tools-width);
-  padding: 12px 0;
+  padding: 25px 11px 12px;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   overflow-y: auto;
   user-select: none;
 }
@@ -78,8 +76,8 @@ body .sidebar nav, body .sidebar .rail-tools {
   display: flex;
   position: static;
   flex-direction: column;
-  align-items: center;
-  gap: 5px;
+  align-items: stretch;
+  gap: 6px;
   height: auto;
   border: 0;
   padding: 0;
@@ -87,95 +85,105 @@ body .sidebar nav, body .sidebar .rail-tools {
 }
 body .sidebar nav { flex: 1 0 auto; }
 .sidebar nav .nav-item:nth-child(4) { margin-top: auto; }
-body .sidebar button.nav-item, body .sidebar .rail-tools button {
-  position: relative;
+body .sidebar button.nav-item, body .sidebar .rail-tools button, body .sidebar .my-account {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 5px;
-  width: calc(var(--tools-width) - 14px);
-  min-height: 59px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
   border: 0;
-  padding: 5px 0;
-  border-radius: 10px;
-  font-size: 12px;
+  padding: 6px 15px;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 14px;
   font-weight: 500;
-  color: var(--rail-muted);
+  color: var(--rail-text);
+  cursor: pointer;
 }
-body .sidebar button:hover { color: var(--ink); background: var(--rail-selected); }
-body .sidebar button.active {
-  background: color-mix(in srgb, var(--plum) 11%, var(--rail));
-  color: var(--plum-ink);
-  font-weight: 650;
-  box-shadow: none;
-}
-body .sidebar button.active::before {
-  content: "";
-  position: absolute;
-  inset: 17px auto 17px -6px;
-  width: 3px;
-  background: var(--plum);
-  border-radius: 4px;
-}
-body .sidebar button .reference-icon { display: block; width: 22px; height: 22px; color: inherit; }
+body .sidebar button:hover { background: var(--rail-selected); }
+body .sidebar button.active { background: var(--lavender); color: var(--plum-ink); font-weight: 650; box-shadow: none; }
+body .sidebar button .reference-icon { display: block; width: 19px; height: 19px; color: inherit; }
 body .sidebar .rail-tools span { display: block; }
+body .sidebar .my-account { margin-top: 10px; gap: 9px; font-size: 13px; padding: 6px 9px; }
+.my-account .account-avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 50%; background: #4c76c1; color: white; }
+.sidebar .my-account span + span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.my-account .reference-icon { margin-left: auto; }
 .shell-workspace {
   margin-inline-start: var(--tools-width);
   background: var(--paper);
-  border-radius: 13px 0 0;
-  border: 1px solid var(--line);
-  border-width: 1px 0 0 1px;
   overflow: clip;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--subtle) 32%, transparent) transparent;
 }
-.shell-workspace > main.content { padding: 26px max(var(--page-gutter), (100% - 1200px)/2); }
-.shell-workspace > main.content:has(.remote-desk) { padding: 0; overflow: hidden; }
-.remote-desk {
-  display: grid;
-  grid-template-columns: var(--book-width) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
-  height: 100%;
-}
-.address-book {
-  grid-area: 1 / 1 / -1 / 2;
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  background: var(--canvas);
-  border-inline-end: 1px solid var(--line);
-  user-select: none;
-}
-.book-heading, .book-filter { display: flex; align-items: center; justify-content: space-between; }
-.book-heading { margin: 17px 13px 13px 21px; }
-.book-heading h2 { font-size: 17px; margin: 0; font-weight: 660; }
-.book-heading button { color: var(--ink); }
-.book-heading button:hover { background: var(--rail-selected); }
-.book-search { position: relative; margin-inline: 16px; }
-.book-search input { padding: 6px 10px 6px 33px; min-height: 34px; font-size: 13px; font-weight: 400; }
-.book-search .reference-icon { position: absolute; left: 10px; top: 9px; width: 16px; height: 16px; color: var(--subtle); pointer-events: none; }
-.book-filter { margin: 12px 19px 3px 15px; font-size: 12px; color: var(--subtle); }
-.book-filter select { width: auto; padding: 4px 3px; min-height: 29px; background: transparent; border: 0; color: inherit; cursor: pointer; }
-.book-filter select:hover { background: var(--rail-hover); color: var(--ink); }
-.book-filter option { background: var(--paper); }
-.contacts { min-height: 0; overflow: auto; padding: 0 9px 10px; }
-.contacts .empty-state { text-align: center; justify-items: center; padding-inline: 16px; }
-.contacts .empty-state h3 { font-weight: 500; font-size: 13px; }
-.pc-row {
+.shell-workspace > main.content { padding: 18px max(var(--page-gutter), (100% - 1200px)/2); }
+.shell-workspace > main.content:has(.remote-desk) { padding: 0; }
+.remote-desk { margin: 0 auto; width: min(100%, 866px); padding: 16px clamp(30px, 5vw, 70px) 24px; }
+.remote-desk :is(h1, h2) { font-size: 19px; line-height: 1.45; font-weight: 650; margin: 0; }
+.shell-identity header, .task-caption, .book-heading, .local-status, .identity-badge, .shell-identity-code, .password-link, .access-settings-link {
   display: flex;
   align-items: center;
-  gap: 13px;
-  width: 100%;
-  padding: 12px 11px;
-  margin-block: 3px;
-  border: 0;
-  border-radius: 9px;
-  background: none;
-  cursor: pointer;
-  text-align: start;
+  gap: 10px;
 }
-.pc-row:hover { background: var(--rail-hover); }
-.pc-row[aria-pressed="true"] { background: var(--lavender); }
+.local-status { flex: 1; min-width: 0; gap: 8px; color: var(--subtle); margin-inline-start: 5px; font-size: 13px; }
+.local-status strong { font-weight: 450; }
+.identity-badge { gap: 5px; flex: none; font-size: 12px; }
+.identity-badge i { width: 7px; height: 7px; border-radius: 50%; background: var(--subtle); }
+.shell-identity .shell-password-switch-row { flex-direction: row-reverse; font-size: 13px; }
+.shell-identity .shell-password-switch[aria-checked="true"] { background: var(--plum); }
+.local-credentials { display: grid; grid-template-columns: 1.22fr 1fr auto; gap: 22px; align-items: center; margin-top: 22px; }
+.local-code > span, .password-field > span { font-size: 13px; color: var(--subtle); }
+.password-field { padding-inline-start: clamp(22px, 4vw, 48px); border-left: 1px solid var(--line); }
+.shell-identity-code, .password-link { min-height: 40px; margin-top: 3px; }
+.shell-identity-code { position: relative; }
+.shell-identity-code strong { font: 620 30px/1.2 'Segoe UI Variable','Segoe UI',sans-serif; font-variant-numeric: tabular-nums; letter-spacing: .02em; white-space: nowrap; user-select: text; }
+.shell-identity-code button, .password-link .reference-icon { color: var(--subtle); }
+.shell-copied { position: absolute; top: 100%; font-size: 12px; color: var(--plum-ink); }
+.shell-identity .password-link, .shell-identity .access-settings-link { background: transparent; border: 0; padding: 0; gap: 8px; cursor: pointer; }
+.shell-identity .password-link { font-size: 17px; font-weight: 550; color: var(--ink); }
+.password-link .reference-icon, .access-settings-link .reference-icon { width: 16px; height: 16px; }
+.shell-identity .access-settings-link { color: var(--plum-ink); gap: 2px; font-size: 13px; }
+.shell-identity :is(.password-link, .access-settings-link):hover:enabled { color: var(--plum-ink); text-decoration: underline; }
+.remote-desk .quick-connect { display: block; margin: 30px 0 0; padding: 24px 0 22px; border-block: 1px solid var(--line); }
+.task-caption { justify-content: space-between; }
+.task-caption .rdp-button { padding: 0; color: var(--subtle); font-size: 13px; gap: 6px; }
+.rdp-button .reference-icon { width: 15px; height: 15px; }
+.connect-field { display: flex; gap: 12px; margin: 14px 0 10px; }
+.connect-field label { flex: 1; min-width: 0; }
+.connect-field input { height: 48px; width: 100%; font-size: 19px; font-weight: 500; padding: 0 15px; background: var(--paper); border: 1px solid color-mix(in srgb, var(--subtle) 47%, var(--paper)); border-radius: 8px; }
+.connect-field input:focus { border-color: var(--plum); outline: 3px solid var(--lavender); }
+.connect-field input::placeholder { font-size: 15px; font-weight: 400; color: var(--subtle); }
+.connect-field .connect-submit { height: 48px; min-width: 130px; padding-inline: 22px; font-size: 16px; border-radius: 8px; gap: 12px; }
+.connect-field .connect-submit:disabled { background: color-mix(in srgb, var(--plum) 73%, var(--paper)); color: white; opacity: 1; }
+.session-modes { display: flex; gap: 22px; }
+.session-modes button, .book-filter button { display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; cursor: pointer; color: var(--subtle); font-size: 13px; min-height: 28px; }
+.session-modes .reference-icon { display: none; }
+.session-modes button::before { content: ''; box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--subtle); }
+.session-modes button[aria-pressed="true"]::before { border: 4px solid var(--plum); }
+.session-modes button[aria-pressed="true"], .session-modes button:hover, .book-filter button:hover { color: var(--ink); }
+#connection-hint { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+#connection-hint:empty { display: none; }
+.address-book { padding-top: 22px; }
+.book-heading { display: flex; align-items: center; gap: 10px; }
+.book-count { color: var(--subtle); font-size: 12px; }
+.book-heading button { color: var(--plum-ink); }
+.book-heading button:hover { background: var(--rail-selected); }
+.book-search { position: relative; margin-left: auto; width: min(36%, 212px); }
+.book-search input { padding: 6px 10px 6px 33px; min-height: 34px; font-size: 13px; font-weight: 400; background: var(--canvas); border: 1px solid transparent; }
+.book-search .reference-icon { position: absolute; left: 10px; top: 9px; width: 16px; height: 16px; color: var(--subtle); pointer-events: none; }
+.book-filter { margin-top: 10px; display: flex; gap: 22px; border-bottom: 1px solid var(--line); }
+.book-filter button { min-height: 35px; border-radius: 0; border-bottom: 2px solid transparent; }
+.book-filter button[aria-pressed="true"] { color: var(--plum-ink); font-weight: 600; border-color: var(--plum); }
+.contacts .empty-state { text-align: center; justify-items: center; padding: 20px; min-height: auto; }
+.contacts .empty-state h3 { font-weight: 500; font-size: 13px; }
+.pc-line { display: flex; align-items: center; gap: 14px; padding: 0 3px; border-bottom: 1px solid var(--line); }
+.pc-line:hover { background: var(--canvas); }
+.pc-row { display: flex; align-items: center; flex: 1; min-width: 0; gap: 13px; padding: 12px 0; border: none; background: none; cursor: pointer; text-align: start; }
+.pc-line .pc-options { padding-inline: 5px; color: var(--subtle); font-size: 13px; }
+.pc-connect { color: var(--plum-ink); font-size: 13px; background: var(--selection); border: 0; min-height: 32px; min-width: 72px; border-radius: 6px; cursor: pointer; }
+.pc-connect:enabled:hover { background: var(--lavender); }
+.pc-connect:disabled { color: var(--subtle); background: var(--canvas); }
 .pc-row:focus-visible { outline-offset: -2px; }
 .pc-icon { position: relative; flex: none; display: grid; place-items: center; width: 32px; height: 32px; color: var(--subtle); }
 .pc-icon .reference-icon { width: 26px; height: 26px; stroke-width: 1.65; }
@@ -192,136 +200,41 @@ body .sidebar .rail-tools span { display: block; }
   background: #a3afc1;
 }
 .pc-icon.available::after, .identity-badge i.online { background: var(--dot); }
-.pc-caption { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.pc-caption { display: grid; gap: 3px; min-width: 0; }
 .pc-caption > *, .shell-identity header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pc-caption strong { font-size: 14px; font-weight: 560; }
 .pc-caption small { color: var(--subtle); font-size: 12px; }
 .pc-row .host-pinned { color: var(--subtle); }
 
-/* The connection form and the selected computer share one surface. */
-.quick-pane, .pc-details {
-  grid-area: 1 / 2;
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  padding: 20px clamp(24px, 4.5vw, 60px);
-  overflow: auto;
-}
-.quick-inner { margin: auto; width: min(100%, 452px); text-align: center; }
-.connection-art { display: block; width: clamp(208px, 38vh, 302px); max-width: 80%; margin: 0 auto clamp(14px, 3.7vh, 34px); user-select: none; -webkit-user-drag: none; }
-.session-modes, .session-modes button, .connect-submit, .quick-inner summary, .pc-details button:not(.reference-icon-button) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-.session-modes { gap: 36px; margin-bottom: 21px; }
-.session-modes button {
-  position: relative;
-  background: none;
-  color: var(--subtle);
-  border: 0;
-  padding: 8px 3px 12px;
-  cursor: pointer;
-  font-size: 16px;
-  font-weight: 560;
-}
-.session-modes button:hover { color: var(--ink); }
-.session-modes button[aria-pressed="true"] { font-weight: 650; color: var(--plum-ink); }
-.session-modes button[aria-pressed="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 6px 0;
-  height: 3px;
-  border-radius: 3px;
-  background: var(--plum);
-}
-.session-modes .reference-icon { width: 20px; height: 20px; }
-.connect-field {
-  display: flex;
-  align-items: center;
-  padding: 5px;
-  border-radius: 13px;
-  background: var(--paper);
-  border: 1px solid color-mix(in srgb, var(--plum) 30%, var(--line));
-  box-shadow: 0 4px 16px rgb(30 75 167 / 8%);
-}
-.connect-field:focus-within { border-color: var(--plum); box-shadow: 0 0 0 3px var(--selection); }
-.connect-field label { flex: 1; min-width: 0; }
-.connect-field input { font-size: 17px; border: 0; min-height: 44px; outline: none; background: none; font-variant-numeric: tabular-nums; }
-.connect-field input::placeholder { font-size: 15px; font-weight: 400; }
-.connect-field .connect-submit { min-height: 44px; padding-inline: 24px; border-radius: 9px; font-size: 15px; }
-.connect-field .connect-submit:disabled { opacity: .74; box-shadow: none; }
-.quick-inner #connection-hint { margin: 13px 0 0; display: block; overflow-wrap: anywhere; }
-.quick-inner .matching-devices { margin: 3px auto 0; }
-.quick-inner .os-handoff { margin-top: clamp(20px, 4.8vh, 44px); font-size: 12px; }
-.quick-inner .os-handoff summary { list-style: none; margin: 0 auto; color: var(--subtle); gap: 6px; }
-.quick-inner .os-handoff summary:hover { color: var(--plum-ink); }
-.quick-inner summary .reference-icon { width: 14px; height: 14px; }
-.quick-inner .os-handoff[open] summary > svg:last-child { transform: rotate(90deg); }
-.quick-inner .os-handoff p { text-align: left; }
-.quick-inner:has(.os-handoff[open]) .connection-art { display: none; }
-.quick-inner .os-handoff form { justify-content: center; }
-.pc-details .new-connection { align-self: start; margin-inline-start: -8px; }
-.device-sheet { width: min(100%, 480px); margin: auto; padding-block: 24px; }
-.desktop-detail-head { display: flex; align-items: center; gap: 14px; }
+
+/* Native dialogs keep the invoking screen and keyboard focus intact. */
+.task-dialog:has(.device-sheet) { --task-dialog-width: 546px; --task-dialog-padding: 24px; }
+.task-dialog:has(.os-handoff, .manage-choices) { --task-dialog-width: 440px; }
+.os-handoff h2, .task-dialog:has(.manage-choices) h2 { margin: 0 30px 14px 0; font-size: 19px; overflow-wrap: anywhere; }
+.os-handoff p { color: var(--subtle); line-height: 1.6; }
+.os-handoff form, .manage-choices { display: grid; gap: 14px; margin-top: 18px; }
+.device-sheet { margin: auto; }
+.desktop-detail-head { display: flex; align-items: center; gap: 14px; padding-right: 30px; }
 .desktop-detail-head h2 { font-size: 20px; flex: 1; overflow-wrap: anywhere; }
 .large-pc { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 14px; color: var(--plum-ink); background: var(--selection); }
 .large-pc svg { width: 28px; height: 28px; }
-.device-sheet .desktop-detail-body { display: grid; gap: 12px; overflow: visible; }
+.device-sheet .desktop-detail-body { display: grid; gap: 7px; overflow: visible; }
 .desktop-detail-body > p { color: var(--subtle); margin: 7px 0 0; }
 .desktop-detail-body code { font: 600 17px var(--font-mono); }
-.device-sheet .quick-authorization { margin-top: 10px; background: var(--canvas); color: var(--ink); }
 .device-sheet .desktop-detail-actions { display: flex; gap: 10px; margin-block: 6px; }
 .device-sheet .desktop-detail-actions button { flex: 1; min-height: 42px; }
 .device-sheet .host-connection-options { padding-top: 12px; border-top: 1px solid var(--line); }
-.device-sheet .host-connection-options summary { font-size: 13px; }
-.device-sheet .host-connection-options p { margin: 10px 0; }
-
-/* Keep the local ID distinct from the remote ID, even on the smallest window. */
-.shell-identity {
-  grid-area: 2 / 2;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas: "name settings controls" "code code password";
-  align-items: center;
-  gap: 5px 24px;
-  padding: 20px clamp(24px, 3.8vw, 56px) 22px;
-  border-top: 1px solid var(--line);
-  background: color-mix(in srgb, var(--canvas) 50%, var(--paper));
-}
-.shell-identity header, .identity-badge, .shell-identity-code, .password-link, .shell-identity footer > button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-.shell-identity header { grid-area: name; min-width: 0; }
-.shell-identity header strong { font-weight: 600; }
-.identity-badge { flex: none; color: var(--subtle); font-size: 12px; gap: 5px; }
-.identity-badge i { width: 7px; height: 7px; border-radius: 50%; background: var(--subtle); }
-.local-code { grid-area: code; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; }
-.local-code > span, .password-link span { color: var(--subtle); font-size: 13px; }
-.shell-identity-code { position: relative; }
-.shell-identity-code strong { font: 600 22px/1.2 var(--font-mono); letter-spacing: .025em; }
-.shell-identity-code button { color: var(--plum-ink); }
-.shell-copied:not(:empty) { position: absolute; inset: auto 0 100% auto; font-size: 12px; padding: 4px 8px; border-radius: 5px; color: var(--paper); background: var(--ink); }
-.shell-identity footer { display: contents; }
-.shell-identity .shell-password-switch-row { grid-area: controls; flex-direction: row-reverse; justify-content: space-between; }
-.shell-identity .shell-password-switch[aria-checked="true"] { background: var(--plum); }
-.shell-identity footer > button, .password-link {
-  cursor: pointer;
-  padding: 0;
-  min-height: 30px;
-  font-size: 13px;
-  background: none;
-  border: none;
-}
-.shell-identity .password-link { grid-area: password; justify-content: start; gap: 6px; }
-.password-link span { margin-inline-start: auto; }
-.password-link .reference-icon, .shell-identity footer > button .reference-icon { width: 15px; height: 15px; }
-.shell-identity footer > button { grid-area: settings; justify-self: end; color: var(--plum-ink); gap: 3px; }
-.shell-identity footer > button:hover, .password-link:hover:enabled { text-decoration: underline; color: var(--plum-ink); }
-
+.device-sheet .host-connection-options p { margin: 3px 0 8px; font-size: 13px; }
+.device-sheet .host-connection-options form { gap: 8px; }
+.device-sheet .host-connection-options fieldset { padding: 6px 12px 10px; gap: 6px; }
+.device-sheet .desktop-detail-actions { position: sticky; bottom: -24px; margin: 0 -12px; padding: 12px; background: var(--paper); border-top: 1px solid var(--line); }
+.device-sheet h3 { font-size: 15px; margin: 0; }
+.device-sheet .host-connection-options fieldset { grid-template-columns: 1fr 1fr; }
+.device-sheet .host-connection-options fieldset small { grid-column: 1/-1; }
+.shell-workspace .task-dialog.task-drawer { inset: 0; margin: auto; width: min(604px, 92vw); height: fit-content; max-height: 91dvh; border-radius: 14px; }
+.shell-workspace .member-device { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.shell-workspace .member-device code { overflow-wrap: anywhere; }
+.shell-workspace .tunnel-record button.tunnel-manage { border: 1px solid var(--line); border-radius: 6px; background: var(--paper); min-height: 32px; cursor: pointer; padding-inline: 10px; }
 /* Other tasks use the same split view and compact command bars. */
 .shell-workspace .shell-page-heading, .shell-workspace .tunnel-heading { gap: 16px; margin-bottom: 16px; }
 .shell-workspace .tunnel-workspace { padding: 0; }
@@ -390,28 +303,26 @@ body .sidebar .rail-tools span { display: block; }
 .entry-shell .entry-panel h1 { font-size: 22px; }
 .entry-panel .entry-subtitle { font-size: 13px; margin-bottom: 20px; }
 .entry-shell .entry-server { background: none; border: 0; padding: 0; }
-@media (width < 950px) {
-  :root { --tools-width: 66px; }
-  .pc-row { gap: 10px; padding-inline: 8px; }
-  .quick-pane, .pc-details { padding-inline: 22px; }
-  .shell-identity { padding: 14px 20px; gap: 2px 10px; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name controls" "code password" "code settings"; }
-  .local-code { display: block; }
-  .shell-identity-code strong { font-size: 19px; }
-  .shell-identity :is(.password-link,footer > button,.shell-remote-label) { font-size: 12px; }
-  .connect-field .connect-submit { padding-inline: 15px; }
-  .connect-field input::placeholder { font-size: 14px; }
-  .session-modes button { font-size: 14px; }
+@media (width < 900px) {
+  :root { --tools-width: 148px; }
+  body .sidebar { padding-inline: 8px; }
+  body .sidebar button.nav-item, body .sidebar .rail-tools button { gap: 8px; padding-inline: 10px; font-size: 13px; }
+  .remote-desk { padding-inline: 28px; }
+  .local-credentials { gap: 12px; }
+  .password-field { padding-left: 21px; }
+  .shell-identity-code strong { font-size: 26px; }
+  .shell-identity .password-link { font-size: 15px; }
+  .shell-identity .access-settings-link { font-size: 12px; }
+  .connect-field .connect-submit { min-width: 112px; }
 }
 @media (height < 650px) {
-  .quick-pane { padding-block: 10px; }
-  .connection-art { width: 196px; margin-bottom: 12px; }
-  .quick-inner .os-handoff { margin-top: 12px; }
-  .shell-identity { padding-block: 12px; }
+  .remote-desk { padding-top: 6px; }
+  .local-credentials { margin-top: 12px; }
+  .remote-desk .quick-connect { margin-top: 18px; padding: 14px 0 10px; }
+  .address-book { padding-top: 14px; }
   .entry-panel::before { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .pc-row, .sidebar button, .session-modes button, .connect-field { transition: background-color .14s, color .14s, box-shadow .14s; }
+  .pc-line, .sidebar button, .connect-field input { transition: background-color .14s, color .14s, box-shadow .14s; }
   .shell-password-switch::after { transition: transform .15s; }
-  .device-sheet, .quick-inner { animation: switch-pane .17s ease-out; }
-  @keyframes switch-pane { from { opacity: .4; transform: translateY(4px); } }
 }

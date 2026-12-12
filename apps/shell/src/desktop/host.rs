@@ -13,12 +13,11 @@ use nestlink_protocol::{
 };
 use nestlink_ui_model::{
     HostAction, HostNotice, HostPermission, HostRequestView, HostSessionPermission,
-    HostSessionPhase, HostSessionView, Problem,
+    HostSessionPhase, HostSessionView, HostTrust, Problem,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const APPROVAL_TIME: Duration = Duration::from_secs(15);
-const TRUST_MS: u64 = 3_600_000;
 
 #[derive(Default)]
 pub(super) struct Host {
@@ -37,7 +36,7 @@ struct Request {
     expires_at_ms: u64,
     review: Option<Option<FrozenMediaScope>>,
     inspect: Option<u64>,
-    decision: Option<(u64, bool)>,
+    decision: Option<(u64, Option<HostTrust>)>,
     decided: bool,
     retry_at: Instant,
     problem: Option<Problem>,
@@ -78,6 +77,7 @@ struct Session {
 }
 
 struct Trust {
+    duration: HostTrust,
     request: RemoteView,
     generation: u64,
     pending: Option<(u64, TrustStep)>,
@@ -325,7 +325,7 @@ impl Host {
                     .as_mut()
                     .filter(|request| request.ticket == ticket)
                     .ok_or(Problem::StaleView)?;
-                request.decide(bridge, snapshot, None, false, false)
+                request.decide(bridge, snapshot, None, None, false)
             }
             HostAction::End { ticket } | HostAction::Revoke { ticket, .. } => {
                 let session = self
@@ -407,8 +407,11 @@ impl Host {
             {
                 request.decision = None;
                 request.decided = succeeded || result.remote_effect == RemoteEffect::Committed;
-                if request.decided && trust {
+                if request.decided
+                    && let Some(duration) = trust
+                {
                     self.trust = Some(Trust {
+                        duration,
                         request: request.remote.clone(),
                         generation: request.generation,
                         pending: None,
@@ -526,7 +529,7 @@ impl Request {
             .ok();
         } else if now >= self.deadline {
             self.retry_at = now + Duration::from_secs(1);
-            let _ = self.decide(bridge, snapshot, None, false, true);
+            let _ = self.decide(bridge, snapshot, None, None, true);
         } else {
             self.automate(bridge, snapshot);
         }
@@ -546,7 +549,7 @@ impl Request {
             .map_or(Automatic::Manual, Automatic::Loading),
             Automatic::OwnDevice => {
                 let permissions = ui_permissions(&self.remote.permissions);
-                match self.decide(bridge, snapshot, Some(permissions), false, false) {
+                match self.decide(bridge, snapshot, Some(permissions), None, false) {
                     Ok(()) => Automatic::Accepting,
                     Err(_) => Automatic::Manual,
                 }
@@ -560,7 +563,7 @@ impl Request {
         bridge: &Bridge,
         snapshot: &Snapshot,
         selected: Option<Vec<HostPermission>>,
-        trust: bool,
+        trust: Option<HostTrust>,
         expired: bool,
     ) -> Result<(), Problem> {
         if self.generation != snapshot.generation
@@ -590,7 +593,7 @@ impl Request {
                 paths: Vec::new(),
             },
         };
-        let remember = trust && choice.approved;
+        let remember = trust.filter(|_| choice.approved);
         let action = if let Some(reviewed_scope) = review {
             Action::ApproveMediaRemote {
                 request_id: self.remote.id.clone(),
@@ -668,7 +671,7 @@ impl Trust {
                 request_id: approved.id.clone(),
                 choice: TrustChoice {
                     expected_revision,
-                    expires_at_unix_ms: unix_ms().saturating_add(TRUST_MS),
+                    expires_at_unix_ms: unix_ms().saturating_add(self.duration.duration_ms()),
                 },
             }
         } else {

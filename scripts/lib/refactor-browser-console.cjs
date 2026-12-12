@@ -257,7 +257,7 @@ async function pages(page, args, report) {
       } finally { page.off('request', observe); }
     }
   }
-  for (const [name, content] of [['security', '#security-password'], ['diagnostics', '.setup-guide > summary']]) {
+  for (const [name, content] of [['security', '#security-password'], ['diagnostics', '.setup-guide > h2']]) {
     await openSection(page, name);
     await page.waitForSelector(content, { visible: true });
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),

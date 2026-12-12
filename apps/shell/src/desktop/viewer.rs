@@ -2,19 +2,19 @@ use super::{
     pages,
     session_history::{ObservedSession, observed_route},
 };
-use nestlink_app_core::{Action, NativeSessionStatus, OperationResult, RemoteAccess, Snapshot};
+use nestlink_app_core::{
+    Action, Authentication, NativeSessionStatus, OperationResult, RemoteAccess, Snapshot,
+};
 use nestlink_desktop_bridge::{
     Bridge,
     connection::{ConnectionError, ConnectionFlow, ConnectionOptions, ReadySession, Stage},
 };
 use nestlink_protocol::{
-    api::{RemotePasswordView, RemoteView},
-    files::FILE_SESSION_CAPABILITY,
-    permissions::PermissionSet,
+    api::CodeAccessKind, files::FILE_SESSION_CAPABILITY, permissions::PermissionSet,
 };
 use nestlink_ui_model::{
-    ConnectionPasswordStatus, ConnectionStage, ConnectionView, DeviceConnectionOptions,
-    LocalDeviceState, Problem, format_device_code,
+    ConnectionPath, ConnectionStage, ConnectionView, DeviceConnectionOptions, LocalDeviceState,
+    Problem, format_device_code,
 };
 use std::{
     io::{self, BufRead, BufReader, Read},
@@ -36,17 +36,92 @@ struct Connection {
     directory_device_id: Option<String>,
     started: Instant,
     files: bool,
-    by_code: bool,
+    // Never retain a credential. Every fresh connection starts with trust only.
+    code: Option<(u32, CodeStep)>,
+    options: DeviceConnectionOptions,
+    restart_deadline: Option<Instant>,
     flow: ConnectionFlow,
     process: Option<ViewerProcess>,
     terminal: Option<ConnectionStage>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodeStep {
+    Trust,
+    Password,
+    Confirm,
+}
+
+impl CodeStep {
+    fn after_failure(self, status: Option<u16>) -> Option<ConnectionStage> {
+        match (self, status) {
+            (Self::Trust, Some(403)) => Some(ConnectionStage::PasswordRequired),
+            (Self::Password, Some(401 | 403)) => Some(ConnectionStage::CodePasswordRejected),
+            _ => None,
+        }
+    }
+}
+
+enum CodeCredential {
+    Password(nestlink_auth::Secret),
+    Signed(CodeAccessKind),
+}
+
 struct ViewerProcess {
     child: Child,
     ready: Receiver<bool>,
+    switch: Receiver<bool>,
     attached: bool,
     deadline: Instant,
+}
+
+impl Connection {
+    fn password_stage(&self) -> Option<ConnectionStage> {
+        let (_, step) = self.code?;
+        let ConnectionError::Operation(result) = self.flow.error()? else {
+            return None;
+        };
+        if self.flow.request_id().is_some()
+            || result.kind != nestlink_app_core::OperationKind::RequestRemote
+        {
+            return None;
+        }
+        step.after_failure(result.failure.as_ref()?.status)
+    }
+
+    fn route_failed(&self) -> bool {
+        self.terminal.is_none() && (self.flow.route_failed() || self.relay_request_denied())
+    }
+
+    fn relay_request_denied(&self) -> bool {
+        self.code.is_none()
+            && self.options.path == ConnectionPath::RelayOnly
+            && matches!(self.flow.error(), Some(ConnectionError::Operation(result))
+                if result.kind == nestlink_app_core::OperationKind::RequestRemote
+                    && result.failure.as_ref().is_some_and(|f| f.status == Some(403)))
+    }
+
+    fn can_switch(&self) -> bool {
+        self.process.is_none()
+            && self.terminal.is_none()
+            && (self.flow.request_id().is_some() || self.relay_request_denied())
+            && (self.flow.is_busy() || self.flow.stage() == Stage::Connected || self.route_failed())
+    }
+
+    fn can_retry(&self) -> bool {
+        self.process.is_none()
+            && (self.terminal == Some(ConnectionStage::ViewerFailed)
+                || (self.terminal.is_none()
+                    && self.flow.stage() == Stage::Failed
+                    && (self.code.is_none() || self.route_failed())))
+    }
+
+    fn queue_restart(&mut self, bridge: &Bridge, snapshot: &Snapshot, path: ConnectionPath) {
+        self.options.path = path;
+        self.flow.prepare_restart(bridge, snapshot);
+        self.terminal = Some(ConnectionStage::Switching);
+        self.restart_deadline = Some(Instant::now() + Duration::from_secs(30));
+    }
 }
 
 impl Viewer {
@@ -81,13 +156,16 @@ impl Viewer {
         Some(ObservedSession {
             request_id,
             device_id: connection.directory_device_id.as_deref(),
-            name: (!connection.by_code).then_some(connection.name.as_str()),
+            name: connection
+                .code
+                .is_none()
+                .then_some(connection.name.as_str()),
             files_only: connection.files,
             route,
         })
     }
 
-    pub(super) fn view(&self, snapshot: &Snapshot) -> Option<ConnectionView> {
+    pub(super) fn view(&self) -> Option<ConnectionView> {
         let connection = self.active.as_ref()?;
         let stage = if let Some(terminal) = connection.terminal {
             terminal
@@ -106,11 +184,9 @@ impl Viewer {
                 Stage::Failed => match connection.flow.error() {
                     Some(ConnectionError::AccessEnded) => ConnectionStage::AccessEnded,
                     Some(ConnectionError::TimedOut) => ConnectionStage::TimedOut,
-                    Some(ConnectionError::Operation(_))
-                        if connection.by_code && connection.flow.request_id().is_none() =>
-                    {
-                        ConnectionStage::CodePasswordRejected
-                    }
+                    Some(ConnectionError::Operation(_)) => connection
+                        .password_stage()
+                        .unwrap_or(ConnectionStage::Failed),
                     _ => ConnectionStage::Failed,
                 },
             }
@@ -129,81 +205,111 @@ impl Viewer {
                 0
             },
             files: connection.files,
-            can_cancel: connection.process.is_none()
-                && connection.flow.is_busy()
-                && connection.flow.request_id().is_some(),
-            password: self.pending_request(snapshot).map(|request| {
-                if snapshot.remote_password_offer.loading.is_some() {
-                    ConnectionPasswordStatus::Checking
-                } else if password_offer(snapshot, request).is_some() {
-                    ConnectionPasswordStatus::Available
-                } else {
-                    ConnectionPasswordStatus::Unavailable
-                }
-            }),
-            can_retry: self.retry_target().is_some(),
+            can_cancel: connection.can_switch()
+                || matches!(
+                    stage,
+                    ConnectionStage::Switching
+                        | ConnectionStage::PasswordRequired
+                        | ConnectionStage::CodePasswordRejected
+                ),
+            relay: connection.options.path == ConnectionPath::RelayOnly,
+            route_failed: connection.route_failed(),
+            can_switch: connection.can_switch(),
+            can_retry: connection.can_retry(),
             stage,
         })
     }
 
-    /// The directory device and mode of a failed attempt that may be retried.
-    /// Code-and-password attempts are not retried: the password must be
-    /// entered again, and a rejected password would only be rejected again.
-    pub(super) fn retry_target(&self) -> Option<(String, bool)> {
-        let connection = self.active.as_ref()?;
-        if connection.by_code || connection.process.is_some() {
-            return None;
-        }
-        let failed = match connection.terminal {
-            Some(stage) => stage == ConnectionStage::ViewerFailed,
-            None => connection.flow.stage() == Stage::Failed,
-        };
-        failed
-            .then(|| connection.directory_device_id.clone())
-            .flatten()
-            .map(|id| (id, connection.files))
-    }
-
-    fn pending_request<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a RemoteView> {
-        let connection = self.active.as_ref()?;
-        if connection.terminal.is_some()
-            || connection.flow.stage() != Stage::Approval
-            || connection.generation != snapshot.generation
-        {
-            return None;
-        }
-        let id = connection.flow.request_id()?;
-        let local = snapshot.installation.as_ref()?;
-        snapshot.selected_request.data.as_deref().filter(|request| {
-            request.id == id
-                && request.controller_device_id == local.device_id
-                && request.status == "pending"
-                && request.expires_at_unix_ms > pages::now_ms()
-        })
-    }
-
-    pub(super) fn load_password(&self, snapshot: &Snapshot) -> Result<Action, Problem> {
-        let request = self.pending_request(snapshot).ok_or(Problem::StaleView)?;
-        Ok(Action::LoadRemotePasswordOffer {
-            request_id: request.id.clone(),
-        })
-    }
-
-    pub(super) fn use_password(
-        &self,
+    pub(super) fn restart(
+        &mut self,
+        bridge: &Bridge,
         snapshot: &Snapshot,
-        password: nestlink_auth::Secret,
-    ) -> Result<Action, Problem> {
-        let request = self.pending_request(snapshot).ok_or(Problem::StaleView)?;
-        let offer = password_offer(snapshot, request).ok_or(Problem::StaleView)?;
-        Ok(Action::AuthorizeRemotePassword {
-            request_id: request.id.clone(),
-            expected_revision: offer.revision,
-            password,
-        })
+        relay: Option<bool>,
+    ) -> Result<(), Problem> {
+        let connection = self.active.as_mut().ok_or(Problem::StaleView)?;
+        if connection.generation != snapshot.generation
+            || bridge.runtime_id().as_deref() != Some(&connection.runtime)
+        {
+            return Err(Problem::StaleView);
+        }
+        let path = match relay {
+            None if connection.can_retry() => connection.options.path,
+            Some(true)
+                if connection.can_switch()
+                    && connection.options.path == ConnectionPath::DirectOnly =>
+            {
+                ConnectionPath::RelayOnly
+            }
+            Some(false)
+                if connection.can_switch()
+                    && connection.options.path == ConnectionPath::RelayOnly =>
+            {
+                ConnectionPath::DirectOnly
+            }
+            _ => return Err(Problem::StaleView),
+        };
+        connection.queue_restart(bridge, snapshot, path);
+        Ok(())
+    }
+
+    pub(super) fn reconnect_by_code(
+        &mut self,
+        bridge: &Bridge,
+        snapshot: &Snapshot,
+        password: Option<nestlink_auth::Secret>,
+    ) -> Result<(), Problem> {
+        let current = self
+            .active
+            .as_ref()
+            .filter(|c| {
+                c.terminal.is_none()
+                    && c.password_stage().is_some()
+                    && c.generation == snapshot.generation
+                    && bridge.runtime_id().as_deref() == Some(&c.runtime)
+            })
+            .ok_or(Problem::StaleView)?;
+        let (code, _) = current.code.ok_or(Problem::StaleView)?;
+        let (files, path) = (current.files, current.options.path);
+        let previous = self.active.take();
+        let result = self.start_code(
+            bridge,
+            snapshot,
+            code,
+            files,
+            password.map_or(
+                CodeCredential::Signed(CodeAccessKind::Confirm),
+                CodeCredential::Password,
+            ),
+            path,
+        );
+        if result.is_err() {
+            self.active = previous;
+        }
+        result
     }
 
     pub(super) fn connect(
+        &mut self,
+        bridge: &Bridge,
+        snapshot: &Snapshot,
+        id: &str,
+        files: bool,
+        options: DeviceConnectionOptions,
+    ) -> Result<(), Problem> {
+        // An older preference file (or a stale front end) cannot opt in to relay.
+        self.start_device(
+            bridge,
+            snapshot,
+            id,
+            files,
+            DeviceConnectionOptions {
+                path: ConnectionPath::DirectOnly,
+                ..options
+            },
+        )
+    }
+
+    fn start_device(
         &mut self,
         bridge: &Bridge,
         snapshot: &Snapshot,
@@ -247,11 +353,8 @@ impl Viewer {
                 device_id: host.device.id.clone(),
                 permissions: permissions(files, options),
                 path_mode: options.path.as_str().into(),
-                access: if options.use_trust {
-                    RemoteAccess::TrustedDevice
-                } else {
-                    RemoteAccess::LocalApproval
-                },
+                // The directory is account-scoped. The host independently verifies ownership.
+                access: RemoteAccess::LocalApproval,
                 relay_node_id: None,
             },
         );
@@ -262,7 +365,9 @@ impl Viewer {
             directory_device_id: Some(host.device.id.clone()),
             started: Instant::now(),
             files,
-            by_code: false,
+            code: None,
+            options,
+            restart_deadline: None,
             flow,
             process: None,
             terminal: None,
@@ -276,23 +381,56 @@ impl Viewer {
         snapshot: &Snapshot,
         code: u32,
         files: bool,
-        password: nestlink_auth::Secret,
+    ) -> Result<(), Problem> {
+        self.start_code(
+            bridge,
+            snapshot,
+            code,
+            files,
+            CodeCredential::Signed(CodeAccessKind::Trusted),
+            ConnectionPath::DirectOnly,
+        )
+    }
+
+    fn start_code(
+        &mut self,
+        bridge: &Bridge,
+        snapshot: &Snapshot,
+        code: u32,
+        files: bool,
+        credential: CodeCredential,
+        path: ConnectionPath,
     ) -> Result<(), Problem> {
         let runtime = self.connection_runtime(bridge, snapshot)?;
         if pages::local_device(snapshot).connection_code == Some(code) {
             return Err(Problem::DeviceUnavailable);
         }
-        let flow = ConnectionFlow::start_request(
-            bridge,
-            snapshot,
-            Action::RequestRemoteByCode {
-                code,
-                permissions: permissions(files, DeviceConnectionOptions::default()),
-                path_mode: "direct_preferred".into(),
-                password,
-            },
-            None,
-        );
+        let permissions = permissions(files, DeviceConnectionOptions::default());
+        let path_mode = path.as_str().into();
+        let (step, action) = match credential {
+            CodeCredential::Password(password) => (
+                CodeStep::Password,
+                Action::RequestRemoteByCode {
+                    code,
+                    permissions,
+                    path_mode,
+                    password,
+                },
+            ),
+            CodeCredential::Signed(kind) => (
+                match kind {
+                    CodeAccessKind::Trusted => CodeStep::Trust,
+                    CodeAccessKind::Confirm => CodeStep::Confirm,
+                },
+                Action::RequestCodeAccess {
+                    code,
+                    permissions,
+                    path_mode,
+                    kind,
+                },
+            ),
+        };
+        let flow = ConnectionFlow::start_request(bridge, snapshot, action, None);
         self.active = Some(Connection {
             runtime,
             generation: snapshot.generation,
@@ -300,7 +438,12 @@ impl Viewer {
             directory_device_id: None,
             started: Instant::now(),
             files,
-            by_code: true,
+            code: Some((code, step)),
+            options: DeviceConnectionOptions {
+                path,
+                ..Default::default()
+            },
+            restart_deadline: None,
             flow,
             process: None,
             terminal: None,
@@ -343,7 +486,10 @@ impl Viewer {
             if connection.process.is_some() {
                 return Err(Problem::Busy);
             }
-            if (connection.flow.is_busy() || connection.flow.stage() == Stage::Connected)
+            if (connection.flow.is_busy()
+                || connection.flow.stage() == Stage::Connected
+                || connection.route_failed())
+                && connection.flow.request_id().is_some()
                 && !connection.flow.cancel(bridge, snapshot)
             {
                 return Err(Problem::Busy);
@@ -375,9 +521,51 @@ impl Viewer {
     ) -> Option<String> {
         let connection = self.active.as_mut()?;
         if snapshot.generation != connection.generation
+            || snapshot.authentication != Authentication::SignedIn
             || bridge.runtime_id().as_deref() != Some(connection.runtime.as_str())
         {
             self.active = None;
+            return None;
+        }
+        if let Some(deadline) = connection.restart_deadline {
+            match connection.flow.restart_ready(snapshot) {
+                None if Instant::now() < deadline => return None,
+                Some(true) => (),
+                _ => {
+                    connection.terminal = Some(ConnectionStage::CleanupFailed);
+                    connection.restart_deadline = None;
+                    return None;
+                }
+            }
+            connection.restart_deadline = None;
+            if let Some(id) = connection.directory_device_id.clone() {
+                let (files, options) = (connection.files, connection.options);
+                connection.terminal = Some(ConnectionStage::Failed);
+                let previous = self.active.take();
+                if self
+                    .start_device(bridge, snapshot, &id, files, options)
+                    .is_err()
+                {
+                    self.active = previous;
+                }
+            } else if let Some((code, _)) = connection.code {
+                let (files, path) = (connection.files, connection.options.path);
+                connection.terminal = Some(ConnectionStage::Failed);
+                let previous = self.active.take();
+                if self
+                    .start_code(
+                        bridge,
+                        snapshot,
+                        code,
+                        files,
+                        CodeCredential::Signed(CodeAccessKind::Trusted),
+                        path,
+                    )
+                    .is_err()
+                {
+                    self.active = previous;
+                }
+            }
             return None;
         }
         if connection.terminal.is_some() {
@@ -391,7 +579,21 @@ impl Viewer {
             }
             match process.child.try_wait() {
                 Ok(Some(status)) if status.success() => {
-                    self.active = None;
+                    // A normal close, crash or maintenance shutdown is never a
+                    // route change. The private pipe is bound to this child.
+                    if process.attached
+                        && process.switch.recv_timeout(Duration::from_millis(150)) == Ok(true)
+                    {
+                        connection.process = None;
+                        let path = if connection.options.path == ConnectionPath::RelayOnly {
+                            ConnectionPath::DirectOnly
+                        } else {
+                            ConnectionPath::RelayOnly
+                        };
+                        connection.queue_restart(bridge, snapshot, path);
+                    } else {
+                        self.active = None;
+                    }
                 }
                 Ok(Some(_)) | Err(_) => {
                     connection.flow.cancel(bridge, snapshot);
@@ -460,31 +662,6 @@ fn permissions(files: bool, options: DeviceConnectionOptions) -> Vec<i32> {
     }
 }
 
-fn password_offer<'a>(
-    snapshot: &'a Snapshot,
-    request: &RemoteView,
-) -> Option<&'a RemotePasswordView> {
-    if snapshot.remote_password_offer.loading.is_some()
-        || snapshot.remote_password_offer.error.is_some()
-    {
-        return None;
-    }
-    let offer = snapshot.remote_password_offer.data.as_deref()?;
-    let settings = &offer.settings;
-    (offer.request_id == request.id
-        && settings.active
-        && settings.expires_at_unix_ms > pages::now_ms()
-        && request
-            .permissions
-            .iter()
-            .all(|permission| settings.permissions.contains(permission))
-        && request
-            .paths
-            .iter()
-            .any(|path| settings.paths.contains(path)))
-    .then_some(settings)
-}
-
 fn launch(
     executable: &Path,
     state: &Path,
@@ -512,17 +689,25 @@ fn launch(
         .take()
         .ok_or_else(|| io::Error::other("viewer ready pipe unavailable"))?;
     let (sender, ready) = mpsc::sync_channel(1);
+    let (finish, switch) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("nestlink-viewer-ready".into())
         .spawn(move || {
             let mut line = String::new();
-            let valid = BufReader::new(stdout.take(7)).read_line(&mut line).is_ok()
+            let mut pipe = BufReader::new(stdout.take(15));
+            let valid = pipe.read_line(&mut line).is_ok()
                 && matches!(line.as_str(), "ready\n" | "ready\r\n");
             let _ = sender.send(valid);
+            line.clear();
+            let switched = valid
+                && pipe.read_line(&mut line).is_ok()
+                && matches!(line.as_str(), "switch\n" | "switch\r\n");
+            let _ = finish.send(switched);
         })?;
     Ok(ViewerProcess {
         child,
         ready,
+        switch,
         attached: false,
         deadline: Instant::now() + Duration::from_secs(12),
     })
@@ -531,8 +716,6 @@ fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nestlink_app_core::RemotePasswordOffer;
-    use std::sync::Arc;
 
     #[test]
     fn saved_desktop_and_file_permissions_produce_separate_wire_scopes() {
@@ -560,42 +743,18 @@ mod tests {
     }
 
     #[test]
-    fn password_offer_must_cover_the_current_request() {
-        let expires = pages::now_ms() + 60_000;
-        let mut request = RemoteView {
-            id: "current".into(),
-            controller_device_id: "this-device".into(),
-            host_device_id: "other-device".into(),
-            permissions: PermissionSet::DESKTOP.wire(),
-            paths: vec![1, 2],
-            nonce: String::new(),
-            policy_revision: 1,
-            expires_at_unix_ms: expires,
-            status: "pending".into(),
-            lease_sequence: 0,
-            connection_generation: 1,
-            trust_revision: None,
-            password_revision: None,
-        };
-        let mut snapshot = Snapshot::default();
-        snapshot.remote_password_offer.data = Some(Arc::new(RemotePasswordOffer {
-            request_id: "current".into(),
-            settings: RemotePasswordView {
-                revision: 4,
-                permissions: request.permissions.clone(),
-                paths: vec![2],
-                expires_at_unix_ms: expires,
-                active: true,
-            },
-        }));
+    fn only_an_explicit_trust_miss_opens_the_password_dialog() {
         assert_eq!(
-            password_offer(&snapshot, &request).map(|offer| offer.revision),
-            Some(4)
+            CodeStep::Trust.after_failure(Some(403)),
+            Some(ConnectionStage::PasswordRequired)
         );
-        request.paths = vec![1];
-        assert!(password_offer(&snapshot, &request).is_none());
-        request.paths = vec![2];
-        request.id = "another".into();
-        assert!(password_offer(&snapshot, &request).is_none());
+        for status in [None, Some(401), Some(404), Some(429), Some(500)] {
+            assert_eq!(CodeStep::Trust.after_failure(status), None);
+        }
+        assert_eq!(
+            CodeStep::Password.after_failure(Some(401)),
+            Some(ConnectionStage::CodePasswordRejected)
+        );
+        assert_eq!(CodeStep::Confirm.after_failure(Some(403)), None);
     }
 }

@@ -4,8 +4,8 @@ mod tunnels;
 use super::{device_home::DeviceHome, message, native, set_language, t};
 use leptos::{html, prelude::*};
 use nestlink_ui_model::{
-    ActivityState, ConnectionPasswordStatus, ConnectionStage, DeploymentPolicy, DesktopAction,
-    LoadState, LocalDeviceState, LocalNetwork, PageView, Problem, Workspace, WorkspacePage,
+    ActivityState, ConnectionStage, DeploymentPolicy, DesktopAction, LoadState, LocalDeviceState,
+    LocalNetwork, PageView, Problem, Workspace, WorkspacePage,
 };
 use nestlink_web_ui::{
     AboutSettings, AdminTable, Glyph, Icon, ScreenArt, SessionHistoryRow, SettingsGroup,
@@ -77,13 +77,22 @@ pub(super) fn MainNavigation(
     model: RwSignal<Option<Workspace>>,
     submit: UnsyncCallback<DesktopAction>,
 ) -> impl IntoView {
+    let account = move || {
+        model.with(|value| {
+            value
+                .as_ref()
+                .and_then(|value| value.account_name.clone())
+                .unwrap_or_default()
+        })
+    };
+    let account_open = RwSignal::new(false);
     view! {
         <aside class="sidebar"><nav aria-label=t("主导航", "Main navigation")>
             {[
-                (WorkspacePage::Devices, Icon::Monitor, "远控", "Remote"),
-                (WorkspacePage::Tunnels, Icon::Link, "穿透", "Tunnels"),
-                (WorkspacePage::Spaces, Icon::Network, "组网", "Spaces"),
-                (WorkspacePage::History, Icon::History, "记录", "History"),
+                (WorkspacePage::Devices, Icon::Monitor, "远程控制", "Remote control"),
+                (WorkspacePage::Tunnels, Icon::Link, "内网穿透", "Tunnels"),
+                (WorkspacePage::Spaces, Icon::Network, "虚拟组网", "Spaces"),
+                (WorkspacePage::History, Icon::History, "连接记录", "History"),
                 (WorkspacePage::Settings, Icon::Settings, "设置", "Settings"),
             ].into_iter().map(|(page, icon, zh, en)| {
                 let selected = move || current.get() == page;
@@ -99,9 +108,21 @@ pub(super) fn MainNavigation(
         <div class="rail-tools">
             <Show when=move || model.with(|view| view.as_ref().is_some_and(|v| v.is_admin))>
                 <button type="button" class:active=move || current.get() == WorkspacePage::Administration
-                    aria-current=move || (current.get() == WorkspacePage::Administration).then_some("page") aria-label=t("管理中心", "Administration") title=t("管理中心", "Administration") on:click=move |_| submit.run(DesktopAction::OpenPage { page: WorkspacePage::Administration })><Glyph icon=Icon::Shield /><span>{t("管理", "Admin")}</span></button>
+                    aria-current=move || (current.get() == WorkspacePage::Administration).then_some("page") aria-label=t("管理中心", "Administration") title=t("管理中心", "Administration") on:click=move |_| submit.run(DesktopAction::OpenPage { page: WorkspacePage::Administration })><Glyph icon=Icon::Shield /><span>{t("管理中心", "Admin")}</span></button>
             </Show>
-        </div></aside>
+        </div>
+        <button type="button" class="my-account" aria-haspopup="dialog" on:click=move |_| account_open.set(true)>
+            <span class="account-avatar" aria-hidden="true">{move || account().chars().next().unwrap_or('N').to_uppercase().to_string()}</span>
+            <span>{account}</span><Glyph icon=Icon::More />
+        </button>
+        </aside>
+        <Modal open=Signal::derive(move || account_open.get()) label=t("当前账号", "Account") close=UnsyncCallback::new(move |()| account_open.set(false))>
+            <h2>{t("当前账号", "Account")}</h2><p>{account}</p>
+            <div class="dialog-actions"><button type="button" class="secondary" on:click=move |_| {
+                account_open.set(false);
+                submit.run(DesktopAction::SignOut);
+            }>{t("退出登录", "Sign out")}</button></div>
+        </Modal>
     }
 }
 
@@ -143,7 +164,7 @@ pub(super) fn ShellWorkspace(
         <div class="workspace shell-workspace">
             <main class="content" id="workspace-main" node_ref=main>
                 {move || match body_page.get() {
-                    WorkspacePage::Devices => view! { <DeviceHome model submit language search_request password_editor settings_group /> }.into_any(),
+                    WorkspacePage::Devices => view! { <DeviceHome model submit problem language search_request password_editor settings_group /> }.into_any(),
                     WorkspacePage::Tunnels => view! { <tunnels::Tunnels context search=tunnel_query /> }.into_any(),
                     WorkspacePage::Spaces => view! { <spaces::Spaces context /> }.into_any(),
                     WorkspacePage::History => view! { <History context /> }.into_any(),
@@ -166,18 +187,32 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
             .with(|view| view.as_ref().and_then(|view| view.connection.clone()))
     });
     let stage = move || connection.with(|view| view.as_ref().map(|view| view.stage));
-    let password_status =
-        move || connection.with(|view| view.as_ref().and_then(|view| view.password));
-    let password_open = RwSignal::new(false);
+    let relay = move || connection.with(|view| view.as_ref().is_some_and(|v| v.relay));
+    let route_failed =
+        move || connection.with(|view| view.as_ref().is_some_and(|v| v.route_failed));
+    let can_switch = move || connection.with(|view| view.as_ref().is_some_and(|v| v.can_switch));
+    let switch_label = move || {
+        if relay() {
+            t("切回 P2P", "Use P2P")
+        } else {
+            t("改用中转", "Use relay")
+        }
+    };
+    let confirm_switch = RwSignal::new(false);
+    let needs_password = move || {
+        matches!(
+            stage(),
+            Some(ConnectionStage::PasswordRequired | ConnectionStage::CodePasswordRejected)
+        )
+    };
     let password_input = NodeRef::<html::Input>::new();
     Effect::new(move |_| {
-        if stage() != Some(ConnectionStage::Approval) {
-            password_open.set(false);
+        if !can_switch() || route_failed() {
+            confirm_switch.set(false);
         }
     });
     Effect::new(move |_| {
-        if password_open.get()
-            && password_status() == Some(ConnectionPasswordStatus::Available)
+        if needs_password()
             && let Some(input) = password_input.get()
         {
             let _ = input.focus();
@@ -188,6 +223,7 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
             stage(),
             Some(
                 ConnectionStage::AccessEnded
+                    | ConnectionStage::CleanupFailed
                     | ConnectionStage::TimedOut
                     | ConnectionStage::ViewerFailed
                     | ConnectionStage::CodePasswordRejected
@@ -202,7 +238,9 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                 || connection.with(|view| view.as_ref().is_some_and(|view| view.can_cancel)))
     };
     let close = UnsyncCallback::new(move |()| {
-        if may_close() {
+        if confirm_switch.get_untracked() {
+            confirm_switch.set(false);
+        } else if may_close() {
             context.submit.run(DesktopAction::DismissConnection);
         }
     });
@@ -218,10 +256,18 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
             <div class="shell-connection">
                 <div class="shell-connection-art"><ScreenArt /></div>
                 <h2>{move || connection.with(|view| view.as_ref().map(|view| {
-                    if failed() || stage() == Some(ConnectionStage::Finished) { view.device_name.clone() }
+                    if route_failed() && !relay() { t("P2P 直连失败，是否改用中转？", "P2P connection failed. Use a relay?").into() }
+                    else if confirm_switch.get() { if relay() { t("切回 P2P 直连？", "Switch back to P2P?") } else { t("改用中转连接？", "Switch to a relay?") }.into() }
+                    else if failed() || matches!(stage(), Some(ConnectionStage::Finished | ConnectionStage::Switching | ConnectionStage::PasswordRequired)) { view.device_name.clone() }
                     else { format!("{} {}", t("正在连接", "Connecting to"), view.device_name) }
                 }))}</h2>
                 <p role="status">{move || match stage() {
+                    _ if route_failed() && !relay() => t("中转会通过服务器转发加密数据，仅用于本次连接。", "A server will forward encrypted traffic for this connection only."),
+                    _ if route_failed() => t("中转连接失败，可以切回 P2P 直连。", "The relay failed. You can switch back to P2P."),
+                    _ if confirm_switch.get() => t("将取消当前请求并重新申请访问，可能需要重新输入密码。", "This cancels the current request and requests access again. You may need to re-enter the password."),
+                    Some(ConnectionStage::Switching) => t("正在结束上一连接并撤销授权…", "Closing the previous session and revoking access…"),
+                    Some(ConnectionStage::PasswordRequired) => t("输入对方提供的密码，或请求对方确认。", "Enter the device password or ask the other person to confirm."),
+                    Some(ConnectionStage::CleanupFailed) => t("未能确认上一会话已安全结束。没有发起新连接。", "Could not confirm cleanup. No new connection was started."),
                     Some(ConnectionStage::Requesting) => t("正在申请访问…", "Requesting access…"),
                     Some(ConnectionStage::Approval) => t("等待对方接受请求…", "Waiting for the other device to accept…"),
                     Some(ConnectionStage::Connecting) => t("正在建立加密通道…", "Establishing an encrypted connection…"),
@@ -234,9 +280,9 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                     Some(ConnectionStage::Failed) => t("连接未完成。", "The connection could not be completed."),
                     _ => "",
                 }}</p>
-                <Show when=move || !failed() && stage() != Some(ConnectionStage::Finished)>
+                <Show when=move || !confirm_switch.get() && progress() < 3>
                     <ol class="connection-steps">
-                        {["对方接受", "建立加密通道", "加载画面"].into_iter().zip(["Host approval", "Encrypted connection", "Load desktop"])
+                        {["验证访问", "建立加密通道", "加载画面"].into_iter().zip(["Verify access", "Encrypted connection", "Load desktop"])
                             .enumerate().map(move |(step, (zh, en))| view! {
                                 <li class:reached={move || progress() > step}
                                     aria-current=move || (progress() == step).then_some("step")>
@@ -250,37 +296,23 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                     </ol>
                     <div class="connection-timer" aria-label=t("等待时间", "Elapsed time")>{move || {
                         let seconds = connection.with(|view| view.as_ref().map_or(0, |view| view.elapsed_seconds));
-                        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+                        let path = if relay() { t("中转", "Relay") } else { "P2P" };
+                        format!("{path} · {:02}:{:02}", seconds / 60, seconds % 60)
                     }}</div>
                 </Show>
-                <Show when=move || password_open.get() && password_status().is_some()>
-                    <div id="connection-password" class="shell-connection-password">
-                        <Show when=move || password_status() == Some(ConnectionPasswordStatus::Available)>
-                            <form class="device-search" on:submit=move |event: leptos::ev::SubmitEvent| {
-                                event.prevent_default();
-                                if context.pending() { return; }
-                                if let Some(input) = password_input.get_untracked() {
-                                    let password = Zeroizing::new(input.value());
-                                    input.set_value("");
-                                    context.submit.run(DesktopAction::UseConnectionPassword { attempt: next_attempt(), password });
-                                }
-                            }>
-                                <Glyph icon=Icon::Lock />
-                                <input type="password" node_ref=password_input minlength="12" maxlength="256"
-                                    required autocomplete="off" spellcheck="false"
-                                    disabled=move || context.pending()
-                                    placeholder=t("输入对方的临时密码", "Enter the other device’s temporary password")
-                                    aria-label=t("对方的临时密码", "Other device’s temporary password") />
-                                <button type="submit" class="primary" disabled=move || context.pending()>{t("验证", "Verify")}</button>
-                            </form>
-                        </Show>
-                        <p role="status">{move || match password_status() {
-                            Some(ConnectionPasswordStatus::Checking) => t("正在查看密码是否可用…", "Checking password availability…"),
-                            Some(ConnectionPasswordStatus::Unavailable) if context.pending() => t("正在查看密码是否可用…", "Checking password availability…"),
-                            Some(ConnectionPasswordStatus::Unavailable) => t("对方当前没有适用于本次连接的临时密码。", "The other device has no temporary password for this connection."),
-                            _ => "",
-                        }}</p>
-                    </div>
+                <Show when=needs_password>
+                    <form class="shell-connection-password device-search" on:submit=move |event: leptos::ev::SubmitEvent| {
+                        event.prevent_default();
+                        if !context.pending() && let Some(input) = password_input.get_untracked() {
+                            let password = Zeroizing::new(input.value());
+                            input.set_value("");
+                            context.submit.run(DesktopAction::ReconnectByCode { password });
+                        }
+                    }>
+                        <input type="password" id="shell-code-password-value" node_ref=password_input minlength="12" maxlength="1024" required autocomplete="off"
+                            placeholder=t("临时密码", "Temporary password") aria-label=t("临时密码", "Temporary password") />
+                        <button class="primary" type="submit" disabled=move || context.pending()>{t("连接", "Connect")}</button>
+                    </form>
                 </Show>
                 {move || context.problem.get().map(|problem| view! {
                     <p class="form-error" role="status">{message(problem)}</p>
@@ -293,25 +325,28 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
                         } else { t("取消", "Cancel") }}
                     </button>
                     <Show when=move || failed() && connection.with(|view| view.as_ref().is_some_and(|view| view.can_retry))>
-                        <button class="primary" type="button" disabled=move || context.pending()
+                        <button class=move || if route_failed() { "secondary" } else { "primary" } type="button" disabled=move || context.pending()
                             on:click=move |_| context.submit.run(DesktopAction::RetryConnection)>
-                            {t("重试", "Retry")}
+                            {move || if route_failed() && !relay() { t("重试 P2P", "Retry P2P") } else { t("重试", "Retry") }}
                         </button>
                     </Show>
-                    <Show when=move || password_status().is_some()>
-                        <button type="button" class="text-button" disabled=move || context.pending()
-                            aria-controls="connection-password" aria-expanded=move || password_open.get().to_string()
-                            on:click=move |_| {
-                                if password_open.get_untracked() {
-                                    password_open.set(false);
+                    <Show when=can_switch>
+                        <button class=move || if confirm_switch.get() || route_failed() { "primary switch-route" } else { "secondary switch-route" }
+                            type="button" disabled=move || context.pending() on:click=move |_| {
+                                if confirm_switch.get_untracked() || untrack(route_failed) {
+                                    confirm_switch.set(false);
+                                    context.submit.run(DesktopAction::SwitchConnection { relay: !untrack(relay) });
                                 } else {
-                                    password_open.set(true);
-                                    context.submit.run(DesktopAction::LoadConnectionPassword { attempt: next_attempt() });
+                                    confirm_switch.set(true);
                                 }
-                            }>
-                            {move || if password_open.get() { t("等待对方接受", "Wait for approval") }
-                                else { t("改用密码连接", "Connect with a password") }}
-                        </button>
+                            }>{switch_label}</button>
+                    </Show>
+                    <Show when=needs_password>
+                        <button type="button" class="secondary request-confirmation" disabled=move || context.pending()
+                            on:click=move |_| {
+                                if let Some(input) = password_input.get_untracked() { input.set_value(""); }
+                                context.submit.run(DesktopAction::RequestCodeConfirmation);
+                            }>{t("请求确认", "Request confirmation")}</button>
                     </Show>
                 </div>
             </div>
@@ -320,7 +355,7 @@ fn ConnectionProgress(context: Context) -> impl IntoView {
 }
 
 #[component]
-fn Modal(
+pub(super) fn Modal(
     open: Signal<bool>,
     label: &'static str,
     close: UnsyncCallback<()>,
@@ -671,55 +706,6 @@ fn Settings(context: Context, password_editor: RwSignal<bool>) -> impl IntoView 
                     }
                 }>{t("退出设备", "Sign out device")}</button>
             </div>
-        </Modal>
-    }
-}
-
-#[component]
-pub(super) fn DeviceCodePrompt(
-    selection: RwSignal<Option<(u32, bool)>>,
-    submit: UnsyncCallback<DesktopAction>,
-) -> impl IntoView {
-    let password = NodeRef::<html::Input>::new();
-    let valid = RwSignal::new(false);
-    let close = UnsyncCallback::new(move |()| {
-        if let Some(field) = password.get_untracked() {
-            field.set_value("");
-        }
-        valid.set(false);
-        selection.set(None);
-    });
-    view! {
-        <Modal open=Signal::derive(move || selection.with(Option::is_some))
-            label=t("临时密码", "Temporary password") close>
-            <form id="shell-code-password" class="shell-password-editor" on:submit=move |event: leptos::ev::SubmitEvent| {
-                event.prevent_default();
-                if let Some((code, files)) = selection.get_untracked()
-                    && let Some(field) = password.get_untracked()
-                {
-                    let value = Zeroizing::new(field.value());
-                    if (12..=1024).contains(&value.len()) {
-                        close.run(());
-                        submit.run(DesktopAction::ConnectDeviceCode { code, files, password: value });
-                    }
-                }
-            }>
-                <h2>{t("临时密码", "Temporary password")}</h2>
-                <p class="muted">{move || selection.get().map(|(code, _)| nestlink_ui_model::format_device_code(code))}</p>
-                <label class="form-stack" for="shell-code-password-value">
-                    {t("输入对方提供的临时密码", "Enter the temporary password from the other device")}
-                    <input id="shell-code-password-value" node_ref=password type="password" required
-                        minlength="12" maxlength="1024" autocomplete="off" spellcheck="false" autofocus
-                        on:input=move |event| {
-                            let input = Zeroizing::new(event_target_value(&event));
-                            valid.set((12..=1024).contains(&input.len()));
-                        } />
-                </label>
-                <div class="shell-connection-actions">
-                    <button class="secondary" type="button" on:click=move |_| close.run(())>{t("取消", "Cancel")}</button>
-                    <button class="primary" type="submit" disabled=move || !valid.get()>{t("连接", "Connect")}</button>
-                </div>
-            </form>
         </Modal>
     }
 }

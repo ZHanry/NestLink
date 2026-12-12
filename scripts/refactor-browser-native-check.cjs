@@ -456,7 +456,6 @@ async function main() {
     const audioPermission = '.desktop-detail .access-fields label:first-of-type input';
     check(await page.$eval(audioPermission, element => element.checked), 'Desktop sessions must request audio by default');
     if (!profile.with_audio) {
-      await page.locator('.desktop-detail .session-options > summary').click();
       await page.locator(audioPermission).click();
     }
     await ownedData.request(page, ready, args);
@@ -591,7 +590,7 @@ async function main() {
       catch { report.ui_errors = ['Page unavailable during failure diagnosis']; }
       try { report.failure_diagnostics = await page.evaluate(() => ({
         viewport: { width: innerWidth, height: innerHeight },
-        layout: Object.fromEntries(['.remote-session', '.remote-toolbar', '.remote-display-selector', '.remote-stage', '.remote-data-panel', '.remote-data-panel > summary', '.remote-footer', '.remote-permissions'].map(selector => {
+        layout: Object.fromEntries(['.remote-session', '.remote-toolbar', '.remote-display-selector', '.remote-stage', '.remote-data-panel', '.remote-data-panel > h3', '.remote-footer', '.remote-permissions'].map(selector => {
           const element = document.querySelector(selector);
           if (!element) return [selector, null];
           const rect = element.getBoundingClientRect();
@@ -599,7 +598,7 @@ async function main() {
             scroll_height: element.scrollHeight, client_height: element.clientHeight,
             position: getComputedStyle(element).position, z_index: getComputedStyle(element).zIndex }];
         })),
-        data_panel_open: document.querySelector('.remote-data-panel')?.open ?? null,
+        data_panel_open: Boolean(document.querySelector('.remote-data-panel')?.getClientRects().length),
         data_state: document.querySelector('.remote-data-state')?.textContent ?? null,
         data_content: document.querySelector('.remote-data-content')?.textContent?.slice(0, 2000) ?? null,
         approvals: Array.from(document.querySelectorAll('.remote-data-approvals input')).map(input => ({ checked: input.checked, disabled: input.disabled })),

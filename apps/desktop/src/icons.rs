@@ -26,8 +26,9 @@ pub enum Icon {
     Minimize,
     Maximize,
     Fullscreen,
-    ChevronUp,
-    More,
+    Cursor,
+    Quality,
+    Power,
 }
 
 pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
@@ -211,14 +212,26 @@ pub fn paint(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32)
                 }
             }
         }
-        Icon::ChevronUp => {
-            line((6., 15.), (12., 9.));
-            line((12., 9.), (18., 15.));
-        }
-        Icon::More => {
-            for x in [5., 12., 19.] {
-                ui.painter().circle_filled(p(x, 12.), 1.6 * scale, color);
+        Icon::Cursor => {
+            let vertices = [(4., 3.), (21., 11.), (14., 13.), (12., 21.), (4., 3.)];
+            for segment in vertices.windows(2) {
+                line(segment[0], segment[1]);
             }
+        }
+        Icon::Quality => {
+            for (x, y) in [(4., 16.), (9., 12.), (14., 8.), (19., 4.)] {
+                line((x, 20.), (x, y));
+            }
+        }
+        Icon::Power => {
+            line((12., 2.), (12., 12.));
+            let arc = (0..=24)
+                .map(|i| {
+                    let a = (i as f32 / 24. - 0.5) * 4.95;
+                    p(12. + a.sin() * 8.5, 12. + a.cos() * 8.5)
+                })
+                .collect();
+            ui.painter().add(egui::Shape::line(arc, stroke));
         }
         Icon::Spaces | Icon::Network => {
             rect((8., 2.), (16., 8.), 1.);

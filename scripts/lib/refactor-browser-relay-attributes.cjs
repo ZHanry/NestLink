@@ -233,7 +233,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
 
     facts.stage = 'logout_during_read';
     const loggedOut = await leaveDuringRead(sibling, async () => {
-      await sibling.locator('.account-menu summary').click();
+      await sibling.locator('button.account-menu').click();
       await sibling.locator('[data-action="sign-out"]').click();
     });
     await sibling.waitForFunction(() => !document.querySelector('.workspace')

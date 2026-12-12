@@ -534,6 +534,13 @@
         ],
         "type": "string"
       },
+      "CodeAccessKind": {
+        "enum": [
+          "trusted",
+          "confirm"
+        ],
+        "type": "string"
+      },
       "DeviceDescriptor": {
         "additionalProperties": false,
         "properties": {
@@ -5059,6 +5066,65 @@
           "closed_allocations"
         ],
         "title": "RelayUsage",
+        "type": "object"
+      },
+      "RemoteCodeAccessChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "controller_device_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CodeAccessKind"
+          },
+          "path_mode": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "controller_device_id",
+          "code",
+          "permissions",
+          "path_mode",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "RemoteCodeAccessSubmission": {
+        "additionalProperties": false,
+        "properties": {
+          "challenge_id": {
+            "type": "string"
+          },
+          "choice": {
+            "$ref": "#/components/schemas/RemoteCodeAccessChoice"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "challenge_id",
+          "choice",
+          "signature"
+        ],
+        "title": "RemoteCodeAccessSubmission",
         "type": "object"
       },
       "RemoteDeviceCodeChoice": {
@@ -24582,6 +24648,102 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RemoteDeviceCodeSubmission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteView"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Structured NestLink error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "accessCookie": []
+          }
+        ],
+        "x-server-role": "control"
+      }
+    },
+    "/remote/device-code/access": {
+      "post": {
+        "operationId": "remote_password::code_access",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteCodeAccessSubmission"
               }
             }
           },

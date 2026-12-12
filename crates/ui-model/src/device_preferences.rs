@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionPath {
-    #[default]
     DirectPreferred,
+    #[default]
     DirectOnly,
     RelayOnly,
 }
@@ -28,6 +28,18 @@ pub struct DesktopPermissions {
     pub clipboard_write: bool,
     pub file_read: bool,
     pub file_write: bool,
+}
+
+impl DesktopPermissions {
+    pub fn set_files(&mut self, enabled: bool) {
+        self.file_read = enabled;
+        self.file_write = enabled;
+    }
+
+    pub fn set_clipboard(&mut self, enabled: bool) {
+        self.clipboard_read = enabled;
+        self.clipboard_write = enabled;
+    }
 }
 
 impl Default for DesktopPermissions {
@@ -54,7 +66,7 @@ impl Default for FilePermissions {
     fn default() -> Self {
         Self {
             read: true,
-            write: false,
+            write: true,
         }
     }
 }

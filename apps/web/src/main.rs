@@ -42,6 +42,8 @@ mod session_history;
 mod settings_panel;
 mod setup_panel;
 mod spaces_panel;
+#[cfg(any(target_arch = "wasm32", test))]
+mod wake;
 
 #[derive(Clone, PartialEq, Eq)]
 enum RemoteDestination {
@@ -437,6 +439,7 @@ fn App() -> impl IntoView {
     });
     let load_revision = RwSignal::new(0_u64);
     let session_revision = RwSignal::new(0_u64);
+    let account_open = RwSignal::new(false);
     let search_menu_open = RwSignal::new(false);
     let device_search = RwSignal::new(None::<String>);
     let tunnel_search = RwSignal::new(None::<search_menu::TunnelSearch>);
@@ -466,6 +469,7 @@ fn App() -> impl IntoView {
         selected.set(None);
         pending_revoke.set(None);
         search_menu_open.set(false);
+        account_open.set(false);
         device_search.set(None);
         tunnel_search.set(None);
         section.set(Section::Desktop);
@@ -825,6 +829,8 @@ fn App() -> impl IntoView {
 
     let verify_origin = origin.clone();
     let display_origin = StoredValue::new_local(origin);
+    #[cfg(target_arch = "wasm32")]
+    let retry_verification = StoredValue::new(false);
     let verify_server = UnsyncCallback::new(move |()| {
         if busy.get_untracked() {
             return;
@@ -840,6 +846,8 @@ fn App() -> impl IntoView {
         busy.set(true);
         let server_origin = verify_origin.clone();
         spawn_local(async move {
+            #[cfg(target_arch = "wasm32")]
+            retry_verification.set_value(false);
             match Sdk::connect_origin(&server_origin, false).await {
                 Ok(mut sdk) => {
                     #[cfg(target_arch = "wasm32")]
@@ -867,6 +875,8 @@ fn App() -> impl IntoView {
                                 forget_browser_session(&saved);
                             }
                             Err(problem) => {
+                                retry_verification
+                                    .set_value(wake::transient(problem.diagnostic_failure()));
                                 error.set(i18n::sdk_error(&problem).into());
                                 busy.set(false);
                                 return;
@@ -882,19 +892,58 @@ fn App() -> impl IntoView {
                     api.set_value(Some(Rc::new(futures_util::lock::Mutex::new(sdk))));
                     server_ready.set(true);
                 }
-                Err(problem) => error.set(i18n::sdk_error(&problem).to_string()),
+                Err(problem) => {
+                    #[cfg(target_arch = "wasm32")]
+                    retry_verification.set_value(wake::transient(problem.diagnostic_failure()));
+                    error.set(i18n::sdk_error(&problem).to_string());
+                }
             }
             busy.set(false);
         });
     });
     #[cfg(target_arch = "wasm32")]
-    verify_server.run(());
+    {
+        // A recreated WebView has no tab storage yet. Select the remembered
+        // login before deciding whether a cold resume can retry transport loss.
+        let restoring = selected_browser_session().is_some() && remote_panel::recovery::restoring();
+        verify_server.run(());
+        if restoring {
+            spawn_local(async move {
+                let mut delays = [1, 2, 4, 8, 16, 30].into_iter();
+                let mut delay = 1;
+                loop {
+                    gloo_timers::future::TimeoutFuture::new(delay * 1_000).await;
+                    if server_ready.try_get_untracked() != Some(false)
+                        || screen.try_get_untracked() != Some(Screen::SignIn)
+                        || !remote_panel::recovery::restoring()
+                    {
+                        break;
+                    }
+                    if busy.get_untracked()
+                        || !remote_panel::recovery::foreground()
+                        || !window().navigator().on_line()
+                    {
+                        delay = 1;
+                        continue;
+                    }
+                    if !retry_verification.get_value() {
+                        break;
+                    }
+                    let Some(next) = delays.next() else { break };
+                    delay = next;
+                    verify_server.run(());
+                }
+            });
+        }
+    }
 
     let sign_in = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if busy.get_untracked() || !server_ready.get_untracked() {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        remote_panel::recovery::forget();
         error.set(String::new());
         notice.set(String::new());
         busy.set(true);
@@ -1307,15 +1356,20 @@ fn App() -> impl IntoView {
                             <span>{move || if live.connected.get() { t("已连接", "Connected") } else { t("正在连接实时更新", "Connecting live updates") }}</span>
                         </span>
                         <LanguageSelector />
-                        <details class="account-menu">
-                            <summary aria-label=move || t("账号菜单", "Account menu")>
-                                <span class="account-avatar" aria-hidden="true">{account_initial}</span>
-                                <span class="user-name">{display_name}</span><Glyph icon=Icon::Chevron />
-                            </summary>
-                            <div>
-                                <button class="text-button" type="button" data-action="sign-out" on:click=move |_| sign_out.run(())>{move || t("退出登录", "Sign out")}</button>
-                            </div>
-                        </details>
+                        <button class="account-menu" type="button" aria-haspopup="dialog" aria-label=move || t("账号菜单", "Account menu")
+                            on:click=move |_| account_open.set(true)>
+                            <span class="account-avatar" aria-hidden="true">{account_initial}</span>
+                            <span class="user-name">{display_name.clone()}</span>
+                        </button>
+                        <TaskDialog open=account_open.into() label=Signal::derive(move || t("我的账号", "My account").to_owned())
+                            on_close=Callback::new(move |_| account_open.set(false))>
+                            <h2>{move || t("我的账号", "My account")}</h2>
+                            <p class="account-display-name">{display_name}</p>
+                            <button class="secondary" type="button" data-action="sign-out" on:click=move |_| {
+                                account_open.set(false);
+                                sign_out.run(());
+                            }>{move || t("退出登录", "Sign out")}</button>
+                        </TaskDialog>
                     </header>
                     <search_menu::SearchMenu api session_revision open=search_menu_open is_admin
                       choose=choose_search_result auth_failure />
@@ -1488,10 +1542,10 @@ fn App() -> impl IntoView {
                                                 })}
                                             </dl>
                                             {(item.kind == "audit").then(|| view! {
-                                                <details>
-                                                    <summary>{move || t("技术详情", "Technical details")}</summary>
+                                                <section>
+                                                    <h3>{move || t("技术详情", "Technical details")}</h3>
                                                     <dl><dt>{move || t("资源标识", "Resource identifier")}</dt><dd><code>{item.id.clone()}</code></dd></dl>
-                                                </details>
+                                                </section>
                                             })}
                                             {(is_admin && item.is_edge_node).then(|| view! { <edge_namespace_panel::EdgeNamespacePanel api node_id=item.id.clone() session_revision auth_failure /> })}
                                             {(is_admin && item.is_relay_node).then(|| view! {
@@ -2000,22 +2054,25 @@ fn copy_language(english: bool, chinese: &'static str, english_text: &'static st
 
 fn permission_summary(values: &[i32], english: bool) -> String {
     use nestlink_protocol::Permission;
-    values
-        .iter()
-        .map(|value| match Permission::try_from(*value) {
+    let mut labels = Vec::new();
+    for value in values {
+        let label = match Permission::try_from(*value) {
             Ok(Permission::View) => copy_language(english, "观看画面", "View screen"),
             Ok(Permission::Input) => copy_language(english, "控制输入", "Control input"),
             Ok(Permission::Audio) => copy_language(english, "音频", "Audio"),
-            Ok(Permission::FileRead) => copy_language(english, "读取文件", "Read files"),
-            Ok(Permission::FileWrite) => copy_language(english, "写入文件", "Write files"),
-            Ok(Permission::ClipboardRead) => copy_language(english, "读取剪贴板", "Read clipboard"),
-            Ok(Permission::ClipboardWrite) => {
-                copy_language(english, "写入剪贴板", "Write clipboard")
+            Ok(Permission::FileRead | Permission::FileWrite) => {
+                copy_language(english, "文件传输", "File transfer")
+            }
+            Ok(Permission::ClipboardRead | Permission::ClipboardWrite) => {
+                copy_language(english, "剪贴板共享", "Clipboard sharing")
             }
             _ => copy_language(english, "其他权限", "Other permission"),
-        })
-        .collect::<Vec<_>>()
-        .join(if english { ", " } else { "、" })
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels.join(if english { ", " } else { "、" })
 }
 
 fn device_presence(revoked: bool, online: bool, last_seen: Option<u64>) -> UiCopy {
@@ -2122,14 +2179,7 @@ fn remote_status(status: &str) -> UiCopy {
     }
 }
 
-#[component]
-fn TaskDialog(
-    open: Signal<bool>,
-    label: Signal<String>,
-    on_close: Callback<()>,
-    children: Children,
-    #[prop(optional)] drawer: bool,
-) -> impl IntoView {
+fn modal_ref(open: Signal<bool>) -> NodeRef<leptos::html::Dialog> {
     let dialog = NodeRef::<leptos::html::Dialog>::new();
     Effect::new(move |_| {
         let requested = open.get();
@@ -2144,6 +2194,18 @@ fn TaskDialog(
         #[cfg(not(target_arch = "wasm32"))]
         let _ = requested;
     });
+    dialog
+}
+
+#[component]
+fn TaskDialog(
+    open: Signal<bool>,
+    label: Signal<String>,
+    on_close: Callback<()>,
+    children: Children,
+    #[prop(optional)] drawer: bool,
+) -> impl IntoView {
+    let dialog = modal_ref(open);
     view! {
         <dialog class="task-dialog" class:task-drawer=drawer node_ref=dialog aria-label=move || label.get()
             on:cancel=move |event: leptos::ev::Event| { event.prevent_default(); on_close.run(()); }>
@@ -2189,6 +2251,7 @@ fn save_browser_session(id: &str, remember: bool) {
 
 #[cfg(target_arch = "wasm32")]
 fn forget_browser_session(id: &str) {
+    remote_panel::recovery::forget();
     let Some(window) = web_sys::window() else {
         return;
     };

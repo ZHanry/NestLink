@@ -36,9 +36,7 @@ async function disabled(page, text) {
 async function network(page) {
   await openSection(page, 'spaces');
   await page.locator('[data-space-action="network"]').click();
-  if (!await page.$eval('.managed-network', element => element.open)) {
-    await page.locator('.managed-network > summary').click();
-  }
+  await page.waitForSelector('section.managed-network', { visible: true, timeout: 8000 });
   await page.waitForSelector(PANEL, { visible: true, timeout: 12000 });
   await page.waitForFunction(() => document.querySelector('.refresh-button')?.disabled === false);
 }

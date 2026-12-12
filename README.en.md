@@ -16,7 +16,7 @@ Windows registers the local computer, publishes private services and hosts remot
 
 Sign in with the server address, account and password. Server configuration is verified over HTTPS. Each device or browser login renews independently, and signing out ends only that login. Remote sessions use one initial authorization; screen, input, audio, files and clipboard permissions remain visible, and the host can stop the session at any time.
 
-Remote desktop automatically prefers the physical network interface for direct connections. Authorized relay remains available when network conditions require it; the actual connection path must be reported honestly. Service publication includes source ACLs, quotas and revocation. See [server deployment](docs/refactor/SERVER.md) and [cross-network setup](docs/REMOTE-CONNECTION.md).
+New connections use P2P only. A failed network path prompts for consent before a relay request. The same switch is available while connecting or in a live session. A switch ends the current session and requests access again; it is not a saved preference. Service publication includes source ACLs, quotas and revocation. See [server deployment](docs/refactor/SERVER.md) and [cross-network setup](docs/REMOTE-CONNECTION.md).
 
 ## Quick start
 
@@ -35,7 +35,13 @@ The shortest path to a first deployment. Each step links to the full instruction
 5. **Open up the connection policy.** New deployments start at `deny / direct_only / disabled`, so cross-network remote desktop and public services are off. Under Settings › Administration › Network policy and quotas, set forwarding to `allow` and the path to `direct_preferred` as needed; see [cross-network setup](docs/REMOTE-CONNECTION.md) (Chinese).
 6. **Install the Windows client.** Run the installer on each computer you want to reach, enter the same management address and sign in; the computer registers itself. You can then start remote sessions or publish local services from the Web or another Windows computer.
 
-**3.0.0** adds a top-level Spaces page and puts unattended access on the Windows workspace. Approved controllers and valid temporary passwords can reconnect to a signed-in, unlocked desktop. For a locked PC, Windows can launch its separate Remote Desktop client for an authorized private-network login. This requires an RDP-capable, configured host. NestLink does not capture the secure desktop or bypass Windows sign-in.
+**3.0.0** puts this PC’s code and security controls at the top of the Windows remote desktop page. Enter a peer code or use Connect next to a saved device. Click the device name for a dialog with permissions, including one switch each for file transfer and clipboard sharing. Existing one-way grants are not expanded. A suspended phone can attempt to resume an eligible desktop within 12 hours subject to current identity, sign-in and permission checks. See [Android](apps/android/README.md).
+
+Connecting checks eligible same-account devices or existing trust first. For a device code without matching trust, enter the temporary password or choose **Request confirmation** to ask the host. Update the server before deploying the new Web bundle and clients.
+
+The live toolbar uses a single row (36 logical pixels on Windows and desktop browsers, 44 on touch screens). In fullscreen it hides after three idle seconds; move to the top or tap the handle to reveal it. Shortcuts, display selection and files open on demand.
+
+Approved controllers and valid temporary passwords can reconnect to a signed-in, unlocked desktop. For a locked PC, Windows can launch its separate Remote Desktop client for an authorized private-network login. This requires an RDP-capable, configured host. NestLink does not capture the secure desktop or bypass Windows sign-in.
 
 [GitHub Releases](https://github.com/ZHanry/NestLink/releases) lists downloads, checksums and the actual verification scope. GitHub Actions builds the Windows installer, Linux servers and terminal clients, Web bundle, MiniRTC corresponding source and unsigned Android artifact. Only a signed APK is installable. See [product scope](config/product-scope.json).
 

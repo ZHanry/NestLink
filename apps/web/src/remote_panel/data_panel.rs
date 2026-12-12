@@ -425,39 +425,41 @@ pub(super) fn RemoteDataPanel(
             artifacts.set(files.artifacts());
         }
     };
-    let file_read_approval_tasks = tasks.clone();
-    let file_write_approval_tasks = tasks.clone();
-    let clipboard_read_approval_tasks = tasks.clone();
-    let clipboard_write_approval_tasks = tasks.clone();
     let entry_tasks = StoredValue::new_local(tasks.clone());
-    let collapse_tasks = tasks.clone();
+    let set_group = move |start: usize, enabled: bool| {
+        let channels = [
+            WebRtcDataChannel::FileRead,
+            WebRtcDataChannel::FileWrite,
+            WebRtcDataChannel::ClipboardRead,
+            WebRtcDataChannel::ClipboardWrite,
+        ];
+        for index in [start, start + 1] {
+            // apply_approval also checks the negotiated direction and local readiness.
+            apply_approval(
+                ui,
+                available,
+                pending_clipboard,
+                entry_tasks.get_value(),
+                index,
+                channels[index],
+                enabled,
+            );
+        }
+    };
 
     view! {
-        <details class="remote-data-panel" open=files_only on:toggle=move |event: Event| {
-            let open = event.target().and_then(|target|
-                js_sys::Reflect::get(target.as_ref(), &"open".into()).ok())
-                .and_then(|value| value.as_bool());
-            if open == Some(false) {
-                collapse_tasks.cancel_all();
-                approved.set([false; 4]);
-                pending_clipboard.set(false);
-                if let Some(run) = owner.get_value() {
-                    for kind in [WebRtcDataChannel::FileRead, WebRtcDataChannel::FileWrite,
-                        WebRtcDataChannel::ClipboardRead, WebRtcDataChannel::ClipboardWrite] {
-                        run.set_data_consent(kind, false);
-                    }
-                }
-            }
-        }>
-            <summary>{move || if files_only { t("文件传输", "File transfer") } else { t("文件与剪贴板（本机默认不批准）", "Files and clipboard (local approval required)") }}</summary>
+        <section class="remote-data-panel">
+            <h3>{move || if files_only { t("文件传输", "File transfer") } else { t("文件与剪贴板", "Files and clipboard") }}</h3>
             <div class="remote-data-content">
-                <p class="remote-data-note">{move || t("连接就绪后，每个方向还需在本机单独批准。停止连接或关闭此面板会撤销本机批准。", "When connected, approve each direction locally. Stopping the connection or closing this panel revokes local approval.")}</p>
+                <p class="remote-data-note">{move || t("仅启用对方已同意的操作，关闭窗口即取消本机授权。", "Only approved operations are enabled. Closing this window revokes local access.")}</p>
                 <fieldset class="remote-data-approvals">
                     <legend>{move || t("本机操作授权", "Local approval")}</legend>
-                    <label><input type="checkbox" disabled=move || !ready.get() || !available.get()[0] prop:checked=move || approved.get()[0] on:change=move |event| apply_approval(ui, available, pending_clipboard, file_read_approval_tasks.clone(), 0, WebRtcDataChannel::FileRead, event_target_checked(&event)) />{move || t("允许本机接收远端文件", "Allow receiving remote files")}</label>
-                    <label><input type="checkbox" disabled=move || !ready.get() || !available.get()[1] prop:checked=move || approved.get()[1] on:change=move |event| apply_approval(ui, available, pending_clipboard, file_write_approval_tasks.clone(), 1, WebRtcDataChannel::FileWrite, event_target_checked(&event)) />{move || t("允许本机发送文件到远端", "Allow sending local files")}</label>
-                    <label hidden=files_only><input type="checkbox" disabled=move || !ready.get() || !available.get()[2] prop:checked=move || approved.get()[2] on:change=move |event| apply_approval(ui, available, pending_clipboard, clipboard_read_approval_tasks.clone(), 2, WebRtcDataChannel::ClipboardRead, event_target_checked(&event)) />{move || t("允许接收远端剪贴板", "Allow receiving the remote clipboard")}</label>
-                    <label hidden=files_only><input type="checkbox" disabled=move || !ready.get() || !available.get()[3] prop:checked=move || approved.get()[3] on:change=move |event| apply_approval(ui, available, pending_clipboard, clipboard_write_approval_tasks.clone(), 3, WebRtcDataChannel::ClipboardWrite, event_target_checked(&event)) />{move || t("允许发送本机剪贴板", "Allow sending the local clipboard")}</label>
+                    <label><input type="checkbox" name="file-transfer" disabled=move || !ready.get() || !available.with(|v| v[0] || v[1])
+                        prop:checked=move || approved.with(|v| v[0] || v[1])
+                        on:change=move |event| set_group(0, event_target_checked(&event)) />{move || t("文件传输", "File transfer")}</label>
+                    <label hidden=files_only><input type="checkbox" name="clipboard-sharing" disabled=move || !ready.get() || !available.with(|v| v[2] || v[3])
+                        prop:checked=move || approved.with(|v| v[2] || v[3])
+                        on:change=move |event| set_group(2, event_target_checked(&event)) />{move || t("剪贴板共享", "Clipboard sharing")}</label>
                     <span class="remote-data-state" aria-live="polite">{move || if ready.get() { t("连接已验证", "Connection verified") } else { t("等待连接就绪", "Waiting for connection") }}</span>
                 </fieldset>
 
@@ -607,7 +609,7 @@ pub(super) fn RemoteDataPanel(
                 </section>
                 <p class="remote-data-message" aria-live="polite">{move || message.get()}</p>
             </div>
-        </details>
+        </section>
     }
 }
 

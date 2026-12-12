@@ -4,8 +4,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nestlink_protocol::{
     ContractError, DeviceAction, DeviceActionClaims, ErrorCode, SCHEMA_VERSION,
     api::{
-        EnrollmentChallenge, RemoteDeviceCodeChoice, RemotePasswordAttempt, RemotePasswordChoice,
-        RemoteView,
+        EnrollmentChallenge, RemoteCodeAccessChoice, RemoteDeviceCodeChoice, RemotePasswordAttempt,
+        RemotePasswordChoice, RemoteView,
     },
 };
 use zeroize::Zeroizing;
@@ -67,22 +67,60 @@ pub fn device_code_transcript(
     login: &str,
     choice: &RemoteDeviceCodeChoice,
 ) -> Result<DeviceActionClaims, ContractError> {
-    if !nestlink_protocol::valid_id(login) || !nestlink_protocol::valid_id(&choice.id) {
+    let payload = Zeroizing::new(serde_json::to_vec(&(login, choice)).map_err(|_| invalid())?);
+    code_proof(
+        challenge,
+        account,
+        login,
+        &choice.id,
+        &choice.controller_device_id,
+        &payload,
+    )
+}
+
+/// Non-password actions have a separate purpose and sign the requested kind.
+/// A trusted attempt can never be replayed as a request for interactive consent.
+pub fn code_access_transcript(
+    challenge: &EnrollmentChallenge,
+    account: &str,
+    login: &str,
+    choice: &RemoteCodeAccessChoice,
+) -> Result<DeviceActionClaims, ContractError> {
+    let payload =
+        serde_json::to_vec(&("nestlink/code-access/v1", login, choice)).map_err(|_| invalid())?;
+    code_proof(
+        challenge,
+        account,
+        login,
+        &choice.id,
+        &choice.controller_device_id,
+        &payload,
+    )
+}
+
+fn code_proof(
+    challenge: &EnrollmentChallenge,
+    account: &str,
+    login: &str,
+    id: &str,
+    controller: &str,
+    payload: &[u8],
+) -> Result<DeviceActionClaims, ContractError> {
+    if !nestlink_protocol::valid_id(login) || !nestlink_protocol::valid_id(id) {
         return Err(invalid());
     }
-    let payload = Zeroizing::new(serde_json::to_vec(&(login, choice)).map_err(|_| invalid())?);
     let claims = DeviceActionClaims {
         schema_version: SCHEMA_VERSION,
         action: DeviceAction::UseRemoteDeviceCode as i32,
         deployment_id: challenge.deployment_id.clone(),
         security_epoch: challenge.security_epoch,
         account_id: account.into(),
-        device_id: choice.controller_device_id.clone(),
+        device_id: controller.into(),
         resource_id: challenge.id.clone(),
         challenge: URL_SAFE_NO_PAD
             .decode(&challenge.nonce)
             .map_err(|_| invalid())?,
-        payload_sha256: digest(&payload).to_vec(),
+        payload_sha256: digest(payload).to_vec(),
         expires_at_unix_ms: challenge.expires_at_unix_ms,
     };
     validate_action(&claims)?;

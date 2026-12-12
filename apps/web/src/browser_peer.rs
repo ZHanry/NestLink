@@ -1756,6 +1756,14 @@ mod wasm {
                     }
                 };
 
+            let diagnostics = BrowserConnectionDiagnostics::new(
+                &permit.claims().session_id,
+                permit.claims().connection_generation,
+                &identity.device_id,
+                &permit.claims().host_device_id,
+            );
+            diagnostics.mark(ConnectionStage::PeerCreated);
+            let monitor_diagnostics = diagnostics.clone();
             let monitor_peer = peer.clone();
             let monitor_cancelled = cancelled.clone();
             let monitor_mode = mode;
@@ -1768,6 +1776,11 @@ mod wasm {
                 match monitor_peer.connection_state() {
                     RtcPeerConnectionState::Connected => {}
                     RtcPeerConnectionState::Failed | RtcPeerConnectionState::Closed => {
+                        // Preserve connectivity failure before closing marks
+                        // the peer cancelled. A normal close is not a failure.
+                        if monitor_peer.connection_state() == RtcPeerConnectionState::Failed {
+                            monitor_diagnostics.failure(ConnectionFailure::NoSelectedPair);
+                        }
                         close_peer(&monitor_peer, &monitor_cancelled);
                         return;
                     }
@@ -1845,13 +1858,6 @@ mod wasm {
             );
             control_channel.set_onmessage(Some(control_handler.as_ref().unchecked_ref()));
 
-            let diagnostics = BrowserConnectionDiagnostics::new(
-                &permit.claims().session_id,
-                permit.claims().connection_generation,
-                &identity.device_id,
-                &permit.claims().host_device_id,
-            );
-            diagnostics.mark(ConnectionStage::PeerCreated);
             Ok(Self {
                 renewing_catalog,
                 quality,
@@ -3610,7 +3616,9 @@ mod wasm {
                         .await
                         .remote(&self.permit.claims().session_id)
                         .await
-                        .map_err(|_| PeerError::SignalRejected)?;
+                        .map_err(|error| {
+                            PeerError::ManagementFailure(error.diagnostic_failure())
+                        })?;
                     if view.status != "approved"
                         || view.connection_generation != self.permit.claims().connection_generation
                         || view.policy_revision != self.permit.claims().policy_revision
@@ -4486,9 +4494,8 @@ mod wasm {
                                 }
                             }
                         }
-                        RtcPeerConnectionState::Failed | RtcPeerConnectionState::Closed => {
-                            return Err(PeerError::SelectedPathRejected);
-                        }
+                        RtcPeerConnectionState::Failed => return Err(PeerError::NoSelectedPath),
+                        RtcPeerConnectionState::Closed => return Err(PeerError::Cancelled),
                         _ => {}
                     }
                     TimeoutFuture::new(POLL_INTERVAL_MS).await;

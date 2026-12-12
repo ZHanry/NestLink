@@ -110,7 +110,7 @@ fn export_synthetic_desktop_review_frames() {
         ("dark", egui::vec2(1440., 960.), true),
         ("small", egui::vec2(760., 560.), false),
     ] {
-        let mut workspace = session_workspace();
+        let mut workspace = connected_review_workspace();
         workspace.app.dark = dark;
         theme::apply(&workspace.context, &workspace.app.tokens, dark);
         for _ in 0..24 {
@@ -405,7 +405,8 @@ fn approved_navigation_exposes_admin_and_files_stay_inside_remote_desktop() {
         Some(host_id.as_str()),
         "file workspace did not select its host"
     );
-    workspace.click(size, "上传文件");
+    assert!(workspace.bounds("上传文件").is_empty());
+    assert!(workspace.bounds("下载文件").is_empty());
     let snapshot = workspace.app.bridge.snapshot();
     let host = snapshot
         .devices
@@ -521,6 +522,43 @@ fn account_login_devices_keep_aligned_cards_without_identity_actions() {
     }
 }
 
+fn connected_review_workspace() -> Workspace {
+    let mut snapshot = request_task_snapshot("approved");
+    let request = Arc::make_mut(
+        snapshot
+            .selected_request
+            .data
+            .as_mut()
+            .expect("review request"),
+    );
+    std::mem::swap(
+        &mut request.controller_device_id,
+        &mut request.host_device_id,
+    );
+    let host = &mut Arc::get_mut(snapshot.devices.data.as_mut().expect("review devices"))
+        .expect("unique devices")[1];
+    host.device.name = "设计室工作站".into();
+    snapshot.native_session = independent_offline_snapshot().native_session;
+    let session = Arc::make_mut(
+        snapshot
+            .native_session
+            .data
+            .as_mut()
+            .expect("review session"),
+    );
+    session.request_id = request.id.clone();
+    session.connection_generation = request.connection_generation;
+    let target = RemoteViewportTarget {
+        request_id: request.id.clone(),
+        connection_generation: request.connection_generation,
+    };
+    let mut workspace = Workspace::new(snapshot);
+    workspace.session_surface = true;
+    workspace.app.remote_viewport_target = Some(target);
+    workspace.app.route_control = RouteControl::Available;
+    workspace
+}
+
 fn session_workspace() -> Workspace {
     let snapshot = independent_offline_snapshot();
     let mut workspace = Workspace::new(snapshot);
@@ -534,7 +572,7 @@ fn session_workspace() -> Workspace {
 
 #[test]
 fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
-    for size in [egui::vec2(760., 560.), egui::vec2(1440., 960.)] {
+    for size in [egui::vec2(720., 520.), egui::vec2(1440., 960.)] {
         for dark in [false, true] {
             for english in [false, true] {
                 let mut workspace = session_workspace();
@@ -555,9 +593,9 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
                 assert!(workspace.app.bridge.layout_submission().is_none());
                 let disconnect = if english { "Disconnect" } else { "断开" };
                 let route = if english {
-                    "●  Direct"
+                    "Connection details"
                 } else {
-                    "●  直连"
+                    "连接详情"
                 };
                 assert_eq!(workspace.bounds(route).len(), 1);
                 let baseline = workspace.bounds(disconnect);
@@ -565,8 +603,9 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
                 assert!(
                     egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(baseline[0])
                 );
-                assert!(baseline[0].right() < size.x - 16.);
-                assert!(baseline[0].bottom() < 110.);
+                assert!(baseline[0].right() <= size.x - 10.);
+                assert!(baseline[0].bottom() <= 36.);
+                assert!(workspace.bounds(route)[0].bottom() <= 36.);
                 for (zh, en, tool) in [
                     ("会话文件", "Session files", 1),
                     ("会话剪贴板", "Session clipboard", 2),
@@ -575,23 +614,38 @@ fn session_toolbar_keeps_disconnect_visible_and_tools_do_not_submit_commands() {
                     ("画质", "Quality", 6),
                     ("会话设置", "Session settings", 0),
                 ] {
-                    workspace.click(size, if english { en } else { zh });
+                    let label = if english { en } else { zh };
+                    let hit = workspace.bounds(label)[0];
+                    assert!(hit.bottom() <= 36. && hit.height() >= 26. && hit.width() >= 26.);
+                    workspace.click(size, label);
                     assert!(workspace.app.remote_tools_open);
                     assert_eq!(workspace.app.workspace.remote_session_tool, tool);
                     assert!(!workspace.app.native_control_enabled);
-                    // The drawer changes the canvas on the layout following the click.
+                    // Commands open a modal without moving the video or its controls.
                     for _ in 0..3 {
                         workspace.frame(size, vec![]);
                     }
                     let moved = workspace.bounds(disconnect);
                     assert_eq!(moved.len(), 1);
-                    assert!(moved[0].right() < baseline[0].right());
+                    assert_eq!(moved[0], baseline[0]);
                     if tool == 4 {
                         for (shortcut, _) in nestlink_protocol::input::SESSION_SHORTCUTS {
                             assert_eq!(workspace.bounds(shortcut).len(), 1);
                         }
                         assert_eq!(workspace.bounds("Ctrl+Alt+Del").len(), 1);
                     }
+                    workspace.click(
+                        size,
+                        if english {
+                            "Close dialog"
+                        } else {
+                            "关闭弹窗"
+                        },
+                    );
+                    for _ in 0..3 {
+                        workspace.frame(size, vec![]);
+                    }
+                    assert!(!workspace.app.remote_tools_open);
                 }
                 assert!(
                     workspace.app.bridge.layout_submission().is_none(),

@@ -86,7 +86,7 @@ pub(super) fn Spaces(context: Context) -> impl IntoView {
                             }}
                         </div>
                         <h3>{format!("{} ({})", t("空间设备", "Member devices"), space.devices.len())}</h3>
-                        {space.devices.into_iter().map(|row| view! { <details class="member-device"><summary><Glyph icon=Icon::Monitor />{row.name}</summary><code>{row.id}</code></details> }).collect_view()}
+                        {space.devices.into_iter().map(|row| view! { <div class="member-device"><Glyph icon=Icon::Monitor /><strong>{row.name}</strong><code>{row.id}</code></div> }).collect_view()}
                         {space.more_devices.then_some(t("仅显示前 32 条记录，完整列表请到网页管理。", "First 32 entries. Open the web console for all devices."))}
                     }.into_any(),
                     _ => view! { <h2>{t("从一个空间开始", "Start with a space")}</h2>

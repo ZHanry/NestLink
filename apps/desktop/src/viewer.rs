@@ -1,5 +1,8 @@
 //! Native presentation of one controller session handed off by the workspace.
-use crate::{DesktopApp, MessageTone, RemoteViewportAction, RemoteViewportTarget, remote, theme};
+use crate::{
+    DesktopApp, MessageTone, RemoteViewportAction, RemoteViewportTarget, RouteControl, remote,
+    theme, widgets,
+};
 use eframe::egui;
 use nestlink_app_core::{Authentication, NativeSessionStatus, Snapshot};
 use nestlink_desktop_bridge::Bridge;
@@ -51,9 +54,54 @@ struct Viewer {
     session: Session,
     attached: Arc<AtomicBool>,
     deadline: Instant,
+    switch_confirmed: bool,
 }
 
 impl Viewer {
+    fn route_dialog(&mut self, context: &egui::Context, snapshot: &Snapshot) {
+        if self.desktop.route_control != RouteControl::Confirm {
+            return;
+        }
+        self.desktop.release_native_control();
+        if self.session.target(snapshot).is_none() || self.desktop.remote_window_cleanup.is_some() {
+            self.desktop.route_control = RouteControl::Unavailable;
+            return;
+        }
+        let relay = snapshot
+            .native_session
+            .data
+            .as_ref()
+            .is_some_and(|s| s.path == Some(2));
+        let title = if relay {
+            self.desktop.t("切回 P2P 直连？", "Switch back to P2P?")
+        } else {
+            self.desktop.t("改用中转连接？", "Switch to a relay?")
+        };
+        let mut cancel = false;
+        let mut switch = false;
+        let response = egui::Modal::new(egui::Id::new("switch-route"))
+            .frame(widgets::modal_frame(context)).show(context, |ui| {
+                ui.set_width(390.);
+                cancel = widgets::modal_heading(ui, title, self.desktop.english);
+                ui.add_space(12.);
+                ui.label(self.desktop.t("切换线路会断开当前连接并重新申请访问。未完成的文件传输会停止，可能需要重新输入密码。",
+                    "Switching disconnects this session and requests access again. File transfers will stop and you may need to re-enter the password."));
+                ui.add_space(18.);
+                ui.horizontal(|ui| {
+                    cancel |= ui.button(self.desktop.t("取消", "Cancel")).clicked();
+                    switch = ui.button(if relay { self.desktop.t("切回 P2P", "Use P2P") }
+                        else { self.desktop.t("改用中转", "Use relay") }).clicked();
+                });
+            });
+        if cancel || response.should_close() {
+            self.desktop.route_control = RouteControl::Available;
+        } else if switch {
+            self.desktop.route_control = RouteControl::Unavailable;
+            self.switch_confirmed = true;
+            self.desktop.begin_remote_viewport_close(snapshot);
+        }
+    }
+
     fn close(&mut self, context: &egui::Context) {
         self.desktop.clear_private_view(context);
         self.desktop.bridge.set_video_interest(false);
@@ -79,6 +127,7 @@ impl eframe::App for Viewer {
         if !attached {
             if current && let Some(target) = self.session.target(&snapshot) {
                 self.desktop.open_remote_viewport(&snapshot, target);
+                self.desktop.route_control = RouteControl::Available;
                 self.attached.store(true, Ordering::Release);
                 // The launching workspace owns the read end of this pipe.
                 let mut output = io::stdout().lock();
@@ -94,11 +143,20 @@ impl eframe::App for Viewer {
         if self.desktop.remote_viewport_open {
             self.desktop.follow_recovered_viewport(&snapshot);
             if context.input(|input| input.viewport().close_requested()) {
+                self.switch_confirmed = false;
                 context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.desktop.begin_remote_viewport_close(&snapshot);
             }
+            let awaiting_cleanup = self.desktop.remote_window_cleanup.is_some();
             self.desktop
                 .update_remote_viewport_cleanup(&snapshot, context);
+            // Only this transition proves stop, input release, allocation
+            // cleanup and revocation. No signal on ordinary close or a crash.
+            if self.switch_confirmed && awaiting_cleanup && !self.desktop.remote_viewport_open {
+                self.switch_confirmed = false;
+                let mut output = io::stdout().lock();
+                let _ = writeln!(output, "switch").and_then(|()| output.flush());
+            }
         }
         context.request_repaint_after(Duration::from_millis(125));
     }
@@ -139,6 +197,7 @@ impl eframe::App for Viewer {
                     }
                 });
             self.desktop.confirmations(&context, &snapshot);
+            self.route_dialog(&context, &snapshot);
         } else {
             egui::CentralPanel::default().show_inside(parent, |ui| {
                 ui.centered_and_justified(|ui| {
@@ -184,6 +243,7 @@ pub fn run(
                 ),
                 session,
                 attached: ready,
+                switch_confirmed: false,
                 deadline: Instant::now() + Duration::from_secs(8),
             }))
         }),

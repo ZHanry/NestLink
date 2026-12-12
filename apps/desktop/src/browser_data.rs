@@ -111,16 +111,18 @@ impl BrowserDataPanel {
         ui.label(
             egui::RichText::new(text(english, "本机数据批准", "Local data approvals")).strong(),
         );
-        ui.small(text(english,
-            "仅此浏览器会话有效。共享目录默认为空；剪贴板按方向单独批准。",
-            "These approvals apply only to this browser session. Shared folders start empty, and clipboard directions are approved separately."));
+        ui.small(text(
+            english,
+            "仅此会话有效。文件传输仅限选定的目录；剪贴板共享需要单独开启。",
+            "For this session only. Transfers use selected folders. Clipboard sharing is opt-in.",
+        ));
 
         if data.permitted_file_read && data.files_available {
             ui.separator();
             ui.label(text(
                 english,
-                "允许对方读取的目录",
-                "Folders the peer may read",
+                "文件传输 · 共享目录",
+                "File transfer · Shared folders",
             ));
             for root in &data.read_roots {
                 ui.horizontal(|ui| {
@@ -186,7 +188,7 @@ impl BrowserDataPanel {
             ui.separator();
             ui.label(text(
                 english,
-                "允许对方上传到的新目录",
+                "文件传输 · 接收目录",
                 "New folders available for peer uploads",
             ));
             for root in &data.write_roots {
@@ -255,50 +257,35 @@ impl BrowserDataPanel {
 
         if data.permitted_clipboard_read || data.permitted_clipboard_write {
             ui.separator();
-            ui.label(text(
-                english,
-                "本机剪贴板方向",
-                "Local clipboard directions",
-            ));
             if !data.clipboard_available {
-                ui.small(text(english, "当前桌面会话无法为浏览器会话提供剪贴板授权。", "The current desktop session cannot grant clipboard access to a browser session."));
+                ui.small(text(
+                    english,
+                    "当前桌面会话无法提供剪贴板共享。",
+                    "Clipboard sharing is unavailable in this desktop session.",
+                ));
             } else {
-                if data.permitted_clipboard_read {
-                    ui.add_enabled_ui(
-                        self.pending_submission.is_none()
-                            && (!data.clipboard_restart_required || data.local_clipboard_read),
-                        |ui| {
-                            ui.checkbox(
-                                &mut self.clipboard_read,
-                                text(
-                                    english,
-                                    "允许对方读取本机剪贴板",
-                                    "Allow the peer to read this clipboard",
-                                ),
-                            );
-                        },
-                    );
-                }
-                if data.permitted_clipboard_write {
-                    ui.add_enabled_ui(
-                        self.pending_submission.is_none()
-                            && (!data.clipboard_restart_required || data.local_clipboard_write),
-                        |ui| {
-                            ui.checkbox(
-                                &mut self.clipboard_write,
-                                text(
-                                    english,
-                                    "允许对方向本机剪贴板写入",
-                                    "Allow the peer to write to this clipboard",
-                                ),
-                            );
-                        },
-                    );
+                let scope = if data.clipboard_restart_required {
+                    (data.local_clipboard_read, data.local_clipboard_write)
+                } else {
+                    (
+                        data.permitted_clipboard_read,
+                        data.permitted_clipboard_write,
+                    )
+                };
+                if let Some((read, write)) = crate::clipboard::sharing_control(
+                    ui,
+                    english,
+                    self.pending_submission.is_some(),
+                    scope,
+                    (self.clipboard_read, self.clipboard_write),
+                ) {
+                    self.clipboard_read = read;
+                    self.clipboard_write = write;
                 }
                 if data.clipboard_restart_required {
                     ui.small(text(
                         english,
-                        "撤销后不能在此会话重新启用剪贴板方向。",
+                        "撤销后需重新连接才能再次开启剪贴板共享。",
                         "After revocation, clipboard access requires a new browser session.",
                     ));
                 }
@@ -309,8 +296,8 @@ impl BrowserDataPanel {
                             self.pending_submission.is_none(),
                             egui::Button::new(text(
                                 english,
-                                "应用剪贴板批准",
-                                "Apply clipboard approval",
+                                "应用共享设置",
+                                "Apply sharing settings",
                             )),
                         )
                         .clicked()

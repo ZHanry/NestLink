@@ -49,6 +49,13 @@ pub(super) fn DesktopWorkspace(
     session_revision: RwSignal<u64>,
     activity: DeviceActivity,
 ) -> impl IntoView {
+    let dialog = super::modal_ref(Signal::derive(move || selected.with(Option::is_some)));
+    let back = move || {
+        if let Some(row) = selected.get_untracked() {
+            selected.set(None);
+            focus_page_element(Some("device-detail"), format!("host-row-{}", row.key));
+        }
+    };
     let device = Memo::new(move |_| {
         selected.with(|selection| {
             selection.as_ref().map(|record| {
@@ -163,12 +170,10 @@ pub(super) fn DesktopWorkspace(
             saved.desktop
         };
         SessionOptions {
-            path_mode: saved.activity.connection.path.as_str().into(),
+            path_mode: "direct_only".into(),
             permissions: permissions
                 .unwrap_or_else(|| remote_access::RequestedPermissions::for_device(id, files_only)),
-            access_method: saved
-                .access_method
-                .unwrap_or_else(|| "local_approval".into()),
+            access_method: "local_approval".into(),
         }
     };
     let connect_device = move |row: &Record, files_only| {
@@ -198,7 +203,7 @@ pub(super) fn DesktopWorkspace(
                             name: format_device_code(code),
                             options: SessionOptions {
                                 permissions: remote_access::RequestedPermissions {
-                                    files_only, file_read: files_only, ..Default::default()
+                                    files_only, file_read: files_only, file_write: files_only, ..Default::default()
                                 },
                                 ..SessionOptions::default()
                             },
@@ -357,16 +362,12 @@ pub(super) fn DesktopWorkspace(
                     } />
                 </div>
             </section>
-            <section class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none) aria-label=move || t("连接工作区", "Connection workspace")
-                on:keydown=move |event: leptos::ev::KeyboardEvent| {
-                    if event.key() == "Escape"
-                        && let Some(row) = selected.get_untracked()
-                    {
-                        selected.set(None);
-                        focus_page_element(Some("device-detail"), format!("host-row-{}", row.key));
-                    }
+            <dialog node_ref=dialog class="desktop-detail detail-pane" id="device-detail" hidden=move || selected.with(Option::is_none)
+                aria-labelledby="selected-device-title" on:cancel=move |event: leptos::ev::Event| {
+                    event.prevent_default();
+                    back();
                 }>
-                {move || if let Some((id, name, file_session, key, detail, device_code)) = device.get() {
+                {move || if let Some((id, name, file_session, _, detail, device_code)) = device.get() {
                     let options = RwSignal::new(untrack(|| device_options(&id, file_session && file_mode.get_untracked())));
                     let files_only = move || options.with(|v| v.permissions.files_only);
                     let saved = RwSignal::new(false);
@@ -382,16 +383,11 @@ pub(super) fn DesktopWorkspace(
                     };
                     let save = move |_| {
                         let draft = options.get_untracked();
-                        let path = match draft.path_mode.as_str() {
-                            "direct_only" => ConnectionPath::DirectOnly,
-                            "relay_only" => ConnectionPath::RelayOnly,
-                            _ => ConnectionPath::DirectPreferred,
-                        };
                         let stored = pin_id.with_value(|id| {
                             rows.with_untracked(|rows| rows.iter().any(|row| row.connectable && &row.id == id))
                                 && activity.update(id, |value| {
-                                    value.activity.connection.path = path;
-                                    value.access_method = Some(draft.access_method);
+                                    value.activity.connection.path = ConnectionPath::DirectOnly;
+                                    value.access_method = None;
                                     if draft.permissions.files_only {
                                         value.files = Some(draft.permissions);
                                     } else {
@@ -416,13 +412,9 @@ pub(super) fn DesktopWorkspace(
                     let launch = move |_| open_remote_target(remote_target, &launch_id, &launch_name, options.get_untracked());
                     let copy_code = device_code.map(format_device_code);
                     let desktop_mode = set_mode.clone();
-                    let row_id = format!("host-row-{key}");
                     view! {
                         <header class="desktop-detail-head">
-                            <button class="text-button back-to-devices" type="button" on:click=move |_| {
-                                selected.set(None);
-                                focus_page_element(Some("device-detail"), row_id.clone());
-                            } title=move || t("返回设备", "Back to devices")>
+                            <button class="text-button back-to-devices" type="button" on:click=move |_| back() title=move || t("返回设备", "Back to devices")>
                                 <svg class="workspace-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m13 5-7 7 7 7M6 12h14" /></svg>
                                 <span class="visually-hidden">{move || t("返回设备", "Back to devices")}</span>
                             </button>
@@ -452,8 +444,8 @@ pub(super) fn DesktopWorkspace(
                                     t("无法保存设备设置。", "Could not save device preferences.")
                                 } else if saved.get() { t("已保存", "Saved") } else { "" }}</span>
                             </div>
-                            <details class="connection-facts">
-                                <summary>{move || t("设备信息", "Device details")}</summary>
+                            <section class="connection-facts">
+                                <h3>{move || t("设备信息", "Device details")}</h3>
                                 <dl class="device-facts">
                                     {device_code.map(|code| view! {
                                         <dt>{move || t("设备识别码", "Device code")}</dt><dd><code>{format_device_code(code)}</code></dd>
@@ -463,20 +455,20 @@ pub(super) fn DesktopWorkspace(
                                 {copy_code.map(|code| view! {
                                     <super::CopyText value=code label=Signal::derive(move || t("复制识别码", "Copy device code")) />
                                 })}
-                            </details>
+                            </section>
                         </div>
                         <footer class="desktop-detail-actions"><span class="request-summary" aria-live="polite">{move || options.with(|draft| {
                             if draft.permissions.valid() {
                                 format!("{}{}", t("将请求：", "Requesting: "), permission_summary(&draft.permissions.scope(), i18n::english()))
                             } else {
-                                t("请选择下载或上传。", "Choose download or upload access.").into()
+                                t("请勾选文件传输。", "Enable file transfer.").into()
                             }
                         })}</span><button class="primary" type="button" disabled=move || loading.get() || !options.with(|draft| draft.permissions.valid()) on:click=launch>{move || t("请求连接", "Request connection")}</button></footer>
                     }.into_any()
                 } else {
                     ().into_any()
                 }}
-            </section>
+            </dialog>
         </div>
     }
 }

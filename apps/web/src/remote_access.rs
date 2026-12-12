@@ -67,6 +67,7 @@ impl RequestedPermissions {
         Self {
             files_only,
             file_read: files_only,
+            file_write: files_only,
             ..Self::default()
         }
     }
@@ -101,7 +102,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             permissions: RequestedPermissions::default(),
-            path_mode: "direct_preferred".into(),
+            path_mode: "direct_only".into(),
             access_method: "local_approval".into(),
         }
     }
@@ -121,12 +122,8 @@ fn AccessIcon(kind: Permission) -> impl IntoView {
     let path = match kind {
         Permission::Audio => "M3 9h4l5-4v14l-5-4H3z M15 9a4 4 0 0 1 0 6 M18 6a8 8 0 0 1 0 12",
         Permission::Input => "M3 6h18v12H3z M6 10h1 M10 10h1 M14 10h1 M18 10h1 M7 14h10",
-        Permission::FileRead => "M3 15v5h18v-5 M12 3v10 M8 9l4 4 4-4",
-        Permission::FileWrite => "M3 15v5h18v-5 M12 13V3 M8 7l4-4 4 4",
+        Permission::FileRead => "M3 6h7l2 2h9v11H3z",
         Permission::ClipboardRead => "M9 4H5v17h14V4h-4 M9 2h6v5H9z M8 12h8 M8 16h5",
-        Permission::ClipboardWrite => {
-            "M9 4H5v17h14V4h-4 M9 2h6v5H9z M9 17l2.5-.5L16 12l-2-2-4.5 4.5z"
-        }
         _ => return ().into_any(),
     };
     view! {
@@ -141,41 +138,37 @@ pub(super) fn AccessFields(
 ) -> impl IntoView {
     let files_only = move || options.with(|draft| draft.permissions.files_only);
     view! {
-        <label class="access-choice quick-authorization">
-            {move || t("授权方式", "Access method")}
-            <select name="access-method" disabled=move || disabled.get()
-                prop:value=move || options.with(|v| v.access_method.clone())
-                on:change=move |ev| options.update(|v| v.access_method = event_target_value(&ev))>
-                <option value="local_approval">{move || t("在被控设备批准", "Approve on the host")}</option>
-                <option value="trusted_device">{move || t("已受信设备 · 免确认", "Existing trusted-device approval")}</option>
-                <option value="password">{move || t("无人值守 · 访问密码", "Password for this request")}</option>
-            </select>
-        </label>
-        <details class="connection-facts session-options" open=files_only>
-        <summary>{move || t("会话选项", "Session options")}</summary>
+        <section class="connection-facts session-options">
         <fieldset class="access-fields" disabled=move || disabled.get()>
             <legend class="access-group-title">{move || t("会话权限", "Session permissions")}</legend>
-            <label class="access-option" hidden=files_only><AccessIcon kind=Permission::Audio /><span>{move || t("系统声音", "System audio")}</span><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.audio) on:change=move |ev| options.update(|v| v.permissions.audio = event_target_checked(&ev)) /></label>
-            <label class="access-option" hidden=files_only><AccessIcon kind=Permission::Input /><span>{move || t("键盘和鼠标控制", "Keyboard and mouse control")}</span><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.input) on:change=move |ev| options.update(|v| v.permissions.input = event_target_checked(&ev)) /></label>
-            <label class="access-option"><AccessIcon kind=Permission::FileRead /><span>{move || t("文件下载", "File downloads")}</span><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.file_read) on:change=move |ev| options.update(|v| v.permissions.file_read = event_target_checked(&ev)) /></label>
-            <label class="access-option"><AccessIcon kind=Permission::FileWrite /><span>{move || t("文件上传", "File uploads")}</span><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.file_write) on:change=move |ev| options.update(|v| v.permissions.file_write = event_target_checked(&ev)) /></label>
-            <label class="access-option" hidden=files_only><AccessIcon kind=Permission::ClipboardRead /><span>{move || t("读取设备剪贴板", "Read the remote clipboard")}</span><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.clipboard_read) on:change=move |ev| options.update(|v| v.permissions.clipboard_read = event_target_checked(&ev)) /></label>
-            <label class="access-option" hidden=files_only><AccessIcon kind=Permission::ClipboardWrite /><span>{move || t("发送本机剪贴板", "Send the local clipboard")}</span><input type="checkbox" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.clipboard_write) on:change=move |ev| options.update(|v| v.permissions.clipboard_write = event_target_checked(&ev)) /></label>
-            <details class="access-settings">
-                <summary>
-                    <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M15 9v6 M10 15v6" /></svg>
-                    {move || t("连接选项", "Connection options")}
-                </summary>
-                <div class="access-settings-fields">
-                    <label class="access-choice">{move || t("连接方式", "Connection mode")}<select name="connection-route" disabled=move || disabled.get() prop:value=move || options.with(|v| v.path_mode.clone()) on:change=move |ev| options.update(|v| v.path_mode = event_target_value(&ev))>
-                        <option value="direct_preferred">{move || t("直连优先，允许中继", "Prefer direct, allow relay")}</option>
-                        <option value="direct_only">{move || t("仅直连", "Direct only")}</option>
-                        <option value="relay_only">{move || t("仅中继", "Relay only")}</option>
-                    </select></label>
-                </div>
-            </details>
+            <label class="access-option" hidden=files_only><AccessIcon kind=Permission::Audio /><span>{move || t("系统声音", "System audio")}</span><input type="checkbox" name="system-audio" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.audio) on:change=move |ev| options.update(|v| v.permissions.audio = event_target_checked(&ev)) /></label>
+            <label class="access-option" hidden=files_only><AccessIcon kind=Permission::Input /><span>{move || t("键盘和鼠标控制", "Keyboard and mouse control")}</span><input type="checkbox" name="keyboard-input" disabled=move || disabled.get() prop:checked=move || options.with(|v| v.permissions.input) on:change=move |ev| options.update(|v| v.permissions.input = event_target_checked(&ev)) /></label>
+            <label class="access-option"><AccessIcon kind=Permission::FileRead /><span>{move || t("文件传输", "File transfer")}</span>
+                <input type="checkbox" name="file-transfer" disabled=move || disabled.get()
+                    prop:checked=move || options.with(|v| v.permissions.file_read && v.permissions.file_write)
+                    prop:indeterminate=move || options.with(|v| v.permissions.file_read != v.permissions.file_write)
+                    on:change=move |ev| options.update(|v| {
+                        let enabled = event_target_checked(&ev);
+                        v.permissions.file_read = enabled;
+                        v.permissions.file_write = enabled;
+                    }) /></label>
+            <label class="access-option" hidden=files_only><AccessIcon kind=Permission::ClipboardRead /><span>{move || t("剪贴板共享", "Clipboard sharing")}</span>
+                <input type="checkbox" name="clipboard-sharing" disabled=move || disabled.get()
+                    prop:checked=move || options.with(|v| v.permissions.clipboard_read && v.permissions.clipboard_write)
+                    prop:indeterminate=move || options.with(|v| v.permissions.clipboard_read != v.permissions.clipboard_write)
+                    on:change=move |ev| options.update(|v| {
+                        let enabled = event_target_checked(&ev);
+                        v.permissions.clipboard_read = enabled;
+                        v.permissions.clipboard_write = enabled;
+                    }) /></label>
+            <div class="access-settings">
+                <small hidden=move || options.with(|v| {
+                    let p = v.permissions;
+                    p.file_read == p.file_write && (p.files_only || p.clipboard_read == p.clipboard_write)
+                })>{move || t("横线表示单向设置，勾选后请求双向使用。", "A dash indicates one-way access. Check to request both directions.")}</small>
+            </div>
         </fieldset>
-        </details>
+        </section>
     }
 }
 

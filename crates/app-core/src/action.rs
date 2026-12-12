@@ -202,6 +202,12 @@ pub enum Action {
         path_mode: String,
         access: RemoteAccess,
     },
+    RequestCodeAccess {
+        code: u32,
+        permissions: Vec<i32>,
+        path_mode: String,
+        kind: CodeAccessKind,
+    },
     RequestRemoteByCode {
         code: u32,
         permissions: Vec<i32>,
@@ -337,9 +343,9 @@ impl Action {
             Self::StopPrivateServiceProxy { .. } => OperationKind::StopPrivateServiceProxy,
             Self::EnrollLocalDevice { .. } => OperationKind::EnrollDevice,
             Self::RevokeDevice { .. } => OperationKind::RevokeDevice,
-            Self::RequestRemote { .. } | Self::RequestRemoteByCode { .. } => {
-                OperationKind::RequestRemote
-            }
+            Self::RequestRemote { .. }
+            | Self::RequestCodeAccess { .. }
+            | Self::RequestRemoteByCode { .. } => OperationKind::RequestRemote,
             Self::ApproveRemote { .. } | Self::ApproveMediaRemote { .. } => {
                 OperationKind::ApproveRemote
             }
@@ -391,6 +397,7 @@ impl Action {
                 | Self::PreviewNativeSpace { .. }
                 | Self::ConfirmNativeSpace { .. }
                 | Self::RequestRemote { .. }
+                | Self::RequestCodeAccess { .. }
                 | Self::RequestRemoteByCode { .. }
                 | Self::ApproveRemote { .. }
                 | Self::ApproveMediaRemote { .. }
@@ -529,6 +536,16 @@ impl Action {
                 path_mode,
                 ..
             } => valid_id(host_device_id) && permissions.len() <= 7 && short(path_mode),
+            Self::RequestCodeAccess {
+                code,
+                permissions,
+                path_mode,
+                ..
+            } => {
+                (100_000_000..=999_999_999).contains(code)
+                    && permissions.len() <= 7
+                    && short(path_mode)
+            }
             Self::RequestRemoteByCode {
                 code,
                 permissions,
@@ -688,6 +705,7 @@ impl Action {
             Self::InspectRemote { .. }
             | Self::IssueRemotePermit { .. }
             | Self::RequestRemote { .. }
+            | Self::RequestCodeAccess { .. }
             | Self::RequestRemoteByCode { .. }
             | Self::AuthorizeRemotePassword { .. } => SectionKey::SelectedRequest,
             Self::CreateAccount { .. } | Self::DisableAccount { .. } => SectionKey::Accounts,

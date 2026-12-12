@@ -1,7 +1,7 @@
 // Actual compiled onboarding controls and server readbacks; no response mocks.
 'use strict';
 const { openSection } = require('./refactor-browser-console.cjs');
-const PANEL = 'details[aria-label="Connection checks"]';
+const PANEL = 'section.setup-guide[aria-label="Connection checks"]';
 function check(value, message) { if (!value) throw new Error('Setup guide: ' + message); }
 async function clickText(page, text) {
   for (const button of await page.$$(PANEL + ' button')) {
@@ -29,7 +29,6 @@ async function logoutDuringRead(page, ready, facts) {
   try {
     await signIn(sibling, ready);
     await diagnostics(sibling);
-    await sibling.locator(PANEL + ' summary').click();
     let arrived = false, followups = 0;
     const observe = request => {
       if (request.method() === 'GET' && ['/api/v3/devices', '/api/v3/network/discovery', '/api/v3/policy'].includes(new URL(request.url()).pathname)) followups++;
@@ -41,7 +40,7 @@ async function logoutDuringRead(page, ready, facts) {
     const requested = sibling.waitForRequest(value => value.method() === 'GET'
       && new URL(value.url()).pathname === '/api/v3/auth/me');
     await clickText(sibling, 'Read current state'); await requested;
-    await sibling.locator('.account-menu summary').click();
+    await sibling.locator('button.account-menu').click();
     await sibling.locator('[data-action="sign-out"]').click();
     check(!arrived, 'Logout did not precede the delayed actual account read');
     check((await response).status() === 200, 'Delayed account read was not real server success');
@@ -72,7 +71,6 @@ async function run(page, ready, report) {
   try {
     await page.bringToFront();
     await diagnostics(page);
-    await page.locator(PANEL + ' summary').click();
     check(await page.$$eval(PANEL + ' ul li', elements => elements.length) === 0,
       'An unread panel must not show passing observations');
     for (const mode of ['remote', 'private', 'public', 'network']) {
@@ -104,7 +102,7 @@ async function run(page, ready, report) {
     }
     await clickText(page, 'Open my spaces');
     await page.waitForSelector('section.spaces-workspace[aria-label="Network spaces"]', { visible: true, timeout: 10000 });
-    check(await page.$eval(PANEL, element => element.open), 'Navigation discarded the active guide');
+    check(await page.$eval(PANEL, element => element.querySelectorAll("ul li").length > 0), 'Navigation discarded the active guide');
     await diagnostics(page);
     await page.select('#setup-purpose', 'remote');
     await clickText(page, 'Choose remote device');
@@ -114,8 +112,9 @@ async function run(page, ready, report) {
     facts.read_only = true;
     await logoutDuringRead(page, ready, facts);
     await diagnostics(page);
-    await page.locator(PANEL + ' summary').click();
-    facts.collapsed_after_checks = true;
+    check(await page.$eval(PANEL, element => !element.querySelector('details') && element.querySelector('#setup-purpose').clientHeight > 0),
+      'Diagnostics must remain directly accessible');
+    facts.visible_after_checks = true;
     facts.passed = true;
   } catch (error) {
     facts.failure = String(error); throw error;

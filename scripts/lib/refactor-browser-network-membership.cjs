@@ -47,9 +47,7 @@ async function network(page) {
   await page.bringToFront();
   await openSection(page, 'spaces');
   await page.locator('[data-space-action="network"]').click();
-  if (!await page.$eval('.managed-network', element => element.open)) {
-    await page.locator('.managed-network > summary').click();
-  }
+  await page.waitForSelector('section.managed-network', { visible: true, timeout: 8000 });
   await page.waitForSelector(PANEL, { visible: true, timeout: 8000 });
   await page.waitForFunction(() => document.querySelector('.refresh-button')?.disabled === false);
 }
@@ -343,7 +341,7 @@ async function run(page, ready, report, { engine, disconnectedEvent } = {}) {
     pending.then(() => { arrived = true; });
     requested = sibling.waitForRequest(r => r.method() === 'GET' && new URL(r.url()).pathname === active.policy);
     await click(sibling, PANEL + ' button', ACTION.read); await requested;
-    await sibling.locator('.account-menu summary').click();
+    await sibling.locator('button.account-menu').click();
     await sibling.locator('[data-action="sign-out"]').click();
     check(!arrived, 'Logout must precede the delayed real policy response');
     check((await pending).status() === 200, 'Old policy response was not real server success');

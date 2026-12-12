@@ -98,6 +98,67 @@ async fn device_code_password_authorizes_a_scoped_cross_account_request_without_
             .as_millis(),
     )? + 120_000;
     let view_scope = vec![Permission::View as i32];
+    use nestlink_protocol::api::CodeAccessKind;
+    let access = |code, kind, scope| {
+        controller_sdk.request_code_access(
+            &controller,
+            random_id(),
+            code,
+            scope,
+            "direct_only".into(),
+            kind,
+        )
+    };
+    for code in [host_code, unknown_code] {
+        assert!(matches!(
+            access(code, CodeAccessKind::Trusted, view_scope.clone()).await,
+            Err(SdkError::Api(reqwest::StatusCode::FORBIDDEN, _))
+        ));
+    }
+    assert!(host_sdk.pending_remote().await?.is_empty());
+    let pending = access(host_code, CodeAccessKind::Confirm, view_scope.clone()).await?;
+    assert_eq!(pending.status, "pending");
+    assert!(controller_sdk.permit(&pending.id).await.is_err());
+    assert!(matches!(
+        access(host_code, CodeAccessKind::Confirm, view_scope.clone()).await,
+        Err(SdkError::Api(reqwest::StatusCode::TOO_MANY_REQUESTS, _))
+    ));
+    assert_eq!(host_sdk.pending_remote().await?.len(), 1);
+    host_sdk
+        .approve(
+            &host,
+            &pending,
+            ApprovalChoice {
+                approved: true,
+                permissions: view_scope.clone(),
+                paths: vec![Path::Direct as i32],
+            },
+        )
+        .await?;
+    let _permit = controller_sdk.permit(&pending.id).await?;
+    let source = host_sdk.host_permit(&host, &pending.id).await?;
+    host_sdk
+        .trust_remote(
+            &host,
+            &source,
+            nestlink_protocol::api::TrustChoice {
+                expected_revision: 0,
+                expires_at_unix_ms: source.claims().issued_at_unix_ms + 60_000,
+            },
+        )
+        .await?;
+    let trusted = access(host_code, CodeAccessKind::Trusted, view_scope.clone()).await?;
+    assert_eq!(trusted.trust_revision, Some(1));
+    assert!(
+        access(
+            host_code,
+            CodeAccessKind::Trusted,
+            vec![Permission::View as i32, Permission::ClipboardRead as i32]
+        )
+        .await
+        .is_err()
+    );
+    assert!(host_sdk.pending_remote().await?.is_empty());
     let settings = RemotePasswordSettings {
         expected_revision: 0,
         permissions: view_scope.clone(),

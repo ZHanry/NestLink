@@ -3,18 +3,14 @@ use leptos::{prelude::*, task::spawn_local};
 use nestlink_ui_model::{ConnectionPath, DesktopAction, DeviceConnectionOptions, Workspace};
 use nestlink_web_ui::{Glyph, Icon};
 
-type PermissionChoice = (
-    &'static str,
-    &'static str,
-    fn(&mut DeviceConnectionOptions) -> &mut bool,
-);
-
 #[component]
 pub(super) fn DeviceDetail(
     id: String,
     model: RwSignal<Option<Workspace>>,
     submit: UnsyncCallback<DesktopAction>,
+    problem: Signal<Option<nestlink_ui_model::Problem>>,
     connection_ready: Signal<bool>,
+    close: UnsyncCallback<()>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
     let device = Memo::new(move |_| {
@@ -33,7 +29,10 @@ pub(super) fn DeviceDetail(
         device.with(|device| {
             device
                 .as_ref()
-                .map(|device| device.preferences.connection)
+                .map(|device| DeviceConnectionOptions {
+                    path: ConnectionPath::DirectOnly,
+                    ..device.preferences.connection
+                })
                 .unwrap_or_default()
         })
     });
@@ -48,6 +47,7 @@ pub(super) fn DeviceDetail(
     let launch = move |files| {
         let options = draft.get_untracked();
         if options.valid() && can_connect() {
+            close.run(());
             submit.run(DesktopAction::ConnectDevice {
                 device_id: id.get_value(),
                 files,
@@ -77,26 +77,6 @@ pub(super) fn DeviceDetail(
         })
     });
     let copied = RwSignal::new(None::<bool>);
-    let choices: [PermissionChoice; 6] = [
-        ("键盘和鼠标", "Keyboard and mouse", |options| {
-            &mut options.desktop.input
-        }),
-        ("系统声音", "System audio", |options| {
-            &mut options.desktop.audio
-        }),
-        ("读取远端剪贴板", "Read remote clipboard", |options| {
-            &mut options.desktop.clipboard_read
-        }),
-        ("发送本机剪贴板", "Send local clipboard", |options| {
-            &mut options.desktop.clipboard_write
-        }),
-        ("下载文件", "Download files", |options| {
-            &mut options.desktop.file_read
-        }),
-        ("上传文件", "Upload files", |options| {
-            &mut options.desktop.file_write
-        }),
-    ];
     view! {
         <div class="device-sheet">
             <header class="desktop-detail-head">
@@ -131,14 +111,51 @@ pub(super) fn DeviceDetail(
                         }}</span>
                     </div>
                 </Show>
-                <label class="access-choice quick-authorization">
-                    <span>{t("授权方式", "Access method")}</span>
-                    <select prop:value=move || if draft.get().use_trust { "trusted" } else { "local" }
-                        on:change=move |ev| draft.update(|v| v.use_trust = event_target_value(&ev) == "trusted")>
-                        <option value="local">{t("对方确认或输入密码", "Host approval or password")}</option>
-                        <option value="trusted">{t("使用已有信任（免确认）", "Use existing trust")}</option>
-                    </select>
-                </label>
+                <section class="host-connection-options">
+                    <h3>{t("会话权限", "Session permissions")}</h3>
+                    <p class="muted">{t("本次使用以下选项。保存后，快捷连接也会使用它们。", "These settings apply now. Save to reuse them for quick connections.")}</p>
+                    <form on:submit=move |event: leptos::ev::SubmitEvent| {
+                        event.prevent_default();
+                        let options = draft.get_untracked();
+                        if options.valid() && options != saved.get_untracked() {
+                            submit.run(DesktopAction::SaveDeviceConnectionOptions { device_id: id.get_value(), options });
+                        }
+                    }>
+                        <fieldset>
+                            <legend>{t("远程桌面", "Remote desktop")}</legend>
+                            <small>{t("桌面会话始终请求查看画面。", "Desktop sessions always request screen access.")}</small>
+                            <label><input type="checkbox" prop:checked=move || draft.with(|d| d.desktop.input)
+                                on:change=move |ev| draft.update(|d| d.desktop.input = event_target_checked(&ev)) />{t("键盘和鼠标", "Keyboard and mouse")}</label>
+                            <label><input type="checkbox" prop:checked=move || draft.with(|d| d.desktop.audio)
+                                on:change=move |ev| draft.update(|d| d.desktop.audio = event_target_checked(&ev)) />{t("系统声音", "System audio")}</label>
+                            <label><input type="checkbox" name="file-transfer"
+                                prop:checked=move || draft.with(|d| d.desktop.file_read && d.desktop.file_write)
+                                prop:indeterminate=move || draft.with(|d| d.desktop.file_read != d.desktop.file_write)
+                                on:change=move |ev| draft.update(|d| d.desktop.set_files(event_target_checked(&ev))) />{t("文件传输", "File transfer")}</label>
+                            <label><input type="checkbox" name="clipboard-sharing"
+                                prop:checked=move || draft.with(|d| d.desktop.clipboard_read && d.desktop.clipboard_write)
+                                prop:indeterminate=move || draft.with(|d| d.desktop.clipboard_read != d.desktop.clipboard_write)
+                                on:change=move |ev| draft.update(|d| d.desktop.set_clipboard(event_target_checked(&ev))) />{t("剪贴板共享", "Clipboard sharing")}</label>
+                            <small hidden=move || !draft.with(|d| d.desktop.file_read != d.desktop.file_write || d.desktop.clipboard_read != d.desktop.clipboard_write)>
+                                {t("横线表示保留原来的单向设置，勾选后请求双向使用。", "A dash keeps your previous one-way setting. Check to request both directions.")}
+                            </small>
+                        </fieldset>
+                        <label hidden=move || !file_access() || draft.with(|d| d.files.read == d.files.write)>
+                            <input type="checkbox" prop:checked=false prop:indeterminate=true
+                                on:change=move |_| draft.update(|d| d.files = Default::default()) />
+                            {t("仅传文件模式沿用单向设置，勾选改为双向。", "Files-only mode keeps your one-way setting. Check for both directions.")}
+                        </label>
+                        <div class="host-preference-actions">
+                            <button type="submit" class="secondary" disabled=move || draft.with(|options| !options.valid() || *options == saved.get())>
+                                {t("保存连接选项", "Save connection options")}
+                            </button>
+                            <button type="button" class="text-button" on:click=move |_| draft.set(DeviceConnectionOptions::default())>
+                                {t("恢复默认值", "Restore defaults")}
+                            </button>
+                        </div>
+                    </form>
+                </section>
+                {move || problem.get().map(|error| view! { <p class="form-error" role="alert">{crate::message(error)}</p> })}
                 <footer class="desktop-detail-actions">
                     <button type="button" class="primary" disabled=move || !can_connect() || !draft.get().valid() on:click=move |_| launch(false)>
                         <Glyph icon=Icon::Monitor />{t("远程桌面", "Remote desktop")}
@@ -149,58 +166,7 @@ pub(super) fn DeviceDetail(
                         </button>
                     </Show>
                 </footer>
-                <details class="host-connection-options">
-                    <summary>{t("连接选项", "Connection options")}</summary>
-                    <p class="muted">{t("本次使用以下选项。保存后，快捷连接也会使用它们。", "These settings apply now. Save to reuse them for quick connections.")}</p>
-                    <form on:submit=move |event: leptos::ev::SubmitEvent| {
-                        event.prevent_default();
-                        let options = draft.get_untracked();
-                        if options.valid() && options != saved.get_untracked() {
-                            submit.run(DesktopAction::SaveDeviceConnectionOptions { device_id: id.get_value(), options });
-                        }
-                    }>
-                        <label class="host-path-choice">
-                            <span>{t("连接方式", "Connection mode")}</span>
-                            <select prop:value=move || draft.with(|options| options.path.as_str())
-                                on:change=move |event| draft.update(|options| options.path = match event_target_value(&event).as_str() {
-                                    "direct_only" => ConnectionPath::DirectOnly,
-                                    "relay_only" => ConnectionPath::RelayOnly,
-                                    _ => ConnectionPath::DirectPreferred,
-                                })>
-                                <option value="direct_preferred">{t("直连优先，允许中继", "Prefer direct, allow relay")}</option>
-                                <option value="direct_only">{t("仅直连", "Direct only")}</option>
-                                <option value="relay_only">{t("仅中继", "Relay only")}</option>
-                            </select>
-                        </label>
-                        <fieldset>
-                            <legend>{t("远程桌面", "Remote desktop")}</legend>
-                            <small>{t("桌面会话始终请求查看画面。", "Desktop sessions always request screen access.")}</small>
-                            {choices.into_iter().map(|(zh, en, field)| view! {
-                                <label>
-                                    <input type="checkbox" prop:checked=move || *field(&mut draft.get())
-                                        on:change=move |event| draft.update(|options| *field(options) = event_target_checked(&event)) />
-                                    {t(zh, en)}
-                                </label>
-                            }).collect_view()}
-                        </fieldset>
-                        <fieldset hidden=move || !file_access()>
-                            <legend>{t("仅传文件", "Files only")}</legend>
-                            <label><input type="checkbox" prop:checked=move || draft.with(|options| options.files.read)
-                                on:change=move |event| draft.update(|options| options.files.read = event_target_checked(&event)) />{t("下载文件", "Download files")}</label>
-                            <label><input type="checkbox" prop:checked=move || draft.with(|options| options.files.write)
-                                on:change=move |event| draft.update(|options| options.files.write = event_target_checked(&event)) />{t("上传文件", "Upload files")}</label>
-                            <small hidden=move || draft.with(|options| options.valid()) role="status">{t("请选择至少一个传输方向。", "Choose at least one transfer direction.")}</small>
-                        </fieldset>
-                        <div class="host-preference-actions">
-                            <button type="submit" class="secondary" disabled=move || draft.with(|options| !options.valid() || *options == saved.get())>
-                                {t("保存连接选项", "Save connection options")}
-                            </button>
-                            <button type="button" class="text-button" on:click=move |_| draft.set(DeviceConnectionOptions::default())>
-                                {t("恢复默认值", "Restore defaults")}
-                            </button>
-                        </div>
-                    </form>
-                </details>
+
             </div>
         </div>
     }

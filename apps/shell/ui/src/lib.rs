@@ -286,14 +286,6 @@ fn App() -> impl IntoView {
         changing_server.set(true);
     });
     let language_button = move |english| set_language(language, english);
-    let account = move || {
-        model.with(|value| {
-            value
-                .as_ref()
-                .and_then(|value| value.account_name.clone())
-                .unwrap_or_default()
-        })
-    };
     let keyboard = window_event_listener(leptos::ev::keydown, move |event| {
         if (event.ctrl_key() || event.meta_key())
             && !event.alt_key()
@@ -338,17 +330,6 @@ fn App() -> impl IntoView {
                     <button type="button" class="text-button" lang="en" aria-pressed=move || language.get().to_string()
                         on:click=move |_| language_button(true)>"English"</button>
                 </div>
-            </Show>
-            <Show when=move || status() == SessionStatus::SignedIn>
-                <details class="account-menu">
-                    <summary>
-                        <span class="account-avatar" aria-hidden="true">{move || account().chars().next().unwrap_or('N').to_uppercase().to_string()}</span>
-                        <span>{account}</span><Glyph icon=Icon::Chevron />
-                    </summary>
-                    <div><button type="button" class="text-button" on:click=move |_| submit.run(DesktopAction::SignOut)>
-                        {move || { language.track(); t("退出登录", "Sign out") }}
-                    </button></div>
-                </details>
             </Show>
             <div class="shell-window-controls" role="group"
                 aria-label=move || { language.track(); t("窗口控制", "Window controls") }>

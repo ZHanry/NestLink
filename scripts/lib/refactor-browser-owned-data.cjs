@@ -130,31 +130,20 @@ async function install(page, ready, args) {
 async function request(page, ready, args) {
   if (!owned(ready, args)) return;
   const options = '.desktop-detail .session-options';
-  if (!await page.$eval(options, element => element.open)) {
-    await page.locator(options + ' > summary').click();
-  }
+  await page.waitForSelector('dialog.desktop-detail[open] .session-options', { visible: true });
   check(await page.$eval(options + ' .access-fields label:nth-of-type(2) input', input => input.checked && !input.disabled),
     'Remote desktop must request keyboard and mouse control by default');
-  const labels = [
-    [3, ['文件下载', 'File downloads']],
-    [4, ['文件上传', 'File uploads']],
-  ];
-  for (const [index, acceptedLabels] of labels) {
-    const selector = `.desktop-detail .access-fields label:nth-of-type(${index}) input`;
-    check(await page.$eval(selector, input => !input.checked && !input.disabled), 'Permission must start unselected');
-    const text = await page.$eval(selector, input => input.parentElement.textContent);
-    check(acceptedLabels.includes(text.trim()), 'Permission selector changed');
-    await page.locator(selector).click();
-    check(await page.$eval(selector, input => input.checked), 'Permission UI did not accept the explicit request');
-  }
-  // The owned host approves only the fixture's file and media permissions.
-  for (const index of [5, 6]) {
-    const selector = `${options} .access-option:nth-of-type(${index}) input`;
-    if (await page.$eval(selector, input => input.checked)) await page.locator(selector).click();
-    check(!await page.$eval(selector, input => input.checked), 'Clipboard access is outside the owned fixture');
-  }
-  await page.locator(options + ' .access-settings > summary').click();
-  await page.select(options + ' select[name="connection-route"]', 'direct_only');
+  const files = options + ' [name="file-transfer"]';
+  const clipboard = options + ' [name="clipboard-sharing"]';
+  check(await page.$eval(files, input => !input.checked && !input.disabled &&
+    ['文件传输', 'File transfer'].includes(input.parentElement.textContent.trim())), 'Expected one opt-in file transfer control');
+  await page.locator(files).click();
+  check(await page.$eval(files, input => input.checked), 'File transfer was not requested');
+  check(await page.$eval(clipboard, input => input.checked &&
+    ['剪贴板共享', 'Clipboard sharing'].includes(input.parentElement.textContent.trim())), 'Clipboard control missing');
+  await page.locator(clipboard).click();
+  check(!await page.$eval(clipboard, input => input.checked), 'Clipboard access is outside the owned fixture');
+  if (await page.$(options + ' select[name="connection-route"]')) throw new Error('Route must not be a pre-connect option');
 }
 
 function records(args) {
@@ -344,20 +333,13 @@ async function exercise(page, ready, args, report) {
       nodes.length === 3 && nodes.every(node => node.disabled)), 'A nonnegotiated session exposed host video controls');
     data.video_settings = { signed: false, controls_disabled: true };
   }
-  data.panel_before = await page.$eval('.remote-data-panel', panel => {
-    const summary = panel.querySelector('summary');
-    const rect = summary.getBoundingClientRect();
-    const x = Math.max(0, Math.min(innerWidth - 1, rect.left + rect.width / 2));
-    const y = Math.max(0, Math.min(innerHeight - 1, rect.top + rect.height / 2));
-    const hit = document.elementFromPoint(x, y);
-    return { open: panel.open, summary_visible: rect.width > 0 && rect.height > 0,
-      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-      hit: hit ? { tag: hit.tagName, id: hit.id, class_name: String(hit.className || '') } : null,
-      hit_is_summary_or_child: hit === summary || summary.contains(hit) };
-  });
-  if (!data.panel_before.open) await page.locator('.remote-data-panel > summary').click({ timeout: 5000 });
+  data.panel_before = await page.$eval('.remote-data-panel', panel => ({
+    visible: panel.closest('dialog[open]')?.id === 'remote-operation-center' && panel.clientHeight > 0,
+    feature_count: panel.querySelectorAll('.remote-data-approvals input').length,
+  }));
+  check(data.panel_before.visible && data.panel_before.feature_count === 2, 'Expected two controls in the session tools dialog');
   await transferFiles(page, ready, args, data);
-  await page.locator(operationCenter).click();
+  await page.locator('#remote-operation-center .operation-center-head button').click();
   await page.waitForFunction(() =>
     document.querySelector('[aria-controls="remote-operation-center"]')?.getAttribute('aria-expanded') === 'false' &&
     !document.querySelector('#remote-operation-center'));
@@ -375,8 +357,10 @@ async function transferFiles(page, ready, args, data) {
   check(await page.$eval(`${read} button`, button => button.disabled) && await page.$eval(`${write} input[type="file"]`, input => input.disabled),
     'File operations must remain disabled before each direction is locally approved');
   data.stage = 'requesting-download-approval';
-  await page.locator(`${approvals} label:nth-of-type(1) input`).click();
-  check(await page.$eval(`${write} input[type="file"]`, input => input.disabled), 'Download consent must not grant uploads');
+  await page.locator(`${approvals} input[name="file-transfer"]`).click();
+  check(await page.$eval(`${write} input[type="file"]`, input => !input.disabled), 'File transfer must enable negotiated uploads');
+  check(await page.$eval(`${approvals} input[name="clipboard-sharing"]`, input => !input.checked && input.disabled),
+    'File transfer must not enable clipboard access');
   data.stage = 'loading-download-roots';
   await page.locator(`${read} .remote-data-actions:first-of-type > button:nth-of-type(1)`).click();
   await page.waitForFunction(read => document.querySelectorAll(read + ' select option').length === 2, { timeout: 15000 }, read);
@@ -420,8 +404,8 @@ async function transferFiles(page, ready, args, data) {
   check((await privateFiles(page)).length === 0, 'Actual private staging directory was not deleted');
   data.private_stage_removed = true;
 
-  data.stage = 'approving-upload-direction';
-  await page.locator(`${approvals} label:nth-of-type(2) input`).click();
+  check(await page.$eval(`${approvals} input[name="file-transfer"]`, input => input.checked),
+    'The same file consent must cover both transfer actions');
   data.stage = 'loading-upload-roots';
   await page.locator(`${write} .remote-data-actions > button.secondary`).click();
   await page.waitForFunction(write => document.querySelectorAll(write + ' select option').length === 2, {}, write);
@@ -437,14 +421,20 @@ async function transferFiles(page, ready, args, data) {
   await page.waitForFunction(() => ['远端已确认文件完整接收。', 'The remote device confirmed receipt of the complete file.'].some(label =>
     document.querySelector('.remote-data-content')?.textContent.includes(label)), { timeout: 30000 });
   data.upload_acknowledged_by_actual_ui = true;
-  await page.locator('.remote-data-panel > summary').click();
-  await page.waitForFunction(() => !document.querySelector('.remote-data-panel')?.open &&
-    Array.from(document.querySelectorAll('.remote-data-approvals input')).every(input => !input.checked));
-  await page.locator('.remote-data-panel > summary').click();
-  check(await page.$$eval(`${approvals} input`, inputs => inputs.every(input => !input.checked)), 'Closing the data panel must revoke every local direction');
+  if (ready.files_only) {
+    await page.locator(`${approvals} input[name="file-transfer"]`).click();
+  } else {
+    await page.locator('#remote-operation-center .operation-center-head button').click();
+    await page.waitForFunction(() => !document.querySelector('.remote-data-panel'));
+    await page.locator('[aria-controls="remote-operation-center"]').click();
+    await page.waitForSelector('#remote-operation-center[open] .remote-data-approvals', { visible: true });
+  }
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.remote-data-approvals input')).every(input => !input.checked));
+  check(await page.$$eval(`${approvals} input`, inputs => inputs.every(input => !input.checked)), 'Disabling file transfer or closing the data panel must revoke all local approvals');
   check(await page.$eval(`${read} button`, button => button.disabled) && await page.$eval(`${write} input[type="file"]`, input => input.disabled),
     'Revoked file controls must remain disabled after reopening');
-  data.panel_close_revoked_approvals = true;
+  if (ready.files_only) data.file_toggle_revoked_approvals = true;
+  else data.panel_close_revoked_approvals = true;
   data.transport_after = await dataTransport(page);
   check(data.transport_after.length === 1 && data.transport_after[0].sctp_state === 'connected',
     'The real SCTP transport did not remain connected after input and file transfer');
@@ -458,10 +448,14 @@ async function filesOnly(page, ready, args, report) {
   check(await page.$eval('.desktop-detail .session-mode button:nth-child(2)', button => button.getAttribute('aria-pressed') === 'true'),
     'The registered host must advertise the independent file entry');
   const fields = '.desktop-detail .access-fields';
-  check(await page.$eval(fields + ' label:nth-of-type(3) input', input => input.checked), 'File mode must offer read-only by default');
-  await page.locator(fields + ' label:nth-of-type(4) input').click();
-  await page.locator(fields + ' .access-settings > summary').click();
-  await page.select(fields + ' select[name="connection-route"]', 'direct_only');
+  const transfer = fields + ' input[name="file-transfer"]';
+  check(await page.$eval(transfer, input => input.checked && !input.indeterminate), 'File mode must request both directions');
+  check(await page.$$eval(fields + ' .access-option', labels => labels.filter(label => label.getClientRects().length).length === 1),
+    'File mode must expose only file transfer');
+  await page.locator(transfer).click();
+  check(await page.$eval('.desktop-detail-actions > button.primary', button => button.disabled), 'Empty file scope must block connection');
+  await page.locator(transfer).click();
+  if (await page.$(fields + ' select[name="connection-route"]')) throw new Error('Route must not be a pre-connect option');
   const native = path.dirname(path.resolve(args.ready));
   await page.locator('.desktop-detail-actions > button.primary').click();
   const pending = path.join(native, 'cancel-pending.json');
@@ -481,7 +475,7 @@ async function filesOnly(page, ready, args, report) {
   await page.locator('.remote-footer > button.primary').click();
   await page.waitForFunction(() => {
     const panel = document.querySelector('.file-session-stage .remote-data-panel');
-    return panel?.open && panel.querySelector('.remote-data-approvals input')?.disabled === false;
+    return panel?.clientHeight > 0 && panel.querySelector('.remote-data-approvals input')?.disabled === false;
   }, { timeout: 30000 });
   const session = await page.evaluate(() => {
     const peers = window.__nativeProbePeers;

@@ -77,13 +77,30 @@ impl HostSessionPermission {
     }
 }
 
+/// An incoming connection is one-time unless the host chooses a duration.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostTrust {
+    OneHour,
+    TwelveHours,
+}
+
+impl HostTrust {
+    pub fn duration_ms(self) -> u64 {
+        match self {
+            Self::OneHour => 3_600_000,
+            Self::TwelveHours => 12 * 3_600_000,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostAction {
     Accept {
         ticket: u32,
         permissions: Vec<HostPermission>,
-        trust: bool,
+        trust: Option<HostTrust>,
     },
     Reject {
         ticket: u32,

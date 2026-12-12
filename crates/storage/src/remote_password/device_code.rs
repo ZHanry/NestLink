@@ -1,7 +1,9 @@
 use super::*;
 use crate::control::{RemoteRequestAccess, validate_permissions};
-use nestlink_identity::remote_password::device_code_transcript;
-use nestlink_protocol::api::{RemoteDeviceCodeSubmission, RemoteRequest};
+use nestlink_identity::remote_password::{code_access_transcript, device_code_transcript};
+use nestlink_protocol::api::{
+    CodeAccessKind, RemoteCodeAccessSubmission, RemoteDeviceCodeSubmission, RemoteRequest,
+};
 
 pub(crate) struct CodePasswordApproval {
     pub(crate) paths: PathSet,
@@ -56,6 +58,84 @@ impl Store {
             [code],
             |row| row.get(0),
         ).optional()?)
+    }
+
+    /// A failed trust probe must neither create a pending request nor identify
+    /// an untrusted host. Only an explicit, separately signed Confirm can ring it.
+    pub fn request_code_access(
+        &mut self,
+        actor: &Principal,
+        body: RemoteCodeAccessSubmission,
+        now: u64,
+    ) -> Result<RemoteView, StorageError> {
+        let choice = body.choice;
+        require_id(&choice.id)?;
+        validate_permissions(&choice.permissions)?;
+        if !(100_000_000..=999_999_999).contains(&choice.code)
+            || !matches!(
+                choice.path_mode.as_str(),
+                "direct_only" | "relay_only" | "direct_preferred"
+            )
+        {
+            return Err(StorageError::Invalid("invalid device-code connection"));
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        self.password_stamp(actor, now)?;
+        let controller = self.device_record_at(&choice.controller_device_id, now)?;
+        if controller.account != actor.account_id
+            || !controller.capabilities.iter().any(|c| c == "controller")
+        {
+            return Err(StorageError::Forbidden);
+        }
+        let key = self.password_key(&choice.controller_device_id, now)?;
+        let challenge = self.password_challenge(actor, &body.challenge_id, now)?;
+        let proof =
+            code_access_transcript(&challenge, &actor.account_id, &actor.session_id, &choice)?;
+        verify_device_action(&proof, &key, &decode(&body.signature)?)?;
+        reserve_account_attempt(&tx, &actor.account_id, unix_ms(now)?)?;
+        if tx.execute(
+            "UPDATE enrollment_challenges SET consumed=1 WHERE id=?1 AND account_id=?2 AND consumed=0 AND expires>?3",
+            params![challenge.id, actor.account_id, now],
+        )? != 1 {
+            return Err(StorageError::Unauthorized);
+        }
+        // Spend the challenge and the account budget even on a miss or denial.
+        tx.commit()?;
+        let tx = self.connection.unchecked_transaction()?;
+        let host = self
+            .device_for_connection_code(choice.code)?
+            .filter(|host| *host != choice.controller_device_id)
+            .ok_or(StorageError::Forbidden)?;
+        let access = match choice.kind {
+            CodeAccessKind::Trusted => RemoteRequestAccess::Trusted,
+            CodeAccessKind::Confirm => {
+                let waiting: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM remote_requests WHERE host_device_id=?1
+                     AND controller_account_id=?2 AND status='pending' AND expires>?3)",
+                    params![host, actor.account_id, now],
+                    |row| row.get(0),
+                )?;
+                if waiting {
+                    return Err(StorageError::RateLimited);
+                }
+                RemoteRequestAccess::Approval
+            }
+        };
+        let request = RemoteRequest {
+            id: choice.id,
+            controller_device_id: choice.controller_device_id,
+            host_device_id: host,
+            permissions: choice.permissions,
+            path_mode: choice.path_mode,
+        };
+        let view = self
+            .create_remote_in_transaction(&tx, actor, request, now, access, false)
+            .map_err(|err| match err {
+                StorageError::Invalid(_) | StorageError::Proof(_) => StorageError::Forbidden,
+                other => other,
+            })?;
+        tx.commit()?;
+        Ok(view)
     }
 
     pub fn prepare_device_code_password(

@@ -405,6 +405,8 @@ pub(super) fn ServicesPanel(
     let editor = RwSignal::new(None::<Editor>);
     let confirmation = RwSignal::new(None::<ServiceView>);
     let discard = RwSignal::new(false);
+    let experimental = RwSignal::new(false);
+    let guide = RwSignal::new(false);
     let baseline = RwSignal::new(String::new());
     let editor_close = Callback::new(move |()| {
         if editor.with_untracked(|v| {
@@ -663,7 +665,7 @@ pub(super) fn ServicesPanel(
                             let sharing_id = service.id.clone();
                             let can_share = service.approval == ServiceApprovalState::ApprovedTarget
                                 && service.target_sha256.is_some();
-                            let menu = NodeRef::<leptos::html::Details>::new();
+                            let menu = RwSignal::new(false);
                             let running = service.publication == ServicePublicationStatus::Published;
                             let stopping = service.publication == ServicePublicationStatus::Stopping;
                             let waiting = service.approval == ServiceApprovalState::Pending;
@@ -720,10 +722,14 @@ pub(super) fn ServicesPanel(
                                             let (id, revision) = stop_publication.get_value();
                                             submit.run(Command::StopPublication { id, revision });
                                         }><span></span></button>
-                                    <details class="tunnel-more" node_ref=menu>
-                                        <summary class="tunnel-manage">{move || t("管理", "Manage")}<Glyph icon=Icon::Chevron /></summary>
-                                        <div>
+                                    <div class="tunnel-more">
+                                        <button type="button" class="tunnel-manage text-button" aria-haspopup="dialog" on:click=move |_| menu.set(true)>{move || t("管理", "Manage")}</button>
+                                        <super::TaskDialog open=menu.into() label=Signal::derive(move || t("管理穿透", "Manage tunnel").to_owned())
+                                            on_close=Callback::new(move |_| menu.set(false))>
+                                            <h2>{service.definition.name.clone()}</h2>
+                                            <div class="tunnel-action-list">
                                             <button class="text-button" type="button" disabled=move || busy.get() || revoked on:click=move |_| {
+                                                menu.set(false);
                                                 let draft = Editor::from_view(&edit);
                                                 baseline.set(draft.fingerprint());
                                                 editor.set(Some(draft));
@@ -732,13 +738,12 @@ pub(super) fn ServicesPanel(
                                             <button class="text-button" type="button" disabled=move || busy.get() || !can_share
                                                 on:click=move |_| {
                                                     sharing_service.set(sharing_id.clone());
-                                                    if let Some(menu) = menu.get_untracked() {
-                                                        menu.set_open(false);
-                                                    }
+                                                    menu.set(false);
                                                 }>{move || t("访问和共享", "Access and sharing")}</button>
-                                            <button class="text-button" type="button" disabled=move || busy.get() || revoked on:click=move |_| confirmation.set(Some(revoke.clone()))>{move || t("撤销", "Revoke")}</button>
-                                        </div>
-                                    </details>
+                                            <button class="text-button" type="button" disabled=move || busy.get() || revoked on:click=move |_| { menu.set(false); confirmation.set(Some(revoke.clone())); }>{move || t("撤销", "Revoke")}</button>
+                                            </div>
+                                        </super::TaskDialog>
+                                    </div>
                                 </article>
                             }
                         }).collect_view().into_any()
@@ -774,14 +779,19 @@ pub(super) fn ServicesPanel(
                     <exposure::ServiceExposurePanel api page selected=sharing_service session_revision auth_failure />
                 </Show>
             </super::TaskDialog>
-            <details class="tunnel-experimental">
-                <summary>{move || t("实验功能", "Experimental features")}</summary>
+            <button type="button" class="text-button tunnel-experimental" aria-haspopup="dialog" on:click=move |_| experimental.set(true)>{move || t("实验功能", "Experimental features")}</button>
+            <super::TaskDialog open=experimental.into() label=Signal::derive(move || t("实验功能", "Experimental features").to_owned())
+                on_close=Callback::new(move |_| experimental.set(false))>
+                <h2>{move || t("实验功能", "Experimental features")}</h2>
                 <private_web::PrivateWebPanel api session_revision auth_failure active />
-            </details>
+            </super::TaskDialog>
             <aside class="tunnel-guide" aria-label=move || t("发布流程", "Publishing steps")>
-                <details><summary>{move || t("如何发布服务", "How to publish a service")}</summary>
+                <button class="text-button" type="button" aria-haspopup="dialog" on:click=move |_| guide.set(true)>{move || t("如何发布服务", "How to publish a service")}</button>
+                <super::TaskDialog open=guide.into() label=Signal::derive(move || t("如何发布服务", "How to publish a service").to_owned())
+                    on_close=Callback::new(move |_| guide.set(false))>
+                <h2>{move || t("如何发布服务", "How to publish a service")}</h2>
                 <ol><li><strong>{move || t("配置入口", "Configure ingress")}</strong><p>{move || t("选择已登记的主机、边缘节点和协议。", "Choose a registered host, edge node, and protocol.")}</p></li><li><strong>{move || t("主机确认目标", "Approve the target")}</strong><p>{move || t("在 Windows 客户端选择内网地址并批准。", "Choose and approve the internal address in the Windows client.")}</p></li><li><strong>{move || t("核对发布状态", "Check publication")}</strong><p>{move || t("以服务返回的发布状态为准；保存配置不等于已发布。", "Use the service's reported publication status. Saving a configuration does not publish it.")}</p></li></ol>
-                <p class="muted">{move || t("修改配置后，原目标批准会失效。", "Changing a configuration invalidates its previous target approval.")}</p></details>
+                <p class="muted">{move || t("修改配置后，原目标批准会失效。", "Changing a configuration invalidates its previous target approval.")}</p></super::TaskDialog>
                 <Show when=move || editor.with(Option::is_some)>
                     <super::TaskDialog open=Signal::derive(move || editor.with(Option::is_some))
                         label=Signal::derive(move || t("入口配置", "Ingress configuration").to_owned()) on_close=editor_close drawer=true>
@@ -834,7 +844,7 @@ pub(super) fn ServicesPanel(
                                 t("填写分配给入口的端口，内网目标地址稍后在主机上确认。", "Enter the assigned ingress port. Choose the internal address on the host later.")
                             })}</p>
                             </section>
-                            <details class="form-section"><summary>{move || t("高级选项", "Advanced options")}</summary>
+                            <section class="form-section"><h3>{move || t("高级选项", "Advanced options")}</h3>
                             <label>{move || t("允许访问的网络（每行一项）", "Allowed networks (one per line)")}
                                 <textarea rows="3" maxlength="2048" placeholder="192.0.2.0/24" prop:value=move || editor.with(|v| v.as_ref().map(|v| v.sources.clone()).unwrap_or_default()) on:input=move |event| editor.update(|v| if let Some(v) = v { v.sources = event_target_value(&event); })></textarea>
                             </label>
@@ -844,7 +854,7 @@ pub(super) fn ServicesPanel(
                             {field(editor, Field::Bytes, "累计流量上限（GiB）", "Total traffic limit (GiB)", 24)}
                             {field(editor, Field::Idle, "空闲超时（秒）", "Idle timeout (seconds)", 3)}
                             </div>
-                            </details>
+                            </section>
                         </fieldset>
                         </div>
                         <footer class="dialog-actions"><p class="form-error" aria-live="polite">{move || editor.with(|value| value.as_ref().and_then(|value| value.definition().err()).unwrap_or(""))}</p><div>

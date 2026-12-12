@@ -64,7 +64,7 @@ const scratchReal = fs.realpathSync(scratch);
 const deploymentDir = path.join(scratch, 'deployment');
 const initialPassword = crypto.randomBytes(32).toString('base64url');
 const changedPassword = crypto.randomBytes(32).toString('base64url');
-const remotePassword = crypto.randomBytes(24).toString('base64url');
+let remotePassword = crypto.randomBytes(24).toString('base64url');
 const username = 'probe-' + crypto.randomBytes(5).toString('hex');
 const hostId = crypto.randomUUID();
 const hostName = 'Owned security probe host';
@@ -187,7 +187,7 @@ function signAction(challenge, action, payload) {
 }
 async function configurePassword(expectedRevision) {
   const challenge = await requiredApi('POST', '/devices/challenge');
-  const choice = { settings: { expected_revision: expectedRevision, permissions: [1], paths: [1], expires_at_unix_ms: Date.now() + 600_000 }, password: remotePassword };
+  const choice = { settings: { expected_revision: expectedRevision, permissions: [1, 2, 3, 6, 7], paths: [1], expires_at_unix_ms: Date.now() + 600_000 }, password: remotePassword };
   return (await requiredApi('PUT', '/devices/' + hostId + '/remote-password', { challenge_id: challenge.id, choice, signature: signAction(challenge, 7, choice) })).revision;
 }
 function count(method, expression) { return report.api_requests.filter(item => item.method === method && expression.test(item.path)).length; }
@@ -294,11 +294,18 @@ async function main() {
   phase = 'owned-host-and-password-setup';
   report.deployment = { deployment_id: deploymentId, permit_issuer: permitPublicKey, host_device_id: hostId, trust_pin_source: 'Only this run\'s newly created DPAPI-protected permit.key' };
   const login = await requiredApi('POST', '/auth/login', { username, password: initialPassword, factor: null }, false);
-  principal = login.principal;
   accessToken = login.access_token;
+  // A different owner keeps this code out of the browser account's directory.
+  const owner = { username: 'host-' + crypto.randomBytes(5).toString('hex'), password: crypto.randomBytes(24).toString('base64url') };
+  await requiredApi('POST', '/accounts', owner);
+  const hostLogin = await requiredApi('POST', '/auth/login', { ...owner, factor: null }, false);
+  principal = hostLogin.principal;
+  accessToken = hostLogin.access_token;
   const challenge = await requiredApi('POST', '/devices/challenge');
   const device = { id: hostId, name: hostName, platform: 'windows', public_key: hostKeys.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64url'), capabilities: ['controller', 'host', 'vp8'], path_mode: 'direct_only' };
   await requiredApi('POST', '/devices', { challenge_id: challenge.id, device, signature: signAction(challenge, 1, device) });
+  const code = (await requiredApi('GET', '/devices')).devices.find(h => h.device.id === hostId).connection_code;
+  check(Number.isInteger(code), 'Missing owned connection code');
   let passwordRevision = await configurePassword(0);
   phase = 'isolated-production-browser-start';
   context = await chromium.launchPersistentContext(path.join(scratch, 'profile'), {
@@ -313,19 +320,21 @@ async function main() {
   const button = name => page.getByRole('button', { name, exact: true });
   const workspace = () => waitFor(() => page.locator('.workspace').isVisible(), 'Workspace missing');
   const idleRemote = () => waitFor(() => page.locator('#remote-session').getByRole('button', { name: 'Reconnect', exact: true }).isEnabled(), 'Remote cleanup did not finish');
-  const selectAccessMethod = async method => {
-    const session = page.locator('#remote-session');
-    if (await session.isVisible()) {
-      const permissions = session.locator('[aria-controls="remote-permissions"]');
-      if (await permissions.getAttribute('aria-expanded') !== 'true') await permissions.click();
-      await session.getByLabel('Access method', { exact: false }).selectOption(method);
-    } else {
-      const options = page.locator('.desktop-detail .session-options');
-      if (!await options.evaluate(element => element.open)) await options.locator(':scope > summary').click();
-      const connection = options.locator('.access-settings');
-      if (!await connection.evaluate(element => element.open)) await connection.locator(':scope > summary').click();
-      await page.locator('.desktop-detail').getByLabel('Access method', { exact: false }).selectOption(method);
-    }
+  const codeAccess = /^\/api\/v3\/remote\/device-code\/access$/;
+  const passwordRequest = /^\/api\/v3\/remote\/device-code$/;
+  const prompt = page.locator('#remote-code-password[open]');
+  const enterCode = async () => {
+    const before = count('POST', codeAccess);
+    await page.locator('#device-search').fill(String(code));
+    await page.locator('.connect-submit').click();
+    await prompt.waitFor({ state: 'visible' });
+    check(count('POST', codeAccess) === before + 1 && latest('POST', codeAccess)?.status === 403, 'Expected a single trust miss');
+    check(!(await requiredApi('GET', '/remote')).requests.length, 'A trust miss created a prompt on the remote device');
+    check(await page.locator('[name="access-method"], [name="connection-route"]').count() === 0, 'Connection method selector still visible');
+  };
+  const submitCode = async password => {
+    await prompt.locator('input').fill(password);
+    await prompt.locator('button[type="submit"]').click();
   };
   await test('production-trust-and-sign-in', async () => {
     await page.goto(origin, { waitUntil: 'networkidle' });
@@ -338,24 +347,58 @@ async function main() {
     await workspace();
   });
   await test('trusted-denial-cleans-and-manual-retry-works', async () => {
-    await page.getByRole('button', { name: new RegExp(hostName) }).click();
-    await selectAccessMethod('trusted_device');
-    const normalCount = count('POST', /^\/api\/v3\/remote$/);
-    await button('Request connection').click();
-    await waitFor(() => latest('POST', /^\/api\/v3\/remote\/trusted$/)?.status === 403, 'Trusted denial missing');
+    await enterCode();
+    const submissions = count('POST', passwordRequest);
+    await prompt.locator('input').fill('discard-this-test-credential');
+    await prompt.locator('.request-confirmation').click();
+    await waitFor(async () => (await requiredApi('GET', '/remote')).requests.length === 1, 'Explicit confirmation did not ring host');
+    const [pending] = (await requiredApi('GET', '/remote')).requests;
+    check(pending.permissions.join(',') === '1,2,3,6,7' && pending.paths.join(',') === '1', 'Unexpected permission scope or relay');
+    check(count('POST', passwordRequest) === submissions, 'Request confirmation sent a password');
+    await page.locator('.connection-card-actions button').first().click();
+    await remoteRevoked(pending.id);
+    await page.locator('#remote-session').waitFor({ state: 'detached' });
+  });
+  await test('changed-password-invalidates-old-credential', async () => {
+    await enterCode();
+    const previous = remotePassword;
+    remotePassword = crypto.randomBytes(24).toString('base64url');
+    passwordRevision = await configurePassword(passwordRevision);
+    const submissions = count('POST', passwordRequest);
+    check(passwordRevision === 2, 'Owned password revision did not advance');
+    await submitCode(previous);
+    await waitFor(() => count('POST', passwordRequest) > submissions, 'No password attempt');
+    await prompt.waitFor({ state: 'visible' });
+    check(latest('POST', passwordRequest)?.status === 401 && count('POST', passwordRequest) === submissions + 1,
+      'Rotated password accepted or replayed');
+  });
+  await test('wrong-remote-password-denied-without-pending-request', async () => {
+    const submissions = count('POST', passwordRequest);
+    await submitCode('intentionally-wrong-owned-password');
+    await waitFor(() => count('POST', passwordRequest) > submissions, 'Missing password attempt');
+    await prompt.waitFor({ state: 'visible' });
+    check(latest('POST', passwordRequest)?.status === 401 && count('POST', passwordRequest) === submissions + 1,
+      'Wrong password accepted or replayed');
+    check(await prompt.locator('input').inputValue() === '' && !(await requiredApi('GET', '/remote')).requests.length,
+      'Credential retained or wrong password rang host');
+  });
+  await test('committed-password-authorization-with-lost-response-is-not-replayed', async () => {
+    const submissions = count('POST', passwordRequest);
+    const revoke = /^\/api\/v3\/remote\/[0-9a-f-]{36}$/;
+    const deleted = count('DELETE', revoke);
+    const drop = { method: 'POST', path: passwordRequest, completed: false };
+    dropResponse = drop;
+    await submitCode(remotePassword);
+    await waitFor(() => drop.completed, 'Committed upstream response was not dropped');
     await idleRemote();
-    check(count('POST', /^\/api\/v3\/remote$/) === normalCount, 'Trusted request silently fell back');
-    check(!(await button('Retry cleanup').isVisible()), 'Denied request retained cleanup owner');
-    await selectAccessMethod('local_approval');
-    await button('Reconnect').click();
-    await waitFor(() => count('POST', /^\/api\/v3\/remote$/) === normalCount + 1, 'Manual retry did not create request');
-    await waitFor(async () => (await requiredApi('GET', '/remote')).requests.length === 1, 'Manual request not pending');
-    const requestId = (await requiredApi('GET', '/remote')).requests[0].id;
-    await button('Cancel connection').click();
-    await idleRemote();
-    await remoteRevoked(requestId);
+    check(latest('POST', passwordRequest)?.status === 201, 'Backend did not approve real password authorization');
+    check(count('POST', passwordRequest) === submissions + 1, 'Unknown password outcome replayed');
+    check(count('DELETE', revoke) === deleted + 1 && latest('DELETE', revoke)?.status === 204, 'Uncertain authorization not revoked');
+    await remoteRevoked(latest('DELETE', revoke).path.split('/').at(-1));
   });
   await test('remote-fullscreen-observes-enter-button-and-external-native-exit', async () => {
+    // A persistent browser may leave its initial tab in the background.
+    await page.bringToFront();
     await button('Fullscreen').click();
     await waitFor(() => page.evaluate(() => document.fullscreenElement?.id === 'remote-session'), 'Remote fullscreen did not enter');
     await waitFor(() => button('Exit fullscreen').isVisible(), 'Fullscreen observer did not update button');
@@ -368,58 +411,18 @@ async function main() {
     await waitFor(() => button('Fullscreen').isVisible(), 'Fullscreen observer did not observe external native exit');
     report.fullscreen_validation_limit = 'Headless Chromium CDP Escape did not invoke the browser default in retained attempt10; this check uses the real external document.exitFullscreen API. Physical Escape remains installed-product acceptance.';
   });
-  const requestPassword = async () => {
-    await selectAccessMethod('password');
-    await button('Reconnect').click();
-    await page.locator('#remote-access-password').waitFor({ state: 'visible' });
-    check((await page.locator('#remote-session').innerText()).includes('Host password revision ' + passwordRevision), 'Password revision not disclosed');
-    const requests = (await requiredApi('GET', '/remote')).requests;
-    check(requests.length === 1 && requests[0].permissions.length === 1 && requests[0].permissions[0] === 1, 'Unexpected request permission scope');
-    return requests[0].id;
-  };
-  await test('changed-password-offer-never-sends-credential', async () => {
-    const requestId = await requestPassword();
-    const submissions = count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/);
-    passwordRevision = await configurePassword(passwordRevision);
-    await page.locator('#remote-access-password').fill(remotePassword);
-    await button('Authorize this request only').click();
-    await idleRemote();
-    check(count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/) === submissions, 'Stale offer submitted password');
-    await remoteRevoked(requestId);
-  });
-  await test('wrong-remote-password-denied-and-revoked', async () => {
-    const requestId = await requestPassword();
-    const submissions = count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/);
-    await page.locator('#remote-access-password').fill('intentionally-wrong-owned-password');
-    await button('Authorize this request only').click();
-    await idleRemote();
-    check(count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/) === submissions + 1, 'Unexpected password replay count');
-    check(latest('POST', /^\/api\/v3\/remote\/[^/]+\/password$/)?.status === 401, 'Wrong password was not denied');
-    await remoteRevoked(requestId);
-  });
-  await test('committed-password-authorization-with-lost-response-is-not-replayed', async () => {
-    const requestId = await requestPassword();
-    const submissions = count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/);
-    const drop = { method: 'POST', path: new RegExp('^/api/v3/remote/' + requestId + '/password$'), completed: false };
-    dropResponse = drop;
-    await page.locator('#remote-access-password').fill(remotePassword);
-    await button('Authorize this request only').click();
-    await waitFor(() => drop.completed, 'Committed upstream response was not dropped');
-    await idleRemote();
-    check(latest('POST', /^\/api\/v3\/remote\/[^/]+\/password$/)?.status === 200, 'Backend did not approve real password authorization');
-    check(count('POST', /^\/api\/v3\/remote\/[^/]+\/password$/) === submissions + 1, 'Unknown password outcome replayed');
-    await remoteRevoked(requestId);
-    await button('Close').click();
-  });
+  await page.locator('#remote-session .session-dismiss').click();
+  accessToken = login.access_token;
   await test('wrong-reauthentication-keeps-valid-workspace', async () => {
-    await button('Account and security').click();
+    await button('Settings').click();
+    await page.locator('[data-settings-group="account"]').click();
     await page.locator('#security-password').waitFor({ state: 'visible' });
     const meCount = count('GET', /^\/api\/v3\/auth\/me$/);
     await page.locator('#security-password').fill('intentionally-wrong-owned-password');
     await page.locator('#security-new-password').fill(changedPassword);
     await page.locator('#security-confirm-password').fill(changedPassword);
     await button('Change password and sign out').click();
-    await waitFor(() => latest('POST', /^\/api\/v3\/auth\/password$/)?.status === 401, 'Wrong reauthentication not denied');
+    await waitFor(() => latest('PUT', /^\/api\/v3\/auth\/password$/)?.status === 401, 'Wrong reauthentication not denied');
     await waitFor(() => count('GET', /^\/api\/v3\/auth\/me$/) > meCount, 'Valid login was not rechecked');
     await workspace();
     check(await page.locator('#security-password').isVisible(), 'Wrong password discarded security panel');
@@ -451,7 +454,8 @@ async function main() {
     await page.locator('#password').fill(changedPassword);
     await button('Sign in').click();
     await workspace();
-    await button('Account and security').click();
+    await button('Settings').click();
+    await page.locator('[data-settings-group="account"]').click();
     await button('Refresh login').click();
     await waitFor(() => latest('POST', /^\/api\/v3\/auth\/refresh$/)?.status === 200, 'Refresh login failed');
     await workspace();

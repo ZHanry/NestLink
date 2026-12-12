@@ -109,8 +109,6 @@ html, body {
   font-size: var(--text-small);
 }
 
-.host-review-formats ul { padding-inline-start: 20px; }
-
 .host-trust {
   display: flex;
   gap: 8px;
@@ -119,7 +117,7 @@ html, body {
   font-size: var(--text-small);
 }
 
-.host-trust input { accent-color: var(--plum); }
+.host-trust select { min-width: 0; flex: 1; min-height: 32px; color: var(--ink); }
 
 .host-notice-status {
   margin: 0;

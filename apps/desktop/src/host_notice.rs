@@ -528,13 +528,13 @@ fn notice_ui(
                     if let Some(request) = &notice.request {
                         ui.strong(t("请求的权限", "Requested access"));
                         ui.horizontal_wrapped(|ui| {
-                            for permission in &request.permissions {
+                            for label in widgets::permission_labels(&request.permissions, english) {
                                 let chip = egui::Frame::new()
                                     .fill(visuals.window_fill)
                                     .corner_radius(9.)
                                     .inner_margin(egui::Margin::symmetric(8, 3));
                                 chip.show(ui, |ui| {
-                                    ui.small(widgets::permissions(&[*permission], english));
+                                    ui.small(label);
                                 });
                             }
                         });

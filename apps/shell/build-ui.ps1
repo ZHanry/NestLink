@@ -28,7 +28,6 @@ $assets = @{
     'ui/main.js' = 'main.js'
     'ui/shell.css' = 'shell.css'
     'ui/desktop.css' = 'desktop.css'
-    'ui/connection.svg' = 'connection.svg'
     'brand/icon.svg' = 'icon.svg'
     'apps/web/static/nestlink-tokens.css' = 'nestlink-tokens.css'
     'apps/web/static/nestlink.css' = 'nestlink.css'

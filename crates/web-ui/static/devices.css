@@ -365,17 +365,6 @@
   .desktop-workspace { row-gap: 24px; }
   .directory-head h2 { font-size: 17px; }
 }
-.quick-authorization {
-  display: grid;
-  grid-template-columns: minmax(66px, auto) minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  background: var(--selection);
-  border-radius: var(--radius-control);
-  color: var(--plum-ink);
-}
-.quick-authorization select { padding-inline: 8px; }
 .os-handoff { margin-top: 4px; font-size: 13px; color: var(--subtle); }
 .os-handoff summary { cursor: pointer; color: var(--plum-ink); width: fit-content; padding-block: 5px; }
 .os-handoff[open] { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
@@ -464,22 +453,29 @@
   min-width: 0;
 }
 
-.desktop-detail {
+dialog.desktop-detail {
   position: fixed;
-  z-index: 12;
-  inset: calc(var(--bar-height) + 10px) 12px auto auto;
-  display: grid;
+  inset: 0;
+  margin: auto;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  max-height: calc(100dvh - var(--bar-height) - var(--dock) - 20px);
-  width: min(470px, calc(100vw - 32px));
-  gap: 14px;
-  padding: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(500px, calc(100vw - 28px));
+  max-width: none;
+  max-height: min(780px, calc(100dvh - 32px));
+  gap: 16px;
+  padding: 20px 22px;
   overflow: hidden;
+  color: var(--ink);
   border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
+  border-radius: var(--radius-window);
   background: var(--paper);
   box-shadow: 0 28px 70px rgb(16 18 27 / 22%);
 }
+
+dialog.desktop-detail[open] { display: grid; }
+.desktop-detail::backdrop { background: rgb(20 24 34 / 42%); }
+.desktop-detail .desktop-detail-body { padding-right: 4px; }
+.desktop-detail .desktop-detail-actions { border-top: 1px solid var(--line); padding-top: 12px; }
 
 .desktop-detail-body {
   overflow: auto;
@@ -545,11 +541,10 @@
 @media (width < 760px) {
   .session-history-row { grid-template-columns: 60px minmax(0, 1fr); }
   .session-history-row time { grid-column: 2; }
-  .desktop-detail {
-    inset: var(--bar-height) 0 var(--dock);
-    width: 100%;
-    max-height: none;
-    border: 0;
-    border-radius: 0;
+  dialog.desktop-detail {
+    width: min(480px, calc(100vw - 16px));
+    max-height: calc(100dvh - 16px);
+    padding: 14px;
+    gap: 12px;
   }
 }

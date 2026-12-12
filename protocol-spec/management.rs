@@ -397,6 +397,29 @@ pub struct RemotePasswordSubmission {
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RemoteCodeAccessChoice {
+    pub id: String,
+    pub controller_device_id: String,
+    pub code: u32,
+    pub permissions: Vec<i32>,
+    pub path_mode: String,
+    pub kind: CodeAccessKind,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeAccessKind {
+    Trusted,
+    Confirm,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteCodeAccessSubmission {
+    pub challenge_id: String,
+    pub choice: RemoteCodeAccessChoice,
+    pub signature: String,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RemoteDeviceCodeChoice {
     pub id: String,
     pub controller_device_id: String,

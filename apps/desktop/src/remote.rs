@@ -43,7 +43,6 @@ pub(crate) struct RemoteForm {
     file_directions: [bool; 2],
     pub(super) path: String,
     pub(super) relay_node: String,
-    pub(super) trusted: bool,
     approval: Option<ApprovalDraft>,
     host_password: Zeroizing<String>,
     host_password_confirm: Zeroizing<String>,
@@ -74,10 +73,9 @@ impl Default for RemoteForm {
             inspector_tab: 0,
             permissions: PermissionSet::DESKTOP,
             permission_device: None,
-            file_directions: [true, false],
-            path: "direct_preferred".into(),
+            file_directions: [true; 2],
+            path: "direct_only".into(),
             relay_node: String::new(),
-            trusted: false,
             approval: None,
             host_password: Zeroizing::default(),
             host_password_confirm: Zeroizing::default(),
@@ -778,10 +776,8 @@ impl DesktopApp {
                 "设备似乎离线，仍要尝试连接吗？",
                 "Device appears offline. Try connecting anyway?",
             )
-        } else if self.remote.trusted {
-            self.t("使用已有受信授权", "Use existing device trust")
         } else {
-            self.t("由对方批准本次请求", "Host approval required")
+            self.t("由对方设备验证访问权限", "Access is verified by the host")
         };
         egui::Frame::new()
             .inner_margin(if spacious { 26 } else { 14 })
@@ -899,7 +895,7 @@ impl DesktopApp {
                                 let tabs: &[(usize, &str, &str)] = if self.remote.tab == RemoteTab::Files {
                                     &[(0, "文件访问", "File access"), (1, "设备信息", "Device details")]
                                 } else {
-                                    &[(0, "远程连接", "Connection"), (1, "设备信息", "Device details"), (2, "访问权限", "Access permissions")]
+                                    &[(0, "远程连接", "Connection"), (1, "设备信息", "Device details"), (2, "中继节点", "Relay node")]
                                 };
                                 let current = if self.remote.inspector_tab < tabs.len() { self.remote.inspector_tab } else { 0 };
                                 for &(index, zh, en) in tabs {
@@ -933,144 +929,103 @@ impl DesktopApp {
                             } else { ui.label(self.t("从左侧设备列表选择一台电脑。", "Choose a computer from the list.")); }
                             return;
                         }
-                        if self.remote.tab == RemoteTab::Files {
-                            ui.strong(self.t("传输方向", "Transfer directions"));
-                            let supported = selected.is_some_and(|host| host.device.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY));
-                            ui.label(if !supported && selected.is_some() {
-                                self.t("请先升级主机以启用独立文件会话。", "Update this host to enable independent file sessions.")
-                            } else {
-                                self.t("选择上传或下载，无需共享屏幕。", "Select upload or download access without sharing the screen.")
-                            });
-                            let download = self.t("下载文件", "Download files");
-                            let upload = self.t("上传文件", "Upload files");
-                            ui.add_enabled_ui(supported, |ui| {
-                                for (index, icon, label) in [
-                                    (0, Icon::Files, download),
-                                    (1, Icon::Share, upload),
-                                ] {
-                                    let requested = &mut self.remote.file_directions[index];
-                                    if widgets::capability_option(ui, icon, label, *requested).clicked() {
-                                        *requested = !*requested;
+                        let relay_tab = spacious && self.remote.tab != RemoteTab::Files && self.remote.inspector_tab == 2;
+                        if !relay_tab {
+                            if self.remote.tab == RemoteTab::Files {
+                                let supported = selected.is_some_and(|host| host.device.capabilities.iter().any(|value| value == nestlink_protocol::files::FILE_SESSION_CAPABILITY));
+                                ui.label(if !supported && selected.is_some() {
+                                    self.t("请先升级主机以启用独立文件会话。", "Update this host to enable independent file sessions.")
+                                } else {
+                                    self.t("双向传输文件，不共享屏幕。", "Transfer files both ways without sharing the screen.")
+                                });
+                                ui.add_enabled_ui(supported, |ui| {
+                                    let enabled = self.remote.file_directions == [true; 2];
+                                    if widgets::capability_option(ui, Icon::Files, self.t("文件传输", "File transfer"), enabled).clicked() {
+                                        self.remote.file_directions = [!enabled; 2];
                                     }
-                                }
-                            });
-                        } else if spacious && self.remote.inspector_tab == 0 {
-                            ui.label(egui::RichText::new(self.t("会话权限", "Session access")).font(theme::heading_font(17.)));
-                            ui.columns(2, |columns| {
-                                if widgets::capability_option(&mut columns[0], Icon::Monitor, if self.english { "View only" } else { "仅查看" }, self.remote.permissions == PermissionSet::VIEW_ONLY).clicked() {
-                                    self.remote.permissions = PermissionSet::VIEW_ONLY;
-                                }
-                                if widgets::capability_option(&mut columns[1], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions.input).clicked() {
-                                    self.remote.permissions.input = !self.remote.permissions.input;
-                                }
-                                if widgets::capability_option(&mut columns[0], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions.audio).clicked() {
-                                    self.remote.permissions.audio = !self.remote.permissions.audio;
-                                }
-                                if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sync" } else { "剪贴板同步" }, self.remote.permissions.clipboard_read || self.remote.permissions.clipboard_write).clicked() {
-                                    self.remote.inspector_tab = 2;
-                                }
-                            });
-                            ui.add_space(6.);
-                        } else {
-                        ui.small(self.t("本次连接的权限", "Permissions for this connection"));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(
-                                    self.remote.permissions == PermissionSet::VIEW_ONLY,
-                                    self.t("仅查看", "View only"),
-                                )
-                                .clicked()
-                            {
-                                self.remote.permissions = PermissionSet::VIEW_ONLY;
-                            }
-                            if ui
-                                .selectable_label(
-                                    self.remote.permissions.input,
-                                    self.t("控制键鼠", "Control"),
-                                )
-                                .clicked()
-                            {
-                                self.remote.permissions.input = true;
-                            }
-                        });
-                        ui.checkbox(
-                            &mut self.remote.permissions.audio,
-                            if self.english {
-                                "System audio"
-                            } else {
-                                "系统声音"
-                            },
-                        );
-                        let label = self.t("文件与剪贴板", "Files and clipboard");
-                        let permissions = self.remote.permissions;
-                        let count = [permissions.file_read, permissions.file_write, permissions.clipboard_read, permissions.clipboard_write].into_iter().filter(|enabled| *enabled).count();
-                        let directions = |ui: &mut egui::Ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.columns(2, |columns| {
-                                for (column, choices) in [(0, [Permission::FileRead, Permission::FileWrite]), (1, [Permission::ClipboardRead, Permission::ClipboardWrite])] {
-                                    for permission in choices {
-                                        if let Some(enabled) = self.remote.permissions.enabled_mut(permission) {
-                                            columns[column].checkbox(enabled, widgets::permissions(&[permission as i32], self.english));
-                                        }
+                                });
+                            } else if spacious && self.remote.inspector_tab == 0 {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(self.t("会话权限", "Session access")).font(theme::heading_font(17.)));
+                                    if ui.selectable_label(self.remote.permissions == PermissionSet::VIEW_ONLY, self.t("仅查看", "View only")).clicked() {
+                                        self.remote.permissions = PermissionSet::VIEW_ONLY;
                                     }
-                                }
-                            });
-                        };
-                        if spacious {
-                            ui.strong(label);
-                            ui.vertical(directions);
-                        } else {
-                            let summary = if count == 0 { label.to_owned() } else { format!("{label} ({count})") };
-                            egui::CollapsingHeader::new(summary).id_salt("compact-transfer-permissions").show(ui, directions);
-                        }
-                        }
-                        egui::CollapsingHeader::new(self.t("连接选项", "Connection options")).show(
-                            ui,
-                            |ui| {
+                                });
+                                ui.columns(2, |columns| {
+                                    if widgets::capability_option(&mut columns[0], Icon::Keyboard, if self.english { "Control" } else { "控制键鼠" }, self.remote.permissions.input).clicked() {
+                                        self.remote.permissions.input = !self.remote.permissions.input;
+                                    }
+                                    if widgets::capability_option(&mut columns[1], Icon::Audio, if self.english { "System audio" } else { "系统声音" }, self.remote.permissions.audio).clicked() {
+                                        self.remote.permissions.audio = !self.remote.permissions.audio;
+                                    }
+                                    let access = &mut self.remote.permissions;
+                                    let clipboard = access.clipboard_read && access.clipboard_write;
+                                    if widgets::capability_option(&mut columns[1], Icon::Clipboard, if self.english { "Clipboard sharing" } else { "剪贴板共享" }, clipboard).clicked() {
+                                        access.clipboard_read = !clipboard;
+                                        access.clipboard_write = !clipboard;
+                                    }
+                                    let files = access.file_read && access.file_write;
+                                    if widgets::capability_option(&mut columns[0], Icon::Files, if self.english { "File transfer" } else { "文件传输" }, files).clicked() {
+                                        access.file_read = !files;
+                                        access.file_write = !files;
+                                    }
+                                });
+                                ui.add_space(6.);
+                            } else {
+                                ui.small(self.t("本次连接的权限", "Permissions for this connection"));
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(
+                                            self.remote.permissions == PermissionSet::VIEW_ONLY,
+                                            self.t("仅查看", "View only"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.remote.permissions = PermissionSet::VIEW_ONLY;
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            self.remote.permissions.input,
+                                            self.t("控制键鼠", "Control"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.remote.permissions.input = true;
+                                    }
+                                });
                                 ui.checkbox(
-                                    &mut self.remote.trusted,
+                                    &mut self.remote.permissions.audio,
                                     if self.english {
-                                        "Use existing device trust"
+                                        "System audio"
                                     } else {
-                                        "使用已有受信授权"
+                                        "系统声音"
                                     },
                                 );
-                                if !self.remote.trusted {
-                                    ui.small(self.t(
-                                        "由被控电脑批准本次访问。",
-                                        "The host approves this request.",
-                                    ));
-                                }
-                                ui.label(self.t("连接方式", "Connection route"));
-                                egui::ComboBox::from_id_salt("request-path")
-                                    .width(ui.available_width())
-                                    .selected_text(path_label(&self.remote.path, self.english))
-                                    .show_ui(ui, |ui| {
-                                        for path in
-                                            ["direct_preferred", "direct_only", "relay_only"]
-                                        {
-                                            ui.selectable_value(
-                                                &mut self.remote.path,
-                                                path.into(),
-                                                path_label(path, self.english),
-                                            );
-                                        }
-                                    });
-                                ui.label(self.t("指定中继节点（可选）", "Selected relay node (optional)"));
-                                let relay_hint = self.t("留空自动选择；填写节点 UUID", "Blank selects automatically; enter a node UUID");
-                                ui.add(egui::TextEdit::singleline(&mut self.remote.relay_node).char_limit(36).hint_text(relay_hint));
-                                ui.small(self.t(
-                                    "指定节点只用于本次会话及其恢复。节点不可用或未获授权时连接失败；不会改用其他中继。允许直连时仍可直连。",
-                                    "The selected node applies to this session and its recovery. An unavailable or unauthorized node fails the connection; another relay is not substituted. Direct connections remain allowed when authorized.",
+                                ui.horizontal_wrapped(|ui| data_controls(ui, &mut self.remote.permissions, None, self.english));
+                            }
+                        }
+                        let show_relay = relay_tab || !spacious || self.remote.tab == RemoteTab::Files;
+                        if show_relay && ui.button(if self.remote.path == "direct_only" {
+                                self.t("改用中转", "Use relay")
+                            } else { self.t("切回 P2P", "Use P2P") }).clicked() {
+                                self.remote.path = if self.remote.path == "direct_only" { "relay_only" } else { "direct_only" }.into();
+                                self.remote.relay_node.clear();
+                        }
+                        if self.remote.path == "relay_only" && show_relay {
+                            ui.label(self.t("指定中继节点（可选）", "Selected relay node (optional)"));
+                            let relay_hint = self.t("留空自动选择；填写节点 UUID", "Blank selects automatically; enter a node UUID");
+                            ui.add(egui::TextEdit::singleline(&mut self.remote.relay_node).char_limit(36).hint_text(relay_hint));
+                            ui.small(self.t(
+                                "指定节点仅用于本次会话及其恢复。该节点不可用或未获授权时，不会改用其他中转。",
+                                "The selected relay is used for this session and its recovery only. No other relay is substituted if it is unavailable or unauthorized.",
+                            ));
+                            if !self.remote.relay_selection_valid(self.remote.path != "direct_only") {
+                                ui.colored_label(ui.visuals().error_fg_color, self.t(
+                                    "请输入规范的中继节点 UUID；仅直连不能指定中继。",
+                                    "Enter a canonical relay node UUID. Direct-only connections cannot select a relay.",
                                 ));
-                                if !self.remote.relay_selection_valid(self.remote.path != "direct_only") {
-                                    ui.colored_label(ui.visuals().error_fg_color, self.t(
-                                        "请输入规范的中继节点 UUID；仅直连不能指定中继。",
-                                        "Enter a canonical relay node UUID. Direct-only connections cannot select a relay.",
-                                    ));
-                                }
-                            },
-                        );
+                            }
+                        }
                         if let Some(session) = session.filter(|session| {
                             matches!(
                                 session.status,
@@ -2040,9 +1995,7 @@ impl DesktopApp {
                 ui.separator();
                 ui.label(self.t("允许的权限", "Allowed permissions"));
                 ui.horizontal_wrapped(|ui| {
-                    for (permission, value) in self.remote.host_password_permissions.choices_mut() {
-                        ui.checkbox(value, widgets::permissions(&[permission as i32], english));
-                    }
+                    access_controls(ui, &mut self.remote.host_password_permissions, None, english);
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(
@@ -2350,13 +2303,12 @@ impl DesktopApp {
             let mut choice = None;
             if let Some(draft) = &mut self.remote.approval {
                 ui.horizontal_wrapped(|ui| {
-                    for value in &request.permissions {
-                        if let Ok(permission) = Permission::try_from(*value)
-                            && let Some(enabled) = draft.permissions.enabled_mut(permission)
-                        {
-                            ui.checkbox(enabled, widgets::permissions(&[*value], self.english));
-                        }
-                    }
+                    access_controls(
+                        ui,
+                        &mut draft.permissions,
+                        Some(&request.permissions),
+                        self.english,
+                    );
                 });
                 ui.horizontal_wrapped(|ui| {
                     for path in &request.paths {
@@ -2668,17 +2620,6 @@ pub(super) fn incoming_requests(snapshot: &Snapshot) -> impl Iterator<Item = &Re
         })
 }
 
-fn path_label(path: &str, english: bool) -> &str {
-    match (path, english) {
-        ("direct_preferred", false) => "自动连接（直连优先，允许中继）",
-        ("relay_only", false) => "仅中继",
-        ("direct_only", false) => "仅直连",
-        ("direct_preferred", true) => "Automatic (direct and relay)",
-        ("relay_only", true) => "Relay only",
-        _ => "Direct only",
-    }
-}
-
 pub(crate) fn is_eligible_host(device: &DeviceView, local_device_id: Option<&str>) -> bool {
     !device.revoked
         && nestlink_protocol::valid_id(&device.device.id)
@@ -2774,6 +2715,61 @@ fn reconcile_host_id(
         });
     if !still_eligible {
         form.host_device_id = None;
+    }
+}
+
+fn access_controls(
+    ui: &mut egui::Ui,
+    access: &mut PermissionSet,
+    requested: Option<&[i32]>,
+    english: bool,
+) {
+    for permission in [Permission::View, Permission::Input, Permission::Audio] {
+        if requested.is_none_or(|values| values.contains(&(permission as i32)))
+            && let Some(enabled) = access.enabled_mut(permission)
+        {
+            ui.checkbox(enabled, widgets::permissions(&[permission as i32], english));
+        }
+    }
+    data_controls(ui, access, requested, english);
+}
+
+fn data_controls(
+    ui: &mut egui::Ui,
+    access: &mut PermissionSet,
+    requested: Option<&[i32]>,
+    english: bool,
+) {
+    use Permission::*;
+    for (read, write, receive, send) in [
+        (
+            FileRead,
+            FileWrite,
+            &mut access.file_read,
+            &mut access.file_write,
+        ),
+        (
+            ClipboardRead,
+            ClipboardWrite,
+            &mut access.clipboard_read,
+            &mut access.clipboard_write,
+        ),
+    ] {
+        let requested = |permission: Permission| {
+            requested.is_none_or(|values| values.contains(&(permission as i32)))
+        };
+        let (can_read, can_write) = (requested(read), requested(write));
+        if !(can_read || can_write) {
+            continue;
+        }
+        let mut enabled = (!can_read || *receive) && (!can_write || *send);
+        if ui
+            .checkbox(&mut enabled, widgets::permissions(&[read as i32], english))
+            .changed()
+        {
+            *receive = can_read && enabled;
+            *send = can_write && enabled;
+        }
     }
 }
 
@@ -2894,6 +2890,14 @@ mod tests {
             form.request_permissions(Some(&device(HOST_ID, &["host"], false))),
             None
         );
+        assert_eq!(
+            form.request_permissions(Some(&capable)),
+            Some(vec![
+                Permission::FileRead as i32,
+                Permission::FileWrite as i32
+            ])
+        );
+        form.file_directions = [true, false];
         assert_eq!(
             form.request_permissions(Some(&capable)),
             Some(vec![Permission::FileRead as i32])

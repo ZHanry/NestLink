@@ -57,14 +57,13 @@ impl DesktopApp {
                 device_id: host_device_id.clone(),
                 permissions,
                 path_mode: self.remote.path.clone(),
-                access: if self.remote.trusted {
-                    RemoteAccess::TrustedDevice
-                } else {
-                    RemoteAccess::LocalApproval
-                },
+                access: RemoteAccess::LocalApproval,
                 relay_node_id: self.remote.relay_node_id(),
             },
         );
+        // A manual relay choice is scoped to one request, not the next host.
+        self.remote.path = "direct_only".into();
+        self.remote.relay_node.clear();
         if flow.is_busy() {
             self.remember_remote_permissions(host_device_id);
         }
