@@ -379,7 +379,7 @@ impl DesktopApp {
                             ui.small(self.t("仅在本次会话获得剪贴板授权且通道就绪时可用。", "Available when this session authorizes clipboard access and its channel is ready."));
                             self.session_clipboard_panel(ui, snapshot);
                         }
-                        3 => self.native_display_panel(ui, snapshot),
+                        3 => { self.native_display_panel(ui, snapshot); self.resolution_panel(ui); },
                         4 => {
                             let ready = self.session_input_ready(input);
                             ui.small(if ready { self.t("快捷键会发送到远程电脑。", "Shortcuts are sent to the remote PC.") }
@@ -413,6 +413,7 @@ impl DesktopApp {
                             self.session_diagnostics(ui);
                         }
                         _ => {
+                            self.resolution_panel(ui);
                             ui.strong(self.t("画面缩放", "Display scale"));
                             ui.horizontal(|ui| {
                                 let fit = self.t("适应窗口", "Fit to window");

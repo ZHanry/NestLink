@@ -251,6 +251,15 @@ dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .operation-section > h3 { margin-bottom: 10px; font-size: 15px; }
 .remote-display-selector { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; margin: 18px 0; font-size: 13px; }
 .remote-display-selector [role="status"] { grid-column: 1 / -1; color: var(--subtle); font-size: var(--text-small); }
+.session-resolution { margin-block: 14px 18px; font-size: 13px; }
+.resolution-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 8px; }
+.resolution-heading span, .session-resolution p { color: var(--subtle); font-size: var(--text-small); font-variant-numeric: tabular-nums; }
+.session-resolution p { margin: 7px 0 0; }
+.resolution-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; background: var(--canvas); border-radius: 11px; }
+.resolution-choices button { background: transparent; cursor: pointer; border-radius: 8px; border: 1px solid transparent; min-height: 36px; font-weight: 580; padding: 5px; }
+.resolution-choices button[aria-pressed="true"] { background: var(--paper); border-color: var(--divider); color: var(--plum); box-shadow: var(--surface-shadow); }
+.resolution-choices button:hover:not(:disabled) { border-color: var(--selection-line); }
+@media (pointer: coarse) { .resolution-choices button { min-height: 44px; } }
 .remote-performance { padding: 16px 0; }
 .remote-performance > p { font-size: var(--text-small); }
 .performance-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; margin: 12px 0; overflow: hidden; border: 1px solid var(--divider); border-radius: var(--radius-control); background: var(--divider); }

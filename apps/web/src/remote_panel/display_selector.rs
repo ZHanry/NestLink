@@ -34,7 +34,12 @@ pub(super) fn RemoteDisplaySelector(
                         }
                     }>
                     {move || catalog.get().into_iter().map(|display| {
-                        let label = format!("{} · {} × {}", display.label, display.width, display.height);
+                        let name=match display.label.as_str(){
+                            "Virtual display"=>t("虚拟屏","Virtual display"),
+                            "Privacy display"=>t("隐私屏","Privacy display"),
+                            other=>other,
+                        };
+                        let label = format!("{} · {} × {}", name, display.width, display.height);
                         view! { <option value=display.source.to_string()>{label}</option> }
                     }).collect_view()}
                 </select>

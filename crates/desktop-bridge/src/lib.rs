@@ -10,7 +10,9 @@ use nestlink_app_ipc::{
     Client, NativeInputClient, NativeVideoBinding, NativeVideoMessage, VideoClient,
     wire::{Command, ExitResult, Reply, Response, SensitiveReply},
 };
-use nestlink_protocol::{native_quality::Status as QualityStatus, webrtc::quality::VideoSettings};
+use nestlink_protocol::native_quality::{Adjustment, Status as QualityStatus};
+#[cfg(test)]
+use nestlink_protocol::webrtc::quality::VideoSettings;
 use std::{
     collections::VecDeque,
     io,
@@ -488,8 +490,9 @@ impl Bridge {
         &self,
         generation: u64,
         selection: &nestlink_app_core::DisplaySelection,
-        settings: VideoSettings,
+        settings: impl Into<Adjustment>,
     ) -> bool {
+        let settings = settings.into();
         let view = self.snapshot();
         if view.generation != generation
             || !view.native_session.data.as_ref().is_some_and(|session| {
@@ -517,7 +520,7 @@ impl Bridge {
             || !state.video_settings.as_ref().is_some_and(|quality| {
                 quality.selection == *selection
                     && quality.status != QualityStatus::Waiting
-                    && quality.options.contains(&settings)
+                    && quality.allows(settings)
             })
         {
             return false;
@@ -2166,6 +2169,7 @@ mod video_bridge_tests {
         state.video_settings = Some(NativeVideoSettingsState {
             selection: selected.clone(),
             options: vec![low],
+            resolution: None,
             confirmed: None,
             status: QualityStatus::Waiting,
         });
@@ -2189,7 +2193,7 @@ mod video_bridge_tests {
         assert_eq!(visible.confirmed, None);
         assert!(
             matches!(bridge.layout_submission(), Some((_, Command::SetNativeVideoSettings { binding, selection, settings }))
-            if binding.request_id == REQUEST_ID && binding.connection_generation == 9 && selection == selected && settings == low)
+            if binding.request_id == REQUEST_ID && binding.connection_generation == 9 && selection == selected && settings == low.into())
         );
         Ok(())
     }

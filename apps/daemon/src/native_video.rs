@@ -16,6 +16,7 @@ use nestlink_media_codec::{VideoCodec, VideoConfig, VideoEncoder, VideoQuality};
 #[path = "native_video_settings.rs"]
 mod manual_settings;
 use manual_settings::ManualVideoSettings;
+use nestlink_protocol::native_quality::Adjustment;
 use nestlink_remote::input::InputDevice;
 use nestlink_remote::video::{
     CaptureDevice, Display, HostEncodeStep, HostFrame, HostVideoConfig, RawFrame, VideoController,
@@ -84,7 +85,7 @@ impl NativeVideoCaptureTask {
 pub fn spawn_native_video_capture(
     core: CoreHandle,
     clipboard_factory: InstalledClipboardFactory,
-    privileged: Arc<crate::privileged_input::PrivilegedInput>,
+    environment: crate::capture::CaptureEnvironment,
 ) -> NativeVideoCaptureTask {
     let (stop, receiver) = watch::channel(false);
     NativeVideoCaptureTask {
@@ -92,7 +93,7 @@ pub fn spawn_native_video_capture(
         task: Some(tokio::spawn(run_native_video_capture(
             core,
             clipboard_factory,
-            privileged,
+            environment,
             receiver,
         ))),
     }
@@ -101,7 +102,7 @@ pub fn spawn_native_video_capture(
 async fn run_native_video_capture(
     core: CoreHandle,
     clipboard_factory: InstalledClipboardFactory,
-    privileged: Arc<crate::privileged_input::PrivilegedInput>,
+    environment: crate::capture::CaptureEnvironment,
     mut stop: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let mut observed = core.observe();
@@ -122,7 +123,7 @@ async fn run_native_video_capture(
             &core,
             &identity,
             &clipboard_factory,
-            &privileged,
+            &environment,
             &mut observed,
             &mut stop,
         )
@@ -297,7 +298,7 @@ async fn prepare_until_session_changes(
     core: &CoreHandle,
     identity: &SessionIdentity,
     clipboard_factory: &InstalledClipboardFactory,
-    privileged: &Arc<crate::privileged_input::PrivilegedInput>,
+    environment: &crate::capture::CaptureEnvironment,
     observed: &mut watch::Receiver<Arc<nestlink_app_core::Snapshot>>,
     stop: &mut watch::Receiver<bool>,
 ) -> PrepareOutcome {
@@ -308,7 +309,7 @@ async fn prepare_until_session_changes(
         core,
         identity,
         clipboard_factory,
-        privileged,
+        environment,
     );
     tokio::pin!(prepare);
     let mut interrupted = None;
@@ -423,16 +424,18 @@ async fn prepare_capture(
     core: &CoreHandle,
     identity: &SessionIdentity,
     clipboard_factory: &InstalledClipboardFactory,
-    privileged: &Arc<crate::privileged_input::PrivilegedInput>,
+    environment: &crate::capture::CaptureEnvironment,
 ) -> Result<PreparedCapture, PrepareError> {
     #[cfg(windows)]
     let _ = clipboard_factory;
     #[cfg(windows)]
     {
-        use nestlink_platform_capture::WindowsCapture;
-        let sources = tokio::task::spawn_blocking(WindowsCapture::enumerate)
-            .await
-            .map_err(io::Error::other)??;
+        let directory = environment.directory.clone();
+        let (offer, sources) = tokio::task::spawn_blocking(move || {
+            nestlink_app_core::host_screen::ScreenOffer::prepare(directory)
+        })
+        .await
+        .map_err(io::Error::other)??;
         if *cancel.borrow() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "capture cancelled").into());
         }
@@ -440,7 +443,15 @@ async fn prepare_capture(
             .iter()
             .map(|source| source.display())
             .collect::<Vec<_>>();
-        let approval = approve_candidates(core, identity, &candidates, false, &cancel).await?;
+        let approval = approve_candidates(
+            core,
+            identity,
+            &candidates,
+            false,
+            offer.mode().label(),
+            &cancel,
+        )
+        .await?;
         let initial_source = approval
             .initial_source
             .ok_or_else(|| io::Error::other("no approved initial screen"))?;
@@ -474,20 +485,22 @@ async fn prepare_capture(
             .find(|display| display.source == initial_source)
             .map(|display| display.logical)
             .ok_or_else(|| io::Error::other("no initial input layout"))?;
-        let privileged = privileged.clone();
+        let privileged = environment.privileged.clone();
         let connection_generation = identity.connection_generation;
         let diagnostics = crate::native_gpu_diagnostics::observer(connection_generation);
         let (device, input, hevc) = tokio::task::spawn_blocking(move || {
+            // HEVC owns a separate capture path without a curtain guard.
+            offer.check()?;
+            if use_hevc && offer.mode() != nestlink_app_core::host_screen::HostScreen::Standard {
+                return Err(PrepareError::Capture(io::Error::other(
+                    "virtual screen requires guarded capture",
+                )));
+            }
             let hevc = use_hevc.then(|| hevc::Capture::new(selected.clone()));
             let mut device = if let Some(hevc) = &hevc {
                 ErasedCapture(Box::new(hevc.clone()))
             } else {
-                ErasedCapture(Box::new(
-                    nestlink_platform_capture::WindowsHostCapture::open_with_observer(
-                        selected,
-                        Some(diagnostics),
-                    )?,
-                ))
+                ErasedCapture(Box::new(offer.open(selected, Some(diagnostics))?))
             };
             let input = if input_enabled {
                 let opened = privileged
@@ -544,7 +557,7 @@ async fn prepare_capture(
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = privileged;
+        let _ = environment;
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             return prepare_wayland(cancel, input_enabled, core, identity, clipboard_factory).await;
         }
@@ -562,7 +575,7 @@ async fn prepare_capture(
             core,
             identity,
             clipboard_factory,
-            privileged,
+            environment,
         );
         Err(io::Error::other("native desktop capture is unsupported on this platform").into())
     }
@@ -590,7 +603,7 @@ async fn prepare_x11(
         return Err(io::Error::new(io::ErrorKind::Interrupted, "capture cancelled").into());
     }
     let candidates = source.displays().to_vec();
-    let approval = approve_candidates(core, identity, &candidates, false, &cancel).await?;
+    let approval = approve_candidates(core, identity, &candidates, false, None, &cancel).await?;
     let displays = candidates
         .into_iter()
         .filter(|display| approval.approved_sources.contains(&display.source))
@@ -708,7 +721,7 @@ async fn prepare_wayland(
             logical: stream.layout,
         })
         .collect::<Vec<_>>();
-    if let Err(error) = approve_candidates(core, identity, &granted, true, &cancel).await {
+    if let Err(error) = approve_candidates(core, identity, &granted, true, None, &cancel).await {
         grant.close().map_err(PrepareError::Cleanup)?;
         return Err(error);
     }
@@ -762,7 +775,7 @@ async fn prepare_wayland_remote(
             logical: stream.layout,
         })
         .collect::<Vec<_>>();
-    if let Err(error) = approve_candidates(core, identity, &granted, true, &cancel).await {
+    if let Err(error) = approve_candidates(core, identity, &granted, true, None, &cancel).await {
         InputDevice::reset(&mut grant).map_err(PrepareError::Cleanup)?;
         return Err(error);
     }
@@ -1253,16 +1266,19 @@ fn stream_capture<D: CaptureDevice>(
                     formats.as_ref(),
                     execution_format,
                 );
-                if !manual.choices.is_empty() {
+                if manual.can_resize || !manual.choices.is_empty() {
                     let options = manual
                         .choices
                         .iter()
                         .map(|(settings, _)| *settings)
                         .collect();
                     if runtime
-                        .block_on(
-                            core.advertise_native_video_settings(identity, selection, options),
-                        )
+                        .block_on(core.advertise_native_video_settings(
+                            identity,
+                            selection,
+                            options,
+                            manual.can_resize,
+                        ))
                         .is_err()
                     {
                         return (controller, StreamExit::TransportFailed);
@@ -1272,31 +1288,86 @@ fn stream_capture<D: CaptureDevice>(
                 selected_since = Instant::now();
                 first_deadline = selected_since + FIRST_FRAME_TIMEOUT;
             }
-            if !manual.choices.is_empty()
+            if (manual.can_resize || !manual.choices.is_empty())
                 && state.video_settings.is_some()
+                && manual.awaiting_frame.is_none()
                 && let Ok(Some((id, settings))) =
                     core.take_native_video_settings(identity, selection)
             {
-                let bitrate = manual.bitrate(settings.quality);
-                let applied = match manual.target(settings) {
-                    Some(Some(target)) => {
-                        // Sealed encoders require replacement and a verified
-                        // first AU. Only send Applied after the new target
-                        // has been confirmed by the receiver and delivered.
-                        manual.awaiting_frame = Some((id, target));
-                        manual.signed_ceiling = Some(target);
-                        true
+                let applied = match settings {
+                    Adjustment::Resolution(mode) => {
+                        // Keep the previous quality ceiling and measured budget.
+                        let target = core.native_video_formats(identity).ok().flatten().and_then(
+                            |approved| {
+                                let current = core
+                                    .native_confirmed_video_format(identity)
+                                    .ok()
+                                    .flatten()?
+                                    .format;
+                                nestlink_media_session::select_h264_viewport_budget(
+                                    &approved,
+                                    current,
+                                    (binding.width, binding.height),
+                                    quality.fps(),
+                                    quality.bitrate_kbps(),
+                                    mode,
+                                )
+                                .ok()
+                            },
+                        );
+                        if let Some(target) = target.filter(|_| manual.can_resize) {
+                            // The ACK must refer to the encoder we will actually run.
+                            manual.awaiting_frame = Some((id, manual.within_ceiling(target)));
+                            manual.resolution = mode;
+                            next_frame = Instant::now();
+                            true
+                        } else {
+                            false
+                        }
                     }
-                    Some(None) if owner_encoding => controller.host_set_bitrate(bitrate).is_ok(),
-                    Some(None) => encoder
-                        .as_mut()
-                        .is_some_and(|encoder| encoder.set_bitrate(bitrate).is_ok()),
-                    None => false,
+                    Adjustment::Preset(settings) => {
+                        let bitrate = manual.bitrate(settings.quality);
+                        let applied = match manual.target(settings) {
+                            Some(Some(target)) => {
+                                // Sealed encoders require replacement and a verified
+                                // first AU. Only send Applied after the new target
+                                // has been confirmed by the receiver and delivered.
+                                let next = core
+                                    .native_video_formats(identity)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|approved| {
+                                        nestlink_media_session::select_h264_viewport_budget(
+                                            &approved,
+                                            target,
+                                            (binding.width, binding.height),
+                                            target.frame_rate.numerator,
+                                            target.max_kbps,
+                                            manual.resolution,
+                                        )
+                                        .ok()
+                                    })
+                                    .unwrap_or(target);
+                                manual.awaiting_frame = Some((id, next));
+                                manual.signed_ceiling = Some(target);
+                                true
+                            }
+                            Some(None) if owner_encoding => {
+                                controller.host_set_bitrate(bitrate).is_ok()
+                            }
+                            Some(None) => encoder
+                                .as_mut()
+                                .is_some_and(|encoder| encoder.set_bitrate(bitrate).is_ok()),
+                            None => false,
+                        };
+                        if applied {
+                            quality =
+                                VideoQuality::new(u32::from(settings.fps), bitrate, Instant::now());
+                            next_frame = Instant::now();
+                        }
+                        applied
+                    }
                 };
-                if applied {
-                    quality = VideoQuality::new(u32::from(settings.fps), bitrate, Instant::now());
-                    next_frame = Instant::now();
-                }
                 if manual.awaiting_frame.is_none()
                     && runtime
                         .block_on(
@@ -1443,7 +1514,7 @@ fn stream_capture<D: CaptureDevice>(
                 }
                 pixels = Zeroizing::new(std::mem::take(&mut fresh.frame.pixels));
                 (fresh.frame.captured_at, false)
-            } else if keyframe && !pixels.is_empty() {
+            } else if (keyframe || manual.awaiting_frame.is_some()) && !pixels.is_empty() {
                 (Instant::now(), true)
             } else {
                 if pixels.is_empty() && Instant::now() >= first_deadline {
@@ -1602,28 +1673,19 @@ fn stream_capture<D: CaptureDevice>(
                 let next = if let Some((_, target)) = manual.awaiting_frame {
                     target
                 } else {
-                    match nestlink_media_session::select_h264_display_budget(
+                    match nestlink_media_session::select_h264_viewport_budget(
                         &approved,
                         actual,
                         (binding.width, binding.height),
                         quality.fps(),
                         quality.bitrate_kbps(),
+                        manual.resolution,
                     ) {
                         Ok(next) => next,
                         Err(_) => return (controller, StreamExit::CaptureFailed),
                     }
                 };
-                // The existing adaptive selector can return the smallest
-                // signed fallback when congestion drops below every mode.
-                // Keep that fallback inside the last manual ceiling.
-                let next = if let Some(ceiling) = manual.signed_ceiling
-                    && (next.frame_rate.numerator > ceiling.frame_rate.numerator
-                        || next.max_kbps > ceiling.max_kbps)
-                {
-                    ceiling
-                } else {
-                    next
-                };
+                let next = manual.within_ceiling(next);
                 if next != actual {
                     let next_config = match nestlink_media_session::h264_display_config(
                         next,
@@ -1698,6 +1760,7 @@ async fn approve_candidates(
     identity: &SessionIdentity,
     displays: &[Display],
     system_approved: bool,
+    label: Option<&str>,
     cancel: &watch::Receiver<bool>,
 ) -> Result<NativeDisplayState, PrepareError> {
     let mut descriptors = displays
@@ -1708,7 +1771,9 @@ async fn approve_candidates(
             top: display.logical.top,
             width: display.logical.width,
             height: display.logical.height,
-            label: format!("Display {}", display.source),
+            label: label
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Display {}", display.source)),
         })
         .collect::<Vec<_>>();
     descriptors.sort_by_key(|display| display.source);

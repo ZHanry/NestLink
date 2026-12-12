@@ -1,4 +1,5 @@
 //! Optional display-mode controls on the proved, ordered WebRTC control channel.
+use crate::resolution::Resolution;
 use crate::{ContractError, Permission, PermitClaims};
 use serde::{Deserialize, Serialize};
 
@@ -24,9 +25,23 @@ pub struct VideoSettings {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Query,
-    Available { maximum_fps: u8 },
-    Set { settings: VideoSettings },
-    Applied { settings: VideoSettings },
+    Available {
+        maximum_fps: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<Resolution>,
+    },
+    SetResolution {
+        resolution: Resolution,
+    },
+    ResolutionApplied {
+        resolution: Resolution,
+    },
+    Set {
+        settings: VideoSettings,
+    },
+    Applied {
+        settings: VideoSettings,
+    },
     Rejected,
 }
 
@@ -49,6 +64,14 @@ pub fn supported(permit: &PermitClaims) -> bool {
         && crate::ice::host_offers(permit)
 }
 
+pub fn supports_resolution(permit: &PermitClaims) -> bool {
+    supported(permit)
+        && permit
+            .required_capabilities
+            .iter()
+            .any(|v| v == crate::resolution::CAPABILITY)
+}
+
 impl Message {
     pub fn new(permit: &PermitClaims, request_id: u64, operation: Operation) -> Self {
         Self {
@@ -69,7 +92,18 @@ impl Message {
                 Operation::Set { settings } | Operation::Applied { settings } => {
                     matches!(settings.fps, 15 | 30 | 60)
                 }
-                Operation::Available { maximum_fps } => (1..=60).contains(&maximum_fps),
+                Operation::Available {
+                    maximum_fps,
+                    resolution,
+                } => {
+                    (1..=60).contains(&maximum_fps)
+                        && resolution
+                            .is_none_or(|value| supports_resolution(permit) && value.valid())
+                }
+                Operation::SetResolution { resolution }
+                | Operation::ResolutionApplied { resolution } => {
+                    supports_resolution(permit) && resolution.valid()
+                }
                 _ => true,
             }
     }
@@ -110,6 +144,36 @@ mod tests {
             ],
             ..Default::default()
         };
+        let mut extended = permit.clone();
+        extended
+            .required_capabilities
+            .push(crate::resolution::CAPABILITY.into());
+        for resolution in [
+            Resolution::Host,
+            Resolution::Controller {
+                width: 1080,
+                height: 1920,
+            },
+        ] {
+            let request = Message::new(&extended, 1, Operation::SetResolution { resolution });
+            assert!(request.encode(&permit).is_err());
+            assert_eq!(Message::decode(&request.encode(&extended)?)?, request);
+        }
+        let oversized = Resolution::Controller {
+            width: 440,
+            height: 16385,
+        };
+        assert!(
+            Message::new(
+                &extended,
+                1,
+                Operation::SetResolution {
+                    resolution: oversized
+                }
+            )
+            .encode(&extended)
+            .is_err()
+        );
         for fps in [15, 30, 60] {
             let settings = VideoSettings {
                 quality: VideoQuality::Balanced,

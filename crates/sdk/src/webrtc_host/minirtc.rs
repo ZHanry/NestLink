@@ -213,7 +213,9 @@ impl MiniHost {
                                 let request = QualityMessage::decode(&payload)?;
                                 if !matches!(
                                     request.operation,
-                                    QualityOperation::Query | QualityOperation::Set { .. }
+                                    QualityOperation::Query
+                                        | QualityOperation::Set { .. }
+                                        | QualityOperation::SetResolution { .. }
                                 ) {
                                     return Err(invalid());
                                 }
@@ -326,6 +328,7 @@ impl WebRtcHostPeer {
                 tokio::task::spawn_blocking(move || {
                     let mut next_frame = Instant::now();
                     let mut quality = 1;
+                    let mut resolution = nestlink_protocol::resolution::Resolution::Host;
                     let mut fps_limit = source.selection().codec.fps.clamp(1, 60) as u8;
                     let mut last_request = 0;
                     loop {
@@ -347,8 +350,20 @@ impl WebRtcHostPeer {
                             last_request = message.request_id;
                             let maximum_fps = source.selection().codec.fps.clamp(1, 60) as u8;
                             let result = match message.operation {
-                                QualityOperation::Query => {
-                                    QualityOperation::Available { maximum_fps }
+                                QualityOperation::Query => QualityOperation::Available {
+                                    maximum_fps,
+                                    resolution: quality::supports_resolution(current.claims())
+                                        .then_some(resolution),
+                                },
+                                QualityOperation::SetResolution {
+                                    resolution: requested,
+                                } => {
+                                    // The next capture uses the new bound. Do not reset the
+                                    // cadence, permissions, source, or the existing RTP track.
+                                    resolution = requested;
+                                    next_frame = Instant::now();
+                                    force.store(true, Ordering::Release);
+                                    QualityOperation::ResolutionApplied { resolution }
                                 }
                                 QualityOperation::Set { settings }
                                     if settings.fps <= maximum_fps =>
@@ -430,7 +445,7 @@ impl WebRtcHostPeer {
                         let video::HostFrame::Cpu(mut captured) = frame else {
                             unreachable!()
                         };
-                        let (width, height) = capture_size(selected.codec)?;
+                        let (width, height) = resolution.even_size(capture_size(selected.codec)?);
                         let frame = &mut captured.frame;
                         let pixels = if (width, height) == (frame.width, frame.height) {
                             Zeroizing::new(std::mem::take(&mut frame.pixels))

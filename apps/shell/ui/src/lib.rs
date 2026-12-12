@@ -4,6 +4,7 @@ mod host;
 mod native;
 mod palette;
 mod panels;
+mod screen;
 
 use leptos::{
     leptos_dom::helpers::set_timeout, mount::mount_to_body, prelude::*, task::spawn_local,

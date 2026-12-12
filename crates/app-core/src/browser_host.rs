@@ -1074,6 +1074,7 @@ fn validate_host_claims(
                 capability.as_str(),
                 nestlink_protocol::ice::HOST_OFFER_CAPABILITY
                     | nestlink_protocol::webrtc::quality::CAPABILITY
+                    | nestlink_protocol::resolution::CAPABILITY
             ) && nestlink_sdk::webrtc_host::minirtc_host_available()))
     }) {
         return Err(BrowserHostError::UnsupportedPermission);
@@ -1126,6 +1127,7 @@ fn session_binding(permit: &VerifiedPermit) -> Result<SessionBinding, BrowserHos
                         | "setup-budget-v1"
                         | nestlink_protocol::ice::HOST_OFFER_CAPABILITY
                         | nestlink_protocol::webrtc::quality::CAPABILITY
+                        | nestlink_protocol::resolution::CAPABILITY
                 )
             })
             .cloned()

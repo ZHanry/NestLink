@@ -98,6 +98,25 @@ pub fn parse_device_code(input: &str) -> Option<u32> {
         .filter(|code| *code >= 100_000_000)
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenChoice {
+    #[default]
+    Standard,
+    Virtual,
+    Private,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct HostScreenView {
+    /// None indicates an unreadable preference, never an implicit fallback.
+    pub selected: Option<ScreenChoice>,
+    pub virtual_size: Option<[u32; 2]>,
+    pub can_cover: bool,
+    pub busy: bool,
+    pub scanned: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Workspace {
     pub generation: u64,
@@ -109,6 +128,8 @@ pub struct Workspace {
     pub devices: Vec<Device>,
     #[serde(default)]
     pub share_device_thumbnail: bool,
+    #[serde(default)]
+    pub host_screen: HostScreenView,
     #[serde(default)]
     pub remote_control_paused: bool,
     pub viewer_available: bool,
@@ -216,8 +237,15 @@ pub enum DesktopAction {
         attempt: u32,
     },
     OpenNetworkConsole,
+    InspectHostScreen,
+    OpenDisplaySettings,
+    SetHostScreen {
+        choice: ScreenChoice,
+    },
     OpenWindowsDesktop {
         address: String,
+        #[serde(default)]
+        full_screen: bool,
     },
     RevokeController {
         id: String,

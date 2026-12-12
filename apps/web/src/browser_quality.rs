@@ -1,5 +1,6 @@
 use nestlink_protocol::{
     PermitClaims,
+    resolution::Resolution,
     webrtc::quality::{Message, Operation, VideoSettings},
 };
 
@@ -18,6 +19,8 @@ pub enum QualityStatus {
 pub struct QualitySnapshot {
     pub maximum_fps: Option<u8>,
     pub confirmed: Option<VideoSettings>,
+    pub resolution: Option<Resolution>,
+    pub resolution_failed: bool,
     pub status: QualityStatus,
 }
 
@@ -39,8 +42,13 @@ impl QualityControl {
     }
 
     pub fn unconfirmed(&mut self) {
-        self.pending = None;
-        self.snapshot.confirmed = None;
+        if self.pending.take().is_some_and(|(request, _)| {
+            matches!(request.operation, Operation::SetResolution { .. })
+        }) {
+            self.snapshot.resolution_failed = true;
+        } else {
+            self.snapshot.confirmed = None;
+        }
         self.snapshot.status = QualityStatus::Unconfirmed;
     }
 
@@ -70,6 +78,9 @@ impl QualityControl {
                     .snapshot
                     .maximum_fps
                     .is_some_and(|max| settings.fps <= max) => {}
+            Operation::SetResolution { .. } if self.snapshot.resolution.is_some() => {
+                self.snapshot.resolution_failed = false;
+            }
             Operation::Query => {}
             _ => return None,
         }
@@ -96,7 +107,28 @@ impl QualityControl {
             return;
         }
         match (request.operation, reply.operation) {
-            (Operation::Query, Operation::Available { maximum_fps }) => {
+            (
+                Operation::SetResolution { resolution },
+                Operation::ResolutionApplied {
+                    resolution: applied,
+                },
+            ) if applied == resolution => {
+                self.snapshot.resolution = Some(applied);
+                self.snapshot.status = if self.snapshot.confirmed.is_some() {
+                    QualityStatus::Applied
+                } else {
+                    QualityStatus::Ready
+                };
+            }
+            (
+                Operation::Query,
+                Operation::Available {
+                    maximum_fps,
+                    resolution,
+                },
+            ) => {
+                self.snapshot.resolution = resolution;
+                self.snapshot.resolution_failed = false;
                 self.snapshot.maximum_fps = Some(maximum_fps);
                 self.snapshot.status = QualityStatus::Ready;
             }
@@ -107,6 +139,8 @@ impl QualityControl {
                 self.snapshot.status = QualityStatus::Applied;
             }
             (_, Operation::Rejected) => {
+                self.snapshot.resolution_failed =
+                    matches!(request.operation, Operation::SetResolution { .. });
                 self.snapshot.status = QualityStatus::Rejected;
             }
             _ => return,
@@ -124,6 +158,60 @@ mod tests {
         webrtc::quality::{CAPABILITY, VideoQuality},
     };
 
+    #[test]
+    fn viewport_requires_capability_and_exact_ack() -> Result<(), &'static str> {
+        let permit = PermitClaims {
+            session_id: "view".into(),
+            permissions: vec![Permission::View as i32],
+            required_capabilities: vec![
+                HOST_OFFER_CAPABILITY.into(),
+                CAPABILITY.into(),
+                nestlink_protocol::resolution::CAPABILITY.into(),
+            ],
+            ..Default::default()
+        };
+        let mut control = QualityControl::default();
+        let resolution = Resolution::Controller {
+            width: 844,
+            height: 346,
+        };
+        let change = Operation::SetResolution { resolution };
+        assert!(control.begin(&permit, change, 0.).is_none());
+        let request = control
+            .begin(&permit, Operation::Query, 1.)
+            .ok_or("query")?;
+        control.receive(
+            &Message {
+                operation: Operation::Available {
+                    maximum_fps: 30,
+                    resolution: Some(Resolution::Host),
+                },
+                ..request
+            },
+            2.,
+        );
+        let update = control.begin(&permit, change, 3.).ok_or("viewport")?;
+        control.receive(
+            &Message {
+                operation: Operation::ResolutionApplied {
+                    resolution: Resolution::Host,
+                },
+                ..update.clone()
+            },
+            4.,
+        );
+        assert_eq!(control.snapshot().status, QualityStatus::Waiting);
+        control.receive(
+            &Message {
+                operation: Operation::ResolutionApplied { resolution },
+                ..update
+            },
+            5.,
+        );
+        assert_eq!(control.snapshot().resolution, Some(resolution));
+        assert_eq!(control.snapshot().status, QualityStatus::Ready);
+        Ok(())
+    }
     #[test]
     fn host_selection_and_exact_timely_ack_gate_applied_state() -> Result<(), &'static str> {
         let permit = PermitClaims {
@@ -146,7 +234,10 @@ mod tests {
             .ok_or("expected an accepted quality transaction")?;
         control.receive(
             &Message {
-                operation: Operation::Available { maximum_fps: 30 },
+                operation: Operation::Available {
+                    maximum_fps: 30,
+                    resolution: None,
+                },
                 ..query
             },
             2.0,

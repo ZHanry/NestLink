@@ -326,3 +326,27 @@ body .sidebar .my-account { margin-top: 10px; gap: 9px; font-size: 13px; padding
   .pc-line, .sidebar button, .connect-field input { transition: background-color .14s, color .14s, box-shadow .14s; }
   .shell-password-switch::after { transition: transform .15s; }
 }
+
+/* Local sharing policy is independent of the controller's resolution setting. */
+.access-links { display: grid; gap: 9px; justify-items: end; }
+.access-links .access-settings-link { min-height: 22px; }
+.task-dialog:has(.screen-sheet) { --task-dialog-width: 480px; --task-dialog-padding: 24px; }
+.screen-sheet h2 { font-size: 19px; margin: 0 26px 6px 0; }
+.screen-sheet p, .share-choice small, .screen-readiness { margin: 0; color: var(--subtle); font-size: 13px; line-height: 1.55; }
+.share-choices { display: grid; gap: 8px; margin: 17px 0 14px; }
+.screen-sheet .share-choice { display: grid; align-items: center; text-align: left; grid-template-columns: 22px 1fr 16px; gap: 12px; padding: 12px 14px; color: var(--ink); background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; }
+.share-choice .reference-icon { width: 21px; height: 21px; }
+.share-choice strong, .share-choice small { display: block; }
+.share-choice strong { font-weight: 600; margin-bottom: 2px; font-size: 14px; }
+.share-choice i { width: 15px; height: 15px; border: 1px solid var(--subtle); border-radius: 50%; }
+.screen-sheet .share-choice:hover:enabled, .screen-sheet .share-choice[aria-pressed=true] { background: color-mix(in srgb, var(--plum) 5%, var(--canvas)); border-color: var(--plum); }
+.share-choice[aria-pressed=true] i { border: 4px solid var(--plum); background: var(--canvas); }
+.share-choice[aria-pressed=true] .reference-icon, .share-choice[aria-pressed=true] strong { color: var(--plum-ink); }
+.screen-sheet .share-choice:disabled { opacity: .66; cursor: not-allowed; }
+.screen-readiness { margin-bottom: 8px; }
+.screen-readiness button.text-button { display: block; padding: 5px 0; text-align: left; }
+.screen-sheet footer, .rdp-virtual-size { display: flex; align-items: center; gap: 9px; }
+.screen-sheet footer { margin-top: 20px; }
+.screen-sheet footer .text-button { margin-right: auto; padding-left: 0; }
+.screen-sheet footer .reference-icon { width: 14px; height: 14px; }
+.os-handoff .rdp-virtual-size input { width: 16px; min-height: 16px; height: 16px; margin: 0; accent-color: var(--plum); }

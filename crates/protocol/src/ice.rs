@@ -19,7 +19,7 @@ pub const SETUP_BUDGET_MS: u64 = 30_000;
 /// Empty features retain the v0.6 transcript byte-for-byte. Nonempty feature
 /// claims are covered by the host's device signature, not a server guess.
 pub fn readiness_payload(generation: u64, features: &[String]) -> Result<Vec<u8>, ContractError> {
-    if features.len() > 4
+    if features.len() > 5
         || features.iter().enumerate().any(|(i, feature)| {
             !matches!(
                 feature.as_str(),
@@ -27,6 +27,7 @@ pub fn readiness_payload(generation: u64, features: &[String]) -> Result<Vec<u8>
                     | SETUP_CAPABILITY
                     | HOST_OFFER_CAPABILITY
                     | crate::webrtc::quality::CAPABILITY
+                    | crate::resolution::CAPABILITY
             ) || features[..i].contains(feature)
         })
     {
@@ -41,6 +42,13 @@ pub fn readiness_payload(generation: u64, features: &[String]) -> Result<Vec<u8>
         .iter()
         .any(|v| v == crate::webrtc::quality::CAPABILITY)
         && !features.iter().any(|v| v == HOST_OFFER_CAPABILITY)
+    {
+        return Err(invalid());
+    }
+    if features.iter().any(|v| v == crate::resolution::CAPABILITY)
+        && !features
+            .iter()
+            .any(|v| v == crate::webrtc::quality::CAPABILITY)
     {
         return Err(invalid());
     }

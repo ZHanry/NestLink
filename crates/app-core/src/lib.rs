@@ -1,6 +1,8 @@
 //! Rust-owned product state. UI bindings send actions and observe immutable views.
 //! Credentials and installation keys never enter the view or operation history.
 mod action;
+#[cfg(windows)]
+pub mod host_screen;
 mod model;
 mod native_network;
 mod private_service_access;

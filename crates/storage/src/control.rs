@@ -206,7 +206,11 @@ impl Store {
             || new.path_mode != old.path_mode
             || old.capabilities.iter().any(|value| {
                 let may_withdraw = old.platform == "windows"
-                    && value == nestlink_protocol::native_quality::CAPABILITY;
+                    && matches!(
+                        value.as_str(),
+                        nestlink_protocol::native_quality::CAPABILITY
+                            | nestlink_protocol::resolution::CAPABILITY
+                    );
                 !may_withdraw && !new.capabilities.contains(value)
             })
             || new.capabilities.iter().any(|value| {
@@ -217,11 +221,13 @@ impl Store {
                             | nestlink_protocol::ice::TRICKLE_CAPABILITY
                             | nestlink_protocol::ice::HOST_OFFER_CAPABILITY
                             | nestlink_protocol::webrtc::quality::CAPABILITY
+                            | nestlink_protocol::resolution::CAPABILITY
                     ),
                     "windows" => matches!(
                         value.as_str(),
                         nestlink_protocol::media::H264_CAPABILITY
                             | nestlink_protocol::native_quality::CAPABILITY
+                            | nestlink_protocol::resolution::CAPABILITY
                             | nestlink_protocol::files::FILE_SESSION_CAPABILITY
                             | nestlink_protocol::native_ice::MINIRTC_CAPABILITY
                     ),
@@ -1138,6 +1144,14 @@ impl Store {
             })
         {
             required_capabilities.push(nestlink_protocol::native_quality::CAPABILITY.into());
+            if [&c, &h].iter().all(|endpoint| {
+                endpoint
+                    .capabilities
+                    .iter()
+                    .any(|v| v == nestlink_protocol::resolution::CAPABILITY)
+            }) {
+                required_capabilities.push(nestlink_protocol::resolution::CAPABILITY.into());
+            }
         }
         if !self.is_browser_controller(&view.controller_device_id)?
             && !self.is_browser_controller(&view.host_device_id)?
@@ -1245,6 +1259,10 @@ impl Store {
                 {
                     required_capabilities
                         .push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
+                    if both_support(nestlink_protocol::resolution::CAPABILITY) {
+                        required_capabilities
+                            .push(nestlink_protocol::resolution::CAPABILITY.into());
+                    }
                 }
             }
         }

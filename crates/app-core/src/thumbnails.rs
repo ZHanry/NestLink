@@ -74,6 +74,12 @@ impl Default for Reporter {
 }
 
 impl Reporter {
+    // Only touch the private policy file when we could start or publish a capture.
+    pub(crate) fn needs_screen_check(&self) -> bool {
+        self.enabled
+            && (Instant::now() >= self.next
+                || self.capture.as_ref().is_some_and(JoinHandle::is_finished))
+    }
     pub(crate) fn set(&mut self, enabled: bool) {
         self.stop_jobs();
         self.cancelled = Arc::new(AtomicBool::new(false));

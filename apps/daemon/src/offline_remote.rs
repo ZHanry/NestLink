@@ -618,6 +618,7 @@ struct LocalProducts {
     task: Option<JoinHandle<Result<()>>>,
 }
 struct LocalFileStores {
+    directory: std::path::PathBuf,
     roots: Arc<crate::native_files::RootBudget>,
     quota: Arc<nestlink_platform_files::upload::WriteQuota>,
     recovery: Arc<nestlink_platform_files::download::recovery::DownloadRecoveryStore>,
@@ -649,6 +650,7 @@ impl LocalFileStores {
             nestlink_protocol::FILE_WRITE_ROOTS,
         ));
         Ok(Self {
+            directory: directory.to_owned(),
             roots,
             quota,
             recovery,
@@ -673,7 +675,7 @@ impl LocalProducts {
         let mut capture = crate::native_video::spawn_native_video_capture(
             core.clone(),
             clipboard,
-            privileged.clone(),
+            crate::capture::CaptureEnvironment::new(&stores.directory, privileged.clone()),
         );
         let mut audio = crate::native_audio::spawn_native_audio(core.clone());
         let (stop, mut stopping) = watch::channel(false);

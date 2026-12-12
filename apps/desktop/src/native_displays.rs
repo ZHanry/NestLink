@@ -2,7 +2,8 @@ use crate::DesktopApp;
 use eframe::egui;
 use nestlink_app_core::{NativeDisplayState, NativeSessionStatus, Snapshot};
 use nestlink_protocol::{
-    native_quality::Status,
+    native_quality::{Adjustment, Status},
+    resolution::Resolution,
     webrtc::quality::{VideoQuality, VideoSettings},
 };
 
@@ -23,6 +24,11 @@ impl DesktopApp {
         if state.catalog.is_none() {
             return;
         }
+        let screen_name = |label: &str| match label {
+            "Virtual display" => self.t("虚拟屏", "Virtual display").to_owned(),
+            "Privacy display" => self.t("隐私屏", "Privacy display").to_owned(),
+            other => other.to_owned(),
+        };
         if state.is_host {
             ui.label(self.t("本次共享的屏幕", "Screens shared in this session"));
             for display in &state.displays {
@@ -33,7 +39,7 @@ impl DesktopApp {
                 ui.label(format!(
                     "{}{} · {} × {}",
                     if selected { "● " } else { "" },
-                    display.label,
+                    screen_name(&display.label),
                     display.width,
                     display.height
                 ));
@@ -57,7 +63,9 @@ impl DesktopApp {
                             state.pending.is_none() && state.selected.is_some(),
                             egui::Button::new(format!(
                                 "{} · {} × {}",
-                                display.label, display.width, display.height
+                                screen_name(&display.label),
+                                display.width,
+                                display.height
                             ))
                             .selected(selected),
                         )
@@ -81,8 +89,119 @@ impl DesktopApp {
                     ui.label(self.t("正在切换屏幕…", "Switching display…"));
                 }
             });
-            self.native_quality_panel(ui, snapshot.generation, &state);
         }
+    }
+
+    pub(crate) fn sync_native_resolution(
+        &mut self,
+        ui: &egui::Ui,
+        generation: u64,
+        size: egui::Vec2,
+    ) {
+        if !self.workspace.follow_controller && self.workspace.viewport_selection.is_none() {
+            return;
+        }
+        let Some(settings) = self
+            .bridge
+            .native_displays()
+            .filter(|s| !s.is_host && s.pending.is_none())
+            .and_then(|s| s.video_settings)
+        else {
+            return;
+        };
+        let Some(current) = settings.resolution else {
+            return;
+        };
+        if settings.status == Status::Waiting {
+            return;
+        }
+        if self.workspace.viewport_selection.as_ref() != Some(&settings.selection) {
+            self.workspace.viewport = Default::default();
+            self.workspace.viewport_selection = Some(settings.selection.clone());
+        }
+        let target = if self.workspace.follow_controller {
+            let Some(resolution) = Resolution::viewport(
+                size.x.into(),
+                size.y.into(),
+                ui.ctx().pixels_per_point().into(),
+            ) else {
+                return;
+            };
+            resolution
+        } else {
+            Resolution::Host
+        };
+        let now = ui.input(|input| (input.time * 1000.) as u64);
+        if self.workspace.viewport.due(target, current, now)
+            && self.bridge.set_native_video_settings(
+                generation,
+                &settings.selection,
+                Adjustment::Resolution(target),
+            )
+        {
+            self.workspace.viewport.submitted(target);
+        }
+    }
+
+    pub(crate) fn resolution_panel(&mut self, ui: &mut egui::Ui) {
+        let settings = self
+            .bridge
+            .native_displays()
+            .filter(|s| !s.is_host && s.pending.is_none())
+            .and_then(|s| s.video_settings);
+        let available = settings.as_ref().is_some_and(|s| s.resolution.is_some());
+        let status = settings.as_ref().map(|s| s.status);
+        let busy = status == Some(Status::Waiting);
+        let controller = available && self.workspace.follow_controller;
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(self.t("分辨率", "Resolution"));
+            if let Some((_, w, h)) = self.video_layout {
+                ui.small(format!("{}  {w} × {h}", self.t("实际接收", "Receiving")));
+            }
+        });
+        ui.add_space(4.);
+        ui.add_enabled_ui(available && !busy, |ui| {
+            ui.columns(2, |cols| {
+                for (column, mode, label) in [
+                    (0, false, self.t("跟随被控端", "Follow host")),
+                    (1, true, self.t("跟随控制端", "Follow controller")),
+                ] {
+                    let ui = &mut cols[column];
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 32.],
+                            egui::Button::new(label).selected(controller == mode),
+                        )
+                        .clicked()
+                    {
+                        self.workspace.follow_controller = mode;
+                        self.workspace.viewport = Default::default();
+                    }
+                }
+            });
+        });
+        ui.small(if !available {
+            self.t(
+                "此连接只支持固定分辨率，可调整本地缩放。",
+                "Fixed stream resolution. Local zoom is still available.",
+            )
+        } else if busy {
+            self.t("正在等待被控端确认…", "Waiting for the host…")
+        } else if matches!(status, Some(Status::Rejected | Status::Unconfirmed)) {
+            self.t("设置未确认，请重试。", "Not confirmed. Please retry.")
+        } else if controller {
+            self.t(
+                "按本机窗口选择最合适的远端分辨率档位。",
+                "Choose an approved resolution to fit this window.",
+            )
+        } else {
+            self.t(
+                "以远端屏幕尺寸为上限，网络较差时自动降低。",
+                "Up to the remote screen size, reduced on slow connections.",
+            )
+        });
+        ui.add_space(12.);
     }
 
     pub(crate) fn native_quality_panel(

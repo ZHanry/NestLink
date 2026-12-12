@@ -1,13 +1,14 @@
 use super::*;
 use nestlink_protocol::{
-    native_quality::{Action, CAPABILITY, Frame, NativeVideoSettingsState, Status},
+    native_quality::{Action, Adjustment, CAPABILITY, Frame, NativeVideoSettingsState, Status},
+    resolution::{self, Resolution},
     webrtc::quality::VideoSettings,
 };
 
 #[derive(Default)]
 pub(super) struct Transaction {
     last_id: u64,
-    pending: Option<(u64, VideoSettings, Instant)>,
+    pending: Option<(u64, Adjustment, Instant)>,
     taken: bool,
 }
 
@@ -24,8 +25,9 @@ impl State {
             .pending
             .is_some_and(|(_, _, until)| Instant::now() >= until)
         {
-            self.quality.pending = None;
-            view.confirmed = None;
+            if let Some((_, Adjustment::Preset(_), _)) = self.quality.pending.take() {
+                view.confirmed = None;
+            }
             view.status = Status::Unconfirmed;
         }
     }
@@ -59,6 +61,18 @@ impl NativeDisplayRoute {
             return Err(denied("video settings were not negotiated"));
         }
         let frame = Frame::decode(bytes)?;
+        if matches!(
+            frame.action,
+            Action::Available { viewport: true, .. }
+                | Action::Set(Adjustment::Resolution(_))
+                | Action::Applied(Adjustment::Resolution(_))
+        ) && !self
+            .lease
+            .media_capability(resolution::CAPABILITY)
+            .map_err(io::Error::other)?
+        {
+            return Err(denied("viewport was not negotiated"));
+        }
         let mut state = self
             .state
             .lock()
@@ -71,11 +85,12 @@ impl NativeDisplayRoute {
             return Ok(());
         }
         match (state.view.is_host, frame.action) {
-            (false, Action::Available(options)) => {
+            (false, Action::Available { options, viewport }) => {
                 state.quality.pending = None;
                 state.view.video_settings = Some(NativeVideoSettingsState {
                     selection,
                     options,
+                    resolution: viewport.then_some(Resolution::Host),
                     status: Status::Ready,
                     confirmed: None,
                 });
@@ -88,7 +103,7 @@ impl NativeDisplayRoute {
                     .view
                     .video_settings
                     .as_ref()
-                    .is_some_and(|view| view.options.contains(&settings))
+                    .is_some_and(|view| view.allows(settings))
                 {
                     return Ok(());
                 }
@@ -112,7 +127,12 @@ impl NativeDisplayRoute {
                 };
                 match action {
                     Action::Applied(value) if value == expected => {
-                        view.confirmed = Some(value);
+                        match value {
+                            Adjustment::Preset(preset) => view.confirmed = Some(preset),
+                            Adjustment::Resolution(resolution) => {
+                                view.resolution = Some(resolution)
+                            }
+                        }
                         view.status = Status::Applied;
                     }
                     Action::Rejected => {
@@ -133,8 +153,9 @@ impl CoreHandle {
         &self,
         binding: &NativeSessionBinding,
         selection: &DisplaySelection,
-        settings: VideoSettings,
+        settings: impl Into<Adjustment>,
     ) -> io::Result<NativeDisplayState> {
+        let settings = settings.into();
         let route = self.display_route(binding)?;
         let _order = route.order.lock().await;
         if !route.quality_capability()? {
@@ -154,7 +175,7 @@ impl CoreHandle {
                     .view
                     .video_settings
                     .as_ref()
-                    .is_some_and(|v| v.options.contains(&settings))
+                    .is_some_and(|v| v.allows(settings))
             {
                 return Err(denied("video settings unavailable for this selection"));
             }
@@ -186,12 +207,18 @@ impl CoreHandle {
         binding: &NativeSessionBinding,
         selection: &DisplaySelection,
         options: Vec<VideoSettings>,
+        can_resize: bool,
     ) -> io::Result<()> {
         let route = self.display_route(binding)?;
         let _order = route.order.lock().await;
         if !route.quality_capability()? {
             return Ok(());
         }
+        let viewport = can_resize
+            && route
+                .lease
+                .media_capability(resolution::CAPABILITY)
+                .map_err(io::Error::other)?;
         {
             let mut state = route
                 .state
@@ -208,6 +235,7 @@ impl CoreHandle {
             state.view.video_settings = Some(NativeVideoSettingsState {
                 selection: selection.clone(),
                 options: options.clone(),
+                resolution: viewport.then_some(Resolution::Host),
                 confirmed: None,
                 status: Status::Ready,
             });
@@ -216,7 +244,7 @@ impl CoreHandle {
             .send_quality(&Frame {
                 selection: Frame::selection_key(selection)?,
                 sequence: 0,
-                action: Action::Available(options),
+                action: Action::Available { options, viewport },
             })
             .await
     }
@@ -225,7 +253,7 @@ impl CoreHandle {
         &self,
         binding: &NativeSessionBinding,
         selection: &DisplaySelection,
-    ) -> io::Result<Option<(u64, VideoSettings)>> {
+    ) -> io::Result<Option<(u64, Adjustment)>> {
         let route = self.display_route(binding)?;
         let mut state = route
             .state

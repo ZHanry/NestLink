@@ -2480,6 +2480,18 @@ impl Actor {
     }
 
     #[cfg(windows)]
+    fn thumbnail_allowed(&self) -> bool {
+        self.native
+            .as_ref()
+            .and_then(|config| config.local_preferences_directory.as_deref())
+            .is_some_and(|directory| {
+                matches!(
+                    crate::host_screen::HostScreen::read(directory),
+                    Ok(crate::host_screen::HostScreen::Standard)
+                )
+            })
+    }
+    #[cfg(windows)]
     fn thumbnail_device_registered(&self) -> bool {
         self.view.installation.as_ref().is_some_and(|installation| {
             self.view.devices.data.as_ref().is_some_and(|devices| {
@@ -2502,7 +2514,7 @@ impl Actor {
             return Err(SubmitError::StaleGeneration);
         }
         let preference = self.thumbnail_preference().ok_or(SubmitError::Invalid)?;
-        if enabled && !self.thumbnail_device_registered() {
+        if enabled && (!self.thumbnail_device_registered() || !self.thumbnail_allowed()) {
             return Err(SubmitError::Invalid);
         }
         crate::thumbnails::save(&preference, enabled).map_err(|_| SubmitError::Invalid)?;
@@ -2565,6 +2577,14 @@ impl Actor {
             if enabled {
                 self.publish();
             }
+        }
+        if self.thumbnails.needs_screen_check() && !self.thumbnail_allowed() {
+            self.thumbnails.set(false);
+            self.view.share_device_thumbnail = false;
+            if let Some(path) = &self.thumbnails.preference {
+                let _ = crate::thumbnails::save(path, false);
+            }
+            self.publish();
         }
         let registered = self.thumbnail_device_registered();
         if let (Some(client), Some(identity)) = (&self.sdk, &self.identity) {

@@ -42,16 +42,18 @@ fn private_target(address: &str) -> io::Result<std::net::Ipv4Addr> {
         .ok_or_else(|| io::Error::other("A private IPv4 address is required"))
 }
 
-pub(super) fn open_desktop(address: &str) -> io::Result<()> {
+pub(super) fn open_desktop(address: &str, full_screen: bool) -> io::Result<()> {
     let target = private_target(address)?;
     let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
         .ok_or_else(|| io::Error::other("Windows directory unavailable"))?;
-    std::process::Command::new(root.join("System32").join("mstsc.exe"))
-        .arg(format!("/v:{target}"))
-        .arg("/prompt")
-        .spawn()?;
+    let mut remote = std::process::Command::new(root.join("System32").join("mstsc.exe"));
+    remote.arg(format!("/v:{target}")).arg("/prompt");
+    if full_screen {
+        remote.arg("/f");
+    }
+    remote.spawn()?;
     Ok(())
 }
 

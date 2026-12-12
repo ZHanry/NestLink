@@ -1,6 +1,7 @@
 //! Select only already signed and actually probed configurations. The caller
 //! must retire its old owner and obtain a new exact format ACK before delivery.
 use nestlink_protocol::media_format::{Codec, FormatSet, VideoFormat};
+use nestlink_protocol::resolution::Resolution;
 use std::io;
 
 pub fn select_h264_budget(
@@ -54,7 +55,20 @@ pub fn select_h264_display_budget(
     fps: u32,
     kbps: u32,
 ) -> io::Result<VideoFormat> {
-    if !approved.contains(&current) || fps == 0 || kbps == 0 {
+    select_h264_viewport_budget(approved, current, source, fps, kbps, Resolution::Host)
+}
+
+/// Fit only inside independently probed, approved modes. If none fit the
+/// viewport, prefer the smallest compatible mode within the rate budget.
+pub fn select_h264_viewport_budget(
+    approved: &FormatSet,
+    current: VideoFormat,
+    source: (u32, u32),
+    fps: u32,
+    kbps: u32,
+    viewport: Resolution,
+) -> io::Result<VideoFormat> {
+    if !approved.contains(&current) || fps == 0 || kbps == 0 || !viewport.valid() {
         return Err(io::Error::other(
             "display budget lacks signed current format",
         ));
@@ -80,7 +94,16 @@ pub fn select_h264_display_budget(
         .iter()
         .filter(compatible)
         .filter(|format| format.frame_rate.numerator <= fps && format.max_kbps <= kbps)
+        .filter(|format| viewport.fits(format.width, format.height))
         .max_by_key(key)
+        .or_else(|| {
+            approved
+                .formats()
+                .iter()
+                .filter(compatible)
+                .filter(|format| format.frame_rate.numerator <= fps && format.max_kbps <= kbps)
+                .min_by_key(key)
+        })
         .or_else(|| approved.formats().iter().filter(compatible).min_by_key(key))
         .copied()
         .ok_or_else(|| io::Error::other("no approved display budget"))
@@ -165,6 +188,24 @@ mod tests {
             select_h264_display_budget(&approved, low, (320, 240), 60, 8000)?,
             high
         );
+        for (width, height, expected) in [
+            (320, 240, high),
+            (150, 200, low),
+            (320, 130, low),
+            (600, 480, high),
+        ] {
+            assert_eq!(
+                select_h264_viewport_budget(
+                    &approved,
+                    high,
+                    (320, 240),
+                    60,
+                    8000,
+                    Resolution::Controller { width, height }
+                )?,
+                expected
+            );
+        }
         assert!(select_h264_display_budget(&approved, wrong_aspect, (320, 240), 60, 8000).is_err());
         assert!(select_h264_display_budget(&approved, oversized, (320, 240), 60, 8000).is_err());
         assert!(crate::h264_display_config(low, 0, 0).is_err());

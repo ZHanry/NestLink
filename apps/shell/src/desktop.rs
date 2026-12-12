@@ -6,6 +6,7 @@ mod pages;
 mod private_access;
 mod private_proxy;
 mod publication;
+mod screen;
 mod session_history;
 mod spaces;
 mod viewer;
@@ -56,6 +57,7 @@ struct Args {
 
 struct Desktop {
     directory: PathBuf,
+    host_screen: nestlink_ui_model::HostScreenView,
     bridge: Bridge,
     disconnected: bool,
     pending: Option<u64>,
@@ -85,6 +87,7 @@ impl Desktop {
         let bridge = Bridge::start(directory.clone(), Arc::new(|| {}));
         Self {
             autostart: Autostart::read(directory.clone()),
+            host_screen: screen::view(&directory, false),
             device_preferences: device_preferences::Preferences::load(&directory),
             session_history: session_history::History::load(&directory),
             viewer: viewer::Viewer::new(),
@@ -211,6 +214,14 @@ impl Desktop {
             },
             devices,
             share_device_thumbnail: signed_in && snapshot.share_device_thumbnail,
+            host_screen: if signed_in {
+                nestlink_ui_model::HostScreenView {
+                    busy: self.host.has_session(),
+                    ..self.host_screen
+                }
+            } else {
+                Default::default()
+            },
             remote_control_paused: signed_in && snapshot.remote_control_paused,
             viewer_available: signed_in && self.viewer.available(),
             connection: if signed_in { self.viewer.view() } else { None },
@@ -308,10 +319,38 @@ impl Desktop {
                     .map_err(|_| Problem::OperationFailed)?;
                 return Ok(());
             }
-            DesktopAction::OpenWindowsDesktop { address }
+            DesktopAction::InspectHostScreen
                 if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
             {
-                windows::open_desktop(&address).map_err(|_| Problem::InvalidNetwork)?;
+                self.host_screen = screen::view(&self.directory, true);
+                return Ok(());
+            }
+            DesktopAction::OpenDisplaySettings
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
+            {
+                if self.host.has_session() {
+                    return Err(Problem::Busy);
+                }
+                windows::open_browser("ms-settings:display")
+                    .map_err(|_| Problem::OperationFailed)?;
+                return Ok(());
+            }
+            DesktopAction::SetHostScreen { choice }
+                if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices =>
+            {
+                if self.host.has_session() {
+                    return Err(Problem::Busy);
+                }
+                let result = screen::save(&self.directory, choice, snapshot.share_device_thumbnail);
+                self.host_screen = screen::view(&self.directory, true);
+                return result;
+            }
+            DesktopAction::OpenWindowsDesktop {
+                address,
+                full_screen,
+            } if status == SessionStatus::SignedIn && self.page == WorkspacePage::Devices => {
+                windows::open_desktop(&address, full_screen)
+                    .map_err(|_| Problem::InvalidNetwork)?;
                 return Ok(());
             }
             DesktopAction::RevokeController {

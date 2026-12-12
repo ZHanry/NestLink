@@ -460,6 +460,7 @@ async fn positive_signed_software_core_ack_au() -> TestResult {
             FORMAT_CAPABILITY.into(),
             nestlink_protocol::native_qos::CAPABILITY.into(),
             nestlink_protocol::native_quality::CAPABILITY.into(),
+            nestlink_protocol::resolution::CAPABILITY.into(),
         ],
         local_paths: nestlink_policy::PathSet::DIRECT,
         media: None,
@@ -761,7 +762,7 @@ async fn positive_signed_software_core_ack_au() -> TestResult {
         quality: nestlink_protocol::webrtc::quality::VideoQuality::High,
         fps: config.fps as u8,
     };
-    host.advertise_native_video_settings(&session_binding, &selection, vec![preset])
+    host.advertise_native_video_settings(&session_binding, &selection, vec![preset], true)
         .await?;
     until(|| {
         Ok(controller
@@ -790,7 +791,7 @@ async fn positive_signed_software_core_ack_au() -> TestResult {
     })
     .await?;
     let (setting_id, requested) = command.ok_or("missing native quality command")?;
-    assert_eq!(requested, preset);
+    assert_eq!(requested, preset.into());
     assert_eq!(
         controller
             .native_displays(&session_binding)?
@@ -1098,12 +1099,29 @@ async fn positive_signed_software_core_ack_au() -> TestResult {
     assert!(encoder_before.retired_joined());
     assert!(encoder_before.check_current().is_err());
     assert!(decoder_before.check_current().is_ok()); // Encode cannot retire Decode's slot.
-    let next_format = nestlink_media_session::select_h264_display_budget(
+    let viewport = nestlink_protocol::resolution::Resolution::Controller {
+        width: config.width / 2,
+        height: config.height / 2,
+    };
+    let adjustment = nestlink_protocol::native_quality::Adjustment::Resolution(viewport);
+    controller
+        .set_native_video_settings(&session_binding, &selection, adjustment)
+        .await?;
+    let mut command = None;
+    until(|| {
+        command = host.take_native_video_settings(&session_binding, &selection)?;
+        Ok(command.is_some())
+    })
+    .await?;
+    let (resize_id, request) = command.ok_or("missing viewport")?;
+    assert_eq!(request, adjustment);
+    let next_format = nestlink_media_session::select_h264_viewport_budget(
         &set,
         actual,
         (config.width, config.height),
-        config.fps / 2,
-        config.bitrate_kbps / 2,
+        config.fps,
+        config.bitrate_kbps,
+        viewport,
     )?;
     assert_ne!(next_format, actual);
     assert!(set.contains(&next_format));
@@ -1231,6 +1249,15 @@ async fn positive_signed_software_core_ack_au() -> TestResult {
         "fixture send: phase=replacement request=0 send_us={}",
         send_started.elapsed().as_micros()
     );
+    host.finish_native_video_settings(&session_binding, &selection, resize_id, true)
+        .await?;
+    until(|| {
+        Ok(controller
+            .native_displays(&session_binding)?
+            .video_settings
+            .is_some_and(|v| v.resolution == Some(viewport) && v.confirmed == Some(preset)))
+    })
+    .await?;
     let mut replacement_pixels = false;
     for request in 1..=8 {
         let (packet, receipt, execution) = encoder.next(&video).await?;

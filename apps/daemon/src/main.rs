@@ -724,8 +724,10 @@ async fn serve(args: Args) -> Result<(), Box<dyn std::error::Error + Send + Sync
     }
     native = native.with_network_settings_store(network_store)?;
     let privileged_input = privileged_input::PrivilegedInput::new();
+    let capture_environment =
+        capture::CaptureEnvironment::new(&state_dir, privileged_input.clone());
     native = native.with_browser_host(
-        capture::browser_host_config(browser_data_registry.clone(), privileged_input.clone())
+        capture::browser_host_config(browser_data_registry.clone(), capture_environment.clone())
             .with_diagnostics(diagnostics::browser_host_sink(state_dir.clone())),
     );
     let login_store = Arc::new(session_store::SessionStore::new(state_dir.clone()));
@@ -767,7 +769,7 @@ async fn serve(args: Args) -> Result<(), Box<dyn std::error::Error + Send + Sync
     let mut native_capture = native_video::spawn_native_video_capture(
         core.handle(),
         _native_clipboard.clone(),
-        privileged_input.clone(),
+        capture_environment,
     );
     let mut native_audio = native_audio::spawn_native_audio(core.handle());
     let (exit, mut requests) = mpsc::channel::<ExitRequest>(1);

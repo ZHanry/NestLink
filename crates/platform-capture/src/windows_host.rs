@@ -667,6 +667,7 @@ fn reserve_worker() -> io::Result<WorkerReservation> {
 }
 /// Send facade; its worker owns every COM object, texture, capture and encoder.
 pub struct WindowsHostCapture {
+    screen_guard: Option<screen::ScreenGuard>,
     capture: WindowsCapture,
     commands: mpsc::SyncSender<Command>,
     reservation: Option<WorkerReservation>,
@@ -676,6 +677,25 @@ pub struct WindowsHostCapture {
 impl WindowsHostCapture {
     pub fn open(sources: Vec<WindowsCaptureSource>) -> io::Result<Self> {
         Self::open_with_observer(sources, None)
+    }
+    /// A locally selected virtual source cannot silently fall back to a
+    /// physical monitor, even when its driver disappears after discovery.
+    pub fn open_virtual(
+        source: WindowsCaptureSource,
+        privacy: bool,
+        sink: Option<HostObservationSink>,
+    ) -> io::Result<Self> {
+        if !source.is_independent_virtual() || (privacy && !source.supports_privacy()) {
+            return Err(denied("independent virtual monitor required"));
+        }
+        let mut capture = Self::open_with_observer(vec![source.clone()], sink)?;
+        capture.screen_guard = Some(screen::ScreenGuard::start(
+            source,
+            privacy,
+            capture.capture.shared.clone(),
+        )?);
+        capture.check()?;
+        Ok(capture)
     }
     pub fn open_with_observer(
         sources: Vec<WindowsCaptureSource>,
@@ -743,6 +763,7 @@ impl WindowsHostCapture {
                 worker_shared.finish(result);
             })?;
         let mut this = Self {
+            screen_guard: None,
             capture: WindowsCapture {
                 shared,
                 displays,
@@ -795,6 +816,9 @@ impl WindowsHostCapture {
             value.stop_requested = true;
         }
         let result = self.capture.reset();
+        if let Some(guard) = self.screen_guard.take() {
+            guard.stop();
+        }
         if self.capture.worker.is_none()
             && let Some(reservation) = &mut self.reservation
         {
@@ -826,6 +850,9 @@ impl Drop for WindowsHostCapture {
 }
 impl CaptureDevice for WindowsHostCapture {
     fn check(&mut self) -> io::Result<()> {
+        if let Some(guard) = &self.screen_guard {
+            guard.check()?;
+        }
         self.capture.check()
     }
     fn cancellation(&self) -> Option<Arc<AtomicBool>> {

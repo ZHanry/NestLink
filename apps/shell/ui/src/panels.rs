@@ -854,10 +854,12 @@ fn LocalDeviceSettings(context: Context) -> impl IntoView {
                     <p>{device.with(|device| device.name.clone())} " · " {t("已登记", "Registered")}</p>
                     <div class="shell-setting-row">
                         <div><strong id="share-device-thumbnail-label">{t("设备缩略图", "Device thumbnail")}</strong>
-                            <p class="muted">{t(
+                            <p class="muted">{move || if context.model.with(|v|v.as_ref().is_some_and(|v| v.host_screen.selected!=Some(nestlink_ui_model::ScreenChoice::Standard))) {
+                                t("仅常规共享支持设备缩略图。", "Thumbnails are only available with standard sharing.")
+                            }else{t(
                                 "解锁时每五分钟更新，仅当前账号可见。",
                                 "Updates every five minutes while unlocked and is visible to this account."
-                            )}</p>
+                            )}}</p>
                         </div>
                         <div class="shell-switch-field">
                             <span class="shell-switch-state" aria-hidden="true">{move || if context.model.with(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail)) {
@@ -867,7 +869,7 @@ fn LocalDeviceSettings(context: Context) -> impl IntoView {
                             }}</span>
                             <button class="shell-switch" type="button" role="switch" aria-labelledby="share-device-thumbnail-label"
                                 aria-checked=move || context.model.with(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail)).to_string()
-                                disabled=move || context.pending()
+                                disabled=move || context.pending() || context.model.with(|v|v.as_ref().is_none_or(|v|!v.share_device_thumbnail && v.host_screen.selected!=Some(nestlink_ui_model::ScreenChoice::Standard)))
                                 on:click=move |_| {
                                     let enabled = context.model.with_untracked(|view| view.as_ref().is_some_and(|view| view.share_device_thumbnail));
                                     context.submit.run(DesktopAction::ShareDeviceThumbnail { enabled: !enabled });

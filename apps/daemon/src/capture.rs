@@ -23,36 +23,52 @@ use std::sync::Mutex;
 use std::{future::Future, io, pin::Pin, sync::Arc};
 use tokio::sync::watch;
 
+/// Installation-scoped capture dependencies shared by browser, native and
+/// offline sessions. Never resolve display policy relative to the process CWD.
+#[derive(Clone)]
+pub(crate) struct CaptureEnvironment {
+    #[cfg(windows)]
+    pub(crate) directory: std::path::PathBuf,
+    #[cfg(windows)]
+    pub(crate) privileged: Arc<crate::privileged_input::PrivilegedInput>,
+}
+impl CaptureEnvironment {
+    pub(crate) fn new(
+        directory: &std::path::Path,
+        privileged: Arc<crate::privileged_input::PrivilegedInput>,
+    ) -> Self {
+        #[cfg(not(windows))]
+        let _ = (directory, privileged);
+        Self {
+            #[cfg(windows)]
+            directory: directory.to_owned(),
+            #[cfg(windows)]
+            privileged,
+        }
+    }
+}
+
 pub fn browser_host_config(
     data: Arc<BrowserHostDataRegistry>,
-    privileged: Arc<crate::privileged_input::PrivilegedInput>,
+    environment: CaptureEnvironment,
 ) -> BrowserHostConfig {
-    BrowserHostConfig::new(Arc::new(SystemCaptureProvider::new(data, privileged)))
+    #[cfg(not(windows))]
+    let _ = environment;
+    BrowserHostConfig::new(Arc::new(SystemCaptureProvider {
+        data,
+        #[cfg(windows)]
+        environment,
+        #[cfg(target_os = "linux")]
+        mode: LinuxCaptureMode::from_environment(),
+    }))
 }
 
 struct SystemCaptureProvider {
     data: Arc<BrowserHostDataRegistry>,
     #[cfg(windows)]
-    privileged: Arc<crate::privileged_input::PrivilegedInput>,
+    environment: CaptureEnvironment,
     #[cfg(target_os = "linux")]
     mode: LinuxCaptureMode,
-}
-
-impl SystemCaptureProvider {
-    fn new(
-        data: Arc<BrowserHostDataRegistry>,
-        privileged: Arc<crate::privileged_input::PrivilegedInput>,
-    ) -> Self {
-        #[cfg(not(windows))]
-        let _ = privileged;
-        Self {
-            data,
-            #[cfg(windows)]
-            privileged,
-            #[cfg(target_os = "linux")]
-            mode: LinuxCaptureMode::from_environment(),
-        }
-    }
 }
 
 pub(crate) enum SystemInput {
@@ -264,7 +280,7 @@ impl BrowserHostCaptureProvider for SystemCaptureProvider {
                 prepare_windows(
                     cancel,
                     permissions.contains(&(Permission::Input as i32)),
-                    self.privileged.clone(),
+                    self.environment.clone(),
                 )
                 .await
             }
@@ -407,13 +423,18 @@ fn host_media<D: CaptureDevice>(
 async fn prepare_windows(
     cancel: watch::Receiver<bool>,
     input_enabled: bool,
-    privileged: Arc<crate::privileged_input::PrivilegedInput>,
+    environment: CaptureEnvironment,
 ) -> Result<PreparedBrowserCapture, BrowserHostError> {
-    use nestlink_platform_capture::WindowsCapture;
-    let sources = tokio::task::spawn_blocking(WindowsCapture::enumerate)
-        .await
-        .map_err(|_| BrowserHostError::Capture)?
-        .map_err(|_| BrowserHostError::Capture)?;
+    let CaptureEnvironment {
+        directory,
+        privileged,
+    } = environment;
+    let (offer, sources) = tokio::task::spawn_blocking(move || {
+        nestlink_app_core::host_screen::ScreenOffer::prepare(directory)
+    })
+    .await
+    .map_err(|_| BrowserHostError::Capture)?
+    .map_err(|_| BrowserHostError::Capture)?;
     if *cancel.borrow() {
         return Err(BrowserHostError::Cancelled);
     }
@@ -426,7 +447,14 @@ async fn prepare_windows(
             let display = source.display();
             (
                 source,
-                display_descriptor(display, format!("Display {}", display.source)),
+                display_descriptor(
+                    display,
+                    offer
+                        .mode()
+                        .label()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Display {}", display.source)),
+                ),
             )
         })
         .collect::<Vec<_>>();
@@ -445,7 +473,7 @@ async fn prepare_windows(
                 .filter(|(_, display)| approval.sources.contains(&display.source))
                 .map(|(source, _)| source.clone())
                 .collect::<Vec<_>>();
-            let mut capture = nestlink_platform_capture::WindowsHostCapture::open(selected)?;
+            let mut capture = offer.open(selected, None)?;
             let displays = capture.displays().to_vec();
             let display = displays
                 .iter()

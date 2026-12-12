@@ -49,10 +49,12 @@ pub(crate) mod recovery;
 use crate::wake::Intent;
 use data_panel::RemoteDataPanel;
 mod display_selector;
+mod resolution;
 mod video_settings;
 use display_selector::RemoteDisplaySelector;
 use nestlink_protocol::webrtc::quality::Operation as QualityOperation;
 use nestlink_web::browser_peer::{QualitySnapshot, QualityStatus};
+use resolution::{ResolutionChoice, ResolutionControl};
 use video_settings::RemoteVideoSettings;
 
 thread_local! {
@@ -154,6 +156,7 @@ struct SessionUi {
     route: RwSignal<Option<SelectedPath>>,
     statistics: RwSignal<Option<MediaStatistics>>,
     quality: RwSignal<QualitySnapshot>,
+    resolution: ResolutionChoice,
     observe_connected: UnsyncCallback<(SelectedPath, f64)>,
     shortcuts_ready: RwSignal<bool>,
 }
@@ -555,6 +558,7 @@ pub fn RemotePanel(
     let playback_blocked = RwSignal::new(false);
     let sound_unlocked = RwSignal::new(false);
     let original_size = RwSignal::new(false);
+    let resolution = ResolutionChoice::new();
     let displays = RwSignal::new(None::<PeerDisplaySnapshot>);
     let display_switching = RwSignal::new(false);
     let route = RwSignal::new(None::<SelectedPath>);
@@ -610,6 +614,7 @@ pub fn RemotePanel(
         playback_blocked.set(false);
         sound_unlocked.set(false);
         original_size.set(false);
+        resolution.reset();
         displays.set(None);
         display_switching.set(false);
         route.set(None);
@@ -817,6 +822,7 @@ pub fn RemotePanel(
                     route,
                     statistics,
                     quality,
+                    resolution,
                     observe_connected: UnsyncCallback::new(move |(path, now)| {
                         if generation.try_get_untracked() == Some(revision)
                             && session_revision.try_get_untracked() == Some(account_session)
@@ -1550,6 +1556,7 @@ pub fn RemotePanel(
                         <section class="operation-section" aria-labelledby="remote-playback-title">
                         <h3 id="remote-playback-title">{move || t("显示与播放", "Display and playback")}</h3>
                         <RemoteDisplaySelector snapshot=displays switching=display_switching active select=select_display />
+                        <ResolutionControl choice=resolution quality=quality switching=display_switching />
                         <div class="local-playback-controls">
                             <label>{move || t("画面缩放", "Display scale")}<select prop:value=move || if original_size.get() { "original" } else { "fit" } on:change=move |ev| original_size.set(event_target_value(&ev) == "original")>
                                 <option value="fit">{move || t("适应窗口", "Fit to window")}</option>
@@ -2076,7 +2083,7 @@ async fn run_session(
             .selected
             .clone()
             .ok_or_else(|| i18n::peer_error(&PeerError::SignalRejected))?;
-        peer.request_video_settings(None);
+        peer.request_video_settings(QualityOperation::Query);
         let _ = ui.displays.try_set(Some(initial_display));
         let _ = ui.display_switching.try_set(false);
         Some(selected_display)
@@ -2105,6 +2112,7 @@ async fn run_session(
     let mut observed_network = network.generation.get();
     let mut last_control_check = performance_ms()?;
     let mut last_media_time = run.video.current_time();
+    let mut viewport = resolution::ViewportSync::default();
     let mut previous_media_sample = None;
     loop {
         if ui.generation.try_get_untracked() != Some(ui.revision) {
@@ -2120,11 +2128,12 @@ async fn run_session(
         }
         run.check()?;
         if let Some(operation) = run.quality_request.take() {
-            match operation {
-                QualityOperation::Query => peer.request_video_settings(None),
-                QualityOperation::Set { settings } => peer.request_video_settings(Some(settings)),
-                _ => {}
-            }
+            peer.request_video_settings(operation);
+        } else if !requested.files_only
+            && ui.picture.try_get_untracked() == Some(true)
+            && ui.display_switching.try_get_untracked() == Some(false)
+        {
+            viewport.sync(ui.resolution, &run.video, &peer, performance_ms()? as u64);
         }
         if !requested.files_only {
             let current = peer.video_settings();
@@ -2133,6 +2142,7 @@ async fn run_session(
             }
         }
         if let Some(source) = run.display_request.take() {
+            viewport = resolution::ViewportSync::default();
             peer.reset_video_settings();
             let _ = ui.quality.try_set(QualitySnapshot::default());
             // Drop first: release all old keys/buttons and unregister event
@@ -2160,7 +2170,7 @@ async fn run_session(
                 drop(input_capture.take());
                 input_capture = attach_input_capture(&run, &peer, needs_input)?;
                 selected_display = Some(selection.clone());
-                peer.request_video_settings(None);
+                peer.request_video_settings(QualityOperation::Query);
                 last_media_time = run.video.current_time();
                 ui.picture(false);
                 let _ = ui.display_switching.try_set(false);
@@ -2228,7 +2238,7 @@ async fn run_session(
             path = verified_path;
             if !requested.files_only {
                 let _ = ui.route.try_set(Some(path));
-                peer.request_video_settings(None);
+                peer.request_video_settings(QualityOperation::Query);
                 ui.status(session_status(path, false, false));
             }
             last_media_time = run.video.current_time();

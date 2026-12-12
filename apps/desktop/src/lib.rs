@@ -654,6 +654,9 @@ impl DesktopApp {
             let width = ui.available_width().max(1.);
             let height = ui.available_height().max(1.);
             let viewport = egui::vec2(width, height);
+            if connected {
+                self.sync_native_resolution(ui, snapshot.generation, viewport);
+            }
             let original = self.workspace.original_video_size;
             let source = self
                 .video_layout
@@ -1178,6 +1181,9 @@ impl DesktopApp {
             return;
         }
         self.workspace.original_video_size = false;
+        self.workspace.follow_controller = false;
+        self.workspace.viewport = Default::default();
+        self.workspace.viewport_selection = None;
         self.remote_viewport_target = Some(target.clone());
         self.remote_viewport_owner =
             remote_recovery::ViewportOwner::new(snapshot, &target, self.bridge.runtime_id());

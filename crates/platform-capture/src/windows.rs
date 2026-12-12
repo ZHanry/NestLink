@@ -1,6 +1,7 @@
 //! Windows DXGI capture with a GDI compatibility fallback and terminal OS facts.
 #![allow(unsafe_code)]
 use nestlink_platform_session::{WindowsSessionObserver, WindowsSessionSnapshot};
+mod screen;
 mod thumbnail;
 use nestlink_remote::{
     input::InputLayout,

@@ -23,6 +23,7 @@ pub(super) fn DeviceHome(
     let directory_filter = RwSignal::new(DeviceFilter::All);
     let selected = RwSignal::new(None::<String>);
     let rdp_open = RwSignal::new(false);
+    let rdp_full = RwSignal::new(false);
     let files = RwSignal::new(false);
     let directory_search = NodeRef::<html::Input>::new();
     // A palette result must not replace an in-progress quick connection.
@@ -152,7 +153,7 @@ pub(super) fn DeviceHome(
     });
     view! {
         <div class="remote-desk">
-            <LocalAccess model local_device devices password_editor settings_group submit />
+            <LocalAccess model local_device devices password_editor settings_group submit problem />
                     <form class="quick-connect" on:submit=move |event: leptos::ev::SubmitEvent| {
                         event.prevent_default();
                         match quick_target.get_untracked() {
@@ -311,9 +312,12 @@ pub(super) fn DeviceHome(
             <div class="os-handoff"><h2>{t("连接已锁屏的 Windows 电脑", "Connect to a locked Windows PC")}</h2>
                 <p>{t("仅限已启用远程桌面且你有登录权限的电脑。通过可达的私网地址交给 Windows 验证账号；不是 NestLink 画面共享，可能断开本地桌面。", "For PCs configured for Remote Desktop that you are allowed to sign in to. Windows authenticates you over the private network. This is not screen sharing and can disconnect the local desktop.")}</p>
                 <form on:submit=move |ev: leptos::ev::SubmitEvent| {
-                    ev.prevent_default(); rdp_open.set(false); submit.run(DesktopAction::OpenWindowsDesktop { address: rdp_address.get_untracked() });
+                    ev.prevent_default(); rdp_open.set(false); submit.run(DesktopAction::OpenWindowsDesktop { address: rdp_address.get_untracked(),full_screen:rdp_full.get_untracked() });
                 }>
                     <input required aria-label=t("目标私网 IPv4", "Private IPv4") placeholder="192.168.1.20" prop:value=move || rdp_address.get() on:input=move |ev| rdp_address.set(event_target_value(&ev)) />
+                    <label class="rdp-virtual-size"><input type="checkbox" prop:checked=move ||rdp_full.get() on:change=move |ev|rdp_full.set(event_target_checked(&ev)) />
+                        {t("按本机屏幕大小打开全屏远程桌面", "Use this screen’s size for a full-screen desktop")}
+                    </label>
                     <button type="submit" class="primary" disabled={move || !rdp_address.get().trim().parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private())}>{t("在 Windows 中连接", "Connect in Windows")}</button>
                 </form>
             </div>
@@ -341,7 +345,9 @@ fn LocalAccess(
     password_editor: RwSignal<bool>,
     settings_group: RwSignal<SettingsGroup>,
     submit: UnsyncCallback<DesktopAction>,
+    problem: Signal<Option<nestlink_ui_model::Problem>>,
 ) -> impl IntoView {
+    let screen_open = RwSignal::new(false);
     let copying = RwSignal::new(None::<bool>);
     let code = Memo::new(move |_| {
         if local_device.with(|value| value.state != LocalDeviceState::Registered) {
@@ -428,13 +434,26 @@ fn LocalAccess(
                 } else { t("未设置", "Not set") }}</span><Glyph icon=Icon::Settings />
             </button>
             </div>
+                <div class="access-links">
+                <button type="button" class="access-settings-link" aria-haspopup="dialog" on:click=move |_| {
+                    screen_open.set(true);
+                    submit.run(DesktopAction::InspectHostScreen);
+                }>
+                    {move || match model.with(|view|view.as_ref().and_then(|v|v.host_screen.selected)) {
+                        Some(nestlink_ui_model::ScreenChoice::Virtual)=>t("共享：虚拟屏","Share: Virtual"),
+                        Some(nestlink_ui_model::ScreenChoice::Private)=>t("共享：隐私屏","Share: Private"),
+                        _=>t("共享屏幕","Shared screen"),
+                    }}<Glyph icon=Icon::ChevronRight />
+                </button>
                 <button type="button" class="access-settings-link" on:click=move |_| open_settings()>
                     {move || if local_device.with(|device| device.state == LocalDeviceState::Unregistered) {
                         t("登记这台设备", "Register this device")
                     } else { t("管理授权与安全", "Access and security") }}<Glyph icon=Icon::ChevronRight />
                 </button>
+                </div>
             </div>
         </article>
+        <crate::screen::ScreenDialog model submit problem open=screen_open />
     }
 }
 

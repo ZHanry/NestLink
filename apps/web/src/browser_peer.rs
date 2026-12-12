@@ -1068,7 +1068,7 @@ mod wasm {
     use nestlink_protocol::diagnostics::{ConnectionFailure, ConnectionStage, ConnectionTimeline};
     use nestlink_protocol::native_displays::DisplayEnvelope;
     use nestlink_protocol::turn::TURN_BINDING_BYTES;
-    use nestlink_protocol::webrtc::quality::{self, Operation as QualityOperation, VideoSettings};
+    use nestlink_protocol::webrtc::quality::{self, Operation as QualityOperation};
     use nestlink_protocol::{
         NativeProof, Permission, PermitClaims,
         api::{Candidate, SignalPayload, WebRtcDescription},
@@ -2822,7 +2822,7 @@ mod wasm {
 
         /// Query once after display selection or explicitly retry a failed query.
         /// Applying a preset stays pending until the encoder responds.
-        pub fn request_video_settings(&self, settings: Option<VideoSettings>) {
+        pub fn request_video_settings(&self, operation: QualityOperation) {
             if self.ensure_live().is_err() {
                 return;
             }
@@ -2836,9 +2836,6 @@ mod wasm {
             let Ok(now) = monotonic_ms() else {
                 return;
             };
-            let operation = settings.map_or(QualityOperation::Query, |settings| {
-                QualityOperation::Set { settings }
-            });
             let Some(message) = control.begin(permit, operation, now) else {
                 return;
             };

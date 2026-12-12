@@ -1012,6 +1012,9 @@ impl Sdk {
                 .contains(&(nestlink_protocol::Permission::View as i32))
             {
                 protocol_features.push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
+                if nestlink_protocol::resolution::server_supports(&self.health.version) {
+                    protocol_features.push(nestlink_protocol::resolution::CAPABILITY.into());
+                }
             }
         }
         let proof = DeviceActionClaims {
@@ -1277,6 +1280,12 @@ impl Sdk {
                 .capabilities
                 .push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
         }
+        let viewport = nestlink_protocol::resolution::CAPABILITY;
+        if nestlink_protocol::resolution::server_supports(&self.health.version)
+            && !descriptor.capabilities.iter().any(|v| v == viewport)
+        {
+            descriptor.capabilities.push(viewport.into());
+        }
         let path = format!("{}/features", resource("devices", &installation.device_id)?);
         self.enroll_descriptor(installation, descriptor, &path)
             .await
@@ -1322,6 +1331,14 @@ impl Sdk {
                 .and_then(|v| v.parse::<u32>().ok())
                 .is_some_and(|v| v >= 1)
             {
+                let viewport = nestlink_protocol::resolution::CAPABILITY;
+                if nestlink_protocol::resolution::server_supports(&self.health.version) {
+                    if !supports_quality {
+                        descriptor.capabilities.retain(|v| v != viewport);
+                    } else if !descriptor.capabilities.iter().any(|v| v == viewport) {
+                        descriptor.capabilities.push(viewport.into());
+                    }
+                }
                 let quality = nestlink_protocol::native_quality::CAPABILITY;
                 if !supports_quality {
                     descriptor.capabilities.retain(|value| value != quality);

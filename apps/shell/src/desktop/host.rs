@@ -108,6 +108,10 @@ impl Host {
         self.trust = None;
     }
 
+    pub(super) fn has_session(&self) -> bool {
+        self.session.is_some() || self.request.is_some()
+    }
+
     pub(super) fn views(&self, snapshot: &Snapshot) -> [Option<HostNotice>; 2] {
         [
             self.request_view(snapshot).map(HostNotice::Request),

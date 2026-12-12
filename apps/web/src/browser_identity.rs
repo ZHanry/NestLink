@@ -157,7 +157,14 @@ async fn ensure_registered(
                     .iter()
                     .any(|value| value == feature)
             });
+        let needs_viewport = nestlink_protocol::resolution::server_supports(&sdk.health().version)
+            && !entry
+                .device
+                .capabilities
+                .iter()
+                .any(|v| v == nestlink_protocol::resolution::CAPABILITY);
         if needs_media_features
+            || needs_viewport
             || server_has_features
                 && [
                     nestlink_protocol::ice::SETUP_CAPABILITY,
@@ -200,6 +207,9 @@ async fn ensure_registered(
     {
         features.push(nestlink_protocol::ice::HOST_OFFER_CAPABILITY.into());
         features.push(nestlink_protocol::webrtc::quality::CAPABILITY.into());
+    }
+    if nestlink_protocol::resolution::server_supports(&sdk.health().version) {
+        features.push(nestlink_protocol::resolution::CAPABILITY.into());
     }
     let enrolled = sdk
         .enroll(

@@ -1,4 +1,5 @@
 use nestlink_media_codec::VideoConfig;
+use nestlink_protocol::resolution::Resolution;
 use nestlink_protocol::{
     media_format::{Codec, FormatSet, VideoFormat},
     native_quality::{RATES, TIERS},
@@ -11,6 +12,8 @@ pub(super) struct ManualVideoSettings {
     maximum_kbps: u32,
     pub awaiting_frame: Option<(u64, VideoFormat)>,
     pub signed_ceiling: Option<VideoFormat>,
+    pub resolution: Resolution,
+    pub can_resize: bool,
 }
 
 impl ManualVideoSettings {
@@ -25,6 +28,22 @@ impl ManualVideoSettings {
             maximum_kbps: config.bitrate_kbps,
             ..Default::default()
         };
+        // A fixed source cannot honor a resize. Advertise the switch only when
+        // a smaller compatible, independently signed output really exists.
+        if let (Some(approved), Some(current)) = (approved, current) {
+            result.can_resize = nestlink_media_session::select_h264_viewport_budget(
+                approved,
+                current,
+                source,
+                maximum_fps,
+                config.bitrate_kbps,
+                Resolution::Controller {
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .is_ok_and(|small| (small.width, small.height) != (current.width, current.height));
+        }
         for quality in TIERS {
             for fps in RATES {
                 if u32::from(fps) > maximum_fps {
@@ -66,6 +85,16 @@ impl ManualVideoSettings {
             }
         }
         result
+    }
+    // A budget below every probed mode can select a signed fallback above
+    // the last manual limit. Use the same clamp for scheduling and the ACK.
+    pub fn within_ceiling(&self, candidate: VideoFormat) -> VideoFormat {
+        self.signed_ceiling
+            .filter(|limit| {
+                candidate.frame_rate.numerator > limit.frame_rate.numerator
+                    || candidate.max_kbps > limit.max_kbps
+            })
+            .unwrap_or(candidate)
     }
     pub fn bitrate(&self, quality: VideoQuality) -> u32 {
         (match quality {
@@ -112,8 +141,12 @@ mod tests {
         )
         .map_err(std::io::Error::other)?;
         let approved = FormatSet::new(vec![low, high]).map_err(std::io::Error::other)?;
-        let controls =
+        let mut controls =
             ManualVideoSettings::for_source(config, (320, 240), 60, Some(&approved), Some(high));
+        assert_eq!(controls.within_ceiling(high), high);
+        controls.signed_ceiling = Some(low);
+        assert_eq!(controls.within_ceiling(high), low);
+        assert_eq!(controls.within_ceiling(low), low);
         assert_eq!(controls.choices.len(), 2);
         assert_eq!(
             controls.target(VideoSettings {

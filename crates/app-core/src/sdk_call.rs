@@ -556,6 +556,8 @@ async fn execute(
             mut capabilities,
             path_mode,
         } => {
+            let viewport = nestlink_protocol::resolution::CAPABILITY;
+            capabilities.retain(|value| value != viewport);
             let quality = nestlink_protocol::native_quality::CAPABILITY;
             if platform == "windows"
                 && supports_native_quality()
@@ -567,6 +569,9 @@ async fn execute(
                     .and_then(|v| v.parse::<u32>().ok())
                     .is_some_and(|major| major >= 1)
             {
+                if nestlink_protocol::resolution::server_supports(&sdk.health().version) {
+                    capabilities.push(viewport.into());
+                }
                 if !capabilities.iter().any(|value| value == quality) {
                     capabilities.push(quality.into());
                 }

@@ -81,7 +81,7 @@ pub enum Command {
     SetNativeVideoSettings {
         binding: NativeSessionBinding,
         selection: nestlink_app_core::DisplaySelection,
-        settings: nestlink_protocol::webrtc::quality::VideoSettings,
+        settings: nestlink_protocol::native_quality::Adjustment,
     },
     /// Opens a dedicated binary-only stream on this authenticated TLS
     /// connection after the daemon confirms the current View session binding.
