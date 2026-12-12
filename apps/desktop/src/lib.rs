@@ -159,6 +159,8 @@ enum RemoteViewportAction {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RouteControl {
     Unavailable,
+    // Only the standalone Windows viewer can request a replacement session.
+    #[cfg(any(windows, test))]
     Available,
     Confirm,
 }
