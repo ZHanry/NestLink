@@ -1,0 +1,178 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <nlohmann/json.hpp>
+
+namespace nl {
+using Json = nlohmann::json;
+using std::string;
+using std::string_view;
+inline constexpr string_view version = NESTLINK_VERSION;
+inline constexpr size_t max_text = 64 * 1024;
+inline constexpr size_t max_frame = 2 * 1024 * 1024;
+inline constexpr size_t sid_size = 16;
+inline constexpr size_t mtu = 1380;
+inline constexpr size_t chunk = 32 * 1024;
+// Keep space for one full picture and control messages during packet bursts.
+inline constexpr size_t packet_queue_bytes = 768 * 1024;
+inline constexpr size_t packet_queue_count = 512;
+inline constexpr size_t link_queue_bytes = 4 * 1024 * 1024;
+inline constexpr size_t link_queue_count = 1024;
+inline constexpr unsigned max_devices = 32;
+inline constexpr unsigned max_tunnels = 12;
+inline constexpr unsigned max_networks = 12;
+
+// Check nesting while parsing so a tiny deeply nested message cannot exhaust the stack.
+inline Json parse(string_view s) {
+    if (s.empty() || s.size() > max_text)
+        return nullptr;
+    try {
+        auto j = Json::parse(
+            s,
+            [](int depth, Json::parse_event_t, Json&) {
+                if (depth > 10)
+                    throw std::length_error("message");
+                return true;
+            },
+            false);
+        if (j.is_object())
+            return j;
+    } catch (const std::exception&) {
+    }
+    return nullptr;
+}
+
+inline string str(const Json& j, string_view key) {
+    auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<string>() : string{};
+}
+
+inline int number(const Json& j, string_view key, int fallback = -1) {
+    auto it = j.find(key);
+    if (it != j.end() && it->is_number_integer() && *it >= -2147483647 && *it <= 2147483647)
+        return it->get<int>();
+    return fallback;
+}
+
+inline bool flag(const Json& j, string_view key) {
+    auto it = j.find(key);
+    return it != j.end() && it->is_boolean() && it->get<bool>();
+}
+
+inline bool alnum(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+}
+
+inline bool label(string_view s) {
+    return !s.empty() && s.size() <= 32 && alnum(s.front()) && alnum(s.back()) && !s.starts_with("xn--") &&
+           std::all_of(s.begin(), s.end(), [](char c) { return alnum(c) || c == '-'; });
+}
+
+inline bool username(string_view s) {
+    return s.size() >= 2 && s.size() <= 32 && alnum(s.front()) &&
+           std::all_of(s.begin(), s.end(),
+                       [](char c) { return alnum(c) || c == '-' || c == '_' || c == '.'; });
+}
+
+inline bool display_name(string_view s) {
+    return !s.empty() && s.size() <= 64 && s.front() != ' ' && s.back() != ' ' &&
+           std::none_of(s.begin(), s.end(), [](unsigned char c) { return c < 32 || c == 127; }) &&
+           s.find("\xe2\x80") == string_view::npos && s.find("\xe2\x81") == string_view::npos;
+}
+
+inline bool hex_id(string_view s, size_t len = sid_size) {
+    return s.size() == len && std::all_of(s.begin(), s.end(), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
+inline int decimal(string_view s) {
+    int result = 0;
+    if (s.empty() || (s.size() > 1 && s[0] == '0'))
+        return -1;
+    const auto r = std::from_chars(s.data(), s.data() + s.size(), result);
+    return (r.ec == std::errc{} && r.ptr == s.data() + s.size() && result >= 0) ? result : -1;
+}
+
+inline bool port(int p) {
+    return p > 0 && p <= 65535;
+}
+
+using IP = std::array<uint8_t, 4>;
+
+inline bool virtual_ip(const IP& ip) {
+    return ip[0] == 100 && ip[1] >= 96 && ip[1] <= 111 && ip[3] >= 2 && ip[3] <= 254;
+}
+
+inline std::optional<IP> parse_ip(string_view s) {
+    IP ip{};
+    for (size_t i = 0; i < ip.size(); ++i) {
+        const auto dot = s.find('.');
+        if ((dot == string_view::npos) != (i == 3))
+            return {};
+        const int x = decimal(s.substr(0, dot));
+        if (x < 0 || x > 255)
+            return {};
+        ip[i] = static_cast<uint8_t>(x);
+        if (i < 3)
+            s.remove_prefix(dot + 1);
+    }
+    if (!virtual_ip(ip))
+        return {};
+    return ip;
+}
+
+inline string format_ip(IP ip) {
+    return std::to_string(ip[0]) + "." + std::to_string(ip[1]) + "." + std::to_string(ip[2]) + "." +
+           std::to_string(ip[3]);
+}
+
+// Only unicast within the assigned /24. Check again at the adapter boundary.
+inline bool packet(string_view bytes, const IP& local, bool outgoing, IP* other = nullptr) {
+    if (bytes.size() < 20 || bytes.size() > mtu || !virtual_ip(local))
+        return false;
+    auto p = reinterpret_cast<const uint8_t*>(bytes.data());
+    if (p[0] != 0x45 || (size_t(p[2]) << 8 | p[3]) != bytes.size() || p[8] == 0 ||
+        (p[9] != 1 && p[9] != 6 && p[9] != 17))
+        return false;
+    IP src{}, dst{};
+    std::copy_n(p + 12, 4, src.begin());
+    std::copy_n(p + 16, 4, dst.begin());
+    if ((outgoing ? src : dst) != local || src == dst ||
+        !std::equal(src.begin(), src.begin() + 3, dst.begin()))
+        return false;
+    const auto peer = outgoing ? dst : src;
+    if (!virtual_ip(peer))
+        return false;
+    if (other)
+        *other = peer;
+    return true;
+}
+
+inline bool input_event(const Json& j) {
+    const auto type = str(j, "kind");
+    if (type == "reset")
+        return true;
+    if (type == "key") {
+        const auto key = number(j, "key");
+        return key >= 8 && key <= 254 && j.contains("down") && j["down"].is_boolean();
+    }
+    if (type == "wheel") {
+        int delta = number(j, "delta", 0);
+        return delta && delta >= -2400 && delta <= 2400;
+    }
+    if (type != "move" && type != "button")
+        return false;
+    int x = number(j, "x"), y = number(j, "y");
+    if (x < 0 || x > 65535 || y < 0 || y > 65535)
+        return false;
+    return type == "move" || (number(j, "button") >= 0 && number(j, "button") <= 2 && j.contains("down") &&
+                              j["down"].is_boolean());
+}
+} // namespace nl

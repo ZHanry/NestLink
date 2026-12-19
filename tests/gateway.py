@@ -1,0 +1,175 @@
+"""A self-contained HTTPS deployment for functional and Windows loopback tests.
+
+Run only in a disposable Linux test environment. Caddy uses its own test CA.
+"""
+import asyncio
+import http.client
+import json
+import os
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import tempfile
+from pathlib import Path
+from contextlib import contextmanager
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "packaging/server"))
+from gateway import domain_ok, fragments, merge  # noqa: E402
+
+HOST = "console.example.test"
+VERSION = (ROOT / "VERSION").read_text().strip()
+
+
+@contextmanager
+def gateway(binary, where):
+    os.umask(0o077)
+    where.mkdir(parents=True, exist_ok=True)
+    web = where / "web"
+    web.mkdir(exist_ok=True)
+    for file in (ROOT / "web").glob("*"):
+        shutil.copy(file, web)
+    shutil.copy(ROOT / "brand/icon.svg", web)
+    db = where / "test.db"
+    if not db.exists():
+        (where / "password").write_bytes(subprocess.check_output([binary, "--init", db]))
+    key = os.urandom(32).hex()
+    cfg = where / "config.json"
+    cfg.write_text(json.dumps(dict(database=str(db), web=str(web), gateway=key, port=28747, domain=HOST)))
+    options, sites = fragments(HOST, key)
+    # Use the product proxy rules, but issue certificates from an isolated local CA.
+    caddy = where / "Caddyfile"
+    test_rules = """{
+    admin off
+    http_port 8081
+    https_port 8443
+    skip_install_trust
+    local_certs
+    %s
+}
+%s
+:8080 {
+    @tunnel host *.tunnel.%s
+    handle @tunnel {
+        reverse_proxy 127.0.0.1:28747 {
+            header_up X-NestLink-Gateway %s
+            header_up X-NestLink-IP {remote_host}
+        }
+    }
+    handle {
+        reverse_proxy 127.0.0.1:28747 {
+            header_up Host %s
+            header_up X-NestLink-Gateway %s
+            header_up X-NestLink-IP {remote_host}
+        }
+    }
+}
+""" % (options, sites, HOST, key, HOST, key)
+    caddy.write_text(test_rules)
+    settings = {**os.environ, "XDG_DATA_HOME": str(where / "data"), "XDG_CONFIG_HOME": str(where / "conf")}
+    service = subprocess.Popen([binary, "--config", cfg])
+    proxy = subprocess.Popen(["caddy", "run", "--config", caddy, "--adapter", "caddyfile"],
+                             env=settings, stdout=(where / "caddy.log").open("w"), stderr=subprocess.STDOUT)
+    try:
+        ca = where / "data/caddy/pki/authorities/local/root.crt"
+        for _ in range(100):
+            if service.poll() is not None or proxy.poll() is not None:
+                raise RuntimeError("deployment failed")
+            if ca.exists() and test_ready():
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError("TLS service did not start")
+        yield ca
+    finally:
+        for proc in (proxy, service):
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+def test_ready():
+    try:
+        with socket.create_connection(("127.0.0.1", 8443), timeout=.2):
+            return True
+    except OSError:
+        return False
+
+
+def check(ca, where):
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_verify_locations(cafile=str(ca))
+
+    def get(host):
+        with socket.create_connection(("127.0.0.1", 8443), timeout=4) as conn:
+            with tls.wrap_socket(conn, server_hostname=host) as https:
+                https.sendall(("GET /health HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n").encode())
+                resp = http.client.HTTPResponse(https)
+                resp.begin()
+                return resp.status, resp.read()
+
+    status, raw = get(HOST)
+    assert status == 200 and json.loads(raw)["version"] == VERSION
+    bad_site = "inactive.tunnel." + HOST
+    try:
+        get(bad_site)
+    except ssl.SSLError:
+        pass
+    else:
+        raise AssertionError("unpublished site got a certificate")
+    async def published():
+        import integration as test
+        test.PORT = 28747
+        test.KEY = json.loads((where / "config.json").read_text())["gateway"]
+        session = test.login((where / "password").read_text().strip(), "Gateway")
+        async with test.link() as host:
+            await test.attach(host, session)
+            await test.send(host, "publish", label="music", port=3000)
+            entry = await test.get(host, "published")
+            entry.pop("op")
+            await test.send(host, "enable", **entry)
+            await test.send(host, "ping")
+            await test.get(host, "pong")
+            visitor = asyncio.create_task(asyncio.to_thread(get, test.SITE))
+            ticket = await test.get(host, "stream")
+            async with test.link("stream") as stream:
+                await test.send(stream, "stream", ticket=ticket["ticket"])
+                head = await asyncio.wait_for(stream.recv(), 5)
+                assert test.KEY.encode() not in head and head.startswith(b"GET /health")
+                await stream.send(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nactive")
+                assert await visitor == (200, b"active")
+                await asyncio.wait_for(stream.wait_closed(), 5)
+            await test.send(host, "unpublish", id=entry["id"])
+            await test.send(host, "ping")
+            await test.get(host, "pong")
+            assert get(test.SITE)[0] == 404
+            await test.send(host, "logout")
+            await asyncio.wait_for(host.wait_closed(), 5)
+    asyncio.run(published())
+    print("PASS: trusted HTTPS, inactive domain denial, live site and removal with cached certificate", flush=True)
+
+
+if __name__ == "__main__":
+    assert domain_ok(HOST)
+    for bad in ("a", "1.2.3.4", "host.test/path", "user@host.test", "a.b\n", "*.test", "bad-.test"):
+        assert not domain_ok(bad)
+    original = "# Existing site\n{\n  admin localhost:2019\n}\nother.test {\n respond 200\n}\n"
+    assert "other.test {" in merge(original)
+    assert merge(original).count("import /etc/nestlink") == 2
+    with tempfile.TemporaryDirectory() as tmp:
+        where = Path(sys.argv[2] if len(sys.argv) == 3 else tmp)
+        with gateway(sys.argv[1], where) as ca:
+            check(ca, where)
+            if os.getenv("NESTLINK_BROWSER_PYTHON"):
+                env = {**os.environ, "NESTLINK_TEST_BROWSER": "chrome",
+                       "NESTLINK_TEST_HTTP": "8080", "NESTLINK_TEST_HTTPS": "8443",
+                       "NESTLINK_TEST_PASSWORD": (where / "password").read_text().strip()}
+                subprocess.run([env["NESTLINK_BROWSER_PYTHON"], "-B", ROOT / "tests/browser.py"],
+                               check=True, timeout=90, env=env)
+            if len(sys.argv) == 3:
+                signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+                signal.pause()

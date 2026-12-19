@@ -1,0 +1,102 @@
+#pragma once
+#include "runtime.hpp"
+#include "viewer.hpp"
+#include <commctrl.h>
+
+namespace nl::win {
+constexpr wchar_t window_class[] = L"NestLink.Desktop";
+constexpr UINT bring_message = WM_APP + 21;
+constexpr UINT tray_message = WM_APP + 22;
+enum class Page { remote, tunnels, networks };
+enum class Modal {
+    none,
+    settings,
+    publish,
+    create,
+    remove_device,
+    remove_route,
+    remove_network,
+    invite,
+    waiting,
+    logout
+};
+enum class Style { primary, normal, danger, quiet };
+
+struct Hit {
+    Box box;
+    string key;
+};
+
+class Window {
+    friend struct ScreenTest;
+    HWND window{}, strip{};
+    HINSTANCE instance{};
+    Runtime runtime;
+    Viewer viewer;
+    Canvas canvas;
+    HFONT font{};
+    std::array<HWND, 3> edits{};
+    std::array<wstring, 3> hints;
+    std::array<bool, 3> visible{};
+    std::vector<Hit> hits;
+    std::vector<string> tab_order;
+    float width{}, height{}, scale = 1, sidebar = 204, scroll{}, max_scroll{}, clip_start{}, clip_end{};
+    bool clipped{}, remember{}, show_password{}, testing{}, exiting{}, tracking{}, tray_present{};
+    Page page = Page::remote;
+    Modal modal = Modal::none;
+    string hover, pressed, focused, selection;
+    wstring toast, validation;
+    bool failed{};
+    Clock::time_point toast_until{};
+    UINT taskbar_created{};
+    void setup();
+    void paint(HDC dc);
+    void draw_login();
+    void draw_sidebar();
+    void draw_page();
+    void draw_remote(Box space);
+    void draw_tunnels(Box space);
+    void draw_networks(Box space);
+    void draw_modal();
+    void layout_edits();
+    void field(int index, Box area, wstring_view caption, wstring_view hint, bool eye = false);
+    void reset_edits();
+    void set_edit(int index, wstring_view value);
+    wstring edit(int index) const;
+    void add(Box area, const string& key);
+    void button(Box box, const string& key, wstring_view text, Style style = Style::normal,
+                std::optional<Icon> icon = {}, bool enabled = true);
+    void action_icon(Box box, const string& key, Icon icon, Color color = palette::mid);
+    void focus(Box box, const string& key, float radius = 8);
+    void card(Box b, float radius = 14);
+    void chip(float x, float y, float w, wstring_view caption, Color c, Color bg);
+    void empty(Box b, Icon icon, wstring_view headline, wstring_view description);
+    void start_list(Box box, float content);
+    void end_list(Box box);
+    void set_modal(Modal which, string id = {});
+    void show();
+    void show_strip(bool on);
+    void tray(bool on);
+    void tray_menu();
+    void event(const Json& j);
+    void command(const string& key);
+    void primary();
+    void cancel();
+    void notice(wstring msg, bool error = false);
+    void copy(const wstring& text);
+    void key(WPARAM code);
+    string hit(POINT p) const;
+
+    void invalidate() { InvalidateRect(window, nullptr, FALSE); }
+
+    LRESULT handle(UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK edit_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK strip_proc(HWND, UINT, WPARAM, LPARAM);
+
+public:
+    HWND create(HINSTANCE app, bool preview = false);
+};
+
+wstring explain(const string& code);
+} // namespace nl::win

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>NestLink · 控制台</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main id="login">
+    <div class="brand"><img src="/icon.svg" alt="">NestLink</div>
+    <div class="welcome">
+      <div class="intro">
+        <div class="art" aria-hidden="true">
+          <div class="orbit outer"></div><div class="orbit inner"></div>
+          <div class="tile center"><img src="/icon.svg" alt=""></div>
+          <span class="tile t1" data-icon="monitor"></span>
+          <span class="tile t2" data-icon="globe"></span>
+          <span class="tile t3" data-icon="network"></span>
+        </div>
+        <h1>你的设备，就在身边</h1>
+        <p>远程操作电脑、管理公网地址，查看专属网络。</p>
+      </div>
+      <form id="credentials" class="panel">
+        <h2>登录控制台</h2>
+        <p id="origin"></p>
+        <label>账号<input name="user" required maxlength="32" autocomplete="username" placeholder="输入账号"></label>
+        <label>密码<input name="password" type="password" required maxlength="256" autocomplete="current-password" placeholder="输入密码"></label>
+        <div class="error" role="alert" id="login-error"></div>
+        <button class="primary wide">登录</button>
+        <small>首次使用请填写安装服务端时生成的管理员账号和密码。</small>
+      </form>
+    </div>
+  </main>
+  <main id="workspace" hidden>
+    <aside>
+      <div class="brand"><img src="/icon.svg" alt="">NestLink</div>
+      <nav aria-label="功能">
+        <button data-page="devices"><span data-icon="monitor"></span>远程控制</button>
+        <button data-page="tunnels"><span data-icon="globe"></span>内网穿透</button>
+        <button data-page="networks"><span data-icon="network"></span>虚拟组网</button>
+      </nav>
+      <div class="account">
+        <div class="identity"><b id="username"></b><small id="online" role="status"></small></div>
+        <button data-action="settings" aria-label="账号设置" title="账号设置"><span data-icon="gear"></span></button>
+        <button data-action="logout" aria-label="退出登录" title="退出登录"><span data-icon="exit"></span></button>
+      </div>
+    </aside>
+    <section class="page">
+      <header><div><h1 id="title"></h1><p id="description"></p></div><div id="summary"></div></header>
+      <div id="content"></div>
+    </section>
+  </main>
+  <dialog id="modal"><div id="modal-body"></div></dialog>
+  <section id="viewer" hidden aria-label="远控窗口">
+    <div class="viewer-bar">
+      <strong id="peer"></strong><span id="frame-status" role="status"></span>
+      <button data-action="full">全屏</button><button data-action="end" class="danger">结束远控</button>
+    </div>
+    <div class="stage"><canvas id="screen" width="1280" height="720" tabindex="0" aria-label="远程桌面"></canvas></div>
+  </section>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

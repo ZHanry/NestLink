@@ -1,0 +1,90 @@
+#ifndef Version
+  #error Version is required
+#endif
+#ifndef Payload
+  #error Payload directory is required
+#endif
+#ifndef Output
+  #error Output directory is required
+#endif
+[Setup]
+AppId={{37A31011-DF4B-46CB-902D-3C59019FCF3F}
+AppName=NestLink
+AppVersion={#Version}
+AppPublisher=NestLink
+AppPublisherURL=https://github.com/ZHanry/NestLink
+AppSupportURL=https://github.com/ZHanry/NestLink/issues
+DefaultDirName={autopf}\NestLink
+UsePreviousAppDir=no
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.19045
+OutputDir={#Output}
+OutputBaseFilename=NestLink-{#Version}-windows-x64-setup
+VersionInfoVersion={#Version}.0
+UninstallDisplayIcon={app}\NestLink.exe
+SetupIconFile=..\..\brand\nestlink.ico
+WizardImageFile=..\..\brand\wizard-large.bmp
+WizardSmallImageFile=..\..\brand\wizard-small.bmp
+WizardStyle=modern
+ShowLanguageDialog=auto
+LanguageDetectionMethod=uilanguage
+AppMutex=Local\NestLink.Native.Desktop
+CloseApplications=no
+RestartApplications=no
+Compression=lzma2
+SolidCompression=yes
+AllowNoIcons=no
+UsedUserAreasWarning=no
+
+[Languages]
+Name: "chinesesimp"; MessagesFile: "languages\ChineseSimplified.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Files]
+Source: "{#Payload}\NestLink.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "languages\LICENSE.Inno-Setup.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "languages\README.md"; DestDir: "{app}\licenses"; DestName: "ChineseSimplified-translation.md"; Flags: ignoreversion
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[Icons]
+Name: "{commonprograms}\NestLink"; Filename: "{app}\NestLink.exe"; AppUserModelID: "dev.nestlink.desktop"
+Name: "{commondesktop}\NestLink"; Filename: "{app}\NestLink.exe"; Tasks: desktopicon; AppUserModelID: "dev.nestlink.desktop"
+
+[Run]
+Filename: "{app}\NestLink.exe"; Description: "{cm:LaunchProgram,NestLink}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[CustomMessages]
+chinesesimp.Unsafe=安装位置不受系统保护。请先移除重定向或为本机使用默认安装目录。
+english.Unsafe=The destination must be a protected, non-redirected system directory.
+
+[Code]
+function GetFileAttributes(FileName: string): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function Redirected(const Path: string): Boolean;
+var
+  Attr: Cardinal;
+begin
+  Attr := GetFileAttributes(Path);
+  Result := (Attr <> $FFFFFFFF) and ((Attr and $400) <> 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): string;
+var
+  Root: string;
+begin
+  Result := '';
+  Root := ExpandConstant('{app}');
+  if (CompareText(Root, ExpandConstant('{autopf}\NestLink')) <> 0) or
+     Redirected(Root) or Redirected(Root + '\NestLink.exe') or
+     Redirected(Root + '\wintun.dll') or Redirected(Root + '\licenses') then
+    Result := CustomMessage('Unsafe');
+end;

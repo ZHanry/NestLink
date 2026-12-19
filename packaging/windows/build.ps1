@@ -1,0 +1,67 @@
+[CmdletBinding()]
+param(
+    [string]$Build = "$PSScriptRoot\..\..\build\win",
+    [string]$Output = "$PSScriptRoot\..\..\dist",
+    [string]$Compiler,
+    [switch]$PackageOnly
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$root = (Resolve-Path "$PSScriptRoot\..\..").Path
+$version = (Get-Content -Raw -LiteralPath "$root\VERSION").Trim()
+if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
+$Build = [IO.Path]::GetFullPath($Build)
+$Output = [IO.Path]::GetFullPath($Output)
+$payload = "$Build\payload"
+New-Item -ItemType Directory -Force -Path "$payload\licenses",$Output | Out-Null
+
+function Get-NestLinkDependency([string]$Url,[string]$Destination,[string]$Expected) {
+    if (!(Test-Path -LiteralPath $Destination) -or (Get-FileHash -LiteralPath $Destination).Hash -ine $Expected) {
+        Invoke-WebRequest -Uri $Url -OutFile $Destination -MaximumRetryCount 3 -TimeoutSec 180
+    }
+    if ((Get-FileHash -LiteralPath $Destination).Hash -ine $Expected) { throw "Hash mismatch for $Destination" }
+}
+
+if (!$PackageOnly) {
+    $finder = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vs = & $finder -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json -utf8 | ConvertFrom-Json
+    if (!$vs) { throw 'Install Visual Studio with Desktop development with C++' }
+    $major = ([version]$vs.installationVersion).Major
+
+    $tools = "$($vs.installationPath)\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+    if (Test-Path -LiteralPath "$tools\cmake.exe") { $env:PATH = "$tools;$env:PATH" }
+    $capabilities = cmake -E capabilities | ConvertFrom-Json
+    $generator = $capabilities.generators.name | Where-Object { $_ -like "Visual Studio $major *" } | Select-Object -First 1
+    if (!$generator) { throw "This CMake does not support Visual Studio $major" }
+    cmake -S $root -B $Build -G $generator -A x64
+    cmake --build $Build --config Release --parallel 3
+    ctest --test-dir $Build -C Release --output-on-failure
+}
+$binary = "$Build\client\Release\NestLink.exe"
+if ((Get-Item -LiteralPath $binary).VersionInfo.ProductVersion -ne $version) { throw 'Client version mismatch' }
+Copy-Item -LiteralPath $binary -Destination "$payload\NestLink.exe"
+Copy-Item -LiteralPath "$root\LICENSE" -Destination "$payload\licenses\NestLink.txt"
+Copy-Item -LiteralPath "$Build\deps\nlohmann\LICENSE.txt" -Destination "$payload\licenses\json.txt"
+$archive = "$Build\wintun.zip"
+Get-NestLinkDependency 'https://www.wintun.net/builds/wintun-0.14.1.zip' $archive '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
+$zip = [IO.Compression.ZipFile]::OpenRead($archive)
+try {
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('wintun/bin/amd64/wintun.dll'), "$payload\wintun.dll", $true)
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('wintun/LICENSE.txt'), "$payload\licenses\Wintun.txt", $true)
+} finally { $zip.Dispose() }
+$signature = Get-AuthenticodeSignature "$payload\wintun.dll"
+if ((Get-FileHash "$payload\wintun.dll").Hash -ine 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce' -or
+    $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'WireGuard LLC') {
+    throw 'Invalid Wintun image or provider signature'
+}
+if (!$Compiler) {
+    $installer = "$Build\innosetup.exe"
+    Get-NestLinkDependency 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' $installer '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732'
+    if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'Invalid compiler signature' }
+    $argsList = @('/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="' + $Build + '\inno"'))
+    $setup = Start-Process -FilePath $installer -ArgumentList $argsList -WindowStyle Hidden -Wait -PassThru
+    if ($setup.ExitCode) { throw "Compiler extraction failed: $($setup.ExitCode)" }
+    $Compiler = "$Build\inno\ISCC.exe"
+}
+& $Compiler '/Qp' "/DVersion=$version" "/DPayload=$payload" "/DOutput=$Output" "$PSScriptRoot\NestLink.iss"
+Get-FileHash -LiteralPath "$Output\NestLink-$version-windows-x64-setup.exe"

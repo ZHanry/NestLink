@@ -1,0 +1,191 @@
+#include "ui.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+namespace nl::win {
+struct ScreenTest {
+    Window app;
+    std::filesystem::path out;
+
+    void viewer_input() {
+        auto& v = app.viewer;
+        std::vector<Json> sent;
+        v.input = [&](Json input) { sent.push_back(std::move(input)); };
+        v.content = {0, 48, 800, 648};
+        v.header = 48;
+        v.picture.width = 800;
+        for (int i = 0; i < 4000; ++i)
+            v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(i % 800, 647));
+        check(sent.empty(), "queued mouse moves");
+        v.handle(WM_TIMER, 1, 0);
+        check(sent.size() == 1 && number(sent[0], "x") == 65535 && number(sent[0], "y") == 65535,
+              "pointer scaling");
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(0, 48));
+        v.handle(WM_KEYDOWN, 'X', 0);
+        check(sent.size() == 3 && number(sent[1], "x") == 0 && str(sent[2], "kind") == "key",
+              "input order");
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(250, 190));
+        v.handle(WM_KILLFOCUS, 0, 0);
+        v.flush_move();
+        check(sent.size() == 4 && str(sent.back(), "kind") == "reset", "focus release");
+        v.input = {};
+        v.close();
+    }
+
+    void render(const char* name, int w, int h) {
+        auto window = app.window;
+        RECT outer{0, 0, w, h};
+        AdjustWindowRectExForDpi(&outer, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+                                 static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)),
+                                 GetDpiForWindow(window));
+        SetWindowPos(window, nullptr, 0, 0, outer.right - outer.left, outer.bottom - outer.top,
+                     SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+        RECT area{};
+        GetClientRect(window, &area);
+        w = area.right;
+        h = area.bottom;
+        auto dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* pixels{};
+        auto dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        auto previous = SelectObject(dc, dib);
+        app.paint(dc);
+        for (int i = 0; i < 3; i++)
+            if (app.visible[i]) {
+                RECT position{};
+                GetWindowRect(app.edits[i], &position);
+                MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&position), 2);
+                int saved = SaveDC(dc);
+                SetViewportOrgEx(dc, position.left, position.top, nullptr);
+                SendMessageW(app.edits[i], WM_PRINT, reinterpret_cast<WPARAM>(dc),
+                             PRF_CLIENT | PRF_ERASEBKGND);
+                RestoreDC(dc, saved);
+            }
+        GdiFlush();
+        bool inside = true;
+        for (auto& hit : app.hits) {
+            auto r = hit.box;
+            if (r.x < 0 || r.y < 0 || r.right() > app.width + 1 || r.bottom() > app.height + 1 ||
+                r.h <= 0) {
+                inside = false;
+                std::cerr << name << ": " << hit.key << " outside view\n";
+            }
+        }
+        check(inside && !app.hits.empty(), "missing action");
+        if (!out.empty()) {
+            BITMAPFILEHEADER file{};
+            file.bfType = 0x4d42;
+            file.bfOffBits = sizeof(file) + sizeof(BITMAPINFOHEADER);
+            file.bfSize = file.bfOffBits + w * h * 4;
+            std::ofstream image(out / (string(name) + ".bmp"), std::ios::binary);
+            image.write(reinterpret_cast<char*>(&file), sizeof(file));
+            image.write(reinterpret_cast<char*>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
+            image.write(static_cast<char*>(pixels), w * h * 4);
+            check(image.good(), "preview");
+        }
+        SelectObject(dc, previous);
+        DeleteObject(dib);
+        DeleteDC(dc);
+    }
+
+    void run() {
+        viewer_input();
+        auto window = app.create(GetModuleHandleW(nullptr), true);
+        check(window != nullptr, "window");
+        if (!out.empty()) {
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+            UpdateWindow(window);
+        }
+        render("login", 1060, 664);
+        check(GetWindowLongPtrW(app.edits[2], GWL_STYLE) & ES_PASSWORD, "password field");
+        app.command("eye");
+        check(!SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0), "reveal");
+        app.command("eye");
+        check(SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0) != 0, "mask");
+        render("login-small", 772, 536);
+        auto& runtime = app.runtime;
+        runtime.status = Status::online;
+        runtime.profile.user = "alex";
+        runtime.profile.address = "https://home.example.com";
+        runtime.profile.id = "pc1";
+        runtime.profile.token = "test";
+        runtime.state = Json::parse(R"json({
+            "domain":"home.example.com",
+            "devices":[
+             {"id":"pc1","name":"书房电脑","online":true,"allow":true,"network":1,"ip":"100.96.1.2"},
+             {"id":"pc2","name":"Office-PC","online":true,"allow":true,"network":1,"ip":"100.96.1.3"},
+             {"id":"pc3","name":"客厅影音主机","online":true,"allow":false},
+             {"id":"pc4","name":"Travel Laptop","online":false,"allow":true}],
+            "networks":[{"id":1,"name":"家里的电脑"},{"id":2,"name":"工作室"}],
+            "tunnels":[{"device":"pc1","id":"1234567890abcdef","port":3000,"active":true,"label":"studio"},
+             {"device":"pc2","id":"b","port":8080,"active":false,"label":"office"}]
+        })json");
+        runtime.profile.tunnels.push_back(
+            {{"id", "1234567890abcdef"}, {"port", 3000}, {"host", "192.168.1.25"}, {"label", "studio"}});
+        app.reset_edits();
+        render("remote", 1060, 664);
+        check(app.max_scroll == 0, "three rows should fit");
+        app.command("tunnels");
+        render("tunnels", 1060, 664);
+        app.command("new_route");
+        app.set_edit(0, L"invalid");
+        app.set_edit(1, L"studio");
+        app.primary();
+        check(!app.validation.empty() && !runtime.publishing, "invalid target");
+        app.set_edit(0, L"192.168.1.25:3000");
+        render("publish", 1060, 664);
+        check(app.edit(0) == L"192.168.1.25:3000" && app.edit(1) == L"studio", "route fields");
+        check(!app.visible[2] && app.visible[0] && app.visible[1], "field visibility");
+        app.cancel();
+        app.command("networks");
+        runtime.network = 1;
+        render("networks", 1060, 664);
+        app.command("settings");
+        render("settings-small", 772, 536);
+        app.cancel();
+        app.command("remote");
+        runtime.status = Status::offline;
+        runtime.problem = "disconnect";
+        render("reconnect", 772, 536);
+        runtime.state = nullptr;
+        runtime.status = Status::online;
+        render("empty", 772, 536);
+        DestroyWindow(window);
+    }
+};
+} // namespace nl::win
+
+int wmain(int argc, wchar_t** argv) {
+    using namespace nl::win;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    try {
+        // Let EDIT controls paint on a private desktop for screenshots, without
+        // ever displaying the test window on the user's active desktop.
+        std::unique_ptr<std::remove_pointer_t<HDESK>, decltype(&CloseDesktop)> desktop(nullptr,
+                                                                                       CloseDesktop);
+        if (argc == 2) {
+            desktop.reset(CreateDesktopW((L"NestLinkTest" + random_name()).c_str(), nullptr, nullptr, 0,
+                                         GENERIC_ALL, nullptr));
+            check(desktop && SetThreadDesktop(desktop.get()), "preview desktop");
+        }
+        Com com(COINIT_APARTMENTTHREADED);
+        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
+        InitCommonControlsEx(&controls);
+        ScreenTest test;
+        if (argc == 2) {
+            test.out = argv[1];
+            std::filesystem::create_directories(test.out);
+        }
+        test.run();
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

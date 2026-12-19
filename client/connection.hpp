@@ -1,0 +1,43 @@
+#pragma once
+#include "account.hpp"
+
+namespace nl::win {
+Json login(const Endpoint&, const string& user, const string& password, const string& name);
+
+struct Message {
+    string data;
+    bool binary{};
+};
+
+class Wire {
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+
+public:
+    Wire(const Endpoint&, bool stream);
+    ~Wire();
+    Wire(const Wire&) = delete;
+    Wire& operator=(const Wire&) = delete;
+    void send(string_view data, bool binary = false);
+    Message receive(size_t limit = max_frame);
+    void close() noexcept;
+};
+
+class Link {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<Message> queue;
+    size_t bytes{};
+    bool stopped{}, logout{}, ready{};
+    Clock::time_point last = Clock::now();
+    void writer(Wire&);
+
+public:
+    void connect(const Endpoint&, const string& token, const std::function<void(Message)>& consume);
+    bool send(string data, bool binary);
+
+    bool tell(const Json& j) { return send(j.dump(), false); }
+
+    void stop(bool sign_out = false);
+};
+} // namespace nl::win
