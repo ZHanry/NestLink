@@ -31,6 +31,8 @@ Endpoint Endpoint::from(string text) {
         i = end + 1;
     }
     check(tls || host == "127.0.0.1", "https");
+    if (p == (tls ? 443 : 80))
+        text = host;
     return {string(tls ? "https://" : "http://") + text, wide(host), static_cast<INTERNET_PORT>(p), tls};
 }
 
@@ -64,7 +66,34 @@ string machine_name() {
 }
 
 namespace {
-constexpr wchar_t key[] = LR"(Software\NestLink\Desktop)";
+constexpr wchar_t startup[] = LR"(Software\Microsoft\Windows\CurrentVersion\Run)";
+
+wstring startup_command() {
+    return L"\"" + executable() + L"\" --tray";
+}
+} // namespace
+
+bool starts_at_login() {
+    wchar_t command[1024]{};
+    DWORD bytes = sizeof(command);
+    return RegGetValueW(HKEY_CURRENT_USER, startup, L"NestLink", RRF_RT_REG_SZ, nullptr, command, &bytes) ==
+               ERROR_SUCCESS &&
+           startup_command() == command;
+}
+
+bool set_start_at_login(bool enabled) {
+    if (!enabled) {
+        auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER, startup, L"NestLink");
+        return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
+    }
+    auto cmd = startup_command();
+    return cmd.size() < 260 &&
+           RegSetKeyValueW(HKEY_CURRENT_USER, startup, L"NestLink", REG_SZ, cmd.c_str(),
+                           static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
+
+namespace {
+constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\1)";
 constexpr wchar_t value[] = L"Profile";
 
 struct Blob {
@@ -77,78 +106,135 @@ struct Blob {
         }
     }
 };
-} // namespace
 
-Profile Profile::load() {
-    Profile profile;
+Json protected_read(const wchar_t* field) {
     DWORD bytes{};
-    if (RegGetValueW(HKEY_CURRENT_USER, key, value, RRF_RT_REG_BINARY, nullptr, nullptr, &bytes) !=
+    if (RegGetValueW(HKEY_CURRENT_USER, key, field, RRF_RT_REG_BINARY, nullptr, nullptr, &bytes) !=
             ERROR_SUCCESS ||
         !bytes || bytes > 128 * 1024)
-        return profile;
+        return nullptr;
     std::vector<BYTE> buffer(bytes);
-    if (RegGetValueW(HKEY_CURRENT_USER, key, value, RRF_RT_REG_BINARY, nullptr, buffer.data(), &bytes) !=
+    if (RegGetValueW(HKEY_CURRENT_USER, key, field, RRF_RT_REG_BINARY, nullptr, buffer.data(), &bytes) !=
         ERROR_SUCCESS)
-        return profile;
+        return nullptr;
     DATA_BLOB input{bytes, buffer.data()};
-    Blob output;
+    Blob clear;
     if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
-                            &output.data))
+                            &clear.data))
+        return nullptr;
+    return parse({reinterpret_cast<const char*>(clear.data.pbData), clear.data.cbData});
+}
+
+bool protected_write(const wchar_t* field, const Json& j) {
+    auto payload = j.dump();
+    DATA_BLOB input{static_cast<DWORD>(payload.size()), reinterpret_cast<BYTE*>(payload.data())};
+    Blob result;
+    auto success =
+        payload.size() <= max_text && CryptProtectData(&input, L"NestLink", nullptr, nullptr, nullptr,
+                                                       CRYPTPROTECT_UI_FORBIDDEN, &result.data);
+    SecureZeroMemory(payload.data(), payload.size());
+    return success && RegSetKeyValueW(HKEY_CURRENT_USER, key, field, REG_BINARY, result.data.pbData,
+                                      result.data.cbData) == ERROR_SUCCESS;
+}
+
+wstring device_value(const string& address, const string& user) {
+    return L"Device-" + wide(sha256(address + "/" + user));
+}
+} // namespace
+
+Profile Profile::device(const string& url, const string& account) {
+    Profile profile;
+    profile.address = Endpoint::from(url).url;
+    profile.user = account;
+    auto record = protected_read(device_value(profile.address, account).c_str());
+    if (str(record, "address") != profile.address || str(record, "user") != account ||
+        !hex_id(str(record, "proof"), 64)) {
+        profile.device_key = utf8(random_name() + random_name());
+        profile.identity = Identity::create();
         return profile;
-    auto j = parse({reinterpret_cast<const char*>(output.data.pbData), output.data.cbData});
-    profile.address = str(j, "address");
-    profile.user = str(j, "user");
-    if (!hex_id(str(j, "token"), 64) || !hex_id(str(j, "id")))
-        return profile;
-    try {
-        Endpoint::from(profile.address);
-    } catch (...) {
-        return {};
     }
-    profile.id = str(j, "id");
-    profile.token = str(j, "token");
-    profile.remember = true;
-    profile.allow = flag(j, "allow");
-    profile.network = std::max(0, number(j, "network"));
-    if (j.contains("tunnels") && j["tunnels"].is_array())
-        profile.tunnels = j["tunnels"];
+    profile.identity = Identity::restore(str(record, "secret"));
+    profile.device_key = str(record, "proof");
+    profile.id = str(record, "id");
+    profile.allow = flag(record, "allow");
+    profile.lock_access = flag(record, "lockAccess");
+    if (record["trusted"].is_object())
+        profile.trusted = record["trusted"];
+    if (record["tunnels"].is_array())
+        profile.tunnels = record["tunnels"];
     return profile;
 }
 
+void Profile::bind(const string& new_id) {
+    if (new_id != id) {
+        // A removed/re-enrolled device can never inherit an unattended access grant.
+        trusted = Json::object();
+        lock_access = false;
+        tunnels = Json::array();
+        network = 0;
+    }
+    id = new_id;
+}
+
+Profile Profile::load() {
+    auto j = protected_read(value);
+    Profile profile;
+    profile.address = str(j, "address");
+    profile.user = str(j, "user");
+    if (!hex_id(str(j, "token"), 64) || !hex_id(str(j, "id")) || !username(profile.user))
+        return profile;
+    try {
+        auto local = device(profile.address, profile.user);
+        if (local.id != str(j, "id"))
+            return profile;
+        local.token = str(j, "token");
+        local.remember = true;
+        local.network = std::max(0, number(j, "network"));
+        return local;
+    } catch (const Failure&) {
+        return profile;
+    }
+}
+
 bool Profile::save() const {
-    Json state = {{"address", address}, {"user", user}};
-    if (remember)
-        state.update(
-            {{"token", token}, {"id", id}, {"allow", allow}, {"network", network}, {"tunnels", tunnels}});
-    auto payload = state.dump();
-    DATA_BLOB input{static_cast<DWORD>(payload.size()), reinterpret_cast<BYTE*>(payload.data())};
-    Blob output;
-    auto success = CryptProtectData(&input, L"NestLink", nullptr, nullptr, nullptr,
-                                    CRYPTPROTECT_UI_FORBIDDEN, &output.data);
-    SecureZeroMemory(payload.data(), payload.size());
-    if (!success)
-        return false;
-    return RegSetKeyValueW(HKEY_CURRENT_USER, key, value, REG_BINARY, output.data.pbData,
-                           output.data.cbData) == ERROR_SUCCESS;
+    Json session = {{"address", address}, {"user", user}};
+    if (!id.empty()) {
+        if (!hex_id(device_key, 64) || identity.secret.empty() ||
+            !protected_write(device_value(address, user).c_str(), {{"address", address},
+                                                                   {"user", user},
+                                                                   {"id", id},
+                                                                   {"proof", device_key},
+                                                                   {"secret", identity.secret},
+                                                                   {"allow", allow},
+                                                                   {"lockAccess", lock_access},
+                                                                   {"trusted", trusted},
+                                                                   {"tunnels", tunnels}}))
+            return false;
+        if (remember)
+            session.update({{"id", id}, {"token", token}, {"network", network}});
+    }
+    return protected_write(value, session);
 }
 
 void Profile::forget() {
     RegDeleteKeyValueW(HKEY_CURRENT_USER, key, value);
     if (!token.empty())
         SecureZeroMemory(token.data(), token.size());
-    token.clear();
-    id.clear();
-    remember = false;
-    allow = true;
-    network = 0;
-    tunnels = Json::array();
+    auto url = address, account = user;
+    *this = Profile{};
+    address = url;
+    user = account;
     save();
 }
 
 Json Profile::target(const string& route) const {
     if (hex_id(route))
         for (const auto& j : tunnels)
-            if (str(j, "id") == route && port(number(j, "port")) && label(str(j, "label")) &&
+            if (str(j, "id") == route && port(number(j, "port")) && hex_id(str(j, "revision")) &&
+                (website(str(j, "protocol"))
+                     ? label(str(j, "label"))
+                     : ((str(j, "protocol") == "tcp" || str(j, "protocol") == "udp") &&
+                        mapping_port(number(j, "outside")))) &&
                 Target::from(str(j, "host") + ":" + std::to_string(number(j, "port"))))
                 return j;
     return nullptr;

@@ -43,6 +43,9 @@ function button(label, action, cls = "", icon = "") {
 }
 
 const errors = {
+  identity: "无法建立端到端加密，请检查浏览器或更新客户端。",
+  assist: "协助码已过期、已使用或输入有误。",
+  revoked: "设备授权已撤销。", locked: "请在已授权的 Windows 电脑上连接锁屏设备。",
   unauthorized: "账号或密码不正确，请重新输入。",
   limit: "操作频繁，请稍后再试。",
   password: "新密码至少 12 个字符，并且需要与原密码不同。",
@@ -89,6 +92,7 @@ $("credentials").addEventListener("submit", async (event) => {
   try {
     const health = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(9000) });
     version = (await health.json()).version;
+    identity = await webIdentity();
     const result = await api("login", { user: form.elements.user.value.trim().toLowerCase(),
       password: form.elements.password.value, name: "网页控制台", web: true, version });
     form.elements.password.value = "";
@@ -115,6 +119,7 @@ function signOut(reason = "") {
   state = undefined;
   ready = false;
   token = "";
+  identity = undefined;
   page = "devices";
   $("content").replaceChildren();
   $("workspace").hidden = true;
@@ -130,17 +135,22 @@ function connect() {
   ws.binaryType = "arraybuffer";
   const opening = setTimeout(() => { if (!ready) ws.close(); }, 15000);
   ws.onopen = () => {
-    if (socket === ws) send("auth", { token, version });
+    if (socket === ws) send("auth", { token, version, publicKey: identity.publicKey });
   };
   ws.onmessage = (event) => {
     if (ws !== socket) return;
     last = Date.now();
-    if (event.data instanceof ArrayBuffer) { drawFrame(event.data); return; }
+    if (event.data instanceof ArrayBuffer) { receiveRemote(event.data); return; }
     const j = JSON.parse(event.data);
     switch (j.op) {
       case "welcome":
         clearTimeout(opening);
         ready = true;
+        stun = j.stunPort ? "stun:" + location.hostname + ":" + j.stunPort : "";
+        if (session && recovering && session !== j.resume) {
+          closeViewer();
+          toast("上一次远控已经结束。如需继续，请重新连接。");
+        }
         retry = 0;
         clearInterval(heartbeat);
         heartbeat = setInterval(() => {
@@ -154,20 +164,10 @@ function connect() {
         $("workspace").hidden = false;
         render();
         break;
-      case "waiting":
-        if (!waiting) { send("end", { sid: j.sid }); break; }
-        session = j.sid;
-        break;
-      case "start":
-        if (j.role !== "viewer" || !waiting || session !== j.sid) { send("end", { sid: j.sid }); break; }
-        waiting = false;
-        hideModal();
-        $("viewer").hidden = false;
-        $("workspace").inert = true;
-        $("peer").textContent = j.name;
-        $("frame-status").textContent = "等待画面…";
-        $("screen").focus();
-        break;
+      case "waiting": waitingFor(j); break;
+      case "start": startViewer(j); break;
+      case "suspended": suspendViewer(j.sid); break;
+      case "history": showHistory(j.entries); break;
       case "ended":
         if (session === j.sid) {
           closeViewer();
@@ -177,7 +177,7 @@ function connect() {
       case "error":
         if (j.action === "auth") signOut("登录已失效，请重新登录。");
         else {
-          if (j.action === "ask") closeViewer();
+          if (["ask","resume"].includes(j.action)) closeViewer();
           toast(message(j.code));
         }
         break;
@@ -188,7 +188,8 @@ function connect() {
     if (socket !== ws || !token) return;
     ready = false;
     clearInterval(heartbeat);
-    closeViewer();
+    if (session && !waiting) suspendViewer(session);
+    else closeViewer();
     hideModal();
     if (state) render();
     else $("login-error").textContent = "正在重新连接…";
@@ -198,8 +199,8 @@ function connect() {
 
 const headings = {
   devices: ["远程控制", "选择在线电脑，等待对方确认后开始远控。", "monitor", "还没有其他设备", "请在 Windows 上安装 NestLink，并用同一账号登录。"],
-  tunnels: ["内网穿透", "复制公网链接，或停止分享内网服务。", "globe", "还没有隧道", "在 Windows 客户端选择“新建隧道”，填写服务地址和网址前缀。"],
-  networks: ["虚拟组网", "查看在线成员，复制它们的虚拟 IP。", "network", "还没有网络", "在 Windows 客户端创建网络，然后让另一台电脑加入。"],
+  tunnels: ["内网穿透", "检查公网响应、暂停或恢复分享。请在原 Windows 设备上编辑目标和复制访问码。", "globe", "还没有隧道", "在 Windows 客户端选择“新建隧道”，填写服务地址和网址前缀。"],
+  networks: ["虚拟组网", "查看网卡状态与授权。请在 Windows 客户端加入网络、检查互通和邀请成员。", "network", "还没有网络", "在 Windows 客户端创建网络，然后让另一台电脑加入。"],
 };
 function row(icon, title, subtitle, on) {
   const item = element("div", undefined, on ? "row" : "row off");
@@ -209,21 +210,55 @@ function row(icon, title, subtitle, on) {
   item.append(glyph(icon, element("span", undefined, "badge")), details, actions);
   return { item, actions };
 }
-async function copy(text) {
+async function copy(text, label = "复制地址") {
   try { await navigator.clipboard.writeText(text); toast("已复制到剪贴板"); }
-  catch { modal("复制地址", text, [button("关闭", hideModal)]); }
+  catch { modal(label, text, [button("关闭", hideModal)]); }
 }
+function renderShare(d) {
+  const site = ["http","https"].includes(d.protocol);
+  const host = site ? d.label + ".tunnel." + state.domain : state.domain + ":" + d.outside;
+  const url = site ? "https://" + host : host;
+  const owner = state.devices.find(x => x.id === d.device);
+  const scope = !d.protected ? "完全公开" : site ? "访问码保护" : "指定 IP";
+  const active = ready && d.active;
+  const last = {checking: "正在检查…", http: (d.status >= 200 && d.status < 400 ? "公网可达" : "网站响应") + " · HTTP " + d.status,
+    connected: "内网 TCP 可连接", unreachable: "请检查内网服务和防火墙", dns: "公网域名解析失败",
+    certificate: "请检查 HTTPS 证书", gateway: "网关或公网入口未响应", timeout: "公网请求超时",
+    udp: "请使用 UDP 应用确认应答"};
+  const status = !ready ? "重连后刷新" : d.paused ? "已暂停" : !active ? "未连接" : "转发中 · " + (last[d.health] || "尚未检查");
+  const {item, actions} = row("globe", host, status, active);
+  item.classList.add("tunnel");
+  const title = item.querySelector(".detail b");
+  title.replaceChildren();
+  for (const [i, segment] of host.split(".").entries()) {
+    if (i) title.append(".", element("wbr"));
+    title.append(segment);
+  }
+  const label = (owner?.name || "原设备") + " · " + d.protocol.toUpperCase() + " " + d.port + " · " + scope;
+  item.querySelector(".detail").append(element("small", label));
+  const pause = button(d.paused ? "恢复" : "暂停", () =>
+    send("pause_route", {id:d.id, revision:d.revision, paused:!d.paused}));
+  pause.disabled = !ready;
+  const test = button("检查", () => send("check_route", {id:d.id}));
+  test.disabled = !active || d.health === "checking";
+  actions.append(button(site ? "复制链接" : "复制地址", () => copy(url), "", "copy"), test, pause,
+    remove("停止并删除", host + " 将停止转发，重新开放需要在本机创建新隧道。", "unpublish", {id:d.id}));
+  return item;
+}
+
 function render() {
   if (!state) return;
   const [title, description, icon, headline, hint] = headings[page];
   const list = page === "devices" ? [...state.devices].sort((a, b) => Number(b.online) - Number(a.online)) : state[page];
+  $("remote-actions").hidden = page !== "devices";
+  $("remote-actions").querySelectorAll("button").forEach(b => { b.disabled = !ready; });
   $("username").textContent = state.user;
   $("online").textContent = ready ? "已连接" : "正在重连";
   $("online").classList.toggle("off", !ready);
   $("title").textContent = title;
   $("description").textContent = description;
   $("summary").textContent = page === "devices" ?
-    (ready ? list.filter((d) => d.online).length : 0) + " 台在线  /  共 " + list.length + " 台" :
+    (ready ? list.filter(d => d.online).length + " 台在线" : "状态未知") + "  /  共 " + list.length + " 台" :
     "共 " + list.length + (page === "networks" ? " 个网络" : " 个隧道");
   document.querySelectorAll("[data-page]").forEach((b) => b.setAttribute("aria-current",
     b.dataset.page === page ? "page" : "false"));
@@ -236,29 +271,41 @@ function render() {
   for (const d of list) {
     if (page === "devices") {
       const online = ready && d.online;
-      const { item, actions } = row(icon, d.name, !online ? "离线" : !d.allow ? "已暂停远控" : d.busy ? "正在使用" : "在线", online);
+      const status = !ready ? "状态未知" : !online ? "离线" : !d.allow ? "已暂停远控" : d.busy ? "正在使用" :
+        !d.locked ? "在线" : d.lockAccess ? "已锁屏 · 请用已授权的 Windows 设备连接" : "等待对方解锁";
+      const { item, actions } = row(icon, d.name, status, online);
       const start = button("连接", () => ask(d), "primary");
-      start.disabled = !online || !d.allow || d.busy;
-      actions.append(start, remove("移除设备", d.name + " 将退出登录，本机隧道会被删除。", "revoke", { id: d.id }));
+      start.disabled = !online || !d.allow || d.busy || d.locked;
+      actions.append(start, remove("移除设备", d.name + " 将退出登录，远控授权、分享配置和虚拟地址也会移除。", "revoke", { id: d.id }));
       result.append(item);
     } else if (page === "tunnels") {
-      const url = "https://" + d.label + ".tunnel." + state.domain;
-      const owner = state.devices.find((x) => x.id === d.device);
-      const { item, actions } = row(icon, url.slice(8), (ready && d.active ? "运行中" : "未运行") + " · " +
-        (owner?.name || "") + " · 端口 " + d.port, d.active && ready);
-      item.classList.add("tunnel");
-      actions.append(button("复制链接", () => copy(url), "", "copy"),
-        remove("停止并删除", url + " 将停止转发，重新开放需要在本机创建新隧道。", "unpublish", { id: d.id }));
-      result.append(item);
+      result.append(renderShare(d));
     } else {
       const block = element("section", undefined, "group");
-      const members = state.devices.filter((m) => ready && m.network === d.id);
-      const { item, actions } = row(icon, d.name, members.length + " 台在线", members.length > 0);
-      actions.append(remove("删除网络", d.name + " 的所有成员都将断开，虚拟 IP 会被释放。", "delete_network", { network: d.id }));
+      const members = d.members;
+      const count = members.filter(m => ready && m.ready).length;
+      const role = d.owned ? "我的网络" : "来自 " + d.owner;
+      const {item,actions} = row(icon, d.name, role + " · " + (ready ? count + " 台网卡就绪" : "状态未知"), count > 0);
+      actions.append(d.owned ?
+        remove("删除网络", d.name + " 的所有成员都将断开，虚拟 IP 会被释放。", "delete_network", {network: d.id}) :
+        remove("退出受邀网络", "此账号的全部设备都将退出并放弃授权，重新加入需要对方再次邀请。", "decline_network", {network: d.id}));
       block.append(item);
       for (const member of members) {
         const line = element("div", undefined, "member");
-        line.append(element("span", member.name), button(member.ip, () => copy(member.ip), "", "copy"));
+        const label = element("span", member.name);
+        const status = !ready ? "状态未知" : member.ready ? "网卡就绪" : member.online ? "未连接网络" : "离线";
+        label.append(element("small", member.user + " · " + status));
+        line.append(label, button(member.ip, () => copy(member.ip), "", "copy"));
+        block.append(line);
+      }
+      if (d.services.length) block.append(element("h3", d.owned ? "服务授权" : "获准访问", "grants-title"));
+      for (const rule of d.services) {
+        const device = members.find(m => m.id === rule.device);
+        const line = element("div", undefined, "member");
+        const access = (device?.name || "设备") + " · " + rule.protocol.toUpperCase() + " " + rule.port;
+        line.append(element("span", (d.owned ? rule.guest + " → " : "") + access));
+        if (d.owned) line.append(remove("撤销服务授权", rule.guest + " 将失去对 " + access + " 的访问权限。",
+          "revoke_service", {network:d.id, id:rule.id}));
         block.append(line);
       }
       result.append(block);
@@ -322,7 +369,7 @@ function accountForm(create) {
   if (create) field("新账号（小写字母、数字、点、短横线或下划线）", "user", false);
   field(create ? "你的管理员密码" : "当前密码", "password", true);
   field(create ? "新账号密码（至少 12 位）" : "新密码（至少 12 位）", "newPassword", true);
-  if (!create) form.append(element("p", "修改后，其他设备会退出登录，已创建的隧道也会移除。"));
+  if (!create) form.append(element("p", "修改后，其他设备会退出登录。已登记电脑的隧道配置和虚拟地址会保留。如有设备遗失，请同时移除它。"));
   const error = element("div", "", "error");
   error.setAttribute("role", "alert");
   const commit = element("button", create ? "添加账号" : "保存新密码", "primary wide");
@@ -342,109 +389,6 @@ function accountForm(create) {
   });
   modal(create ? "添加账号" : "修改密码", form, [button("返回", settings)]);
 }
-function ask(d) {
-  if (!ready || session || waiting || !send("ask", { id: d.id })) return;
-  waiting = true;
-  modal("等待对方确认", "已向 " + d.name + " 发送远控请求。", [button("取消请求", end)], end);
-}
-const screenCanvas = $("screen");
-const context = screenCanvas.getContext("2d", { alpha: false });
-let firstFrame = false, moveHandle = 0, nextMove;
-async function drawFrame(buffer) {
-  if (buffer.byteLength <= 17 || buffer.byteLength > 2097152 || new Uint8Array(buffer)[0] !== 70) return;
-  const id = new TextDecoder().decode(new Uint8Array(buffer, 1, 16));
-  if (id !== session || waiting || $("viewer").hidden) return;
-  try {
-    const frame = await createImageBitmap(new Blob([buffer.slice(17)], { type: "image/jpeg" }));
-    if (session !== id) { frame.close(); return; }
-    if (frame.width > 2560 || frame.height > 2560 || frame.width * frame.height > 3686400) {
-      frame.close();
-      throw new Error("frame");
-    }
-    if (screenCanvas.width !== frame.width || screenCanvas.height !== frame.height) {
-      screenCanvas.width = frame.width;
-      screenCanvas.height = frame.height;
-    }
-    context.drawImage(frame, 0, 0);
-    frame.close();
-    firstFrame = true;
-    $("frame-status").textContent = screenCanvas.width + " × " + screenCanvas.height;
-    send("seen", { sid: id });
-  } catch {
-    if (id === session) { end(); toast("画面解码失败，请重新连接"); }
-  }
-}
-function end() {
-  if (session) send("end", { sid: session });
-  closeViewer();
-}
-function closeViewer() {
-  if (waiting) hideModal();
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  $("viewer").hidden = true;
-  $("workspace").inert = false;
-  context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
-  firstFrame = waiting = false;
-  session = "";
-  cancelAnimationFrame(moveHandle);
-  moveHandle = 0;
-}
-function input(kind, args = {}) {
-  if (session && !waiting && firstFrame) send("input", { sid: session, kind, ...args });
-}
-function point(event) {
-  const r = screenCanvas.getBoundingClientRect();
-  const fit = Math.min(r.width / screenCanvas.width, r.height / screenCanvas.height);
-  const w = screenCanvas.width * fit, h = screenCanvas.height * fit;
-  const x = event.clientX - r.left - (r.width - w) / 2;
-  const y = event.clientY - r.top - (r.height - h) / 2;
-  if ((!w || !h) || (!screenCanvas.hasPointerCapture(event.pointerId) && (x < 0 || y < 0 || x > w || y > h))) return;
-  const scale = (v) => Math.round(Math.max(0, Math.min(1, v)) * 65535);
-  return { x: scale(x / w), y: scale(y / h) };
-}
-screenCanvas.addEventListener("pointermove", (event) => {
-  if (!event.isPrimary) return;
-  const position = point(event);
-  if (!position) return;
-  nextMove = position;
-  if (!moveHandle) moveHandle = requestAnimationFrame(() => {
-    moveHandle = 0;
-    input("move", nextMove);
-  });
-});
-for (const type of ["pointerdown", "pointerup"]) screenCanvas.addEventListener(type, (event) => {
-  if (!event.isPrimary || event.button < 0 || event.button > 2) return;
-  event.preventDefault();
-  const position = point(event);
-  if (!position) return;
-  const down = type === "pointerdown";
-  if (down) {
-    screenCanvas.focus();
-    screenCanvas.setPointerCapture(event.pointerId);
-  }
-  cancelAnimationFrame(moveHandle);
-  moveHandle = 0;
-  input("button", { ...position, button: event.button, down });
-});
-screenCanvas.addEventListener("contextmenu", (event) => event.preventDefault());
-screenCanvas.addEventListener("wheel", (event) => {
-  event.preventDefault();
-  if (event.deltaY) input("wheel", { delta: event.deltaY < 0 ? 120 : -120 });
-}, { passive: false });
-for (const type of ["keydown", "keyup"]) screenCanvas.addEventListener(type, (event) => {
-  if (event.key === "F11") return;
-  event.preventDefault();
-  if (event.keyCode >= 8 && event.keyCode <= 254)
-    input("key", { key: event.keyCode, down: type === "keydown", extended: event.location === 2 });
-});
-function releaseInput() {
-  cancelAnimationFrame(moveHandle);
-  moveHandle = 0;
-  input("reset");
-}
-for (const type of ["blur", "pointercancel"]) screenCanvas.addEventListener(type, releaseInput);
-window.addEventListener("blur", releaseInput);
-window.addEventListener("pagehide", () => { if (session) end(); });
 document.addEventListener("click", (event) => {
   const node = event.target.closest("button");
   if (!node) return;
@@ -452,6 +396,9 @@ document.addEventListener("click", (event) => {
   switch (node.dataset.action) {
     case "logout": signOut(); break;
     case "settings": settings(); break;
+    case "history": send("history"); break;
+    case "assist": assistForm(); break;
+    case "monitor": channel?.tell({kind: "select", screen: (monitor + 1) % screens}); break;
     case "full":
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else if ($("viewer").requestFullscreen) $("viewer").requestFullscreen().catch(() => toast("无法进入全屏"));

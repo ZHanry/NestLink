@@ -26,7 +26,14 @@ caddyfile=/etc/caddy/Caddyfile
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 python3 -I gateway.py generate "$scratch" "$domain" || die "请输入有效的域名，不带 https:// 和路径。"
-if [[ -f $cfg/installed && -f $app/VERSION && $(cat "$app/VERSION") == "$(cat VERSION)" && $(cat "$cfg/installed") == "$domain $mode" ]]; then
+installation="$domain $(cat VERSION)"
+if [[ -e $state || -L $state ]]; then
+    [[ -d $state && ! -L $state && -f $state/.nestlink && ! -L $state/.nestlink &&
+       -f $state/nestlink.db && ! -L $state/nestlink.db && -s $state/nestlink.db &&
+       $(cat "$state/.nestlink") == "$installation" ]] ||
+        die "$state 内的数据不属于本版本和域名。请备份原数据，使用全新的安装环境。"
+fi
+if [[ -f $state/.nestlink && -f $cfg/installed && -f $app/VERSION && $(cat "$app/VERSION") == "$(cat VERSION)" && $(cat "$cfg/installed") == "$domain $mode" ]]; then
     systemctl start nestlink.service
     python3 -I gateway.py health "$cfg/server.json"
     echo "NestLink $(cat VERSION) 正在运行 https://$domain"
@@ -35,10 +42,6 @@ fi
 for target in "$cfg" "$app" "$unit"; do
     [[ ! -e $target && ! -L $target ]] || die "$target 已存在。请先核对原有部署，不会覆盖配置。"
 done
-if [[ -e $state || -L $state ]]; then
-    [[ -f $state/.nestlink && ! -L $state && -f $state/nestlink.db && $(cat "$state/.nestlink") == "$domain" ]] ||
-        die "$state 含有现有部署数据。请使用全新的主机或先自行备份和迁移数据。"
-fi
 if getent passwd nestlink >/dev/null; then
     [[ $(id -u nestlink) -ne 0 && $(id -gn nestlink) == nestlink &&
        $(getent passwd nestlink | cut -d: -f6-7) == /var/lib/nestlink:/usr/sbin/nologin ]] ||
@@ -133,7 +136,7 @@ if [[ $mode == auto ]]; then
 fi
 if [[ ! -f $state/nestlink.db ]]; then
     install -d -m700 -o nestlink -g nestlink "$state"
-    printf '%s\n' "$domain" >"$state/.nestlink"
+    printf '%s\n' "$installation" >"$state/.nestlink"
     runuser -u nestlink -- "$app/nestlink-server" --init "$state/nestlink.db" >"$scratch/initial-password"
     install -m600 "$scratch/initial-password" "$state/initial-password"
 fi

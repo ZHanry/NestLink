@@ -63,6 +63,10 @@ public:
             require(socket.got_text() && str(auth, "op") == "auth", "unauthorized");
             require(str(auth, "version") == version, "version");
             auto d = server.db.authenticate(str(auth, "token"));
+            auto key = str(auth, "publicKey");
+            require(hex_id(key, 130) && key.starts_with("04") && (d.web || d.public_key == key),
+                    "identity");
+            d.public_key = std::move(key);
             server.hub.attach(shared_from_this(), std::move(d));
         } catch (const Rejected& e) {
             error = e.what();
@@ -87,7 +91,7 @@ public:
             auto binary = socket.got_binary();
             auto data = beast::buffers_to_string(buffer.data());
             buffer.consume(buffer.size());
-            if (binary && data.starts_with('P') && data.size() <= 1 + mtu) {
+            if (binary && data.starts_with('P') && data.size() <= network_limit) {
                 packet_bytes += data.size();
                 if (packet_bytes > 32 * 1024 * 1024)
                     continue;
@@ -100,7 +104,7 @@ public:
                 if (data.size() > 2048 || ++events > 1200)
                     break;
                 auto op = str(parse(data), "op");
-                if (op != "input" && op != "seen" && ++commands > 40)
+                if (op != "pair_ready" && ++commands > 40)
                     break;
             }
             server.hub.message(*this, std::move(data), binary);

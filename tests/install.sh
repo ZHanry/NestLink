@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Exercise the systemd package on a fresh, disposable Ubuntu runner.
 set -euo pipefail
-[[ $EUID == 0 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux ]]
+[[ $EUID == 0 ]]
+if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_OS:-} != Linux ]]; then
+    [[ -f /run/nestlink-disposable && $(systemd-detect-virt --vm) == qemu ]] ||
+        { echo "Requires a disposable Ubuntu runner or an explicitly marked throwaway QEMU guest." >&2; exit 1; }
+fi
 [[ ! -e /var/lib/nestlink && ! -e /etc/nestlink && ! -e /usr/lib/nestlink && ! -e /etc/caddy/Caddyfile ]]
+[[ $# == 1 ]]
 archive=$(realpath "$1")
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
@@ -11,7 +16,14 @@ tar -xzf "$archive"
 cd NestLink-*-server
 version=$(cat VERSION)
 [[ $(bin/"$(dpkg --print-architecture)" --version) == "$version" ]]
-# First exercise a regular install with no gateway or packages prepared.
+# Reject an unrecognized data directory before changing any files or starting services.
+mkdir /var/lib/nestlink
+echo console.example.localhost >/var/lib/nestlink/.nestlink
+echo untouched >/var/lib/nestlink/nestlink.db
+if bash install.sh console.example.localhost; then echo 'Replaced existing data' >&2; exit 1; fi
+[[ $(cat /var/lib/nestlink/nestlink.db) == untouched && ! -e /etc/nestlink && ! -e /usr/lib/nestlink && ! -e /etc/caddy/Caddyfile ]]
+mv /var/lib/nestlink "$root/unrecognized"
+# Exercise a regular install with no gateway or packages prepared.
 bash install.sh console.example.localhost
 systemctl is-active --quiet caddy
 systemctl is-active --quiet nestlink.service

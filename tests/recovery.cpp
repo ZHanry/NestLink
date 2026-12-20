@@ -1,3 +1,4 @@
+#include "test_profile.hpp"
 #include "runtime.hpp"
 #include <iostream>
 
@@ -5,25 +6,6 @@ using namespace nl;
 using namespace nl::win;
 
 namespace {
-class TemporaryUser {
-    HKEY key{};
-    wstring name = LR"(Software\NestLink-Test-)" + random_name();
-
-public:
-    TemporaryUser() {
-        check(RegCreateKeyExW(HKEY_CURRENT_USER, name.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
-                              KEY_ALL_ACCESS, nullptr, &key, nullptr) == ERROR_SUCCESS,
-              "test registry");
-        check(RegOverridePredefKey(HKEY_CURRENT_USER, key) == ERROR_SUCCESS, "test profile");
-    }
-
-    ~TemporaryUser() {
-        RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
-        RegCloseKey(key);
-        RegDeleteTreeW(HKEY_CURRENT_USER, name.c_str());
-    }
-};
-
 class LocalPort {
     SOCKET s = INVALID_SOCKET;
 
@@ -37,7 +19,7 @@ public:
         s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(s != INVALID_SOCKET &&
                   bind(s, reinterpret_cast<sockaddr*>(&endpoint), sizeof(endpoint)) == 0 &&
-                  listen(s, 1) == 0,
+                  listen(s, 8) == 0,
               "test service");
         int n = sizeof(endpoint);
         check(getsockname(s, reinterpret_cast<sockaddr*>(&endpoint), &n) == 0, "test service port");
@@ -101,19 +83,34 @@ struct App {
 };
 
 void user_profile() {
-    Profile p;
-    p.address = "https://test.example";
-    p.user = "alice";
+    check(!starts_at_login() && set_start_at_login(true) && starts_at_login() &&
+              set_start_at_login(false) && !starts_at_login(),
+          "startup preference in test registry");
+    auto p = Profile::device("https://test.example", "alice");
     p.token = utf8(random_name() + random_name());
     p.id = utf8(random_name()).substr(0, 16);
     p.remember = true;
     p.allow = false;
-    p.tunnels.push_back({{"id", p.id}, {"port", 3000}, {"label", "demo"}, {"host", "127.0.0.1"}});
+    p.tunnels.push_back({{"id", p.id},
+                         {"port", 3000},
+                         {"label", "demo"},
+                         {"protocol", "http"},
+                         {"revision", p.id},
+                         {"host", "127.0.0.1"}});
     check(p.save(), "DPAPI write");
     auto loaded = Profile::load();
     check(loaded.token == p.token && !loaded.allow && !loaded.target(p.id).empty(), "DPAPI read");
     loaded.forget();
     check(Profile::load().token.empty(), "DPAPI forget");
+    auto restored = Profile::device(" HTTPS://TEST.EXAMPLE:443/ ", p.user);
+    check(restored.address == p.address, "same origin with explicit default port");
+    check(restored.identity.public_key == p.identity.public_key && restored.device_key == p.device_key &&
+              restored.token.empty() && !restored.allow,
+          "stable identity without remembered login");
+    check(Profile::device("https://other.example", p.user).device_key != p.device_key, "origin isolation");
+    restored.trusted["peer"] = "sample";
+    restored.bind("0123456789abcdef");
+    check(restored.trusted.empty() && restored.tunnels.empty(), "removed device inherited permissions");
 }
 
 void recovery(const string& url, const string& password) {
@@ -121,7 +118,7 @@ void recovery(const string& url, const string& password) {
     check(!endpoint.tls && endpoint.host == L"127.0.0.1", "Loopback test only");
     LocalPort local;
     auto label = "site-" + utf8(random_name()).substr(0, 8);
-    string token;
+    string token, public_key;
     {
         App app;
         auto& rt = app.runtime;
@@ -133,13 +130,30 @@ void recovery(const string& url, const string& password) {
         }
         app.wait([&] { return rt.online() && !rt.state.empty(); });
         token = rt.profile.token;
-        rt.publish(label, Target{"127.0.0.1", local.port});
+        public_key = rt.profile.identity.public_key;
+        rt.publish(label, Target{"127.0.0.1", local.port}, "http", false, "");
         app.wait([&] { return app.published(label); });
         check(Profile::load().tunnels.size() == 1, "route not saved");
+        auto saved = Profile::load().tunnels.front();
+        auto code = str(saved, "access");
+        auto id = str(saved, "id");
+        check(hex_id(code, 32), "protected defaults");
+        rt.pause_route(saved);
+        app.wait([&] { return !app.published(label); });
+        check(!Profile::load().target(id).empty(), "paused configuration retained");
+        rt.publish(label, Target{"127.0.0.1", local.port}, "http", false, "", id, true);
+        app.wait([&] { return !rt.publishing; });
+        auto updated = Profile::load().target(id);
+        check(!updated.empty() && str(updated, "access") != code, "rotation");
+        updated["paused"] = true;
+        rt.pause_route(updated);
+        app.wait([&] { return app.published(label); });
         {
             // Simulate a broken link by replacing the server-side connection.
             Wire duplicate(endpoint, false);
-            duplicate.send(Json{{"op", "auth"}, {"version", version}, {"token", token}}.dump());
+            duplicate.send(
+                Json{{"op", "auth"}, {"version", version}, {"token", token}, {"publicKey", public_key}}
+                    .dump());
             check(str(parse(duplicate.receive().data), "op") == "welcome", "could not replace link");
             app.wait([&] { return rt.status == Status::offline; });
             duplicate.close();
@@ -162,7 +176,8 @@ void recovery(const string& url, const string& password) {
         check(Profile::load().token.empty(), "session still local");
     }
     Wire expired(endpoint, false);
-    expired.send(Json{{"op", "auth"}, {"version", version}, {"token", token}}.dump());
+    expired.send(
+        Json{{"op", "auth"}, {"version", version}, {"token", token}, {"publicKey", public_key}}.dump());
     check(str(parse(expired.receive().data), "code") == "unauthorized", "logout not enforced");
     std::cout << "PASS: forced disconnect, reconnect, restart, route recovery and logout\n";
 }

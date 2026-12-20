@@ -1,0 +1,228 @@
+
+#include "transfer.hpp"
+#include <filesystem>
+
+namespace nl::win {
+namespace {
+bool valid_name(string_view name) {
+    if (name.empty() || name.size() > 192 || name.front() == ' ' || name.back() == ' ' ||
+        name.back() == '.' || name.find_first_of("\\/:*?\"<>|") != string_view::npos ||
+        name.find("\xe2\x80") != string_view::npos || name.find("\xe2\x81") != string_view::npos ||
+        std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; }))
+        return false;
+    auto bare = wide(name.substr(0, name.find('.')));
+    CharUpperBuffW(bare.data(), static_cast<DWORD>(bare.size()));
+    return bare != L"CON" && bare != L"PRN" && bare != L"AUX" && bare != L"NUL" &&
+           !(bare.size() == 4 && (bare.starts_with(L"COM") || bare.starts_with(L"LPT")) &&
+             iswdigit(bare[3]));
+}
+
+bool selected_file(const wstring& path) {
+    return path.size() >= 4 && iswalpha(path[0]) && path[1] == L':' && path[2] == L'\\' &&
+           path.find(L':', 2) == wstring::npos && path.find(L'\0') == wstring::npos &&
+           valid_name(utf8(std::filesystem::path(path).filename().wstring()));
+}
+
+bool mark_internet(const wstring& path) {
+    Handle zone(CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!zone)
+        return false;
+    constexpr char data[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    DWORD count{};
+    return WriteFile(zone.value, data, sizeof(data) - 1, &count, nullptr) && count == sizeof(data) - 1;
+}
+} // namespace
+
+Transfer::~Transfer() {
+    file.reset();
+    if (!partial.empty())
+        DeleteFileW(partial.c_str());
+    SecureZeroMemory(text.data(), text.size());
+    for (auto& [at, block] : blocks)
+        SecureZeroMemory(block.data(), block.size());
+}
+
+std::shared_ptr<Transfer> Transfer::offer(const Json& j) {
+    auto result = std::make_shared<Transfer>();
+    result->id = str(j, "id");
+    result->clipboard = str(j, "type") == "text";
+    result->name = str(j, "name");
+    result->size = number(j, "size");
+    if (!hex_id(result->id) || result->size < 0 ||
+        (result->clipboard
+             ? result->size == 0 || result->size > text_limit
+             : str(j, "type") != "file" || !valid_name(result->name) || result->size > file_limit))
+        return {};
+    result->incoming = true;
+    result->deadline = Clock::now() + 90s;
+    return result;
+}
+
+std::shared_ptr<Transfer> Transfer::send_file(const wstring& path) {
+    if (!selected_file(path))
+        return {};
+    auto result = std::make_shared<Transfer>();
+    result->file = Handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                      FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    LARGE_INTEGER length{};
+    if (!result->file || GetFileType(result->file.value) != FILE_TYPE_DISK ||
+        !GetFileSizeEx(result->file.value, &length) || length.QuadPart < 0 || length.QuadPart > file_limit)
+        return {};
+    result->id = utf8(random_name()).substr(0, 16);
+    result->name = utf8(std::filesystem::path(path).filename().wstring());
+    result->size = static_cast<int>(length.QuadPart);
+    result->deadline = Clock::now() + 90s;
+    return result;
+}
+
+std::shared_ptr<Transfer> Transfer::send_text(string content) {
+    if (content.empty() || content.size() > text_limit || content.find('\0') != string::npos ||
+        wide(content).empty())
+        return {};
+    auto result = std::make_shared<Transfer>();
+    result->id = utf8(random_name()).substr(0, 16);
+    result->size = static_cast<int>(content.size());
+    result->clipboard = true;
+    result->text = std::move(content);
+    result->deadline = Clock::now() + 90s;
+    return result;
+}
+
+Json Transfer::description() const {
+    return {{"kind", "offer"},
+            {"type", clipboard ? "text" : "file"},
+            {"name", name},
+            {"size", size},
+            {"id", id}};
+}
+
+bool Transfer::accept(const wstring& path) {
+    if (!incoming || opened || Clock::now() >= deadline)
+        return false;
+    if (!clipboard) {
+        if (!selected_file(path) || GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+            return false;
+        auto tmp = path + L".nestlink-" + random_name() + L".part";
+        file = Handle(CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+                                  nullptr));
+        if (!file)
+            return false;
+        partial = std::move(tmp);
+        destination = path;
+    }
+    opened = true;
+    deadline = Clock::now() + 30s;
+    return true;
+}
+
+bool Transfer::advance(const std::function<bool(string)>& send) {
+    // Bound the in-flight window to 128 KiB even for large files and slow disks.
+    while ((offset < size && offset - confirmed < 4 * static_cast<int>(chunk)) || (!size && !empty_sent)) {
+        int count = std::min(size - offset, static_cast<int>(chunk));
+        string data(count, 0);
+        if (clipboard)
+            data = text.substr(offset, count);
+        else if (count) {
+            DWORD n{};
+            if (!ReadFile(file.value, data.data(), count, &n, nullptr) || n != static_cast<DWORD>(count))
+                return false;
+        }
+        string packet = "B" + id;
+        for (int shift : {24, 16, 8, 0})
+            packet.push_back(static_cast<char>((offset >> shift) & 255));
+        packet += data;
+        blocks.emplace(offset, packet);
+        if (!send(std::move(packet)))
+            return false;
+        offset += count;
+        if (!count)
+            empty_sent = true;
+    }
+    return true;
+}
+
+bool Transfer::reply(int received, const std::function<bool(string)>& send) {
+    if (incoming || complete || Clock::now() >= deadline)
+        return false;
+    if (!opened) {
+        if (received != -1)
+            return false;
+        opened = true;
+    } else {
+        if (received > offset || received < 0 || (received != size && received % chunk))
+            return false;
+        if (size && received <= confirmed)
+            return true;
+        confirmed = received;
+        complete = confirmed == size;
+        while (!blocks.empty() && (complete || blocks.begin()->first < confirmed))
+            blocks.erase(blocks.begin());
+    }
+    deadline = Clock::now() + 30s;
+    retry_at = Clock::now() + 3s;
+    return advance(send);
+}
+
+bool Transfer::retry(Clock::time_point now, const std::function<bool(string)>& send) {
+    if (incoming || complete || retry_at == Clock::time_point{} || now < retry_at)
+        return true;
+    // One replay over the ordered relay per stalled window. The receiver de-duplicates offsets.
+    retry_at = {};
+    for (auto& [at, block] : blocks)
+        if (!send(block))
+            return false;
+    return true;
+}
+
+int Transfer::receive(string_view data) {
+    if (!incoming || !opened || done() || Clock::now() >= deadline || data.size() < 4)
+        return -1;
+    uint32_t position = 0;
+    for (unsigned char c : data.substr(0, 4))
+        position = (position << 8) | c;
+    data.remove_prefix(4);
+    if (position > static_cast<unsigned>(size) || (position == static_cast<unsigned>(size) && size) ||
+        position % chunk || position >= offset + 4 * chunk ||
+        data.size() != std::min<size_t>(size - position, chunk))
+        return -1;
+    int at = static_cast<int>(position);
+    if (at < offset)
+        return offset;
+    blocks.try_emplace(at, data);
+    while (!blocks.empty() && blocks.begin()->first == offset) {
+        if (!append(blocks.begin()->second))
+            return -1;
+        blocks.erase(blocks.begin());
+    }
+    return offset;
+}
+
+bool Transfer::append(string_view data) {
+    if (clipboard)
+        text.append(data);
+    else if (!data.empty()) {
+        DWORD count{};
+        if (!WriteFile(file.value, data.data(), static_cast<DWORD>(data.size()), &count, nullptr) ||
+            count != data.size())
+            return false;
+    }
+    offset += static_cast<int>(data.size());
+    deadline = Clock::now() + 30s;
+    empty_sent = true;
+    if (offset == size) {
+        if (clipboard) {
+            if (text.find('\0') != string::npos || wide(text).empty())
+                return false;
+        } else {
+            file.reset();
+            if (!mark_internet(partial) ||
+                !MoveFileExW(partial.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH))
+                return false;
+            partial.clear();
+        }
+        complete = true;
+    }
+    return true;
+}
+} // namespace nl::win

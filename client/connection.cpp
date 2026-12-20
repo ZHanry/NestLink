@@ -71,13 +71,40 @@ struct Request {
 };
 } // namespace
 
-Json login(const Endpoint& ep, const string& user, const string& password, const string& name) {
-    check(username(user) && !password.empty() && password.size() <= 256 && display_name(name),
+int check_site(const string& url, const string& access) {
+    auto ep = Endpoint::from(url);
+    check(ep.tls, "https");
+    auto probe = [&](LPCWSTR verb) {
+        Request request(ep, verb, L"/");
+        if (!access.empty()) {
+            check(hex_id(access, 32), "protection");
+            auto header = L"X-NestLink-Access: " + wide(access) + L"\r\n";
+            http_check(
+                WinHttpAddRequestHeaders(request.request.value, header.c_str(), static_cast<DWORD>(-1),
+                                         WINHTTP_ADDREQ_FLAG_REPLACE | WINHTTP_ADDREQ_FLAG_ADD) != FALSE);
+        }
+        // Read response headers only. Redirects stay disabled, including on fallback.
+        return static_cast<int>(request.send());
+    };
+    auto status = probe(L"HEAD");
+    return status == 405 || status == 501 ? probe(L"GET") : status;
+}
+
+Json login(const Endpoint& ep, const Profile& device, const string& password, const string& name) {
+    check(device.address == ep.url && hex_id(device.device_key, 64) &&
+              hex_id(device.identity.public_key, 130),
+          "identity");
+    check(username(device.user) && !password.empty() && password.size() <= 256 && display_name(name),
           "credentials");
     Request request(ep, L"POST", L"/api/login");
-    auto body =
-        Json{{"user", user}, {"password", password}, {"name", name}, {"version", version}, {"web", false}}
-            .dump();
+    auto body = Json{{"user", device.user},
+                     {"password", password},
+                     {"name", name},
+                     {"version", version},
+                     {"web", false},
+                     {"deviceKey", device.device_key},
+                     {"publicKey", device.identity.public_key}}
+                    .dump();
     DWORD status = request.send(body);
     SecureZeroMemory(body.data(), body.size());
     string data;
@@ -97,7 +124,7 @@ Json login(const Endpoint& ep, const string& user, const string& password, const
         throw Failure("limit");
     if (status != 200) {
         auto error = str(j, "error");
-        if (error == "version" || error == "device_limit")
+        if (error == "version" || error == "device_limit" || error == "identity")
             throw Failure(error);
         throw Failure("server");
     }
@@ -154,7 +181,7 @@ Message Wire::receive(size_t limit) {
         check(code == NO_ERROR && type != WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE, "disconnect");
         msg.binary = type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE ||
                      type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE;
-        check(msg.data.size() + size <= (msg.binary ? limit : std::min(limit, max_text)), "server");
+        check(msg.data.size() + size <= (msg.binary ? limit : std::min(limit, max_snapshot)), "server");
         msg.data.append(block.data(), size);
         if (type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE ||
             type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE)
@@ -226,9 +253,11 @@ void Link::writer(Wire& wire) {
     wire.close();
 }
 
-void Link::connect(const Endpoint& ep, const string& token, const std::function<void(Message)>& consume) {
+void Link::connect(const Endpoint& ep, const string& token, const std::function<void(Message)>& consume,
+                   const string& public_key) {
     Wire wire(ep, false);
-    wire.send(Json{{"op", "auth"}, {"version", version}, {"token", token}}.dump());
+    wire.send(
+        Json{{"op", "auth"}, {"version", version}, {"token", token}, {"publicKey", public_key}}.dump());
     // Start the watchdog before receiving the welcome message. A lost route
     // after the HTTP upgrade must not hold the client in "connecting".
     std::jthread sender([&] { writer(wire); });

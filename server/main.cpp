@@ -20,12 +20,21 @@ Server::Server(const Json& cfg)
     , hub(db, domain) {
     if (!port(port_number) || !hex_id(gateway, 64) || domain.empty() || domain.size() > 210)
         throw std::runtime_error("Invalid port, domain or gateway key");
+    db.rows("UPDATE access_log SET ended=?, reason='restart' WHERE ended IS NULL", {std::to_string(now())});
+    hub.stun_port = number(cfg, "stunPort", 0);
+    if (hub.stun_port && (!port(hub.stun_port) || hub.stun_port < 1024))
+        throw std::runtime_error("Invalid STUN port");
     auto web = str(cfg, "web");
     files["/"] = {read(web + "/index.html"), "text/html; charset=utf-8"};
-    files["/app.js"] = {read(web + "/app.js"), "text/javascript; charset=utf-8"};
+    for (auto name : {"app.js", "channel.js", "remote.js", "exchange.js"})
+        files[string("/") + name] = {read(web + "/" + name), "text/javascript; charset=utf-8"};
     files["/style.css"] = {read(web + "/style.css"), "text/css; charset=utf-8"};
     files["/icon.svg"] = {read(web + "/icon.svg"), "image/svg+xml"};
-    hub.stop_streams = [this](const string& route) { cancel_routes(route); };
+    hub.start_mapping = [this](const Route& r) { return start_mapping(r); };
+    hub.stop_streams = [this](const string& route) {
+        clear_visits(route);
+        cancel_routes(route);
+    };
 }
 
 void close(Stream& stream) {
@@ -63,6 +72,7 @@ awaitable<void> Server::maintenance() {
         hub.expire();
         if (++ticks % 20 == 0) {
             db.remove_expired();
+            clear_visits({});
             std::erase_if(limits, [](const auto& item) {
                 return item.second.empty() || item.second.back() + 60s < Clock::now();
             });
@@ -71,9 +81,7 @@ awaitable<void> Server::maintenance() {
 }
 
 static void bootstrap(const string& dbfile, bool reset) {
-    Store db(dbfile);
-    if (!db.account("admin").user.empty() && !reset)
-        throw std::runtime_error("Administrator already exists");
+    Store db(dbfile, !reset);
     auto password = random_hex(12);
     Account a{"admin", random_hex(16), {}, true};
     a.hash = derive(password, a.salt);
@@ -110,6 +118,8 @@ int main(int argc, char** argv) {
             if (error)
                 std::rethrow_exception(error);
         };
+        if (server.hub.stun_port)
+            asio::co_spawn(server.io, server.binding(), fatal);
         asio::co_spawn(server.io, server.listen(), fatal);
         asio::co_spawn(server.io, server.maintenance(), fatal);
         server.io.run();

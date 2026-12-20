@@ -1,12 +1,16 @@
 #pragma once
 #include "media.hpp"
 #include "network.hpp"
+#include "mesh.hpp"
 #include "tunnel.hpp"
+#include "windows_logon.hpp"
+#include "transfer.hpp"
 
 namespace nl::win {
+bool write_clipboard(HWND owner, const wstring& text);
 constexpr UINT dispatch_message = WM_APP + 20;
 enum class Status { signed_out, signing_in, connecting, online, offline };
-enum class CallState { idle, requesting, waiting, invited, accepting, hosting, viewing };
+enum class CallState { idle, requesting, waiting, invited, accepting, hosting, viewing, recovering };
 
 class Runtime {
     HWND window{};
@@ -18,14 +22,49 @@ class Runtime {
     std::shared_ptr<Link> link;
     std::shared_ptr<Host> host;
     Control control;
+    bool choosing{};
+    std::shared_ptr<Transfer> transfer;
+    void exchange_event(const Json& j);
+    void exchange_data(string_view packet);
+    void finish_transfer(const string& reason, bool cancel = false);
+    void offer(std::shared_ptr<Transfer> pending);
+    std::atomic<std::shared_ptr<WindowsLogon>> logon;
+    string login_request;
+    Clock::time_point login_timeout{};
+    bool may_unlock() const;
+    void windows_event(const Json& j);
+    void stop_login();
+    void bridge_login(const string& id);
+    std::atomic<std::shared_ptr<Channel>> remote;
+    std::atomic<uint64_t> media_epoch{};
+    bool as_host{}, verified{}, save_grant{}, resumed{}, local_locked{}, direct_path{};
+    string local_nonce, stun, input_grant;
+    int input_sequence{};
+    int last_frame{};
+    Clock::time_point proof_deadline{}, assist_deadline{};
+    void announce();
+    void remote_event(const Json& j);
+    void start_call(const Json& j);
+    void remote_data(uint64_t epoch, string data);
+    void remote_command(const Json& j);
+    void rights();
+    void begin_host();
+    void disconnect_call();
+    void stop_media();
+    void tick_call();
     std::atomic<std::shared_ptr<Adapter>> adapter;
+    std::atomic<std::shared_ptr<Mesh>> mesh;
+    void stop_mesh();
+    unsigned check_number{};
     std::vector<std::weak_ptr<Tunnel>> streams;
     std::atomic<uint64_t> generation{};
     int retries{};
     bool restoring{};
 
     Clock::time_point retry_at{}, drop_at{}, call_timeout{};
-    std::optional<std::pair<string, Target>> publication;
+    std::optional<Json> publication;
+    void published(const Json& result);
+    void check_share(const Json& request);
 
     bool post(std::function<void()> fn, size_t weight = 0);
     void persist();
@@ -47,7 +86,29 @@ public:
     CallState call = CallState::idle;
     Json state;
     string sid, peer, problem;
-    bool web_peer{};
+    bool web_peer{}, temporary{}, controlling{}, locked{}, lock_access{}, trusted_peer{};
+    string peer_id, peer_key, peer_user, assist_code;
+    int screen{}, screen_count{1};
+
+    bool direct() const { return direct_path; }
+
+    bool hosting() const { return as_host && call != CallState::idle; }
+
+    bool can_trust() const { return !web_peer && !temporary && peer_user == profile.user; }
+
+    string fingerprint() const;
+    void permission(bool enabled);
+    void untrust(const string& id);
+    void desktop_changed();
+    void set_lock_access(bool enabled);
+    void unlock();
+    void share_menu(HWND owner);
+    wstring transfer_label() const;
+
+    bool authenticating() const { return logon.load() != nullptr || !login_request.empty(); }
+
+    void suspend();
+    void select_screen(int index);
     int joining{}, network{};
     string address;
     bool publishing{};
@@ -65,14 +126,19 @@ public:
     void sign_in(string url, string user, string password, bool remember);
     void sign_out();
     void reconnect();
-    void ask(const string& id);
-    void answer(bool allow);
+    void ask(const string& id, const string& code = {});
+    void answer(bool allow, bool operate = true, bool remember = false);
     void end();
     void allow(bool enabled);
     void input(Json event);
     void join(int id, const string& name = {});
     void leave();
-    void publish(string label, Target target);
+    Connectivity connectivity(const string& device) const;
+    void probe(const string& id);
+    void check_application(const string& id, int port, bool udp = false);
+    void publish(string name, Target target, const string& protocol, bool open, const string& source,
+                 const string& id = {}, bool rotate = false);
+    void pause_route(const Json& route);
     void unpublish(const string& id);
     bool tell(const Json& j);
     void error(const string& code);

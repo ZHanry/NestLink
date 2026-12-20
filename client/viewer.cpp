@@ -31,6 +31,29 @@ void Viewer::open(const wstring& peer, std::function<void(Json)> send, std::func
     SetForegroundWindow(handle);
 }
 
+void Viewer::sync(bool operate, bool hidden, bool offline, bool p2p, int selected, int count,
+                  bool can_unlock, bool active, const wstring& transfer) {
+    share = transfer;
+    unlock = can_unlock;
+    authenticating = active;
+    control = operate;
+    locked = hidden;
+    recovering = offline;
+    direct = p2p;
+    displays = count;
+    if (locked || recovering || monitor != selected)
+        picture = {};
+    if (!control || locked || recovering || monitor != selected) {
+        pending_move = drag = false;
+        last_x = last_y = -1;
+        if (window && GetCapture() == window)
+            ReleaseCapture();
+    }
+    monitor = selected;
+    if (window)
+        InvalidateRect(window, nullptr, FALSE);
+}
+
 void Viewer::show(Picture p) {
     if (!window)
         return;
@@ -53,9 +76,9 @@ void Viewer::close() {
 void Viewer::toggle() {
     if (!full) {
         GetWindowRect(window, &restore);
-        MONITORINFO monitor{sizeof(monitor)};
-        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
-        auto r = monitor.rcMonitor;
+        MONITORINFO info{sizeof(info)};
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info);
+        auto r = info.rcMonitor;
         SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
     } else {
@@ -114,14 +137,40 @@ void Viewer::paint(HDC dc) {
     RECT bar{0, 0, w, picture.width ? header : bounds.bottom};
     float width = w / scale;
     canvas.begin(dc, bar, static_cast<float>(dpi));
+    login = {};
     if (!picture.width) {
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
-        canvas.text({0, 0, width, bounds.bottom / scale}, L"正在等待对方的画面…", 16, white, false,
-                    Align::center);
+        canvas.text({0, 0, width, bounds.bottom / scale},
+                    recovering         ? L"网络暂时中断，正在恢复会话…"
+                    : authenticating   ? L"请在 Windows 远程桌面窗口中完成身份验证"
+                    : locked && unlock ? L"对方已锁屏，请使用对方电脑的 Windows 凭据登录"
+                    : locked           ? L"对方已锁屏或处于安全桌面，解锁后自动继续"
+                                       : L"正在等待对方的画面…",
+                    16, white, false, Align::center);
+    }
+    if (locked && unlock && !authenticating && !recovering) {
+        login = {width / 2 - 115, bounds.bottom / scale / 2 + 32, 230, 42};
+        canvas.rect(login, purple, 9);
+        canvas.text(login, L"使用 Windows 身份验证", 14, white, true, Align::center);
     }
     canvas.rect({0, 0, width, 48}, 0x25263b);
-    canvas.circle(20, 24, 4, 0x64dbb6);
-    canvas.text({34, 0, width - 260, 48}, name, 14, white, true);
+    canvas.circle(20, 24, 4, recovering ? 0xf1bf69 : 0x64dbb6);
+    auto state = wstring(control ? L"可操作" : L"仅查看") + (recovering ? L" · 重连中"
+                                                             : direct   ? L" · 直连"
+                                                                        : L" · 中继");
+    canvas.text({34, 0, width - (displays > 1 ? 427 : 333), 48},
+                width >= 630 ? name + L"   " + state : state, 13, white, true);
+    if (!locked && !recovering) {
+        float offset = displays > 1 ? 391.f : 301.f;
+        canvas.rect({width - offset, 8, 80, 32}, share == L"待接收" ? purple : 0x403e58, 7);
+        canvas.text({width - offset, 8, 80, 32}, share, 13, white, true, Align::center);
+    }
+    if (displays > 1) {
+        canvas.rect({width - 301, 8, 88, 32}, 0x403e58, 7);
+        canvas.text({width - 301, 8, 88, 32},
+                    L"屏幕 " + std::to_wstring(monitor + 1) + L"/" + std::to_wstring(displays), 13, white,
+                    true, Align::center);
+    }
     canvas.icon(full ? Icon::shrink : Icon::full, width - 194, 16, 16, white);
     canvas.text({width - 172, 0, 68, 48}, full ? L"退出全屏" : L"全屏", 13, white);
     canvas.rect({width - 98, 8, 86, 32}, 0xbc3e55, 7);
@@ -136,19 +185,33 @@ void Viewer::flush_move() {
 
 void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp) {
     auto x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+    if (unlock && locked && !authenticating && input && msg == WM_LBUTTONDOWN) {
+        auto scale = GetDpiForWindow(window) / 96.f;
+        if (login.contains(x / scale, y / scale)) {
+            input({{"kind", "unlock"}});
+            return;
+        }
+    }
     if (y < header && !drag && msg != WM_MOUSEWHEEL) {
         if (msg == WM_LBUTTONDOWN) {
             RECT r{};
             GetClientRect(window, &r);
             auto offset = MulDiv(r.right - x, 96, GetDpiForWindow(window));
+            auto share_right = displays > 1 ? 311 : 221;
+            if (!locked && !recovering && offset >= share_right && offset <= share_right + 80 && input) {
+                input({{"kind", "share"}});
+                return;
+            }
             if (offset >= 12 && offset <= 98)
                 end();
             else if (offset > 102 && offset <= 204)
                 toggle();
+            else if (offset >= 213 && offset <= 301 && displays > 1 && input)
+                input({{"kind", "select"}, {"screen", (monitor + 1) % displays}});
         }
         return;
     }
-    if (!picture.width || !input)
+    if (!picture.width || !input || !control || recovering || locked)
         return;
     if (msg == WM_MOUSEWHEEL) {
         flush_move();
@@ -216,7 +279,8 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             flush_move();
             return 0;
         case WM_GETMINMAXINFO:
-            reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {480, 320};
+            reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {MulDiv(565, GetDpiForWindow(window), 96),
+                                                                 320};
             return 0;
         case WM_CLOSE:
             end();
@@ -260,7 +324,7 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             flush_move();
-            if (picture.width && input)
+            if (picture.width && input && control && !recovering && !locked)
                 input({{"kind", "key"},
                        {"key", static_cast<unsigned>(wp)},
                        {"down", down},

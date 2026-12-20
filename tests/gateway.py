@@ -128,7 +128,7 @@ def check(ca, where):
         session = test.login((where / "password").read_text().strip(), "Gateway")
         async with test.link() as host:
             await test.attach(host, session)
-            await test.send(host, "publish", label="music", port=3000)
+            await test.send(host, "publish", protocol="http", public=True, label="music", port=3000)
             entry = await test.get(host, "published")
             entry.pop("op")
             await test.send(host, "enable", **entry)

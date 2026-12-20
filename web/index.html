@@ -7,7 +7,10 @@
   <title>NestLink · 控制台</title>
   <link rel="icon" href="/icon.svg">
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/channel.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/remote.js"></script>
+  <script defer src="/exchange.js"></script>
 </head>
 <body>
   <main id="login">
@@ -51,16 +54,22 @@
     </aside>
     <section class="page">
       <header><div><h1 id="title"></h1><p id="description"></p></div><div id="summary"></div></header>
+      <div id="remote-actions" class="actions">
+        <button data-action="history">访问记录</button>
+        <button data-action="assist">临时协助</button>
+      </div>
       <div id="content"></div>
     </section>
   </main>
   <dialog id="modal"><div id="modal-body"></div></dialog>
   <section id="viewer" hidden aria-label="远控窗口">
     <div class="viewer-bar">
-      <strong id="peer"></strong><span id="frame-status" role="status"></span>
+      <strong id="peer"></strong><span id="access"></span>
+      <span id="frame-status" role="status"></span><button id="monitor" data-action="monitor" hidden>切换屏幕</button>
+      <button id="transfer" disabled>传递</button>
       <button data-action="full">全屏</button><button data-action="end" class="danger">结束远控</button>
     </div>
-    <div class="stage"><canvas id="screen" width="1280" height="720" tabindex="0" aria-label="远程桌面"></canvas></div>
+    <div class="stage"><span id="cover" role="status" hidden></span><canvas id="screen" width="1280" height="720" tabindex="0" aria-label="远程桌面"></canvas></div>
   </section>
   <div id="toast" role="status" hidden></div>
 </body>

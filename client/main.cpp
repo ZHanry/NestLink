@@ -12,7 +12,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
     std::unique_ptr<LPWSTR, decltype(&LocalFree)> command(args, LocalFree);
     if (count == 5 && wstring_view(args[1]) == L"--adapter")
         return installed() ? adapter_main(args[2], args[3], args[4]) : 1;
-    if (count != 1)
+    bool startup = count == 2 && wstring_view(args[1]) == L"--tray";
+    if (count != 1 && !startup)
         return 1;
     if (elevated()) {
         MessageBoxW(nullptr, L"请用普通用户权限打开 NestLink。组网时会单独请求网卡授权。", L"NestLink",
@@ -21,7 +22,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
     }
     Handle single(CreateMutexW(nullptr, FALSE, LR"(Local\NestLink.Native.Desktop)"));
     if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (auto window = FindWindowW(window_class, nullptr))
+        if (auto window = FindWindowW(window_class, nullptr); window && !startup)
             PostMessageW(window, bring_message, 0, 0);
         return 0;
     }
@@ -36,7 +37,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
         MessageBoxW(nullptr, L"无法打开窗口，请检查 Windows 显示组件。", L"NestLink", MB_ICONERROR);
         return 1;
     }
-    ShowWindow(window, show);
+    if (!startup || !app.can_hide())
+        ShowWindow(window, show);
     UpdateWindow(window);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

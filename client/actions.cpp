@@ -15,13 +15,21 @@ wstring explain(const string& code) {
         {"websocket", L"长连接失败，请检查服务端网关。"},
         {"disconnect", L"网络中断，正在自动重连。"},
         {"limit", L"尝试次数较多，请稍后再试。"},
+        {"transfer", L"文件无法打开。请选择本地文件，最大 128 MB，并使用新文件名保存。"},
+        {"clipboard", L"请先复制文字，最多 64 KB。"},
+        {"rdp", L"远程桌面未就绪，请确认已开启 Windows 远程桌面和网络级别身份验证。"},
+        {"identity", L"本机设备密钥不可用。请检查 Windows 用户配置。"},
+        {"crypto", L"无法建立端到端加密连接，请检查两端版本。"},
         {"save", L"无法保存登录信息，下次需要重新登录。"},
         {"disabled", L"对方已暂停远程控制。"},
         {"busy", L"设备已有远控会话，请稍后重试。"},
         {"denied", L"请求被拒绝或已取消。"},
         {"timeout", L"等待响应超时，请重试。"},
-        {"locked", L"桌面已锁定或无法访问，远控已结束。"},
-        {"input", L"Windows 已阻止远程输入，远控已结束。"},
+        {"locked", L"对方已锁屏。请用获授权的 Windows 设备连接，或等待对方解锁。"},
+        {"assist", L"协助码无效、已用过或已过期。请对方重新生成。"},
+        {"revoked", L"对方已撤销访问授权。"},
+        {"expired_call", L"上一次远控已经结束。如需继续，请重新连接。"},
+        {"input", L"Windows 已阻止远程输入，已切换为仅查看。"},
         {"capture", L"无法读取桌面，请检查显示器及桌面状态。"},
         {"codec", L"无法处理画面，请检查 Windows 图像组件。"},
         {"frame", L"收到的画面无效，已中断远控。"},
@@ -32,7 +40,14 @@ wstring explain(const string& code) {
         {"adapter", L"网卡未能启动，请确认系统授权并重试。"},
         {"route", L"无法分配虚拟地址，请检查本机已有的 VPN 或路由。"},
         {"conflict", L"名称已被使用，请换一个。"},
+        {"protection", L"请先设置访问保护，或主动选择完全公开。"},
+        {"bind", L"公网端口被占用，已暂停。请编辑隧道，更换端口。"},
         {"target", L"请检查目标地址和网址前缀，前缀最长 32 位。"},
+        {"policy", L"当前设备不在授权范围内。"},
+        {"service", L"此端口未授权或设备已断开，请检查服务授权。"},
+        {"guest", L"找不到这个账号，请确认对方已在同一服务器注册。"},
+        {"service_limit", L"每个网络最多授权 32 项服务。"},
+        {"forbidden", L"没有执行此操作的权限。"},
         {"unreachable", L"无法连接，请检查服务地址、端口和防火墙。"},
         {"network_limit", L"网络数量已达上限，请移除不用的网络。"},
         {"network_full", L"网络已满，请新建网络。"},
@@ -51,29 +66,8 @@ void Window::notice(wstring msg, bool error) {
 }
 
 void Window::copy(const wstring& text) {
-    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!memory)
-        return;
-    auto p = GlobalLock(memory);
-    if (!p) {
-        GlobalFree(memory);
-        return;
-    }
-    memcpy(p, text.c_str(), bytes);
-    GlobalUnlock(memory);
-    if (OpenClipboard(window)) {
-        EmptyClipboard();
-        if (SetClipboardData(CF_UNICODETEXT, memory)) {
-            memory = nullptr;
-            notice(L"已复制到剪贴板");
-        }
-        CloseClipboard();
-    }
-    if (memory) {
-        GlobalFree(memory);
-        notice(L"剪贴板暂不可用", true);
-    }
+    auto ok = write_clipboard(window, text);
+    notice(ok ? L"已复制到剪贴板" : L"剪贴板暂不可用", !ok);
 }
 
 void Window::set_modal(Modal which, string id) {
@@ -86,9 +80,51 @@ void Window::set_modal(Modal which, string id) {
     validation.clear();
     toast.clear();
     reset_edits();
+    if (which == Modal::services) {
+        grant_offset = 0;
+        grant_protocol = "tcp";
+    } else if (which == Modal::diagnose) {
+        application_pending = application_udp = false;
+        observed_port = 0;
+        application_result.clear();
+        runtime.probe(selection);
+        for (auto& group : runtime.state["networks"]) {
+            if (number(group, "id") != runtime.network || !group.contains("services"))
+                continue;
+            for (auto& rule : group["services"])
+                if (str(rule, "device") == selection) {
+                    application_udp = str(rule, "protocol") == "udp";
+                    set_edit(0, std::to_wstring(number(rule, "port")));
+                    if (!application_udp)
+                        break;
+                }
+        }
+    }
+    if (which == Modal::publish) {
+        share_protocol = "http";
+        share_public = rotate_access = false;
+        SendMessageW(edits[2], EM_SETPASSWORDCHAR, 0, 0);
+        if (!selection.empty()) {
+            auto local = runtime.profile.target(selection);
+            for (const auto& route : runtime.state["tunnels"]) {
+                if (str(route, "id") != selection)
+                    continue;
+                share_protocol = str(route, "protocol");
+                share_public = !flag(route, "protected");
+                bool web = website(share_protocol);
+                set_edit(1, web ? wide(str(route, "label")) : std::to_wstring(number(route, "outside")));
+                if (!local.empty()) {
+                    set_edit(0, wide(str(local, "host")) + L":" + std::to_wstring(number(local, "port")));
+                    if (!web)
+                        set_edit(2, wide(str(local, "access")));
+                }
+            }
+        }
+    }
     invalidate();
     UpdateWindow(window);
-    if (which == Modal::publish || which == Modal::create)
+    if (which == Modal::publish || which == Modal::create || which == Modal::assist ||
+        ((which == Modal::services || which == Modal::diagnose) && visible[0]))
         SetFocus(edits[0]);
 }
 
@@ -96,10 +132,32 @@ void Window::event(const Json& j) {
     auto op = str(j, "op");
     if (op == "error") {
         auto msg = explain(str(j, "code"));
-        if (!runtime.signed_in() || modal == Modal::publish || modal == Modal::create)
+        if (!runtime.signed_in() || modal == Modal::publish || modal == Modal::create ||
+            modal == Modal::assist || modal == Modal::services || modal == Modal::diagnose)
             validation = msg;
         else
             notice(msg, true);
+        if (modal == Modal::diagnose)
+            application_pending = false;
+    } else if (op == "granted" && modal == Modal::services) {
+        set_edit(0, L"");
+        set_edit(1, L"");
+        grant_offset = 0;
+        notice(L"已邀请对方，授权已生效");
+    } else if (op == "left") {
+        if (modal == Modal::services || modal == Modal::diagnose)
+            set_modal(Modal::none);
+        notice(str(j, "reason") == "revoked" ? L"网络授权已结束" : L"网络已删除");
+    } else if (op == "application" && modal == Modal::diagnose && selection == str(j, "id")) {
+        auto result = str(j, "result");
+        application_pending = false;
+        auto caption = L"TCP " + std::to_wstring(number(j, "port")) + L"  ·  ";
+        application_result =
+            caption + (result == "available" ? L"已连接，目标端口正在接受请求。"
+                       : result == "refused" ? L"连接被拒绝。请检查应用是否启动，并监听虚拟地址。"
+                       : result == "timeout" ? L"目标未响应。请核对端口、应用和对方的防火墙规则。"
+                       : result == "service" ? L"端口未授权或授权已撤销。"
+                                             : L"虚拟网络未就绪。请重新检查两端连接。");
     } else if (op == "signed_out") {
         page = Page::remote;
         remember = show_password = false;
@@ -110,28 +168,65 @@ void Window::event(const Json& j) {
         validation.clear();
         set_edit(2, L"");
         SetFocus(window);
-    } else if (op == "invite" || op == "waiting") {
-        if (op == "invite") {
-            show();
-            FlashWindow(window, TRUE);
-        }
-        set_modal(op == "invite" ? Modal::invite : Modal::waiting);
+    } else if (op == "invite") {
+        show_visitor(true);
+    } else if (op == "waiting") {
+        set_modal(Modal::waiting);
+    } else if (op == "history" && modal == Modal::history && j.contains("entries") &&
+               j["entries"].is_array()) {
+        history_more = j["entries"].size() == 40;
+        for (auto& row : j["entries"])
+            history.push_back(row);
+    } else if (op == "revoked") {
+        notice(L"已撤销这台设备的自动接入权限");
     } else if (op == "start") {
-        set_modal(Modal::none);
-        if (runtime.call == CallState::hosting)
-            show_strip(true);
-        else
+        show_visitor(false);
+        if (modal == Modal::assist || modal == Modal::waiting)
+            set_modal(Modal::none);
+        if (runtime.call == CallState::hosting) {
+            if (!strip)
+                show_strip(true);
+        } else if (!flag(j, "resumed")) {
             viewer.open(
-                wide(runtime.peer), [this](Json input) { runtime.input(std::move(input)); },
+                wide(runtime.peer),
+                [this](Json input) {
+                    auto kind = str(input, "kind");
+                    if (kind == "share")
+                        runtime.share_menu(viewer.owner());
+                    else if (kind == "unlock")
+                        runtime.unlock();
+                    else if (kind == "select")
+                        runtime.select_screen(number(input, "screen"));
+                    else
+                        runtime.input(std::move(input));
+                },
                 [this] { runtime.end(); });
+        }
+        update_viewer();
+    } else if (op == "transfer") {
+        auto status = str(j, "status");
+        update_viewer();
+        if (status == "offer")
+            notice(L"对方请求传递文件或文字，请点击共享栏的“待接收”");
+        else if (status == "done")
+            notice(L"传递完成");
+        else if (status == "timeout")
+            notice(L"传递超时，已取消", true);
+        else if (status == "cancel")
+            notice(L"传递已取消");
+        else if (status == "failed")
+            notice(explain("transfer"), true);
+    } else if (op == "rights" || op == "recovering" || op == "display" || op == "path") {
+        update_viewer();
     } else if (op == "call_closed") {
+        show_visitor(false);
         show_strip(false);
         viewer.close();
-        if (modal == Modal::invite || modal == Modal::waiting)
+        if (modal == Modal::waiting)
             set_modal(Modal::none);
     } else if (op == "published") {
         set_modal(Modal::none);
-        notice(L"已创建隧道，可复制公网地址");
+        notice(L"已保存隧道，可在列表复制地址或检查访问");
     } else if (op == "assigned" && modal == Modal::create) {
         set_modal(Modal::none);
     } else if (op == "joined") {
@@ -143,10 +238,16 @@ void Window::event(const Json& j) {
     invalidate();
 }
 
+void Window::update_viewer() {
+    if (strip)
+        InvalidateRect(strip, nullptr, FALSE);
+    viewer.sync(runtime.controlling, runtime.locked, runtime.call == CallState::recovering,
+                runtime.direct(), runtime.screen, runtime.screen_count, runtime.lock_access,
+                runtime.authenticating(), runtime.transfer_label());
+}
+
 void Window::cancel() {
-    if (modal == Modal::invite)
-        runtime.answer(false);
-    else if (modal == Modal::waiting)
+    if (modal == Modal::waiting)
         runtime.end();
     else if (modal == Modal::publish && runtime.publishing)
         return;
@@ -176,13 +277,63 @@ void Window::primary() {
         case Modal::publish: {
             string name = utf8(edit(1));
             auto target = Target::from(utf8(edit(0)));
-            if (!label(name) || !target)
+            if (runtime.publishing)
+                return;
+            bool web = website(share_protocol);
+            auto source = utf8(edit(2));
+            if (!target || (web && !label(name)))
                 validation = explain("target");
-            else
-                runtime.publish(name, *target);
+            else if (!web && !mapping_port(decimal(name)))
+                validation = L"公网端口可选 30000 到 30099。";
+            else if (!web && !share_public && !source_address(source))
+                validation = L"请填写获准访问的来源 IPv4 地址。";
+            else if (!share_public ||
+                     (!testing &&
+                      MessageBoxW(window,
+                                  L"任何人都能访问此入口，网络恢复后会继续开放。请确认服务有独立的访问保护"
+                                  L"，且你有权公开它。",
+                                  L"确认完全公开？", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES))
+                runtime.publish(name, *target, share_protocol, share_public, source, selection,
+                                rotate_access);
             invalidate();
             return;
         }
+        case Modal::services: {
+            if (runtime.network != decimal(selection) || !runtime.online())
+                return;
+            auto user = utf8(edit(0));
+            int p = decimal(utf8(edit(1)));
+            if (!username(user) || user == runtime.profile.user)
+                validation = L"请填写同一服务器上的另一账号。";
+            else if (!port(p))
+                validation = L"端口范围为 1 到 65535。";
+            else if (!runtime.tell({{"op", "grant_service"},
+                                    {"network", runtime.network},
+                                    {"protocol", grant_protocol},
+                                    {"port", p},
+                                    {"guest", user}}))
+                validation = explain("offline");
+            invalidate();
+            return;
+        }
+        case Modal::diagnose: {
+            if (application_pending)
+                return;
+            int p = decimal(utf8(edit(0)));
+            if (!port(p))
+                validation = L"端口范围为 1 到 65535。";
+            else {
+                application_pending = !application_udp;
+                observed_port = p;
+                application_result.clear();
+                runtime.check_application(selection, p, application_udp);
+            }
+            invalidate();
+            return;
+        }
+        case Modal::decline:
+            runtime.tell({{"op", "decline_network"}, {"network", decimal(selection)}});
+            break;
         case Modal::create: {
             auto name = utf8(edit(0));
             if (!display_name(name)) {
@@ -203,9 +354,18 @@ void Window::primary() {
         case Modal::remove_network:
             runtime.tell({{"op", "delete_network"}, {"network", decimal(selection)}});
             break;
-        case Modal::invite:
-            runtime.answer(true);
-            break;
+        case Modal::assist: {
+            auto code = utf8(edit(0));
+            std::erase(code, ' ');
+            std::transform(code.begin(), code.end(), code.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!hex_id(code, 12))
+                validation = L"请输入对方提供的 12 位协助码。";
+            else
+                runtime.ask("", code);
+            invalidate();
+            return;
+        }
         case Modal::logout:
             runtime.sign_out();
             return;
@@ -236,7 +396,32 @@ void Window::command(const string& key) {
         runtime.reconnect();
     else if (action == "toggle")
         runtime.allow(!runtime.profile.allow);
-    else if (action == "settings")
+    else if (action == "lock_access") {
+        if (testing || (!runtime.profile.lock_access && runtime.call != CallState::idle))
+            return;
+        if (runtime.profile.lock_access)
+            runtime.set_lock_access(false);
+        else if (!rdp_enabled()) {
+            if (MessageBoxW(window,
+                            L"请先在支持远程桌面主机的 Windows "
+                            L"版本上开启远程桌面，并保留网络级别身份验证和默认端口。请勿将 3389 "
+                            L"端口暴露到公网。\n\n打开系统设置？",
+                            L"锁屏连接需要 Windows 远程桌面",
+                            MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2) == IDYES)
+                ShellExecuteW(window, L"open", L"ms-settings:remotedesktop", nullptr, nullptr,
+                              SW_SHOWNORMAL);
+        } else if (MessageBoxW(
+                       window,
+                       L"仅允许本机记住且有操作权限的同账号 Windows 设备在锁屏时发起连接。对方仍须通过 "
+                       L"Windows 身份验证，登录后本地控制台可能保持锁定。\n\n允许锁屏连接？",
+                       L"锁屏远控", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+            runtime.set_lock_access(true);
+    } else if (action == "startup") {
+        if (!testing && !set_start_at_login(!starts_at_login()))
+            notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);
+        else
+            validation.clear();
+    } else if (action == "settings")
         set_modal(Modal::settings);
     else if (action == "logout")
         set_modal(Modal::logout);
@@ -247,20 +432,99 @@ void Window::command(const string& key) {
         } catch (...) {
             notice(explain("address"), true);
         }
+    } else if (action == "assist")
+        set_modal(Modal::assist);
+    else if (action == "generate")
+        runtime.tell({{"op", "assist"}, {"enabled", true}});
+    else if (action == "withdraw")
+        runtime.tell({{"op", "assist"}, {"enabled", false}});
+    else if (action == "copy_code")
+        copy(wide(runtime.assist_code));
+    else if (action == "untrust")
+        runtime.untrust(id);
+    else if (action == "history") {
+        history_offset = 0;
+        history_more = false;
+        history = Json::array();
+        set_modal(Modal::history);
+        runtime.tell({{"op", "history"}});
+    } else if (action == "history_prev")
+        history_offset = std::max(0, history_offset - 4);
+    else if (action == "history_next") {
+        if (history_offset + 4 >= static_cast<int>(history.size()) && history_more && !history.empty()) {
+            history_more = false;
+            runtime.tell({{"op", "history"}, {"before", number(history.back(), "cursor")}});
+        }
+        if (history_offset + 4 <= static_cast<int>(history.size()))
+            history_offset += 4;
     } else if (action == "ask")
         runtime.ask(id);
     else if (action == "forget")
         set_modal(Modal::remove_device, id);
-    else if (action == "new_route")
-        set_modal(Modal::publish);
-    else if (action == "copy_url") {
+    else if (action == "new_route" || action == "edit_route")
+        set_modal(Modal::publish, id);
+    else if (action == "protocol" && !runtime.publishing) {
+        if (website(share_protocol) != website(id))
+            set_edit(1, L"");
+        share_protocol = id;
+        share_public = false;
+        validation.clear();
+    } else if (action == "visibility" && !runtime.publishing) {
+        share_public = id == "public";
+        validation.clear();
+    } else if (action == "rotate" && !runtime.publishing) {
+        rotate_access = !rotate_access;
+    } else if (action == "copy_url" || action == "copy_access" || action == "pause_route" ||
+               action == "check_route") {
         if (!runtime.state.contains("tunnels"))
             return;
-        for (const auto& route : runtime.state["tunnels"])
-            if (str(route, "id") == id)
-                copy(wide("https://" + str(route, "label") + ".tunnel." + str(runtime.state, "domain")));
+        for (const auto& route : runtime.state["tunnels"]) {
+            if (str(route, "id") != id)
+                continue;
+            if (action == "copy_url")
+                copy(wide(public_address(route, str(runtime.state, "domain"))));
+            else if (action == "copy_access") {
+                auto access = str(runtime.profile.target(id), "access");
+                if (hex_id(access, 32))
+                    copy(wide(access));
+            } else if (action == "pause_route")
+                runtime.pause_route(route);
+            else
+                runtime.tell({{"op", "check_route"}, {"id", id}});
+            break;
+        }
     } else if (action == "stop_route")
         set_modal(Modal::remove_route, id);
+    else if (action == "services")
+        set_modal(Modal::services, id);
+    else if (action == "services_prev")
+        grant_offset = std::max(0, grant_offset - 3);
+    else if (action == "services_next")
+        grant_offset += 3;
+    else if (action == "transport")
+        grant_protocol = id;
+    else if (action == "revoke_service")
+        runtime.tell({{"op", "revoke_service"}, {"network", decimal(selection)}, {"id", id}});
+    else if (action == "diagnose")
+        set_modal(Modal::diagnose, id);
+    else if (action == "diagnostic_protocol" && !application_pending) {
+        application_udp = id == "udp";
+        application_result.clear();
+        validation.clear();
+        observed_port = 0;
+        if (runtime.state.contains("networks")) {
+            for (const auto& group : runtime.state["networks"])
+                if (number(group, "id") == runtime.network)
+                    for (const auto& service : group["services"])
+                        if (str(service, "device") == selection && str(service, "protocol") == id) {
+                            set_edit(0, std::to_wstring(number(service, "port")));
+                            break;
+                        }
+        }
+    } else if (action == "probe")
+        runtime.probe(selection);
+    else if (action == "decline")
+        set_modal(Modal::decline, id);
     else if (action == "new_network")
         set_modal(Modal::create);
     else if (action == "join")
@@ -282,6 +546,8 @@ string Window::hit(POINT p) const {
 }
 
 void Window::key(WPARAM code) {
+    if (runtime.hosting() && !local_input())
+        return;
     if (code == VK_ESCAPE) {
         cancel();
         return;
@@ -309,9 +575,8 @@ void Window::key(WPARAM code) {
     } else if (code == VK_RETURN || code == VK_SPACE) {
         if (!focused.empty())
             command(string(focused));
-        else if (code == VK_RETURN && modal != Modal::invite && modal != Modal::logout &&
-                 modal != Modal::remove_network && modal != Modal::remove_device &&
-                 modal != Modal::remove_route)
+        else if (code == VK_RETURN && modal != Modal::logout && modal != Modal::remove_network &&
+                 modal != Modal::remove_device && modal != Modal::remove_route)
             primary();
     }
 }

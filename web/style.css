@@ -135,12 +135,18 @@ canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; out
   .row .detail { min-width: 115px }
   .tunnel .detail { min-width: min(240px, calc(100% - 50px)) }
   .tunnel .detail b { font-size: 14px }
+  .tunnel .detail small { text-wrap: balance }
   .row .badge { width: 39px; height: 39px; font-size: 15px }
   .actions { gap: 6px; margin-left: auto }
   button { font-size: 13px; padding: 8px 12px; min-height: 36px }
   .member { margin: 0 15px; font-size: 13px; gap: 6px }
   .viewer-bar { gap: 6px; padding: 8px }
   #frame-status { display: none }
+}
+@media (max-width: 440px) {
+  .tunnel .actions { width: 100%; display: grid; align-items: stretch; grid-template-columns: 1.7fr 1fr 1fr 36px }
+  .tunnel .actions button { padding: 8px 2px; gap: 4px }
+  dialog { padding: 22px 18px }
 }
 @media(max-width: 410px) {
   nav [data-icon] { display: none }
@@ -150,4 +156,36 @@ canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; out
 }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none }
+}
+
+#remote-actions { margin: -7px 0 20px; justify-content: flex-end }
+#cover { position: absolute; padding: 15px; color: #eee9ff; text-align: center; pointer-events: none }
+#access { color: #b3f1de; font-size: 13px }
+.audit { padding: 12px 0; border-bottom: 1px solid #e8e8f6; overflow-wrap: anywhere }
+.audit small { display: block; margin-top: 5px; color: var(--muted) }
+#safety { display: block; padding-top: 15px; font-variant-numeric: tabular-nums; color: var(--accent) }
+@media (max-width: 800px) {
+  .viewer-bar { flex-wrap: wrap }
+  #access { font-size: 12px }
+  #remote-actions { margin: 0 0 16px; justify-content: flex-start }
+}
+
+dialog textarea {
+  display: block; width: 100%; max-height: 35vh; margin: 16px 0; resize: vertical;
+  padding: 12px; border: 1px solid #d8d7ee; border-radius: 10px; font: inherit;
+}
+dialog a { display: inline-block; color: var(--accent); font-weight: 600 }
+@media (max-width: 500px) {
+  .viewer-bar strong { flex: 1 1 35%; min-width: 0 }
+  .viewer-bar #access { flex: 0 0 53%; text-align: right }
+  .viewer-bar button { padding: 5px 8px }
+}
+
+.grants-title { font-size: 14px; margin: 10px 24px; color: var(--muted) }
+.member small { margin-top: 5px; font-size: 12px }
+.member span { min-width: 0 }
+.member button { flex-shrink: 0 }
+@media (max-width: 480px) {
+  .member { margin: 0 14px; flex-wrap: wrap }
+  .member span { flex: 1 1 75px }
 }

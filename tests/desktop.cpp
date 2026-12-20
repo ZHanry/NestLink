@@ -1,4 +1,7 @@
 #include "tunnel.hpp"
+#include "tls.hpp"
+#include "transfer.hpp"
+#include "mesh.hpp"
 #include "media.hpp"
 #include <iostream>
 
@@ -17,6 +20,15 @@ string setting(const wchar_t* key) {
     return n && n < 1024 ? utf8(wstring_view(value, n)) : "";
 }
 
+Profile test_device(const Endpoint& ep, const string& user) {
+    Profile device;
+    device.user = user;
+    device.address = ep.url;
+    device.device_key = utf8(random_name() + random_name());
+    device.identity = Identity::create();
+    return device;
+}
+
 class TestClient {
     Endpoint ep;
     std::thread worker;
@@ -28,18 +40,24 @@ class TestClient {
 public:
     Link link;
     string id;
+    Identity identity;
 
     TestClient(Endpoint ep, string user, string password, string name)
         : ep(ep) {
-        auto auth = login(ep, user, password, name);
+        auto device = test_device(ep, user);
+        auto auth = login(ep, device, password, name);
+        identity = std::move(device.identity);
         id = str(auth, "id");
         worker = std::thread([this, auth] {
             try {
-                link.connect(this->ep, str(auth, "token"), [this](Message m) {
-                    std::lock_guard guard(lock);
-                    items.push_back(std::move(m));
-                    received.notify_all();
-                });
+                link.connect(
+                    this->ep, str(auth, "token"),
+                    [this](Message m) {
+                        std::lock_guard guard(lock);
+                        items.push_back(std::move(m));
+                        received.notify_all();
+                    },
+                    identity.public_key);
             } catch (const std::exception& e) {
                 std::lock_guard guard(lock);
                 error = e.what();
@@ -51,6 +69,17 @@ public:
     ~TestClient() {
         link.stop(true);
         worker.join();
+    }
+
+    std::optional<Message> poll() {
+        std::lock_guard guard(lock);
+        if (!error.empty())
+            throw Failure(error);
+        if (items.empty())
+            return {};
+        auto m = std::move(items.front());
+        items.pop_front();
+        return m;
     }
 
     Message next() {
@@ -93,30 +122,37 @@ string sample() {
     return data;
 }
 
-void soak(TestClient& host, TestClient& viewer, const string& sid, int seconds) {
+string record(TestClient& receiver, Cipher& cipher, const string& sid) {
+    for (;;) {
+        auto m = receiver.next();
+        if (m.binary) {
+            CHECK(m.data.starts_with("R" + sid));
+            auto clear = cipher.open(string_view(m.data).substr(17));
+            CHECK(clear);
+            return *clear;
+        }
+    }
+}
+
+void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Cipher& v, int seconds) {
     auto jpeg = sample();
-    auto frame = "F" + sid + jpeg;
+    auto frame = "F1.0." + jpeg;
     auto start = Clock::now();
     int i = 0;
     std::vector<int> latency;
     while (Clock::now() - start < std::chrono::seconds(seconds)) {
         auto t = Clock::now();
-        CHECK(host.link.send(frame, true));
-        for (;;) {
-            auto m = viewer.next();
-            if (!m.binary)
-                continue;
-            CHECK(m.data == frame);
-            auto image = decode_jpeg(string_view(m.data).substr(1 + sid_size));
-            CHECK(image.width == 1280);
-            break;
-        }
-        CHECK(viewer.link.tell({{"op", "seen"}, {"sid", sid}}));
-        host.wait("seen");
+        CHECK(host.link.send("R" + sid + h.seal(frame), true));
+        auto clear = record(viewer, v, sid);
+        CHECK(clear == frame);
+        auto image = decode_jpeg(string_view(clear).substr(5));
+        CHECK(image.width == 1280 && image.height == 720);
+        CHECK(viewer.link.send("R" + sid + v.seal(R"(J{"kind":"seen","frame":1})"), true));
+        CHECK(record(host, h, sid) == R"(J{"kind":"seen","frame":1})");
         if (i % 10 == 0) {
-            CHECK(viewer.link.tell(
-                {{"op", "input"}, {"sid", sid}, {"kind", "move"}, {"x", i % 65536}, {"y", 4567}}));
-            CHECK(number(host.wait("input"), "x") == i % 65536);
+            auto event = Json{{"kind", "move"}, {"x", i % 65536}, {"y", 4567}}.dump();
+            CHECK(viewer.link.send("R" + sid + v.seal("J" + event), true));
+            CHECK(record(host, h, sid) == "J" + event);
         }
         latency.push_back(static_cast<int>(
             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count()));
@@ -133,20 +169,53 @@ void soak(TestClient& host, TestClient& viewer, const string& sid, int seconds) 
 void tls_fixture(const string& url, bool trusted) {
     auto ep = Endpoint::from(url);
     CHECK(ep.tls && ep.host == L"localhost");
+    CHECK(local_status({"127.0.0.1", ep.port}, "https") == (trusted ? "connected" : "certificate"));
     auto password = setting(L"NESTLINK_TEST_PASSWORD");
+    auto device = test_device(ep, "test");
     if (!trusted) {
         bool rejected = false;
         try {
-            login(ep, "test", password, "native");
+            login(ep, device, password, "native");
         } catch (const Failure& e) {
             rejected = string_view(e.what()) == "certificate";
         }
         CHECK(rejected);
         return;
     }
-    auto result = login(ep, "test", password, "native");
+    CHECK(check_site(url, string(32, 'a')) == 204);
+    CHECK(check_site(url, {}) == 307);
+    // Exercise application data (including TLS 1.3 session tickets), not just the handshake.
+    {
+        auto s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        CHECK(s != INVALID_SOCKET);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(ep.port);
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(connect(s, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+        LocalTls tls(s, "127.0.0.1");
+        auto data = string(70001, 'z');
+        tls.send(
+            "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 70001\r\nConnection: close\r\n\r\n" +
+            data);
+        string response;
+        for (;;) {
+            auto block = tls.receive();
+            if (block.empty())
+                break;
+            response += block;
+            CHECK(response.size() < 128 * 1024);
+        }
+        closesocket(s);
+        CHECK(response.starts_with("HTTP/1.1 200") && response.ends_with("\r\n\r\n" + data));
+    }
+    auto result = login(ep, device, password, "native");
     Wire wire(ep, false);
-    wire.send(Json{{"op", "auth"}, {"version", version}, {"token", str(result, "token")}}.dump());
+    wire.send(Json{{"op", "auth"},
+                   {"version", version},
+                   {"token", str(result, "token")},
+                   {"publicKey", device.identity.public_key}}
+                  .dump());
     CHECK(str(parse(wire.receive().data), "op") == "welcome");
     string data(5 * chunk + 17, 'x');
     wire.send(data, true);
@@ -155,16 +224,254 @@ void tls_fixture(const string& url, bool trusted) {
     wire.close();
     bool redirect_blocked = false;
     try {
-        login(ep, "test", password, "redirect");
+        login(ep, device, password, "redirect");
     } catch (const Failure& e) {
         redirect_blocked = string_view(e.what()) == "server";
     }
     CHECK(redirect_blocked);
 }
 
+// This test only generates an image and verifies input messages. It never captures or controls a desktop.
+void synthetic_host(const Endpoint& ep, const string& password) {
+    CHECK(!ep.tls && ep.host == L"127.0.0.1");
+    TestClient a(ep, "admin", password, "Native-Synthetic");
+    a.wait("welcome");
+    a.link.tell({{"op", "allow"}, {"enabled", true}});
+    a.link.tell({{"op", "ping"}});
+    a.wait("pong");
+    std::cout << "READY" << std::endl;
+    auto invitation = a.wait("invite");
+    auto sid = str(invitation, "sid");
+    CHECK(flag(invitation, "web"));
+    auto host_nonce = utf8(random_name());
+    a.link.tell(
+        {{"op", "answer"}, {"sid", sid}, {"accept", true}, {"control", true}, {"nonce", host_nonce}});
+    auto start = a.wait("start");
+    auto context = "call/" + sid + "/" + str(start, "viewerNonce") + "/" + host_nonce;
+    std::atomic<bool> verified{}, seen{}, input{};
+    auto grant = utf8(random_name()).substr(0, 16);
+    std::atomic<int> ack{};
+    std::mutex incoming_lock;
+    std::deque<string> incoming;
+    auto output = wide(setting(L"NESTLINK_TEST_DOWNLOAD"));
+    CHECK(!output.empty());
+    std::shared_ptr<Transfer> transfer;
+    bool dropped = false, sent = false;
+    Channel channel(
+        a.identity, str(start, "publicKey"), context, a.id, str(start, "id"),
+        [&](string data) { return a.link.send("R" + sid + data, true); },
+        [&](string data) {
+            if (data.starts_with('B') || data.starts_with('J')) {
+                std::lock_guard guard(incoming_lock);
+                incoming.push_back(data);
+            }
+            if (!data.starts_with('J'))
+                return;
+            auto j = parse(string_view(data).substr(1));
+            auto kind = str(j, "kind");
+            if (kind == "hello")
+                verified = true;
+            if (kind == "seen") {
+                seen = true;
+                ack = number(j, "frame");
+            }
+            if (kind == "key" && number(j, "key") == 65 && flag(j, "down") && str(j, "grant") == grant &&
+                number(j, "sequence") > 0)
+                input = true;
+        });
+    auto jpeg = sample();
+    bool started = false, direct = false;
+    auto deadline = Clock::now() + (setting(L"NESTLINK_TEST_FULL_FILE") == "1" ? 360s : 55s);
+    while (Clock::now() < deadline) {
+        channel.tick();
+        while (auto m = a.poll()) {
+            if (!m->binary && str(parse(m->data), "op") == "ended")
+                throw Failure(verified ? "viewer stopped before direct"
+                                       : "no key confirmation from viewer");
+            if (m->binary && m->data.starts_with("R" + sid))
+                channel.receive(string_view(m->data).substr(17));
+        }
+        if (verified && !started) {
+            started = true;
+            channel.tell({{"kind", "rights"}, {"grant", grant}, {"control", true}, {"locked", false}},
+                         true);
+            channel.send("F1.0." + jpeg, true);
+            channel.begin(true, "");
+        }
+        if (seen && !direct && channel.direct()) {
+            direct = true;
+            CHECK(channel.send("F2.0." + jpeg));
+        }
+        std::deque<string> commands;
+        {
+            std::lock_guard guard(incoming_lock);
+            commands.swap(incoming);
+        }
+        for (auto& data : commands) {
+            if (data.front() == 'B') {
+                CHECK(transfer && data.substr(1, 16) == transfer->id);
+                // Simulate a stalled direct path. The first 32 KiB must be retransmitted by relay.
+                if (!std::exchange(dropped, true))
+                    continue;
+                auto n = transfer->receive(string_view(data).substr(17));
+                CHECK(n >= 0);
+                CHECK(channel.tell({{"kind", "receipt"}, {"id", transfer->id}, {"offset", n}}, true));
+                if (transfer->done()) {
+                    transfer = Transfer::send_file(output);
+                    CHECK(transfer && channel.tell(transfer->description(), true));
+                }
+                continue;
+            }
+            auto event = parse(string_view(data).substr(1));
+            auto kind = str(event, "kind");
+            if (kind == "offer") {
+                CHECK(input && ack == 2 && direct && !transfer);
+                transfer = Transfer::offer(event);
+                CHECK(transfer && !transfer->clipboard && transfer->size > 4 * chunk);
+                CHECK(transfer->accept(output));
+                CHECK(channel.tell({{"kind", "accept"}, {"id", transfer->id}}, true));
+            } else if (kind == "accept" || kind == "receipt") {
+                CHECK(transfer && str(event, "id") == transfer->id);
+                auto offset = kind == "accept" ? -1 : number(event, "offset");
+                CHECK(transfer->reply(offset, [&](string packet) {
+                    if (!std::exchange(sent, true))
+                        return true; // Drop a direct block on the return trip as well.
+                    return channel.send(packet);
+                }));
+            } else if (kind == "cancel") {
+                throw Failure("file transfer cancelled");
+            }
+        }
+        if (transfer && !transfer->incoming) {
+            CHECK(transfer->retry(Clock::now(), [&](string packet) { return channel.send(packet, true); }));
+            if (transfer->done()) {
+                std::cout << "PASS: WebCrypto, CNG, WSS relay, WebRTC JPEG, input and two-way file retry"
+                          << std::endl;
+                // Allow the browser to save the completed file before ending the call.
+                a.wait("ended");
+                return;
+            }
+        }
+        std::this_thread::sleep_for(15ms);
+    }
+    std::cerr << "verified " << verified << " ack " << ack << " direct " << direct << " input " << input
+              << "\\n";
+    throw Failure("native host timeout");
+}
+
+// Full signaling and transport with synthetic adapters. No network interface,
+// firewall rule, local application or elevated process is created by this test.
+void network_link(const Endpoint& ep, const string& password) {
+    CHECK(!ep.tls && ep.host == L"127.0.0.1");
+    TestClient a(ep, "admin", password, "Synthetic provider");
+    auto guest = setting(L"NESTLINK_GUEST");
+    TestClient b(ep, guest, setting(L"NESTLINK_GUEST_PASSWORD"), "Synthetic guest");
+    a.wait("welcome");
+    b.wait("welcome");
+    a.link.tell({{"op", "create"}, {"name", "integration-" + utf8(random_name())}});
+    auto host = a.wait("assigned");
+    int net = number(host, "network");
+    CHECK(net > 0);
+    host["op"] = "ready";
+    CHECK(a.link.tell(host));
+    a.link.tell({{"op", "grant_service"},
+                 {"network", net},
+                 {"guest", guest},
+                 {"protocol", "udp"},
+                 {"port", 12000}});
+    a.wait("granted");
+    string service;
+    for (auto& item : a.wait("state").at("networks").get<Json>()) {
+        if (number(item, "id") == net)
+            service = str(item["services"].front(), "id");
+    }
+    CHECK(hex_id(service));
+    b.link.tell({{"op", "join"}, {"network", net}});
+    auto peer = b.wait("assigned");
+    peer["op"] = "ready";
+    CHECK(b.link.tell(peer));
+    auto local = *parse_ip(str(host, "ip")), remote = *parse_ip(str(peer, "ip"));
+    auto packet = [&](int port) {
+        string bytes(84, '\0');
+        bytes[0] = 0x45;
+        bytes[3] = 84;
+        bytes[8] = 64;
+        bytes[9] = 17;
+        std::copy(remote.begin(), remote.end(), bytes.begin() + 12);
+        std::copy(local.begin(), local.end(), bytes.begin() + 16);
+        bytes[20] = 0x50;
+        bytes[22] = static_cast<char>(port >> 8);
+        bytes[23] = static_cast<char>(port);
+        bytes[25] = 64;
+        std::fill(bytes.begin() + 28, bytes.end(), 'x');
+        return bytes;
+    };
+    auto expected = packet(12000);
+    std::atomic<int> delivered{}, relayed{};
+    Mesh provider(
+        a.identity, a.id, "admin", "", local, net,
+        [&](string bytes) { return a.link.send(std::move(bytes), true); },
+        [&](string bytes) {
+            if (bytes == expected)
+                ++delivered;
+        });
+    Mesh visitor(
+        b.identity, b.id, guest, "", remote, net,
+        [&](string bytes) {
+            if (bytes.find(string(30, 'x')) != string::npos)
+                return false;
+            ++relayed;
+            return b.link.send(std::move(bytes), true);
+        },
+        [](string) {});
+    auto x = a.wait("pair"), y = b.wait("pair");
+    CHECK(a.link.tell(provider.invitation(x)) && b.link.tell(visitor.invitation(y)));
+    CHECK(provider.begin(a.wait("pair_start")) && visitor.begin(b.wait("pair_start")));
+    CHECK(!visitor.send(packet(12001)) && visitor.send(expected));
+    auto pump = [](TestClient& client, Mesh& mesh) {
+        while (auto message = client.poll()) {
+            if (message->binary)
+                CHECK(mesh.receive(message->data));
+            else
+                CHECK(str(parse(message->data), "op") != "error");
+        }
+        mesh.tick();
+    };
+    auto deadline = Clock::now() + 16s;
+    while (Clock::now() < deadline &&
+           (!delivered || !visitor.status(a.id).direct || !provider.status(b.id).direct)) {
+        pump(a, provider);
+        pump(b, visitor);
+        std::this_thread::sleep_for(20ms);
+    }
+    CHECK(delivered == 1 && relayed > 0 && visitor.status(a.id).direct && provider.status(b.id).direct);
+    int count = relayed;
+    CHECK(visitor.send(expected));
+    deadline = Clock::now() + 4s;
+    while (Clock::now() < deadline && delivered < 2)
+        std::this_thread::sleep_for(10ms);
+    CHECK(delivered == 2 && relayed == count);
+    a.link.tell({{"op", "revoke_service"}, {"id", service}, {"network", net}});
+    provider.remove(str(a.wait("unpair"), "sid"));
+    visitor.remove(str(b.wait("unpair"), "sid"));
+    CHECK(str(b.wait("left"), "reason") == "revoked" && !visitor.send(expected));
+    a.link.tell({{"op", "delete_network"}, {"network", net}});
+    a.wait("left");
+    std::cout << "PASS: cross-account enrollment, scoped encrypted IPv4 relay, direct transfer and live "
+                 "revocation\n";
+}
+
 void integration(const string& url) {
     auto ep = Endpoint::from(url);
     auto password = setting(L"NESTLINK_TEST_PASSWORD");
+    if (!setting(L"NESTLINK_GUEST").empty()) {
+        network_link(ep, password);
+        return;
+    }
+    if (setting(L"NESTLINK_SYNTHETIC_HOST") == "1") {
+        synthetic_host(ep, password);
+        return;
+    }
     TestClient a(ep, "admin", password, "Windows host");
     a.wait("welcome");
     TestClient b(ep, "admin", password, "Windows viewer");
@@ -172,34 +479,42 @@ void integration(const string& url) {
     CHECK(a.link.tell({{"op", "allow"}, {"enabled", true}}));
     a.link.tell({{"op", "ping"}});
     a.wait("pong");
-    b.link.tell({{"op", "ask"}, {"id", a.id}});
+    auto first = utf8(random_name()), second = utf8(random_name());
+    b.link.tell({{"op", "ask"}, {"id", a.id}, {"nonce", first}});
     auto invite = a.wait("invite");
     auto sid = str(invite, "sid");
     CHECK(hex_id(sid));
-    a.link.tell({{"op", "answer"}, {"sid", sid}, {"accept", true}});
-    CHECK(str(a.wait("start"), "role") == "host");
-    CHECK(str(b.wait("start"), "role") == "viewer");
-    auto frame = "F" + sid + string(240000, '\x70');
-    CHECK(a.link.send(frame, true));
-    for (;;) {
-        auto m = b.next();
-        if (m.binary) {
-            CHECK(m.data == frame);
-            break;
-        }
-    }
-    b.link.tell({{"op", "seen"}, {"sid", sid}});
-    a.wait("seen");
+    a.link.tell({{"op", "answer"}, {"sid", sid}, {"accept", true}, {"control", true}, {"nonce", second}});
+    auto host_start = a.wait("start");
+    auto viewer_start = b.wait("start");
+    CHECK(str(host_start, "role") == "host" && str(viewer_start, "role") == "viewer");
+    auto context = "call/" + sid + "/" + first + "/" + second;
+    Cipher h(a.identity, str(host_start, "publicKey"), context, a.id, b.id);
+    Cipher v(b.identity, str(viewer_start, "publicKey"), context, b.id, a.id);
+    auto frame = string(240000, 'p');
+    CHECK(a.link.send("R" + sid + h.seal(frame), true));
+    CHECK(record(b, v, sid) == frame);
     auto duration = decimal(setting(L"NESTLINK_SOAK_SECONDS"));
     if (duration > 0)
-        soak(a, b, sid, duration);
+        soak(a, b, sid, h, v, duration);
     b.link.tell({{"op", "end"}, {"sid", sid}});
     a.wait("ended");
     int port_number = decimal(setting(L"NESTLINK_TEST_PORT"));
     if (nl::port(port_number)) {
         Target target{"127.0.0.1", port_number};
-        CHECK(reachable(target));
-        a.link.tell({{"op", "publish"}, {"label", "e2e"}, {"port", port_number}});
+        auto protocol = setting(L"NESTLINK_TEST_MAPPING");
+        if (protocol.empty())
+            protocol = "http";
+        else
+            CHECK((protocol == "tcp" || protocol == "udp") && !ep.tls && ep.host == L"127.0.0.1");
+        if (protocol == "http")
+            CHECK(reachable(target));
+        a.link.tell({{"op", "publish"},
+                     {"protocol", protocol},
+                     {"outside", protocol == "udp" ? 30006 : 30005},
+                     {"public", true},
+                     {"label", "e2e"},
+                     {"port", port_number}});
         auto route = a.wait("published");
         route["op"] = "enable";
         a.link.tell(route);
@@ -211,10 +526,18 @@ void integration(const string& url) {
         for (int i = 0; i < count; ++i) {
             auto s = a.wait("stream");
             CHECK(str(s, "id") == str(route, "id"));
-            visitors.push_back(std::async(std::launch::async, [ep, s, target] {
+            visitors.push_back(std::async(std::launch::async, [ep, s, target, protocol] {
                 Tunnel tunnel(str(s, "id"));
-                return tunnel.run(ep, str(s, "ticket"), target);
+                return tunnel.run(ep, str(s, "ticket"), target, protocol);
             }));
+        }
+        if (protocol == "udp") {
+            string line;
+            CHECK(std::getline(std::cin, line) && line == "done");
+            a.link.tell({{"op", "pause_route"},
+                         {"id", str(route, "id")},
+                         {"revision", str(route, "revision")},
+                         {"paused", true}});
         }
         for (auto& stream : visitors)
             CHECK(stream.get());
@@ -233,6 +556,23 @@ int main() {
     try {
         Com com;
         CHECK(!sample().empty());
+        RECT desktop{-1920, -300, 1920, 1080}, left{-1920, -300, 0, 780}, right{0, 0, 1920, 1080};
+        auto start = absolute_point(left, desktop, 0, 0),
+             end = absolute_point(right, desktop, 65535, 65535);
+        CHECK(start.x == 0 && start.y == 0 && end.x == 65535 && end.y == 65535);
+        CHECK(absolute_point(left, desktop, 65535, 65535).x < absolute_point(right, desktop, 0, 0).x);
+        auto local = Identity::create(), remote = Identity::create();
+        const string me(16, 'a'), peer(16, 'b');
+        Cipher out(local, remote.public_key, "call/v1", me, peer);
+        Cipher in(remote, local.public_key, "call/v1", peer, me);
+        auto one = out.seal("first"), two = out.seal("second");
+        auto changed = one;
+        changed.back() ^= 1;
+        CHECK(!in.open(changed) && !out.open(one));
+        CHECK(in.open(two) == "second" && in.open(one) == "first" && !in.open(one));
+        CHECK(out.open(in.seal("reply")) == "reply");
+        Cipher other(remote, local.public_key, "net/v1", peer, me);
+        CHECK(!other.open(out.seal("another session")));
         bool rejected = false;
         try {
             decode_jpeg("invalid");

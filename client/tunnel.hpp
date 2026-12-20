@@ -3,11 +3,13 @@
 
 namespace nl::win {
 bool reachable(const Target& target);
+string local_status(const Target& target, const string& protocol);
+string public_address(const Json& route, const string& domain);
 
 class Tunnel {
     std::mutex mutex;
     SOCKET local = INVALID_SOCKET;
-    bool stopped{};
+    std::atomic<bool> stopped{};
 
 public:
     const string id;
@@ -19,6 +21,7 @@ public:
     Tunnel& operator=(const Tunnel&) = delete;
     ~Tunnel();
     void stop();
-    bool run(const Endpoint& endpoint, const string& ticket, const Target& target);
+    bool run(const Endpoint& endpoint, const string& ticket, const Target& target,
+             const string& protocol = "http");
 };
 } // namespace nl::win

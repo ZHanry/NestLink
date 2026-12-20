@@ -1,37 +1,39 @@
-# NestLink
+# NestLink 1.0.0
 
-在 Windows 上远控另一台电脑，把本机或内网网页分享给别人，或让自己的电脑通过虚拟 IP 互相访问。管理网页随 Ubuntu 服务端一起安装。
+在 Windows 上远程操作电脑，把内网服务分享给访客，或让指定设备通过虚拟 IPv4 互访。Ubuntu 服务端自带网页控制台，支持浏览器发起远控和管理访问权限。
 
-[English](README.en.md) · [安装和使用](docs/guide.md) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [安装与使用](docs/guide.md) · [发布说明](https://github.com/ZHanry/NestLink/releases/tag/v1.0.0) · [功能与验收](docs/acceptance.md) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
-## 下载 0.1.0
+![Windows 远程控制页面，使用演示数据](docs/images/remote.png)
 
-| 安装位置 | 安装包 |
+## 选择安装包
+
+| 运行环境 | 下载 1.0.0 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11，x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v0.1.0/NestLink-0.1.0-windows-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64 | [服务端和控制台](https://github.com/ZHanry/NestLink/releases/download/v0.1.0/NestLink-0.1.0-server.tar.gz) |
+| Windows 10 22H2 或 Windows 11 x64 | [NestLink-1.0.0-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-windows-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [NestLink-1.0.0-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-server.tar.gz) |
 
-[发布页](https://github.com/ZHanry/NestLink/releases/tag/v0.1.0)列出 SHA-256。客户端和服务端需版本一致。使用新部署，不导入其他版本的数据库、账号、设备或密钥。
+**1.0.0 需要全新安装。** 两端请使用相同版本。请先备份已有部署，新安装不会导入其他版本的账号、设备、授权、分享或网络。使用 [NestLink-1.0.0-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-SHA256SUMS.txt) 核对下载。Windows 安装包未做发行者签名。
 
-## 三步开始
+## 首次使用
 
-1. 将自己的域名（例如 `console.example.com`）解析到一台运行 systemd 的 Ubuntu 24.04 服务器。开放 TCP 80 和 443。需要公开网页时，再把 `*.tunnel.console.example.com` 解析到同一台服务器。使用普通 DNS 解析。
-2. 在服务器运行下面这一条命令，把示例域名换成自己的。安装程序会核对安装包、选择架构、启动服务并配置系统 Caddy。已有自管网关时请看[复用网关](docs/guide.md#自有网关)。
-3. 打开 `https://console.example.com`，用管理员账号 `admin` 和初始密码登录并修改密码。在两台 Windows 电脑上安装客户端，正常打开，填写同一域名并登录同一账号。
+1. 准备域名和服务器。将 `console.example.com` 换成自己的域名，直接解析到服务器，允许 TCP 80、443。分享网页时还需将 `*.tunnel.console.example.com` 解析到同一地址。可选开放 UDP 28748 帮助直连。普通端口映射只放行实际使用的 TCP 或 UDP 端口。
+2. 在 Ubuntu 的空目录执行下方命令。安装程序下载并核对服务端包、选择架构、启动服务并接入系统 Caddy。已下载压缩包时可[直接安装](docs/guide.md#核对文件并安装)。已有自管代理时先看[自有网关](docs/guide.md#自有网关)。
+3. 访问 `https://console.example.com`，使用 `admin` 和 `sudo cat /var/lib/nestlink/initial-password` 读取的初始密码登录。在「账号设置」修改密码，给其他人创建独立账号。管理员改密后初始密码文件自动删除。
+4. 在 Windows 上安装并正常启动，填写服务器域名、账号和密码。个人电脑可选「在这台电脑保持登录」。登录后关窗会留在托盘，「账号设置」可开启随 Windows 登录启动。
 
 ~~~sh
-curl -fsSL https://raw.githubusercontent.com/ZHanry/NestLink/v0.1.0/install.sh | sudo bash -s -- console.example.com
+curl -fsSL https://raw.githubusercontent.com/ZHanry/NestLink/v1.0.0/install.sh -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
-读取初始密码可用 `sudo cat /var/lib/nestlink/initial-password`。管理员改密后服务端会自动删除该文件。首次部署请在登录 Windows 前完成改密。
+## 三件常用的事
 
-## 日常使用
+| 想做的事 | 从哪里开始 | 如何收回权限 |
+| --- | --- | --- |
+| 远程操作电脑 | 选设备点「连接」。两端核对安全码，被控端在右下角选择「仅查看」或「允许操作」。同账号 Windows 可勾选记住设备。帮助他人可使用 5 分钟一次性协助码。 | 顶部共享栏收回键鼠或结束，本机设备列表可撤销自动接入。 |
+| 分享内网服务 | 在发布电脑点「新建隧道」。HTTP 或 HTTPS 默认生成访问码，链接和访问码分开发送。TCP 或 UDP 默认指定访客来源 IPv4。 | 暂停保留地址，编辑可更换访问码或访问范围，删除释放地址。 |
+| 通过虚拟 IP 互访 | 第一台电脑创建网络，第二台加入。确认网卡授权，点击「检查」验证两端互通和应用端口。可用「服务授权」邀请其他账号访问本机的指定端口。 | 撤销指定服务，或断开本机、拒绝邀请、删除网络。 |
 
-![Windows 远控页面，设备名和状态为演示数据](docs/images/remote.png)
+远控和组网在两端加密，能直连时使用 WebRTC，直连不可用时通过自建服务器中继。短时中断可自动续接。穿透流量经过服务端，请为应用配置自己的身份验证和加密。
 
-
-- **远程控制**　在另一台 Windows 电脑或网页选择在线设备，点「连接」。被控端每次都要有人确认。支持主屏幕、鼠标和键盘，可随时结束。
-- **内网穿透**　确认网页可用，填本机端口 `3000` 或有权公开的内网地址 `192.168.1.25:3000`，再填前缀 `demo`。确认后得到公网 HTTPS 链接。任何人都能访问，务必自行保护网站。
-- **虚拟组网**　在第一台电脑创建网络，在第二台加入，分别确认网卡授权。复制对方虚拟 IPv4 访问服务。保留默认防火墙保护，只放行需要共享的应用。
-
-客户端登录后关窗会留在托盘。短暂断网会自动重连，远控需要再次确认。数据经自建服务器转发，请选择信任、带宽足够且靠近两端的服务器。[限制与排查](docs/guide.md#使用边界)
+**锁屏连接需单独开启。** 被控端须支持 Windows 远程桌面主机、启用网络级别身份验证，并已记住发起端的操作权限。登录由 Windows 处理，本地控制台可能保留锁定。请勿向公网开放 3389。详见[锁屏与身份验证](docs/guide.md#锁屏与身份验证)。

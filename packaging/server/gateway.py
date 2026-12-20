@@ -45,7 +45,7 @@ def fragments(name, key):
 def generate(where, name):
     key = secrets.token_hex(32)
     config = dict(database="/var/lib/nestlink/nestlink.db", web="/usr/lib/nestlink/web",
-                  gateway=key, domain=name, port=28747)
+                  gateway=key, domain=name, port=28747, stunPort=28748)
     options, sites = fragments(name, key)
     (where / "server.json").write_text(json.dumps(config) + "\n")
     (where / "global.caddy").write_text(options)

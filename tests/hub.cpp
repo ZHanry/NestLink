@@ -34,14 +34,61 @@ struct Fake : Peer {
     } while (false)
 
 int main() {
-    Store db(":memory:");
+    Store db(":memory:", true);
     Hub hub(db, "test.example");
     db.add_user({"one", "salt", "test", true});
     db.add_user({"two", "salt", "test", false});
+    const string proof(64, '1'), key = "04" + string(128, '2');
+    auto login = db.login(db.account("one"), "Portable", false, proof, key);
+    auto stable = db.authenticate(str(login, "token"));
+    CHECK(stable.public_key == key);
+    db.rows("INSERT INTO networks(user,name) VALUES('one','stable')");
+    auto saved = db.address(1, stable.id);
+    db.logout(stable.id);
+    db.remove_expired();
+    try {
+        db.authenticate(str(login, "token"));
+        CHECK(false);
+    } catch (const Rejected&) {
+    }
+    auto again = db.login(db.account("one"), "Renamed", false, proof, key);
+    CHECK(str(again, "id") == stable.id && str(login, "token") != str(again, "token") &&
+          db.address(1, stable.id) == saved);
+    CHECK(str(db.login(db.account("two"), "Portable", false, proof, key), "id") != stable.id);
+    try {
+        db.login(db.account("one"), "Renamed", false, proof, "04" + string(128, '4'));
+        CHECK(false);
+    } catch (const Rejected&) {
+    }
+    auto pc = std::make_shared<Fake>();
+    hub.attach(pc, db.authenticate(str(again, "token")));
+    auto web_session = db.login(db.account("one"), "Console", true, {}, {});
+    db.rows("INSERT INTO routes(id,label,device,port,protocol,guard,revision) "
+            "VALUES('0123456789abcdef','site',?,8000,'http','',?)",
+            {stable.id, random_hex()});
+    db.change_password({"one", "new", "updated", true}, str(web_session, "id"));
+    hub.sync("one");
+    CHECK(pc->closed && db.authenticate(str(web_session, "token")).web);
+    try {
+        db.authenticate(str(again, "token"));
+        CHECK(false);
+    } catch (const Rejected&) {
+    }
+    auto renewed = db.login(db.account("one"), "Renamed", false, proof, key);
+    CHECK(str(renewed, "id") == stable.id && db.address(1, stable.id) == saved);
+    CHECK(db.rows("SELECT label FROM routes WHERE device=?", {stable.id}).size() == 1);
+    db.rows("DELETE FROM devices WHERE id=?", {stable.id});
+    CHECK(db.rows("SELECT label FROM routes").empty());
+    CHECK(str(db.login(db.account("one"), "Portable", false, proof, key), "id") != stable.id);
+    db.rows("DELETE FROM devices");
+    db.rows("DELETE FROM networks");
     auto connect = [&](const string& user, bool web = false) {
         auto p = std::make_shared<Fake>();
-        auto r = db.login(db.account(user), "Windows", web);
-        hub.attach(p, db.authenticate(str(r, "token")));
+        auto r = db.login(db.account(user), "Windows", web, web ? "" : random_hex(32), web ? "" : key);
+        auto d = db.authenticate(str(r, "token"));
+        if (web)
+            d.public_key = "04" + string(128, '3');
+        hub.attach(p, d);
         return p;
     };
     auto a = connect("one"), b = connect("one"), other = connect("two"), browser = connect("one", true);
@@ -50,7 +97,7 @@ int main() {
     auto rejected = a->last("error");
     CHECK(str(rejected, "code") == "invalid" && str(rejected, "action").empty() &&
           str(rejected, "id").empty());
-    auto ask = Json{{"op", "ask"}, {"id", a->device.id}};
+    auto ask = Json{{"op", "ask"}, {"id", a->device.id}, {"nonce", random_hex(16)}};
     act(b, ask);
     CHECK(!a->call);
     act(a, {{"op", "allow"}, {"enabled", true}});
@@ -59,22 +106,55 @@ int main() {
     act(b, ask);
     CHECK(a->call && !a->call->live);
     auto sid = a->call->sid;
-    auto frame = "F" + sid + "jpeg";
+    auto frame = "R" + sid + string(60, 1);
     hub.message(*a, frame, true);
     CHECK(b->payload.empty());
-    auto accept = Json{{"op", "answer"}, {"sid", sid}, {"accept", true}};
+    auto accept = Json{
+        {"op", "answer"}, {"sid", sid}, {"accept", true}, {"control", true}, {"nonce", random_hex(16)}};
     act(b, accept);
     CHECK(!a->call->live);
     act(a, accept);
     CHECK(a->call->live);
-    hub.message(*a, frame, true);
+    hub.message(*a, "F" + sid + "plaintext", true);
+    CHECK(b->payload.empty());
     hub.message(*a, frame, true);
     CHECK(b->payload.size() == 1);
-    act(b, {{"op", "seen"}, {"sid", sid}});
+    act(b, {{"op", "permission"}, {"sid", sid}, {"control", false}});
+    CHECK(a->call->control);
+    act(a, {{"op", "permission"}, {"sid", sid}, {"control", false}});
+    CHECK(!a->call->control);
+    auto previous = b;
+    hub.detach(*b);
+    CHECK(a->call && a->call->suspended && str(a->last("suspended"), "sid") == sid);
+    b = std::make_shared<Fake>();
+    hub.attach(b, previous->device);
+    CHECK(str(b->last("welcome"), "resume") == sid);
+    hub.message(*a, frame, true);
+    CHECK(b->payload.empty());
+    act(a, {{"op", "resume"}, {"sid", sid}, {"nonce", random_hex(16)}});
+    CHECK(b->call->suspended);
+    act(b, {{"op", "resume"}, {"sid", sid}, {"nonce", random_hex(16)}});
+    CHECK(!b->call->suspended && !b->call->control);
+    hub.message(*a, frame, true);
     hub.message(*a, frame, true);
     CHECK(b->payload.size() == 2);
     act(b, {{"op", "end"}, {"sid", sid}});
+    CHECK(!a->call && !b->call);
+    act(b, {{"op", "resume"}, {"sid", sid}, {"nonce", random_hex(16)}});
     CHECK(!a->call);
+    act(a, {{"op", "assist"}, {"enabled", true}});
+    auto code = str(a->last("assist"), "code");
+    CHECK(hex_id(code, 12));
+    Json help = {{"op", "ask"}, {"code", code}, {"nonce", random_hex(16)}};
+    act(other, help);
+    CHECK(a->call && a->call->temporary && flag(a->last("invite"), "temporary"));
+    act(a, {{"op", "answer"}, {"sid", a->call->sid}, {"accept", false}});
+    act(other, help);
+    CHECK(!a->call && !other->call);
+    act(other, {{"op", "history"}});
+    CHECK(other->last("history")["entries"].size() == 1);
+    act(a, {{"op", "history"}});
+    CHECK(a->last("history")["entries"].size() == 2);
     act(browser, ask);
     act(a, accept);
     CHECK(a->call && !a->call->live);
@@ -85,7 +165,8 @@ int main() {
     CHECK(!a->call && !browser->call);
     CHECK(a->device.expires > now() + 29 * 86400 && browser->device.expires == web_expiry);
     CHECK(!flag(browser->last("state")["devices"][0], "busy"));
-    Json publish = {{"op", "publish"}, {"label", "demo"}, {"port", 3000}};
+    Json publish = {
+        {"op", "publish"}, {"protocol", "http"}, {"public", true}, {"label", "demo"}, {"port", 3000}};
     act(browser, publish);
     CHECK(!browser->last("error").empty());
     act(a, publish);
@@ -116,18 +197,66 @@ int main() {
     CHECK(a->ip != b->ip);
     for (auto& p : {a, b})
         act(p, {{"op", "ready"}, {"network", net}, {"ip", format_ip(p->ip)}});
-    string packet(29, '\0');
-    packet[0] = 'P';
-    packet[1] = 0x45;
-    packet[4] = 28;
-    packet[9] = 64;
-    packet[10] = 17;
-    std::copy(a->ip.begin(), a->ip.end(), packet.begin() + 13);
-    std::copy(b->ip.begin(), b->ip.end(), packet.begin() + 17);
+    auto pair = a->last("pair");
+    auto edge = str(pair, "sid");
+    CHECK(hex_id(edge) && str(pair, "role") == "member" && str(b->last("pair"), "sid") == edge);
+    string packet = "P" + edge + string(96, 'x');
+    hub.message(*a, packet, true);
+    CHECK(b->payload.size() == 2);
+    auto ready = [&](auto& p, const string& sid) {
+        act(p, {{"op", "pair_ready"}, {"sid", sid}, {"nonce", random_hex(16)}});
+    };
+    ready(a, edge);
+    ready(b, edge);
+    CHECK(str(a->last("pair_start"), "nonce") == str(b->last("pair_start"), "peerNonce"));
     hub.message(*other, packet, true);
+    hub.message(*a, "P" + string(28, 'x'), true);
     CHECK(b->payload.size() == 2);
     hub.message(*a, packet, true);
     CHECK(b->payload.size() == 3);
+    auto grant = Json{
+        {"op", "grant_service"}, {"network", net}, {"guest", "two"}, {"protocol", "tcp"}, {"port", 8080}};
+    act(browser, grant);
+    CHECK(str(browser->last("error"), "code") == "forbidden");
+    act(a, grant);
+    auto invited = other->last("state")["networks"];
+    CHECK(invited.size() == 1 && invited[0]["members"].size() == 1 && !flag(invited[0], "owned"));
+    auto grant_id = str(invited[0]["services"][0], "id");
+    act(other, join);
+    CHECK(other->network == net);
+    act(other, {{"op", "ready"}, {"network", net}, {"ip", format_ip(other->ip)}});
+    auto guest_pair = other->last("pair");
+    auto guest_edge = str(guest_pair, "sid");
+    CHECK(other->links.size() == 1 && str(guest_pair, "role") == "guest" &&
+          str(guest_pair, "id") == a->device.id);
+    CHECK(str(a->last("pair"), "role") == "provider" && b->links.size() == 1);
+    ready(a, guest_edge);
+    ready(other, guest_edge);
+    auto guest_device = other->device;
+    hub.detach(*other);
+    auto guest_row = [&] {
+        auto devices = a->last("state")["networks"].at(0)["members"].get<Json>();
+        for (auto& row : devices)
+            if (str(row, "id") == guest_device.id)
+                return row;
+        return Json{};
+    };
+    CHECK(!guest_row().empty() && !flag(guest_row(), "online"));
+    other = std::make_shared<Fake>();
+    hub.attach(other, guest_device);
+    CHECK(flag(guest_row(), "online") && !flag(guest_row(), "ready"));
+    act(other, join);
+    act(other, {{"op", "ready"}, {"network", net}, {"ip", format_ip(other->ip)}});
+    CHECK(flag(guest_row(), "ready"));
+    auto revoke = Json{{"op", "revoke_service"}, {"network", net}, {"id", grant_id}};
+    act(other, revoke);
+    CHECK(other->ready);
+    act(browser, revoke);
+    CHECK(!other->ready && other->links.empty() && a->links.size() == 1 &&
+          other->last("state")["networks"].empty());
+    CHECK(db.rows("SELECT slot FROM members WHERE device=?", {other->device.id}).empty());
+    act(other, join);
+    CHECK(!other->network);
     auto old_ip = a->ip;
     auto replacement = std::make_shared<Fake>();
     hub.attach(replacement, a->device);

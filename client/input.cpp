@@ -36,7 +36,15 @@ void Control::reset() {
     buttons.reset();
 }
 
-bool Control::apply(const Json& j) {
+POINT absolute_point(const RECT& screen, const RECT& desktop, int x, int y) {
+    const int w = std::max<LONG>(1, desktop.right - desktop.left - 1);
+    const int h = std::max<LONG>(1, desktop.bottom - desktop.top - 1);
+    auto px = screen.left - desktop.left + MulDiv(x, screen.right - screen.left - 1, 65535);
+    auto py = screen.top - desktop.top + MulDiv(y, screen.bottom - screen.top - 1, 65535);
+    return {std::clamp(MulDiv(px, 65535, w), 0, 65535), std::clamp(MulDiv(py, 65535, h), 0, 65535)};
+}
+
+bool Control::apply(const Json& j, const RECT& screen) {
     if (!input_event(j) || !accessible_desktop())
         return false;
     const auto kind = str(j, "kind");
@@ -63,9 +71,16 @@ bool Control::apply(const Json& j) {
             item.mi.dwFlags = MOUSEEVENTF_WHEEL;
             item.mi.mouseData = static_cast<DWORD>(number(j, "delta"));
         } else {
-            item.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE;
-            item.mi.dx = number(j, "x");
-            item.mi.dy = number(j, "y");
+            if (IsRectEmpty(&screen))
+                return true;
+            auto x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            auto point = absolute_point(
+                screen,
+                {x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN)},
+                number(j, "x"), number(j, "y"));
+            item.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK;
+            item.mi.dx = point.x;
+            item.mi.dy = point.y;
             if (kind == "button") {
                 int button = number(j, "button");
                 if (!down && !buttons.test(button))

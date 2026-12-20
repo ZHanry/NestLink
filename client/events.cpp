@@ -2,7 +2,7 @@
 
 namespace nl::win {
 void Runtime::receive(Json j) {
-    auto op = str(j, "op"), id = str(j, "sid");
+    auto op = str(j, "op");
     if (op == "welcome") {
         if (str(j, "id") != profile.id) {
             sign_out();
@@ -10,10 +10,18 @@ void Runtime::receive(Json j) {
             return;
         }
         status = Status::online;
+        if (call == CallState::recovering && str(j, "resume") != sid) {
+            clear_call();
+            error("expired_call");
+        }
         problem.clear();
         retries = 0;
         restoring = true;
-        tell({{"op", "allow"}, {"enabled", profile.allow}});
+        auto udp = number(j, "stunPort");
+        stun = port(udp) ? "stun:" + utf8(Endpoint::from(profile.address).host) + ":" + std::to_string(udp)
+                         : "";
+        local_locked = !accessible_desktop();
+        announce();
         notify(j);
     } else if (op == "state") {
         if (!j["tunnels"].is_array() || !j["networks"].is_array() || !j["devices"].is_array() ||
@@ -22,6 +30,17 @@ void Runtime::receive(Json j) {
             return;
         }
         state = std::move(j);
+        auto before = profile.trusted.size();
+        for (auto it = profile.trusted.begin(); it != profile.trusted.end();) {
+            const auto& devices = state["devices"];
+            if (std::none_of(devices.begin(), devices.end(),
+                             [&](const auto& row) { return str(row, "id") == it.key(); }))
+                it = profile.trusted.erase(it);
+            else
+                ++it;
+        }
+        if (before != profile.trusted.size())
+            persist();
         resume_tunnels(state["tunnels"]);
         if (restoring && profile.network > 0) {
             bool present = false;
@@ -35,78 +54,33 @@ void Runtime::receive(Json j) {
         }
         restoring = false;
         notify({{"op", "state"}});
-    } else if (op == "invite" && hex_id(id)) {
-        if (!profile.allow || call != CallState::idle || !accessible_desktop()) {
-            tell({{"op", "answer"}, {"sid", id}, {"accept", false}});
-            return;
-        }
-        call = CallState::invited;
-        call_timeout = Clock::now() + 32s;
-        peer = str(j, "name");
-        web_peer = flag(j, "web");
-        sid = id;
+    } else if (op == "invite" || op == "waiting" || op == "start" || op == "ended" || op == "suspended" ||
+               op == "assist") {
+        remote_event(j);
+    } else if (op == "history") {
         notify(j);
-    } else if (op == "waiting") {
-        if (call != CallState::requesting || !hex_id(id)) {
-            tell({{"op", "end"}, {"sid", id}});
-            return;
-        }
-        call = CallState::waiting;
-        peer = str(j, "name");
-        sid = id;
-        notify(j);
-    } else if (op == "start") {
-        if (sid != id || !hex_id(id))
-            return;
-        if (str(j, "role") == "host" && call == CallState::accepting && profile.allow &&
-            accessible_desktop()) {
-            call = CallState::hosting;
-            host = std::make_shared<Host>(id);
-            notify(j);
-            tasks.start([this, active = host, session = link] {
-                active->stream(session, [this, active](Json event) {
-                    post([this, active, event = std::move(event)] {
-                        if (host == active) {
-                            end();
-                            error(str(event, "code"));
-                        }
-                    });
-                });
-            });
-        } else if (str(j, "role") == "viewer" && call == CallState::waiting) {
-            call = CallState::viewing;
-            notify(j);
-        } else
-            end();
-    } else if (op == "seen" && host && id == sid)
-        host->ack();
-    else if (op == "input" && host && id == sid && call == CallState::hosting) {
-        if (!control.apply(j)) {
-            end();
-            error("input");
-        }
-    } else if (op == "ended" && id == sid) {
-        clear_call();
-        auto reason = str(j, "reason");
-        if (reason != "closed")
-            error(reason);
-    } else if (op == "published") {
-        auto route = str(j, "id");
-        if (!publication || !hex_id(route) || str(j, "label") != publication->first ||
-            number(j, "port") != publication->second.port)
-            return;
-        Json saved = {{"id", route}, {"label", publication->first}, {"port", publication->second.port}};
-        Json local = saved;
-        local["host"] = publication->second.host;
-        profile.tunnels.push_back(std::move(local));
-        persist();
-        saved["op"] = "enable";
-        tell(saved);
-        publishing = false;
-        publication.reset();
-        notify(j);
-    } else if (op == "stream")
+    } else if (op == "published")
+        published(j);
+    else if (op == "check_route")
+        check_share(j);
+    else if (op == "stream")
         open_stream(j);
+    else if (op == "pair" || op == "pair_start" || op == "unpair") {
+        if (auto active = mesh.load()) {
+            try {
+                if (op == "pair")
+                    tell(active->invitation(j));
+                else if (op == "pair_start")
+                    active->begin(j);
+                else
+                    active->remove(str(j, "sid"));
+            } catch (const std::exception&) {
+                active->remove(str(j, "sid"));
+                error("crypto");
+            }
+        }
+    } else if (op == "granted")
+        notify(j);
     else if (op == "assigned")
         assigned(j);
     else if (op == "left") {
@@ -117,9 +91,10 @@ void Runtime::receive(Json j) {
             persist();
             stop_adapter();
         }
+        notify(j);
     } else if (op == "error") {
         auto action = str(j, "action");
-        if (action == "ask" || action == "answer")
+        if (action == "ask" || action == "answer" || action == "resume")
             clear_call();
         if (action == "publish") {
             publication.reset();

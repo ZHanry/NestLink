@@ -1,25 +1,38 @@
-# NestLink
+# NestLink 1.0.0
 
-Self-hosted remote desktop, public HTTPS addresses for local web apps, and private IPv4 networking for Windows. The Ubuntu package includes the web console. The desktop and console UI are in Simplified Chinese.
+NestLink connects Windows PCs through a self-hosted Ubuntu server. Use the Windows app to share a desktop, publish a local service or join a virtual IPv4 network. The included web console can control a PC, manage shares and accounts, and review network access. Both interfaces use Simplified Chinese.
 
-[中文](README.md) · [Download 0.1.0](https://github.com/ZHanry/NestLink/releases/tag/v0.1.0) · [Security](SECURITY.md)
+[中文](README.md) · [Guide](docs/guide.md) · [Security](SECURITY.md) · [Build and test](CONTRIBUTING.md) · [Acceptance results](docs/acceptance.md)
 
 ## Install
 
-Use a clean Ubuntu 24.04 LTS x64 or ARM64 host with systemd. Point your console domain at the server and allow inbound TCP 80 and 443. For public web apps, also point `*.tunnel.console.example.com` at the server. Use DNS-only records. Replace the example domain in this command.
+**Install 1.0.0 on a fresh system.** Use matching client and server releases. Back up any existing deployment first. Accounts, devices, grants, shares and networks from other versions are not imported.
+
+| Platform | Download |
+| --- | --- |
+| Windows 10 22H2 or Windows 11 x64 | [NestLink-1.0.0-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-windows-x64-setup.exe) |
+| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | [NestLink-1.0.0-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-server.tar.gz) |
+
+Verify your download against [NestLink-1.0.0-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-SHA256SUMS.txt). The Windows installer has no publisher signature. See [CONTRIBUTING.md](CONTRIBUTING.md) to build from source.
+
+Point your console domain at the Ubuntu server using DNS-only records. Allow inbound TCP 80 and 443. To share web apps, point `*.tunnel.console.example.com` at the server too. Optional UDP 28748 helps peers discover their public addresses. Open only the specific TCP or UDP ports you intend to map within 30000–30099.
+
+From an empty directory on the server, replace the example domain and run the command below. It fetches the release and verifies the archive against the GitHub asset digest. See the [installation guide](docs/guide.md#核对文件并安装) to use a downloaded archive.
 
 ~~~sh
-curl -fsSL https://raw.githubusercontent.com/ZHanry/NestLink/v0.1.0/install.sh | sudo bash -s -- console.example.com
+curl -fsSL https://raw.githubusercontent.com/ZHanry/NestLink/v1.0.0/install.sh -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
-The installer verifies the archive and uses system Caddy. For a custom gateway add `--external` before the domain and integrate the generated Caddy fragments. See the [deployment guide](docs/guide.md).
+The installer selects the correct binary and integrates with system Caddy. For a custom gateway, read the [gateway instructions](docs/guide.md#自有网关) before using `--external`. Keep the local NestLink listener on 28747 and the Caddy admin API private.
 
-Read the first password with `sudo cat /var/lib/nestlink/initial-password`. Sign in as `admin` over HTTPS, and change the password. The service removes the bootstrap file after the password is changed. Use the Windows x64 installer on Windows 10 22H2 or Windows 11, then run the app as a standard user. Sign in on both PCs using the same server and account. Both ends must run 0.1.0. There is no data import.
+Read the initial password with `sudo cat /var/lib/nestlink/initial-password`. Sign in over HTTPS as `admin`. Change the password in **账号设置** to remove the bootstrap file, then create separate accounts for other people. Install the Windows app and run it as a standard user. It can stay in the notification area and optionally start at Windows sign-in.
 
 ## Use
 
-- **远程控制** requests control of an unlocked Windows desktop. The host must approve every session. The primary display, keyboard and mouse are supported.
-- **内网穿透** publishes an authorized HTTP service from this PC or the LAN at a public HTTPS address. Enter a port such as `3000` or a private IPv4 address and port such as `192.168.1.25:3000`. Anyone with the link can access the site. Protect the application itself.
-- **虚拟组网** connects computers in the same account using a private virtual IPv4 address. Approve the Windows adapter prompt when connecting.
+- **远程控制** — Select a device and choose **连接**. Compare the security codes over a trusted channel. The host can reject the request, allow viewing or grant input. Only Windows devices on the same account can be remembered. The host can withdraw input, stop sharing or revoke saved access. A single-use assistance code works for five minutes across accounts on the same server. Text and file transfers require confirmation.
+- **内网穿透** — Share a local HTTP or HTTPS site using a public HTTPS URL and a separate access code. Raw TCP and UDP mappings default to one source IPv4 address. Selecting public access requires explicit confirmation. Pause and resume without changing the address. Use application authentication and encryption, since the gateway handles forwarded traffic.
+- **虚拟组网** — Create a network, join from a second PC, approve the adapter prompt and check connectivity before using the virtual IP. Invite another account to a specific TCP or UDP service on the providing PC. Revoke access when it is no longer needed.
 
-The app stays in the notification area when you close the window after signing in. Traffic is relayed by the server you operate. Transport encryption terminates there. Use a trusted server with sufficient bandwidth.
+Remote desktop and virtual network data are encrypted between endpoints. Peers use WebRTC when possible and fall back to the existing relay. The server still manages accounts, public keys, session metadata and web client delivery. Short interruptions can resume a verified desktop session for up to 90 seconds while both clients remain running.
+
+**Locked hosts** require a separate opt-in, a previously remembered Windows device with control rights, and a Windows edition supporting Remote Desktop hosting with Network Level Authentication on port 3389. Windows handles authentication. The physical console can remain locked. Keep 3389 off the public Internet. A secure desktop pauses ordinary capture and input.

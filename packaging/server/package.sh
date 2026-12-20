@@ -23,7 +23,7 @@ for arch in amd64 arm64; do
 done
 install -m644 VERSION LICENSE packaging/server/nestlink.service packaging/server/gateway.py "$root/"
 install -m755 packaging/server/{install,uninstall}.sh "$root/"
-install -m644 web/{index.html,style.css,app.js} brand/icon.svg "$root/web/"
+install -m644 web/{index.html,style.css,app.js,channel.js,remote.js,exchange.js} brand/icon.svg "$root/web/"
 install -m644 /usr/share/doc/libboost1.83-dev/copyright "$root/licenses/boost.txt"
 install -m644 /usr/share/doc/nlohmann-json3-dev/copyright "$root/licenses/json.txt"
 (

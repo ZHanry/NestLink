@@ -7,16 +7,24 @@
 
 namespace nl {
 struct Call {
-    string sid, host, viewer;
-    int64_t deadline;
-    bool live{}, awaiting_frame_ack{};
+    string sid, host, viewer, host_user, viewer_user, host_key, viewer_key, host_nonce, viewer_nonce;
+    int64_t deadline{};
+    bool live{}, suspended{}, control{}, temporary{};
+};
+
+struct Edge {
+    string device, nonce;
+    bool ready{};
 };
 
 struct Peer {
     Device device;
-    bool allow{}, ready{};
+    bool allow{}, ready{}, locked{}, lock_access{};
+    string assistance;
+    int64_t assist_until{};
     int network{};
     IP ip{};
+    std::map<string, Edge> links;
     std::shared_ptr<Call> call;
     int64_t last_seen = now();
     virtual ~Peer() = default;
@@ -29,6 +37,12 @@ struct Peer {
 struct Route {
     string label, id, device;
     int port;
+    string protocol, guard, revision;
+    string health;
+    int64_t checked{}, requested{};
+    int status{};
+
+    int external_port() const { return website(protocol) ? 0 : decimal(string_view(label).substr(4)); }
 };
 
 class Hub {
@@ -36,9 +50,25 @@ class Hub {
     string domain;
     std::map<string, std::shared_ptr<Peer>> peers;
     std::map<string, Route> routes;
-    void end(Peer&, const string& reason);
+    std::map<string, std::shared_ptr<Call>> calls;
+    void end(std::shared_ptr<Call> call, const string& reason);
+    void suspend(Peer& p);
+    void start(Call& call);
+    void remote(Peer& peer, const Json& j, const string& op);
+    std::shared_ptr<Call> pending(const string& device) const;
+    Json shares(const string& user) const;
+    void sharing(Peer& peer, const Json& j, const string& op);
     void stop(const string& label);
     void action(Peer&, const Json& j);
+    Json networks(const string& user) const;
+    void network_action(Peer&, const Json& j, const string& op);
+    void refresh_network(int net);
+    Json observers(const string& id) const;
+    void presence(const Device& device);
+    void reconcile_networks();
+    void pair(Peer& a, Peer& b);
+    void unpair(Peer& p, const string& sid);
+    void update_services(int net, const string& guest, const string& target);
     void leave(Peer&);
     Json state(const Peer&);
 
@@ -47,7 +77,9 @@ public:
         : db(db)
         , domain(std::move(domain)) {}
 
+    int stun_port{};
     std::function<void(const string&)> stop_streams;
+    std::function<bool(const Route&)> start_mapping;
     void attach(const std::shared_ptr<Peer>& peer, Device d);
     bool current(const Peer& peer) const;
     void detach(Peer& peer);

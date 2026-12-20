@@ -33,13 +33,14 @@ struct Device {
     string id, user, name;
     bool web{}, admin{};
     int64_t expires{};
+    string public_key;
 };
 
 class Store {
     sqlite3* db{};
 
 public:
-    explicit Store(const string& path);
+    explicit Store(const string& path, bool initialize = false);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
@@ -48,7 +49,9 @@ public:
     Account account(const string& user);
     void add_user(const Account& account);
     void change_password(const Account& updated, const string& keep);
-    Json login(const Account& account, const string& name, bool web);
+    Json login(const Account& account, const string& name, bool web, const string& proof,
+               const string& public_key);
+    void logout(const string& id);
     Device authenticate(const string& token);
     void extend(Device& device);
     void remove_expired();

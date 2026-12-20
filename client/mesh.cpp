@@ -1,0 +1,302 @@
+#include "mesh.hpp"
+
+namespace nl::win {
+struct Mesh::Member {
+    const string id, sid, key, nonce, role;
+    const IP address;
+    ServicePolicy policy;
+    std::shared_ptr<Channel> channel;
+    std::mutex lock;
+    Clock::time_point next{}, sent{}, pairing_until = Clock::now() + 10s, observe_until{};
+    std::atomic<bool> observing{};
+    std::array<unsigned short, 8> ports{};
+    unsigned cursor{};
+    string challenge;
+    Connectivity progress{}, shown{};
+
+    Member(const Json& event, IP peer)
+        : id(str(event, "id"))
+        , sid(str(event, "sid"))
+        , key(str(event, "publicKey"))
+        , nonce(utf8(random_name()))
+        , role(str(event, "role"))
+        , address(peer)
+        , policy(role, event.at("services")) {}
+
+    // Watch only real traffic for the selected service. No generated datagrams,
+    // packet contents, host port enumeration or log of other applications.
+    void observe(string_view bytes, bool sending) {
+        if (!observing || bytes.size() < 28 || bytes[9] != 17)
+            return;
+        auto b = reinterpret_cast<const unsigned char*>(bytes.data());
+        auto word = [&](int at) { return static_cast<unsigned short>(b[at] * 256 + b[at + 1]); };
+        if ((word(6) & 0xbfff) || word(24) != bytes.size() - 20)
+            return;
+        auto client = word(sending ? 20 : 22);
+        auto service = word(sending ? 22 : 20);
+        std::lock_guard guard(lock);
+        if (!observing || !client || service != progress.udp_port || Clock::now() >= observe_until)
+            return;
+        if (sending) {
+            ports[cursor++ % ports.size()] = client;
+            progress.udp = UdpCheck::sent;
+        } else if (std::find(ports.begin(), ports.end(), client) != ports.end()) {
+            progress.udp = UdpCheck::received;
+            ports.fill(0);
+            observing = false;
+        }
+    }
+
+    void received(string bytes, IP local, const Channel::Receiver& deliver) {
+        if (bytes.size() == 17 && bytes[0] == 'Q') {
+            bytes[0] = 'A';
+            channel->send(bytes);
+        } else if (bytes.size() == 17 && bytes[0] == 'A') {
+            std::lock_guard guard(lock);
+            if (string_view(bytes).substr(1) != challenge)
+                return;
+            challenge.clear();
+            progress.checked = progress.reachable = true;
+            auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sent);
+            progress.latency = std::max(1, static_cast<int>(delay.count()));
+        } else if (bytes.starts_with('I')) {
+            auto payload = string_view(bytes).substr(1);
+            IP source{};
+            if (packet(payload, local, false, &source) && source == address &&
+                policy.permit(payload, false)) {
+                observe(payload, false);
+                deliver(string(payload));
+            }
+        }
+    }
+
+    bool tick() {
+        if (!channel) {
+            std::lock_guard guard(lock);
+            if (Clock::now() < pairing_until || progress.checked)
+                return false;
+            progress.checked = true;
+            return true;
+        }
+        channel->tick();
+        auto now = Clock::now();
+        string ping;
+        bool changed = false, fallback = false;
+        {
+            std::lock_guard guard(lock);
+            if (observing && now >= observe_until) {
+                progress.udp = progress.udp == UdpCheck::sent ? UdpCheck::no_reply : UdpCheck::no_request;
+                ports.fill(0);
+                observing = false;
+            }
+            if (!challenge.empty() && now - sent >= 3s) {
+                fallback = progress.direct;
+                if (!fallback) {
+                    progress.checked = true;
+                    progress.reachable = false;
+                }
+                challenge.clear();
+                next = now;
+            }
+            bool direct = channel->direct();
+            if (progress.direct != direct) {
+                progress.direct = direct;
+                next = now;
+            }
+            if (now >= next && challenge.empty()) {
+                challenge = utf8(random_name()).substr(0, 16);
+                ping = "Q" + challenge;
+                sent = now;
+                next = now + 10s;
+            }
+            if (progress != shown) {
+                shown = progress;
+                changed = true;
+            }
+        }
+        if (fallback)
+            channel->fallback();
+        if (!ping.empty())
+            channel->send(ping, fallback);
+        return changed;
+    }
+};
+
+Mesh::Mesh(const Identity& identity, string id, string user, string stun, IP local, int network,
+           Channel::Relay forward, Channel::Receiver deliver)
+    : identity(identity)
+    , device(std::move(id))
+    , user(std::move(user))
+    , stun(std::move(stun))
+    , local(local)
+    , network(network)
+    , forward(std::move(forward))
+    , deliver(std::move(deliver)) {}
+
+Mesh::~Mesh() {
+    stop();
+}
+
+std::shared_ptr<Mesh::Member> Mesh::peer(const string& id) const {
+    std::lock_guard guard(lock);
+    for (auto& [key, m] : members)
+        if (m->id == id)
+            return m;
+    return {};
+}
+
+Json Mesh::invitation(const Json& event) {
+    auto sid = str(event, "sid"), id = str(event, "id"), key = str(event, "publicKey"),
+         other = str(event, "user");
+    auto ip = parse_ip(str(event, "ip"));
+    check(number(event, "network") == network && hex_id(sid) && hex_id(id) && id != device &&
+              username(other) && (other == user) == (str(event, "role") == "member") && hex_id(key, 130) &&
+              key.starts_with("04") && key != identity.public_key && ip && *ip != local &&
+              std::equal(local.begin(), local.begin() + 3, ip->begin()) && event.contains("services"),
+          "identity");
+    auto member = std::make_shared<Member>(event, *ip);
+    std::lock_guard guard(lock);
+    check(members.size() < max_devices && !members.contains(sid), "policy");
+    for (auto& [existing, m] : members)
+        check(m->id != id && m->address != *ip, "policy");
+    members[sid] = member;
+    return {{"op", "pair_ready"}, {"sid", sid}, {"nonce", member->nonce}};
+}
+
+bool Mesh::begin(const Json& event) {
+    auto sid = str(event, "sid"), nonce = str(event, "nonce"), remote = str(event, "peerNonce");
+    std::lock_guard guard(lock);
+    auto it = members.find(sid);
+    if (it == members.end())
+        return false;
+    auto& m = it->second;
+    if (m->channel || m->nonce != nonce || !hex_id(remote, 32))
+        return false;
+    bool first = device < m->id;
+    auto mine = nonce + "/" + format_ip(local), theirs = remote + "/" + format_ip(m->address);
+    string context = "network/" + std::to_string(network) + "/" + sid + "/" +
+                     (first ? mine + "/" + theirs : theirs + "/" + mine);
+    m->channel = std::make_shared<Channel>(
+        identity, m->key, context, device, m->id,
+        [send = forward, prefix = "P" + sid](string envelope) { return send(prefix + envelope); },
+        [owner = std::weak_ptr<Member>(m), ip = local, deliver = deliver](string data) {
+            if (auto active = owner.lock())
+                active->received(std::move(data), ip, deliver);
+        });
+    m->channel->begin(first, stun);
+    return true;
+}
+
+void Mesh::remove(const string& sid) {
+    std::shared_ptr<Member> m;
+    {
+        std::lock_guard guard(lock);
+        auto it = members.find(sid);
+        if (it == members.end())
+            return;
+        m = it->second;
+        members.erase(it);
+    }
+    if (m->channel)
+        m->channel->stop();
+}
+
+void Mesh::stop() {
+    decltype(members) old;
+    {
+        std::lock_guard guard(lock);
+        old.swap(members);
+    }
+    for (auto& [id, m] : old)
+        if (m->channel)
+            m->channel->stop();
+}
+
+bool Mesh::receive(string_view message) {
+    if (!message.starts_with('P') || message.size() <= 1 + sid_size + 24 || message.size() > network_limit)
+        return true;
+    std::shared_ptr<Channel> active;
+    {
+        std::lock_guard guard(lock);
+        auto it = members.find(string(message.substr(1, sid_size)));
+        if (it == members.end())
+            return false;
+        active = it->second->channel;
+    }
+    if (!active)
+        return false;
+    active->receive(message.substr(1 + sid_size));
+    return true;
+}
+
+bool Mesh::send(string bytes) {
+    IP dest{};
+    if (!packet(bytes, local, true, &dest))
+        return false;
+    std::shared_ptr<Member> target;
+    {
+        std::lock_guard guard(lock);
+        for (auto& [id, m] : members)
+            if (m->address == dest && m->channel) {
+                target = m;
+                break;
+            }
+    }
+    if (!target || !target->policy.permit(bytes, true))
+        return false;
+    target->observe(bytes, true);
+    return target->channel->send("I" + bytes);
+}
+
+bool Mesh::tick() {
+    // Session lifecycle is owned by the UI thread. Adapter and relay threads only read the index.
+    std::vector<std::shared_ptr<Member>> list;
+    {
+        std::lock_guard guard(lock);
+        for (auto& [id, m] : members)
+            list.push_back(m);
+    }
+    bool changed = false;
+    for (auto& m : list)
+        changed = m->tick() || changed;
+    return changed;
+}
+
+void Mesh::probe(const string& id) {
+    if (auto m = peer(id)) {
+        std::lock_guard guard(m->lock);
+        m->next = {};
+        m->challenge.clear();
+        m->progress.checked = m->progress.reachable = false;
+    }
+}
+
+bool Mesh::observe_udp(const string& id, int service) {
+    auto m = peer(id);
+    if (!m || !m->channel || !m->policy.may_connect(service, 17))
+        return false;
+    std::lock_guard guard(m->lock);
+    m->ports.fill(0);
+    m->cursor = 0;
+    m->progress.udp = UdpCheck::waiting;
+    m->progress.udp_port = service;
+    m->observe_until = Clock::now() + 15s;
+    m->observing = true;
+    return true;
+}
+
+Connectivity Mesh::status(const string& id) const {
+    if (auto m = peer(id)) {
+        std::lock_guard guard(m->lock);
+        return m->progress;
+    }
+    return {};
+}
+
+std::optional<IP> Mesh::destination(const string& id, int port) const {
+    auto m = peer(id);
+    if (m && m->channel && m->policy.may_connect(port))
+        return m->address;
+    return {};
+}
+} // namespace nl::win

@@ -24,7 +24,21 @@ function Get-NestLinkDependency([string]$Url,[string]$Destination,[string]$Expec
 
 if (!$PackageOnly) {
     $finder = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    $vs = & $finder -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json -utf8 | ConvertFrom-Json
+    # vswhere emits UTF-8 even when a background PowerShell process uses an OEM code page.
+    # Decode its pipe explicitly without changing the user's console encoding.
+    $info = [Diagnostics.ProcessStartInfo]::new($finder)
+    $info.Arguments = '-latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json -utf8'
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $probe = [Diagnostics.Process]::Start($info)
+    try {
+        $inventory = $probe.StandardOutput.ReadToEnd()
+        $probe.WaitForExit()
+        if ($probe.ExitCode) { throw "Visual Studio detection failed: $($probe.ExitCode)" }
+        $vs = $inventory | ConvertFrom-Json
+    } finally { $probe.Dispose() }
     if (!$vs) { throw 'Install Visual Studio with Desktop development with C++' }
     $major = ([version]$vs.installationVersion).Major
 
@@ -42,6 +56,12 @@ if ((Get-Item -LiteralPath $binary).VersionInfo.ProductVersion -ne $version) { t
 Copy-Item -LiteralPath $binary -Destination "$payload\NestLink.exe"
 Copy-Item -LiteralPath "$root\LICENSE" -Destination "$payload\licenses\NestLink.txt"
 Copy-Item -LiteralPath "$Build\deps\nlohmann\LICENSE.txt" -Destination "$payload\licenses\json.txt"
+$rtc = (Get-Content -LiteralPath "$Build\deps\rtc-path.txt" -Raw).Trim()
+Copy-Item -LiteralPath "$rtc\LICENSE" -Destination "$payload\licenses\libdatachannel.txt"
+Copy-Item -Path "$rtc\share\licenses\*.txt" -Destination "$payload\licenses"
+foreach ($name in @('datachannel.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
+    Copy-Item -LiteralPath "$Build\client\Release\$name" -Destination $payload
+}
 $archive = "$Build\wintun.zip"
 Get-NestLinkDependency 'https://www.wintun.net/builds/wintun-0.14.1.zip' $archive '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
 $zip = [IO.Compression.ZipFile]::OpenRead($archive)

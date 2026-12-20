@@ -2,7 +2,9 @@
 #include "account.hpp"
 
 namespace nl::win {
-Json login(const Endpoint&, const string& user, const string& password, const string& name);
+Json login(const Endpoint&, const Profile& device, const string& password, const string& name);
+
+int check_site(const string& url, const string& access);
 
 struct Message {
     string data;
@@ -33,7 +35,8 @@ class Link {
     void writer(Wire&);
 
 public:
-    void connect(const Endpoint&, const string& token, const std::function<void(Message)>& consume);
+    void connect(const Endpoint&, const string& token, const std::function<void(Message)>& consume,
+                 const string& public_key);
     bool send(string data, bool binary);
 
     bool tell(const Json& j) { return send(j.dump(), false); }

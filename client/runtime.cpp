@@ -55,11 +55,10 @@ void Runtime::sign_in(string url, string user, string password, bool remember) {
         string failure;
         try {
             auto ep = Endpoint::from(url);
-            auto r = login(ep, user, password, machine_name());
-            next.address = ep.url;
-            next.user = user;
+            next = Profile::device(ep.url, user);
+            auto r = login(ep, next, password, machine_name());
+            next.bind(str(r, "id"));
             next.token = str(r, "token");
-            next.id = str(r, "id");
             next.remember = remember;
         } catch (const std::exception& e) {
             failure = e.what();
@@ -98,44 +97,57 @@ void Runtime::connect() {
     link = session;
     status = Status::connecting;
     auto ticket = ++generation;
-    tasks.start([this, ticket, session, url = profile.address, token = profile.token] {
+    tasks.start([this, ticket, session, url = profile.address, token = profile.token,
+                 key = profile.identity.public_key] {
         Com com;
         string fault = "disconnect";
         try {
-            session->connect(Endpoint::from(url), token, [&](Message m) {
-                check(ticket == generation && !quitting, "disconnect");
-                if (m.binary && m.data.starts_with('P')) {
-                    if (m.data.size() <= 1 + mtu)
-                        if (auto card = adapter.load())
-                            card->feed(m.data.substr(1));
-                    return;
-                }
-                if (m.binary && m.data.starts_with('F') && m.data.size() > sid_size + 1) {
-                    auto id = m.data.substr(1, sid_size);
-                    auto picture = decode_jpeg(string_view(m.data).substr(1 + sid_size));
-                    auto weight = picture.bgra.size();
-                    check(post(
-                              [this, ticket, id, picture = std::move(picture)]() mutable {
-                                  if (ticket != generation || call != CallState::viewing || sid != id)
-                                      return;
-                                  frame(std::move(picture));
-                                  tell({{"op", "seen"}, {"sid", id}});
-                              },
-                              weight),
-                          "disconnect");
-                } else if (!m.binary) {
-                    auto j = parse(m.data);
-                    check(!j.empty(), "server");
-                    if (str(j, "op") != "pong")
-                        check(post(
-                                  [this, ticket, j = std::move(j)]() mutable {
-                                      if (ticket == generation)
-                                          receive(std::move(j));
-                                  },
-                                  m.data.size()),
-                              "disconnect");
-                }
-            });
+            session->connect(
+                Endpoint::from(url), token,
+                [&](Message m) {
+                    check(ticket == generation && !quitting, "disconnect");
+                    if (m.binary && m.data.starts_with('P')) {
+                        auto active = mesh.load();
+                        if (active && m.data.size() <= network_limit && !active->receive(m.data)) {
+                            // The first encrypted packet can arrive while pair_start is still
+                            // queued for the UI thread. Retry in the same ordered mailbox.
+                            auto size = m.data.size();
+                            post(
+                                [this, active, ticket, data = std::move(m.data)] {
+                                    if (generation == ticket && active == mesh.load())
+                                        active->receive(data);
+                                },
+                                size);
+                        }
+                        return;
+                    }
+                    if (m.binary && m.data.starts_with('R') && m.data.size() > 1 + sid_size + 24) {
+                        auto weight = m.data.size();
+                        if (auto channel = remote.load())
+                            channel->receive(string_view(m.data).substr(1 + sid_size));
+                        else
+                            check(post(
+                                      [this, ticket, data = std::move(m.data)] {
+                                          if (generation == ticket && data.compare(1, sid_size, sid) == 0)
+                                              if (auto channel = remote.load())
+                                                  channel->receive(string_view(data).substr(1 + sid_size));
+                                      },
+                                      weight),
+                                  "disconnect");
+                    } else if (!m.binary) {
+                        auto j = parse(m.data, max_snapshot);
+                        check(!j.empty(), "server");
+                        if (str(j, "op") != "pong")
+                            check(post(
+                                      [this, ticket, j = std::move(j)]() mutable {
+                                          if (ticket == generation)
+                                              receive(std::move(j));
+                                      },
+                                      m.data.size()),
+                                  "disconnect");
+                    }
+                },
+                key);
         } catch (const std::exception& e) {
             fault = e.what();
         }
@@ -149,7 +161,7 @@ void Runtime::connect() {
 void Runtime::disconnected(const string& code) {
     ++generation;
     problem = code;
-    if (code == "unauthorized" || code == "version") {
+    if (code == "unauthorized" || code == "version" || code == "identity") {
         sign_out();
         problem = code;
         error(code);
@@ -159,8 +171,10 @@ void Runtime::disconnected(const string& code) {
     if (link)
         link->stop();
     link.reset();
-    clear_call();
+    disconnect_call();
+    assist_code.clear();
     stop_tunnels();
+    stop_mesh();
     if (auto card = adapter.load()) {
         card->bind(nullptr);
         if (!card->ready || card->network != profile.network)
@@ -186,6 +200,9 @@ void Runtime::reconnect() {
 
 void Runtime::tick() {
     tasks.collect();
+    tick_call();
+    if (auto active = mesh.load(); active && active->tick())
+        notify({{"op", "connectivity"}});
     std::erase_if(streams, [](auto& p) { return p.expired(); });
     auto now = Clock::now();
     if (status == Status::offline && now >= retry_at)
@@ -211,6 +228,7 @@ void Runtime::release() {
     publication.reset();
     address.clear();
     state = nullptr;
+    assist_code.clear();
     status = Status::signed_out;
 }
 
@@ -236,62 +254,6 @@ bool Runtime::tell(const Json& j) {
     return link && online() && link->tell(j);
 }
 
-void Runtime::clear_call() {
-    if (host)
-        host->stop();
-    host.reset();
-    control.reset();
-    auto previous = std::exchange(call, CallState::idle);
-    if (previous != CallState::idle && !quitting)
-        notify({{"op", "call_closed"}});
-    sid.clear();
-    peer.clear();
-    web_peer = false;
-}
-
-void Runtime::allow(bool enabled) {
-    profile.allow = enabled;
-    persist();
-    if (!enabled &&
-        (call == CallState::hosting || call == CallState::invited || call == CallState::accepting))
-        end();
-    tell({{"op", "allow"}, {"enabled", enabled}});
-}
-
-void Runtime::ask(const string& id) {
-    if (call != CallState::idle)
-        return;
-    if (tell({{"op", "ask"}, {"id", id}})) {
-        call = CallState::requesting;
-        call_timeout = Clock::now() + 38s;
-    } else
-        error("offline");
-}
-
-void Runtime::answer(bool consent) {
-    if (call != CallState::invited)
-        return;
-    auto ok = consent && profile.allow && accessible_desktop();
-    if (tell({{"op", "answer"}, {"sid", sid}, {"accept", ok}}) && ok)
-        call = CallState::accepting;
-    else
-        clear_call();
-}
-
-void Runtime::end() {
-    if (!sid.empty())
-        tell({{"op", "end"}, {"sid", sid}});
-    clear_call();
-}
-
-void Runtime::input(Json command) {
-    if (call != CallState::viewing)
-        return;
-    command["op"] = "input";
-    command["sid"] = sid;
-    tell(command);
-}
-
 void Runtime::join(int id, const string& name) {
     if (!online() || joining || network)
         return;
@@ -306,7 +268,14 @@ void Runtime::join(int id, const string& name) {
         tell({{"op", "create"}, {"name", name}});
 }
 
+void Runtime::stop_mesh() {
+    ++check_number;
+    if (auto active = mesh.exchange(nullptr))
+        active->stop();
+}
+
 void Runtime::stop_adapter() {
+    stop_mesh();
     drop_at = {};
     if (auto card = adapter.exchange(nullptr))
         card->stop();
@@ -329,7 +298,15 @@ void Runtime::adapter_ready() {
     joining = 0;
     address = format_ip(card->address);
     drop_at = {};
-    card->bind([session = link](string bytes) { session->send("P" + bytes, true); });
+    auto active = std::make_shared<Mesh>(
+        profile.identity, profile.id, profile.user, stun, card->address, network,
+        [session = link](string bytes) { return session->send(std::move(bytes), true); },
+        [weak = std::weak_ptr<Adapter>(card)](string packet) {
+            if (auto device = weak.lock())
+                device->feed(std::move(packet));
+        });
+    mesh.store(active);
+    card->bind([active](string bytes) { active->send(std::move(bytes)); });
     tell({{"op", "ready"}, {"network", network}, {"ip", address}});
     profile.network = network;
     persist();
@@ -371,88 +348,44 @@ void Runtime::assigned(const Json& j) {
     });
 }
 
-void Runtime::publish(string name, Target target) {
-    if (publishing || !online())
-        return;
-    if (!label(name) || !Target::from(target.display())) {
-        error("target");
+Connectivity Runtime::connectivity(const string& device) const {
+    auto active = mesh.load();
+    return active ? active->status(device) : Connectivity{};
+}
+
+void Runtime::probe(const string& id) {
+    if (auto active = mesh.load())
+        active->probe(id);
+}
+
+void Runtime::check_application(const string& id, int port, bool udp) {
+    auto active = mesh.load();
+    auto local = parse_ip(address);
+    if (!active || !local || !online()) {
+        error("offline");
         return;
     }
-    publishing = true;
-    publication = std::pair{name, target};
-    tasks.start([this, ticket = generation.load(), name, target] {
-        bool ok = reachable(target);
-        post([this, ticket, name, port_number = target.port, ok] {
-            if (ticket != generation || !publication)
+    if (udp) {
+        if (!active->observe_udp(id, port))
+            error("service");
+        return;
+    }
+    auto target = active->destination(id, port);
+    if (!target) {
+        error("service");
+        return;
+    }
+    auto current = ++check_number;
+    tasks.start([this, active, current, id, port, ip = *local, dest = *target] {
+        auto result = service_check(ip, dest, port);
+        post([this, active, current, id, port, result] {
+            if (current != check_number || active != mesh.load())
                 return;
-            if (!ok) {
-                publication.reset();
-                publishing = false;
-                error("unreachable");
-                return;
-            }
-            tell({{"op", "publish"}, {"label", name}, {"port", port_number}});
+            notify({{"op", "application"},
+                    {"id", id},
+                    {"port", port},
+                    {"result", active->destination(id, port) ? result : "service"}});
         });
-    });
-}
-
-void Runtime::unpublish(const string& id) {
-    stop_tunnels(id);
-    auto& list = profile.tunnels;
-    list.erase(std::remove_if(list.begin(), list.end(), [&](const auto& t) { return str(t, "id") == id; }),
-               list.end());
-    persist();
-    tell({{"op", "unpublish"}, {"id", id}});
-}
-
-void Runtime::stop_tunnels(const string& id) {
-    for (auto& weak : streams)
-        if (auto t = weak.lock(); t && (id.empty() || t->id == id))
-            t->stop();
-}
-
-void Runtime::resume_tunnels(const Json& routes) {
-    Json kept = Json::array();
-    for (const auto& local : profile.tunnels) {
-        auto id = str(local, "id");
-        auto match = std::find_if(routes.begin(), routes.end(), [&](const Json& item) {
-            return str(item, "device") == profile.id && str(item, "id") == id &&
-                   str(item, "label") == str(local, "label") &&
-                   number(item, "port") == number(local, "port");
-        });
-        if (match == routes.end()) {
-            stop_tunnels(id);
-            continue;
-        }
-        kept.push_back(local);
-        if (restoring && !flag(*match, "active")) {
-            tell({{"op", "enable"},
-                  {"id", id},
-                  {"label", str(local, "label")},
-                  {"port", number(local, "port")}});
-        }
-    }
-    if (kept != profile.tunnels) {
-        profile.tunnels = std::move(kept);
-        persist();
-    }
-}
-
-void Runtime::open_stream(const Json& j) {
-    auto id = str(j, "id"), ticket = str(j, "ticket");
-    auto local = profile.target(id);
-    std::erase_if(streams, [](auto& p) { return p.expired(); });
-    if (local.empty() || !hex_id(ticket, 64) || streams.size() >= 32)
-        return;
-    auto stream = std::make_shared<Tunnel>(id);
-    streams.push_back(stream);
-    Target target{str(local, "host"), number(local, "port")};
-    tasks.start([this, ticket, stream, target, url = profile.address, g = generation.load()] {
-        if (!stream->run(Endpoint::from(url), ticket, target))
-            post([this, g] {
-                if (generation == g)
-                    error("unreachable");
-            });
     });
 }
 } // namespace nl::win

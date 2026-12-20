@@ -15,9 +15,12 @@ using std::string;
 using std::string_view;
 inline constexpr string_view version = NESTLINK_VERSION;
 inline constexpr size_t max_text = 64 * 1024;
+inline constexpr size_t max_snapshot = 512 * 1024;
+inline constexpr size_t network_limit = 1 + 16 + 24 + 32768;
 inline constexpr size_t max_frame = 2 * 1024 * 1024;
 inline constexpr size_t sid_size = 16;
 inline constexpr size_t mtu = 1380;
+inline constexpr size_t max_datagram = 65507;
 inline constexpr size_t chunk = 32 * 1024;
 // Keep space for one full picture and control messages during packet bursts.
 inline constexpr size_t packet_queue_bytes = 768 * 1024;
@@ -29,8 +32,8 @@ inline constexpr unsigned max_tunnels = 12;
 inline constexpr unsigned max_networks = 12;
 
 // Check nesting while parsing so a tiny deeply nested message cannot exhaust the stack.
-inline Json parse(string_view s) {
-    if (s.empty() || s.size() > max_text)
+inline Json parse(string_view s, size_t limit = max_text) {
+    if (s.empty() || s.size() > limit)
         return nullptr;
     try {
         auto j = Json::parse(
@@ -74,6 +77,30 @@ inline bool label(string_view s) {
            std::all_of(s.begin(), s.end(), [](char c) { return alnum(c) || c == '-'; });
 }
 
+inline bool website(string_view protocol) {
+    return protocol == "http" || protocol == "https";
+}
+
+inline bool mapping_port(int n) {
+    return n >= 30000 && n <= 30099;
+}
+
+inline int decimal(string_view s);
+
+inline bool source_address(string_view input) {
+    for (int i = 0; i < 4; ++i) {
+        auto dot = input.find('.');
+        if ((dot == string_view::npos) != (i == 3))
+            return false;
+        auto n = decimal(input.substr(0, dot));
+        if (n < 0 || n > 255 || (i == 0 && (n == 0 || n >= 224)))
+            return false;
+        if (i < 3)
+            input.remove_prefix(dot + 1);
+    }
+    return true;
+}
+
 inline bool username(string_view s) {
     return s.size() >= 2 && s.size() <= 32 && alnum(s.front()) &&
            std::all_of(s.begin(), s.end(),
@@ -105,6 +132,11 @@ inline bool port(int p) {
 }
 
 using IP = std::array<uint8_t, 4>;
+
+inline IP network_address(int net, int n) {
+    return {100, static_cast<uint8_t>(96 + (net / 256) % 16), static_cast<uint8_t>(net % 256),
+            static_cast<uint8_t>(n)};
+}
 
 inline bool virtual_ip(const IP& ip) {
     return ip[0] == 100 && ip[1] >= 96 && ip[1] <= 111 && ip[3] >= 2 && ip[3] <= 254;

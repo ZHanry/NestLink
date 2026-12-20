@@ -45,36 +45,76 @@ bool equal(string_view a, string_view b) {
     return a.size() == b.size() && CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
-Store::Store(const string& path) {
-    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX,
-                        nullptr) != SQLITE_OK) {
+Store::Store(const string& path, bool initialize) {
+    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX;
+    if (initialize)
+        flags |= SQLITE_OPEN_CREATE;
+    if (sqlite3_open_v2(path.c_str(), &db, flags, nullptr) != SQLITE_OK) {
         sqlite3_close(db);
         throw std::runtime_error("Cannot open database");
     }
-    sqlite3_busy_timeout(db, 3000);
-    if (sqlite3_exec(db, R"sql(
-        PRAGMA foreign_keys=ON;
-        PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS accounts(
+    try {
+        sqlite3_busy_timeout(db, 3000);
+        // Validate ownership and format before any persistent change, including enabling WAL.
+        auto app = number(one("PRAGMA application_id"), "application_id");
+        auto format = number(one("PRAGMA user_version"), "user_version");
+        if (initialize) {
+            if (app != 0 || format != 0 || !one("SELECT 1 FROM sqlite_schema LIMIT 1").empty())
+                throw std::runtime_error("Initialization requires an empty database");
+        } else if (app != 0x4e4c4e4b || format != 1) {
+            throw std::runtime_error("Unrecognized NestLink database. Use a fresh installation.");
+        }
+        rows("PRAGMA foreign_keys=ON");
+        rows("PRAGMA journal_mode=WAL");
+        if (initialize && sqlite3_exec(db, R"sql(
+        BEGIN IMMEDIATE;
+        CREATE TABLE accounts(
           user TEXT PRIMARY KEY, salt TEXT NOT NULL, hash TEXT NOT NULL, admin INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS devices(
+        CREATE TABLE devices(
           id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE,
-          name TEXT NOT NULL, token TEXT NOT NULL UNIQUE, web INTEGER NOT NULL, expires INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS devices_by_user ON devices(user);
-        CREATE TABLE IF NOT EXISTS networks(
+          name TEXT NOT NULL, token TEXT UNIQUE, expires INTEGER NOT NULL,
+          proof TEXT, public_key TEXT, web INTEGER GENERATED ALWAYS AS (proof IS NULL),
+          UNIQUE(user,proof), CHECK((proof IS NULL) = (public_key IS NULL)));
+        CREATE TABLE networks(
           id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE,
           name TEXT NOT NULL, UNIQUE(user,name));
-        CREATE TABLE IF NOT EXISTS members(
+        CREATE TABLE members(
           network INTEGER REFERENCES networks ON DELETE CASCADE,
           device TEXT REFERENCES devices ON DELETE CASCADE,
           slot INTEGER NOT NULL, PRIMARY KEY(network, device), UNIQUE(network,slot));
-        CREATE TABLE IF NOT EXISTS routes(
-          label TEXT PRIMARY KEY, device TEXT NOT NULL REFERENCES devices ON DELETE CASCADE,
-          port INTEGER NOT NULL, id TEXT UNIQUE NOT NULL);
+        CREATE TABLE services(
+          id TEXT PRIMARY KEY, network INTEGER NOT NULL, device TEXT NOT NULL,
+          guest TEXT NOT NULL REFERENCES accounts(user) ON DELETE CASCADE,
+          protocol TEXT NOT NULL, port INTEGER NOT NULL,
+          FOREIGN KEY(network,device) REFERENCES members(network,device) ON DELETE CASCADE,
+          UNIQUE(network,device,guest,protocol,port));
+        CREATE INDEX services_by_guest ON services(guest,network);
+        CREATE TRIGGER revoke_last_service AFTER DELETE ON services
+          WHEN NOT EXISTS(SELECT 1 FROM services WHERE guest=old.guest AND network=old.network)
+          BEGIN
+            DELETE FROM members WHERE network=old.network AND device IN
+              (SELECT id FROM devices WHERE user=old.guest);
+          END;
+        CREATE TABLE access_log(
+          sid TEXT PRIMARY KEY, host_user TEXT NOT NULL, viewer_user TEXT NOT NULL,
+          host TEXT NOT NULL, viewer TEXT NOT NULL, host_name TEXT NOT NULL, viewer_name TEXT NOT NULL,
+          web INTEGER NOT NULL, temporary INTEGER NOT NULL, requested INTEGER NOT NULL, accepted INTEGER,
+          ended INTEGER, control INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT 'pending');
+        CREATE INDEX access_host ON access_log(host_user,requested DESC);
+        CREATE INDEX access_viewer ON access_log(viewer_user,requested DESC);
+        CREATE TABLE routes(
+          id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE, device TEXT NOT NULL REFERENCES devices ON DELETE CASCADE,
+          port INTEGER NOT NULL, protocol TEXT NOT NULL, guard TEXT NOT NULL,
+          revision TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
+        PRAGMA application_id=0x4e4c4e4b;
+        PRAGMA user_version=1;
+        COMMIT;
     )sql",
-                     nullptr, nullptr, nullptr) != SQLITE_OK) {
+                                       nullptr, nullptr, nullptr) != SQLITE_OK)
+            throw std::runtime_error("Database setup failed");
+    } catch (...) {
         sqlite3_close(db);
-        throw std::runtime_error("Database setup failed");
+        throw;
     }
 }
 
@@ -137,7 +177,10 @@ void Store::change_password(const Account& a, const string& keep) {
     rows("BEGIN IMMEDIATE");
     try {
         rows("UPDATE accounts SET salt=?,hash=? WHERE user=?", {a.salt, a.hash, a.user});
-        rows("DELETE FROM devices WHERE user=? AND id<>?", {a.user, keep});
+        // Password rotation retires sessions, including currently connected desktops.
+        // Removing an enrolled device and its shares is a separate, explicit operation.
+        for (const auto& row : rows("SELECT id FROM devices WHERE user=? AND id<>?", {a.user, keep}))
+            logout(str(row, "id"));
         rows("COMMIT");
     } catch (...) {
         rows("ROLLBACK");
@@ -152,12 +195,38 @@ void Store::change_password(const Account& a, const string& keep) {
 }
 
 void Store::remove_expired() {
-    rows("DELETE FROM devices WHERE expires<=?", {std::to_string(now())});
+    rows("DELETE FROM access_log WHERE requested<? AND ended IS NOT NULL",
+         {std::to_string(now() - 180 * 86400)});
+    rows("DELETE FROM devices WHERE web=1 AND expires<=?", {std::to_string(now())});
 }
 
-Json Store::login(const Account& a, const string& name, bool web) {
+void Store::logout(const string& id) {
+    // Retire credentials without discarding the device's virtual address or paused shares.
+    rows("DELETE FROM devices WHERE id=? AND web=1", {id});
+    rows("UPDATE devices SET token=NULL,expires=0 WHERE id=? AND web=0", {id});
+}
+
+Json Store::login(const Account& a, const string& name, bool web, const string& proof,
+                  const string& public_key) {
     require(display_name(name));
+    require(web ? proof.empty() && public_key.empty()
+                : hex_id(proof, 64) && hex_id(public_key, 130) && public_key.starts_with("04"),
+            "identity");
     remove_expired();
+    auto token = random_hex(32);
+    auto expiry = std::to_string(now() + (web ? 43200 : 30 * 86400));
+    auto fingerprint = web ? string{} : digest(proof);
+    if (!web) {
+        auto identity =
+            one("SELECT id,public_key FROM devices WHERE user=? AND proof=?", {a.user, fingerprint});
+        if (!identity.empty()) {
+            require(equal(str(identity, "public_key"), public_key), "identity");
+            auto id = str(identity, "id");
+            rows("UPDATE devices SET name=?,token=?,expires=? WHERE id=?",
+                 {name, digest(token), expiry, id});
+            return {{"token", token}, {"id", id}, {"user", a.user}, {"version", version}, {"reused", true}};
+        }
+    }
     const auto count =
         one("SELECT COUNT(*) AS n FROM devices WHERE user=? AND web=?", {a.user, web ? "1" : "0"});
     if (web && number(count, "n") >= 8) {
@@ -166,20 +235,23 @@ Json Store::login(const Account& a, const string& name, bool web) {
              {a.user});
     } else
         require(number(count, "n") < static_cast<int>(max_devices), "device_limit");
-    auto id = random_hex(), token = random_hex(32);
-    rows("INSERT INTO devices VALUES(?,?,?,?,?,?)", {id, a.user, name, digest(token), web ? "1" : "0",
-                                                     std::to_string(now() + (web ? 43200 : 30 * 86400))});
+    auto id = random_hex();
+    rows("INSERT INTO devices(id,user,name,token,expires,proof,public_key) "
+         "VALUES(?,?,?,?,?,NULLIF(?,''),NULLIF(?,''))",
+         {id, a.user, name, digest(token), expiry, fingerprint, public_key});
     return {{"token", token}, {"id", id}, {"user", a.user}, {"version", version}};
 }
 
 Device Store::authenticate(const string& token) {
     require(hex_id(token, 64), "unauthorized");
-    auto d = one(R"(SELECT id,user,name,web,expires,admin FROM devices JOIN accounts USING(user)
+    auto d = one(
+        R"(SELECT id,devices.user,name,web,expires,admin,public_key FROM devices JOIN accounts USING(user)
         WHERE token=? AND expires>?)",
-                 {digest(token), std::to_string(now())});
+        {digest(token), std::to_string(now())});
     require(!d.empty(), "unauthorized");
     Device result{str(d, "id"),          str(d, "user"),          str(d, "name"),
-                  number(d, "web") == 1, number(d, "admin") == 1, d["expires"].get<int64_t>()};
+                  number(d, "web") == 1, number(d, "admin") == 1, d["expires"].get<int64_t>(),
+                  str(d, "public_key")};
     extend(result);
     return result;
 }
@@ -198,6 +270,7 @@ IP Store::address(int net, const string& device) {
     int n = number(slot, "slot");
     if (n < 2) {
         auto taken = rows("SELECT slot FROM members WHERE network=? ORDER BY slot", {id});
+        require(taken.size() < max_devices, "network_full");
         n = 2;
         for (const auto& row : taken) {
             if (number(row, "slot") != n)
@@ -207,7 +280,6 @@ IP Store::address(int net, const string& device) {
         require(n <= 254, "network_full");
         rows("INSERT INTO members VALUES(?,?,?)", {id, device, std::to_string(n)});
     }
-    return {100, static_cast<uint8_t>(96 + (net / 256) % 16), static_cast<uint8_t>(net % 256),
-            static_cast<uint8_t>(n)};
+    return network_address(net, n);
 }
 } // namespace nl

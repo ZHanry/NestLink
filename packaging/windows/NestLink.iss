@@ -47,6 +47,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 Source: "{#Payload}\NestLink.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\datachannel.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "languages\LICENSE.Inno-Setup.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "languages\README.md"; DestDir: "{app}\licenses"; DestName: "ChineseSimplified-translation.md"; Flags: ignoreversion
@@ -58,12 +62,17 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "{commonprograms}\NestLink"; Filename: "{app}\NestLink.exe"; AppUserModelID: "dev.nestlink.desktop"
 Name: "{commondesktop}\NestLink"; Filename: "{app}\NestLink.exe"; Tasks: desktopicon; AppUserModelID: "dev.nestlink.desktop"
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "NestLink"; Flags: uninsdeletevalue
+
 [Run]
 Filename: "{app}\NestLink.exe"; Description: "{cm:LaunchProgram,NestLink}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [CustomMessages]
 chinesesimp.Unsafe=安装位置不受系统保护。请先移除重定向或为本机使用默认安装目录。
 english.Unsafe=The destination must be a protected, non-redirected system directory.
+chinesesimp.Existing=安装目录中已有不同版本的 NestLink。请退出并卸载原程序，再重新运行安装程序。新安装不会导入原有账号和授权。
+english.Existing=A different version of NestLink is installed. Quit and uninstall it before installing this release. Saved accounts and permissions will not be imported.
 
 [Code]
 function GetFileAttributes(FileName: string): Cardinal;
@@ -79,12 +88,18 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): string;
 var
-  Root: string;
+  Root, InstalledVersion: string;
 begin
   Result := '';
   Root := ExpandConstant('{app}');
   if (CompareText(Root, ExpandConstant('{autopf}\NestLink')) <> 0) or
      Redirected(Root) or Redirected(Root + '\NestLink.exe') or
-     Redirected(Root + '\wintun.dll') or Redirected(Root + '\licenses') then
-    Result := CustomMessage('Unsafe');
+     Redirected(Root + '\wintun.dll') or Redirected(Root + '\datachannel.dll') or
+     Redirected(Root + '\msvcp140.dll') or Redirected(Root + '\vcruntime140.dll') or
+     Redirected(Root + '\vcruntime140_1.dll') or Redirected(Root + '\licenses') then
+    Result := CustomMessage('Unsafe')
+  else if FileExists(Root + '\NestLink.exe') and
+          (not GetVersionNumbersString(Root + '\NestLink.exe', InstalledVersion) or
+           (InstalledVersion <> '{#Version}.0')) then
+    Result := CustomMessage('Existing');
 end;

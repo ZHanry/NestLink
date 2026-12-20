@@ -1,0 +1,329 @@
+// Two real Runtime instances against the disposable gateway. Resolve the OS-specific
+// functions here so this test never captures a desktop, sends input or starts mstsc.
+#include "runtime.hpp"
+#include "test_profile.hpp"
+#include <iostream>
+#include <psapi.h>
+
+namespace nl::win {
+bool unlocked = true;
+unsigned applied{};
+string last_grant;
+
+bool accessible_desktop() {
+    return unlocked;
+}
+
+bool workstation_locked() {
+    return !unlocked;
+}
+
+bool rdp_enabled() {
+    return true;
+}
+
+void WindowsLogon::receive(string_view) {}
+
+bool WindowsLogon::run(bool) {
+    return false;
+}
+
+void WindowsLogon::stop() {}
+
+void Control::reset() {}
+
+bool Control::apply(const Json& input, const RECT&) {
+    last_grant = str(input, "grant");
+    ++applied;
+    return true;
+}
+
+Picture decode_jpeg(string_view) {
+    return {};
+}
+
+void Host::select(int index) {
+    selected = index;
+}
+
+void Host::pause(bool value) {
+    paused = value;
+}
+
+void Host::stop() {}
+
+void Host::ack(int) {}
+
+RECT Host::bounds() {
+    return {0, 0, 1920, 1080};
+}
+
+void Host::stream(const std::shared_ptr<Channel>&, const Notify&) {}
+} // namespace nl::win
+
+using namespace nl;
+using namespace nl::win;
+
+namespace {
+struct Client {
+    Runtime app;
+    HWND window{};
+    int invites{}, starts{}, resumes{}, connections{};
+    string error;
+    Json history;
+
+    explicit Client(const Profile& profile) {
+        window = CreateWindowExW(0, L"STATIC", L"Session", 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr,
+                                 GetModuleHandleW(nullptr), nullptr);
+        check(window && profile.save(), "fixture");
+        app.notify = [&](const Json& event) {
+            auto op = str(event, "op");
+            if (op == "welcome")
+                ++connections;
+            if (op == "invite")
+                ++invites;
+            if (op == "start") {
+                ++starts;
+                if (flag(event, "resumed"))
+                    ++resumes;
+            }
+            if (op == "error")
+                error = str(event, "code");
+            if (op == "history")
+                history = event.at("entries");
+        };
+        app.frame = [](Picture) {};
+        app.init(window);
+        check(app.profile.id == profile.id, "wrong profile");
+    }
+
+    void pump() {
+        MSG msg{};
+        while (PeekMessageW(&msg, window, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+        app.dispatch();
+        app.tick();
+    }
+
+    ~Client() {
+        app.shutdown();
+        DestroyWindow(window);
+    }
+};
+
+// Observe two signed-in, inactive runtimes at the same 500 ms interval as the tray.
+// No performance threshold is imposed on slower hosts or virtual machines.
+void idle_sample(Client& host, Client& viewer) {
+    auto cpu = [] {
+        FILETIME start{}, stop{}, kernel{}, user{};
+        check(GetProcessTimes(GetCurrentProcess(), &start, &stop, &kernel, &user), "process times");
+        auto ticks = [](FILETIME time) {
+            return (uint64_t(time.dwHighDateTime) << 32) + time.dwLowDateTime;
+        };
+        return ticks(kernel) + ticks(user);
+    };
+    const auto began = Clock::now();
+    const auto initial = cpu();
+    SIZE_T largest = 0;
+    int samples = 0;
+    while (Clock::now() - began < 180s) {
+        host.pump();
+        viewer.pump();
+        check(host.app.online() && viewer.app.online() && host.connections == 1 &&
+                  viewer.connections == 1 && host.app.call == CallState::idle &&
+                  viewer.app.call == CallState::idle,
+              "idle session interruption");
+        PROCESS_MEMORY_COUNTERS memory{};
+        check(GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)), "process memory");
+        largest = std::max(largest, memory.WorkingSetSize);
+        ++samples;
+        std::this_thread::sleep_for(500ms);
+    }
+    std::cout << "PASS: 180 s, two idle runtimes, " << samples << " samples, " << (cpu() - initial) / 10000
+              << " ms process CPU, largest sampled working set " << largest << " bytes" << std::endl;
+}
+
+void run(const string& url, const string& password, bool measure_idle) {
+    auto ep = Endpoint::from(url);
+    check(!ep.tls && ep.host == L"127.0.0.1", "loopback test only");
+    auto enroll = [&](const string& name) {
+        auto p = Profile::device(url, "admin");
+        auto credentials = login(ep, p, password, name);
+        p.bind(str(credentials, "id"));
+        p.remember = true;
+        p.token = str(credentials, "token");
+        return p;
+    };
+    auto a = enroll("Test Host"), b = enroll("Test Viewer");
+    check(a.id != b.id, "independent devices");
+    Client host(a), viewer(b);
+    auto& h = host.app;
+    auto& v = viewer.app;
+    auto wait = [&](const char* stage, auto ready) {
+        auto limit = Clock::now() + 20s;
+        while (!ready()) {
+            host.pump();
+            viewer.pump();
+            if (Clock::now() >= limit) {
+                std::cerr << "host=" << int(h.call) << " " << host.error << ", viewer=" << int(v.call)
+                          << " " << viewer.error << std::endl;
+                throw Failure(stage);
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+    };
+    auto idle = [&] { return h.call == CallState::idle && v.call == CallState::idle; };
+    wait("online", [&] {
+        if (!v.state.contains("devices"))
+            return false;
+        for (auto& d : v.state["devices"])
+            if (str(d, "id") == a.id)
+                return flag(d, "allow");
+        return false;
+    });
+    if (measure_idle)
+        idle_sample(host, viewer);
+    v.ask(a.id);
+    wait("first consent", [&] { return h.call == CallState::invited && v.call == CallState::waiting; });
+    check(!h.fingerprint().empty() && h.fingerprint() == v.fingerprint(), "safety number");
+    h.answer(false);
+    wait("declined", idle);
+    check(viewer.error == "denied" && h.profile.trusted.empty(), "denial");
+    viewer.error.clear();
+    v.ask(a.id);
+    wait("new request", [&] { return h.call == CallState::invited; });
+    h.answer(true, false, true);
+    wait("view only", [&] { return host.starts == 1 && viewer.starts == 1; });
+    check(!v.controlling && h.trusted_peer && !flag(h.profile.trusted[b.id], "control"), "view grant");
+    auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
+    v.input(key);
+    h.permission(true);
+    wait("control granted", [&] { return v.controlling; });
+    v.input(key);
+    wait("one input", [&] { return applied == 1; });
+    h.set_lock_access(true);
+    unlocked = false;
+    h.desktop_changed();
+    wait("lock after a one-time permission", [&] { return v.locked; });
+    check(!v.lock_access, "one-time control widened a saved view-only permission");
+    unlocked = true;
+    h.desktop_changed();
+    h.set_lock_access(false);
+    wait("restored control", [&] { return !v.locked; });
+    h.permission(false);
+    wait("control revoked", [&] { return !v.controlling; });
+    v.input(key);
+    v.end();
+    wait("end", idle);
+    check(applied == 1, "input after revocation");
+
+    v.ask(a.id);
+    wait("auto connect", [&] { return host.starts == 2 && viewer.starts == 2; });
+    check(!v.controlling && host.invites == 2, "view grant widened or prompted");
+    auto id = v.sid;
+    v.suspend();
+    wait("same authorized session", [&] { return host.resumes == 1 && viewer.resumes == 1; });
+    check(v.sid == id && !v.controlling && host.invites == 2, "recover without widening");
+    h.untrust(b.id);
+    wait("revoke closes the session", idle);
+    check(h.profile.trusted.empty() && Profile::load().trusted.empty(), "durable revocation");
+
+    v.ask(a.id);
+    wait("consent required again", [&] { return h.call == CallState::invited; });
+    h.answer(true, true, true);
+    wait("new full grant", [&] { return viewer.starts == 4 && v.controlling; });
+    v.input(key);
+    wait("first input with saved permission", [&] { return applied == 2; });
+    const string old_grant = last_grant;
+    check(hex_id(old_grant), "missing input grant");
+    unlocked = false;
+    h.desktop_changed();
+    wait("paused by lock", [&] { return v.locked; });
+    check(!v.lock_access, "lock access must be opt-in");
+    v.input(key);
+    unlocked = true;
+    h.desktop_changed();
+    wait("continue after lock", [&] { return !v.locked; });
+    check(applied == 2 && v.call == CallState::viewing, "lock preserves call without input");
+    v.input(key);
+    wait("input after unlock", [&] { return applied == 3; });
+    check(hex_id(last_grant) && last_grant != old_grant, "reused input grant after lock");
+    const string unlocked_grant = last_grant, active_call = v.sid;
+    h.suspend();
+    wait("resume with control", [&] { return host.resumes == 2 && viewer.resumes == 2; });
+    check(v.sid == active_call && v.controlling && host.invites == 3, "resume with existing permission");
+    v.input(key);
+    wait("input after resume", [&] { return applied == 4; });
+    check(hex_id(last_grant) && last_grant != unlocked_grant, "reused input grant after interruption");
+    h.suspend();
+    wait("host disconnected", [&] { return v.call == CallState::recovering; });
+    v.end();
+    wait("end on viewer while host was offline", [&] { return h.online() && idle(); });
+    check(host.error == "expired_call", "stale call should close on reconnect");
+    host.error.clear();
+    h.set_lock_access(true);
+    unlocked = false;
+    h.desktop_changed();
+    wait("advertised lock", [&] {
+        for (auto& d : v.state["devices"])
+            if (str(d, "id") == a.id)
+                return flag(d, "locked") && flag(d, "lockAccess");
+        return false;
+    });
+    v.ask(a.id);
+    wait("trusted locked connection", [&] { return viewer.starts == 6 && v.locked && v.lock_access; });
+    check(host.invites == 3 && v.controlling, "no unattended grant");
+    h.allow(false);
+    wait("pause all", idle);
+    unlocked = true;
+    h.desktop_changed();
+    h.allow(true);
+    h.tell({{"op", "assist"}, {"enabled", true}});
+    wait("assistance code", [&] { return !h.assist_code.empty(); });
+    auto code = h.assist_code;
+    v.ask("", code);
+    wait("temporary consent", [&] { return h.call == CallState::invited; });
+    check(!h.can_trust() && h.temporary && h.assist_code.empty(), "one time consent");
+    h.answer(true, false, true);
+    wait("temporary view", [&] { return viewer.starts == 7; });
+    check(!v.controlling && !h.trusted_peer, "temporary trust");
+    v.suspend();
+    v.end();
+    wait("cancel while offline", [&] { return v.online() && idle(); });
+    check(viewer.resumes == 2, "resurrected ended session");
+    v.ask("", code);
+    wait("spent code", idle);
+    check(viewer.error == "assist", "spent code reused");
+    h.tell({{"op", "history"}});
+    wait("history", [&] { return host.history.size() >= 6; });
+    check(number(host.history[0], "temporary") == 1 && !host.history[0]["ended"].is_null(), "audit");
+    h.tell({{"op", "revoke"}, {"id", b.id}});
+    wait("removed", [&] { return !v.signed_in() && h.profile.trusted.empty(); });
+    h.tell({{"op", "revoke"}, {"id", a.id}});
+    wait("cleanup", [&] { return !h.signed_in(); });
+    std::cout << "PASS: two Windows runtimes, consent, input grants, recovery, simulated lock, opt-in, "
+                 "one-time assistance, history and removal\n";
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    bool measure_idle = argc == 2 && string_view(argv[1]) == "--idle";
+    if (argc != 1 && !measure_idle)
+        return 2;
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data))
+        return 1;
+    try {
+        Com com;
+        TemporaryUser test;
+        wchar_t url[512]{}, password[512]{};
+        check(GetEnvironmentVariableW(L"NESTLINK_TEST_URL", url, 512) &&
+                  GetEnvironmentVariableW(L"NESTLINK_TEST_PASSWORD", password, 512),
+              "test URL and password required");
+        run(utf8(url), utf8(password), measure_idle);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << std::endl;
+        return 1;
+    }
+    WSACleanup();
+}

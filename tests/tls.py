@@ -1,5 +1,7 @@
-"""Run only inside a fresh, disposable hosted Windows CI VM."""
+"""Only the rejection test is allowed outside disposable Windows CI."""
 import asyncio
+from datetime import datetime, timedelta, timezone
+from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import secrets
@@ -10,19 +12,37 @@ import sys
 import tempfile
 
 from aiohttp import web
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 
-async def check(exe, folder):
+async def check(exe, folder, untrusted_only):
     password, token = secrets.token_hex(16), secrets.token_hex(32)
     visited = []
 
     async def login(request):
         body = await request.json()
         assert body["user"] == "test" and body["password"] == password
+        assert not body["web"] and len(body["deviceKey"]) == 64 and len(body["publicKey"]) == 130
         visited.append(body["name"])
         if body["name"] == "redirect":
             raise web.HTTPTemporaryRedirect("/unexpected")
         return web.json_response(dict(token=token, id=secrets.token_hex(8), version=body["version"]))
+
+    async def health(request):
+        if "X-NestLink-Access" not in request.headers:
+            raise web.HTTPTemporaryRedirect("/unexpected")
+        assert request.headers["X-NestLink-Access"] == "a" * 32
+        visited.append(request.method)
+        return web.Response(status=405 if request.method == "HEAD" else 204)
+
+    async def echo(request):
+        data = await request.read()
+        assert data == b"z" * 70001
+        visited.append("echo")
+        return web.Response(body=data)
 
     async def unexpected(request):
         visited.append("unexpected")
@@ -32,7 +52,7 @@ async def check(exe, folder):
         ws = web.WebSocketResponse(compress=False)
         await ws.prepare(request)
         auth = await ws.receive_json()
-        assert auth["op"] == "auth" and auth["token"] == token
+        assert auth["op"] == "auth" and auth["token"] == token and len(auth["publicKey"]) == 130
         await ws.send_json({"op": "welcome"})
         await ws.send_bytes(await ws.receive_bytes())
         await ws.close()
@@ -40,15 +60,26 @@ async def check(exe, folder):
 
     cert, key = folder / "test.crt", folder / "test.key"
     serial = "01" + secrets.token_hex(14)
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1",
-                    "-set_serial", "0x" + serial,
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
-                    "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
-                    "-out", cert, "-keyout", key], check=True, stderr=subprocess.DEVNULL)
+    now = datetime.now(timezone.utc)
+    secret = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    local = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    leaf = (x509.CertificateBuilder().subject_name(local).issuer_name(local)
+            .serial_number(int(serial, 16)).public_key(secret.public_key())
+            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(hours=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"),
+                                                        x509.IPAddress(IPv4Address("127.0.0.1"))]), False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
+            .sign(secret, hashes.SHA256()))
+    cert.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+    key.write_bytes(secret.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption()))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_post("/echo", echo)
     app.router.add_post("/api/login", login)
     app.router.add_route("*", "/unexpected", unexpected)
     app.router.add_get("/v1/link", link)
@@ -67,22 +98,26 @@ async def check(exe, folder):
         try:
             await run_client("untrusted")
             assert not visited
+            if untrusted_only:
+                print("PASS: WinHTTP and Schannel both rejected the temporary untrusted certificate")
+                return
             subprocess.run(["certutil", "-f", "-addstore", "Root", cert], check=True)
             try:
                 subprocess.run(["certutil", "-store", "Root", serial], check=True, stdout=subprocess.DEVNULL)
                 await run_client("trusted")
-                assert visited == ["native", "redirect"]
+                assert visited == ["HEAD", "GET", "echo", "native", "redirect"]
             finally:
                 subprocess.run(["certutil", "-delstore", "Root", serial], check=True)
                 assert subprocess.run(["certutil", "-store", "Root", serial], stdout=subprocess.DEVNULL).returncode
         finally:
             await runner.cleanup()
-    print("PASS: untrusted certificate blocked, HTTPS, WSS binary, login redirect blocked")
+    print("PASS: TLS validation, HEAD fallback, HTTPS echo, WSS binary and blocked redirects")
 
 
 if __name__ == "__main__":
-    if not (os.name == "nt" and os.getenv("GITHUB_ACTIONS") == "true" and
+    untrusted = sys.argv[2:] == ["--untrusted-only"]
+    if not untrusted and not (os.name == "nt" and os.getenv("GITHUB_ACTIONS") == "true" and
             os.getenv("NESTLINK_RUNNER") == "github-hosted" and os.getenv("RUNNER_OS") == "Windows"):
         sys.exit("Only for disposable, hosted Windows CI runners.")
     with tempfile.TemporaryDirectory() as folder:
-        asyncio.run(check(sys.argv[1], Path(folder)))
+        asyncio.run(check(sys.argv[1], Path(folder), untrusted))

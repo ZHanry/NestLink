@@ -35,6 +35,7 @@ struct ScreenTest {
 
     void render(const char* name, int w, int h) {
         auto window = app.window;
+        bool popup = string_view(name) == "visitor";
         RECT outer{0, 0, w, h};
         AdjustWindowRectExForDpi(&outer, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
                                  static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)),
@@ -43,8 +44,13 @@ struct ScreenTest {
                      SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
         RECT area{};
         GetClientRect(window, &area);
-        w = area.right;
-        h = area.bottom;
+        if (popup) {
+            w = 480;
+            h = 305;
+        } else {
+            w = area.right;
+            h = area.bottom;
+        }
         auto dc = CreateCompatibleDC(nullptr);
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -55,8 +61,14 @@ struct ScreenTest {
         void* pixels{};
         auto dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
         auto previous = SelectObject(dc, dib);
-        app.paint(dc);
-        for (int i = 0; i < 3; i++)
+        if (popup) {
+            Canvas canvas;
+            canvas.begin(dc, RECT{0, 0, w, h}, 120);
+            app.paint_visitor(canvas);
+            canvas.end();
+        } else
+            app.paint(dc);
+        for (int i = 0; !popup && i < 3; i++)
             if (app.visible[i]) {
                 RECT position{};
                 GetWindowRect(app.edits[i], &position);
@@ -121,19 +133,73 @@ struct ScreenTest {
              {"id":"pc1","name":"书房电脑","online":true,"allow":true,"network":1,"ip":"100.96.1.2"},
              {"id":"pc2","name":"Office-PC","online":true,"allow":true,"network":1,"ip":"100.96.1.3"},
              {"id":"pc3","name":"客厅影音主机","online":true,"allow":false},
-             {"id":"pc4","name":"Travel Laptop","online":false,"allow":true}],
-            "networks":[{"id":1,"name":"家里的电脑"},{"id":2,"name":"工作室"}],
-            "tunnels":[{"device":"pc1","id":"1234567890abcdef","port":3000,"active":true,"label":"studio"},
-             {"device":"pc2","id":"b","port":8080,"active":false,"label":"office"}]
+             {"id":"pc4","name":"Travel Laptop","online":true,"allow":true,"locked":true,"lockAccess":true}],
+            "networks":[{"id":1,"name":"家里的电脑","owned":true,"owner":"alex","members":[
+             {"id":"pc1","name":"书房电脑","user":"alex","online":true,"ready":true,"ip":"100.96.1.2"},
+             {"id":"pc2","name":"Office-PC","user":"alex","online":true,"ready":true,"ip":"100.96.1.3"},
+             {"id":"pc3","name":"影音主机","user":"lin","online":false,"ready":false,"ip":"100.96.1.4"}],
+             "services":[{"id":"demo","guest":"lin","device":"pc1","protocol":"tcp","port":8080}]},
+             {"id":2,"name":"工作室","owner":"lin","owned":false,"members":[],"services":[]}],
+            "tunnels":[{"device":"pc1","id":"1234567890abcdef","port":3000,"active":true,"protocol":"http","protected":true,"health":"http","status":200,"label":"studio"},
+             {"device":"pc2","id":"b","port":8080,"active":false,"protocol":"https","protected":true,"paused":true,"label":"office"}]
         })json");
-        runtime.profile.tunnels.push_back(
-            {{"id", "1234567890abcdef"}, {"port", 3000}, {"host", "192.168.1.25"}, {"label", "studio"}});
+        runtime.profile.tunnels.push_back({{"id", "1234567890abcdef"},
+                                           {"port", 3000},
+                                           {"host", "192.168.1.25"},
+                                           {"label", "studio"},
+                                           {"protocol", "http"},
+                                           {"revision", "1234567890abcd34"},
+                                           {"access", string(32, 'b')}});
         app.reset_edits();
+        runtime.profile.trusted["pc2"] = {{"control", true}};
+        runtime.peer = "Office-PC";
+        runtime.peer_user = "alex";
+        runtime.peer_key = "04" + string(128, '1');
+        runtime.profile.identity.public_key = "04" + string(128, '2');
+        runtime.sid = string(16, 'a');
+        app.visitor_deadline = Clock::now() + 32s;
+        render("visitor", 772, 536);
+        runtime.sid.clear();
+        runtime.peer.clear();
+        runtime.peer_user.clear();
+        runtime.peer_key.clear();
+        render("remote-small", 772, 536);
+        check(std::any_of(app.hits.begin(), app.hits.end(),
+                          [](auto& hit) { return hit.key == "untrust:pc2"; }),
+              "revoke action");
         render("remote", 1060, 664);
         check(app.max_scroll == 0, "three rows should fit");
+        app.command("assist");
+        check(app.modal == Modal::assist, "assist button");
+        render("assist", 772, 536);
+        app.cancel();
+        app.command("history");
+        check(app.modal == Modal::history, "history button");
+        app.history.push_back({{"viewer_user", "alex"},
+                               {"viewer_name", "Office-PC"},
+                               {"host_name", "书房电脑"},
+                               {"accepted", 1730000010},
+                               {"requested", 1730000000},
+                               {"ended", 1730000335},
+                               {"temporary", 0},
+                               {"web", 0},
+                               {"reason", "closed"},
+                               {"control", 1}});
+        render("history", 772, 536);
+        app.cancel();
         app.command("tunnels");
         render("tunnels", 1060, 664);
+        render("tunnels-small", 772, 536);
+        app.command("edit_route:1234567890abcdef");
+        check(app.edit(1) == L"studio" && !app.share_public && app.edit(0) == L"192.168.1.25:3000",
+              "saved web target");
+        app.command("rotate");
+        check(app.rotate_access, "rotate");
+        render("edit-route", 772, 536);
+        app.cancel();
         app.command("new_route");
+        check(!app.share_public && !app.rotate_access && app.share_protocol == "http",
+              "default protection");
         app.set_edit(0, L"invalid");
         app.set_edit(1, L"studio");
         app.primary();
@@ -142,10 +208,33 @@ struct ScreenTest {
         render("publish", 1060, 664);
         check(app.edit(0) == L"192.168.1.25:3000" && app.edit(1) == L"studio", "route fields");
         check(!app.visible[2] && app.visible[0] && app.visible[1], "field visibility");
+        app.command("protocol:udp");
+        check(!app.share_public && app.edit(1).empty(), "UDP default requires source IP");
+        app.set_edit(1, L"30006");
+        app.set_edit(2, L"192.0.2.10");
+        render("mapping", 772, 536);
+        check(app.visible[2] && !SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0),
+              "source address field");
         app.cancel();
         app.command("networks");
         runtime.network = 1;
         render("networks", 1060, 664);
+        render("networks-small", 772, 536);
+        app.command("services:1");
+        app.set_edit(0, L"alex");
+        app.primary();
+        check(!app.validation.empty(), "self grant rejected");
+        app.set_edit(0, L"lin");
+        app.set_edit(1, L"8080");
+        render("services", 772, 536);
+        app.cancel();
+        app.command("diagnose:pc2");
+        app.set_edit(0, L"8080");
+        render("diagnostics", 772, 536);
+        app.command("diagnostic_protocol:udp");
+        check(app.application_udp, "UDP observation");
+        render("diagnostics-udp", 772, 536);
+        app.cancel();
         app.command("settings");
         render("settings-small", 772, 536);
         app.cancel();

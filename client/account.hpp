@@ -1,5 +1,5 @@
 #pragma once
-#include "platform.hpp"
+#include "secure.hpp"
 
 namespace nl::win {
 struct Endpoint {
@@ -20,10 +20,17 @@ struct Target {
 };
 
 string machine_name();
+bool starts_at_login();
+bool set_start_at_login(bool enabled);
 
 struct Profile {
     string address, user, token, id;
-    bool remember{}, allow{true};
+    Identity identity;
+    string device_key;
+    Json trusted = Json::object();
+    bool remember{}, allow{true}, lock_access{};
+    static Profile device(const string& url, const string& user);
+    void bind(const string& new_id);
     int network{};
     Json tunnels = Json::array();
     static Profile load();

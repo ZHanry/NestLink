@@ -55,7 +55,9 @@ awaitable<Json> Server::account_api(string path, Json j, string token) {
     // A password change while the KDF was running invalidates this login too.
     require(!a.user.empty() && equal(a.hash, hash) && db.account(user).hash == a.hash, "unauthorized");
     if (login) {
-        auto result = db.login(a, str(j, "name"), flag(j, "web"));
+        auto result = db.login(a, str(j, "name"), flag(j, "web"), str(j, "deviceKey"), str(j, "publicKey"));
+        if (flag(result, "reused"))
+            hub.revoke(str(result, "id"));
         hub.sync(user);
         co_return result;
     }
@@ -109,6 +111,8 @@ awaitable<void> Server::accept(Stream client) {
             co_await reply(client, http::status::not_found, "This site is offline.", "text/plain");
             co_return;
         }
+        if (!co_await authorize(client, buffer, parser, *route))
+            co_return;
         auto request = parser.release();
         request.erase("X-NestLink-Gateway");
         request.erase("X-NestLink-IP");

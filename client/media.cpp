@@ -110,15 +110,17 @@ struct Surface {
         SetBrushOrgEx(memory, 0, 0, nullptr);
     }
 
-    void cursor(int source_width, int source_height) {
+    void cursor(int source_width, int source_height, const RECT& area) {
         CURSORINFO current{sizeof(CURSORINFO)};
         if (!GetCursorInfo(&current) || !(current.flags & CURSOR_SHOWING))
             return;
         ICONINFO icon{};
         if (!GetIconInfo(current.hCursor, &icon))
             return;
-        int x = MulDiv(current.ptScreenPos.x - static_cast<int>(icon.xHotspot), width, source_width);
-        int y = MulDiv(current.ptScreenPos.y - static_cast<int>(icon.yHotspot), height, source_height);
+        int x = MulDiv(current.ptScreenPos.x - area.left - static_cast<int>(icon.xHotspot), width,
+                       source_width);
+        int y = MulDiv(current.ptScreenPos.y - area.top - static_cast<int>(icon.yHotspot), height,
+                       source_height);
         DrawIconEx(memory, x, y, current.hCursor,
                    MulDiv(GetSystemMetrics(SM_CXCURSOR), width, source_width),
                    MulDiv(GetSystemMetrics(SM_CYCURSOR), height, source_height), 0, nullptr, DI_NORMAL);
@@ -128,7 +130,7 @@ struct Surface {
             DeleteObject(icon.hbmColor);
     }
 
-    bool capture(Picture& picture, int limit, bool force) {
+    bool capture(Picture& picture, int limit, bool force, const RECT& area) {
         struct Screen {
             HDC dc{GetDC(nullptr)};
 
@@ -138,16 +140,16 @@ struct Surface {
             }
         } screen;
 
-        const int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+        const int w = area.right - area.left, h = area.bottom - area.top;
         check(screen.dc && w > 0 && h > 0, "capture");
         int scale = std::max({w, h, limit});
         resize(screen.dc, std::max(1, MulDiv(w, limit, scale)), std::max(1, MulDiv(h, limit, scale)));
-        BOOL ok =
-            static_cast<int>(width) == w && static_cast<int>(height) == h
-                ? BitBlt(memory, 0, 0, w, h, screen.dc, 0, 0, SRCCOPY | CAPTUREBLT)
-                : StretchBlt(memory, 0, 0, width, height, screen.dc, 0, 0, w, h, SRCCOPY | CAPTUREBLT);
+        BOOL ok = static_cast<int>(width) == w && static_cast<int>(height) == h
+                      ? BitBlt(memory, 0, 0, w, h, screen.dc, area.left, area.top, SRCCOPY | CAPTUREBLT)
+                      : StretchBlt(memory, 0, 0, width, height, screen.dc, area.left, area.top, w, h,
+                                   SRCCOPY | CAPTUREBLT);
         check(ok != FALSE, "capture");
-        cursor(w, h);
+        cursor(w, h, area);
         GdiFlush();
         size_t size = size_t(width) * height * 4;
         if (!force && picture.width == width && picture.height == height &&
@@ -239,10 +241,55 @@ bool accessible_desktop() {
     return active;
 }
 
-void Host::ack() {
+std::vector<RECT> screens() {
+    std::vector<RECT> result;
+    EnumDisplayMonitors(
+        nullptr, nullptr,
+        [](HMONITOR mon, HDC, LPRECT, LPARAM param) -> BOOL {
+            MONITORINFO info{sizeof(info)};
+            auto& list = *reinterpret_cast<std::vector<RECT>*>(param);
+            if (GetMonitorInfoW(mon, &info) && !IsRectEmpty(&info.rcMonitor)) {
+                if (info.dwFlags & MONITORINFOF_PRIMARY)
+                    list.insert(list.begin(), info.rcMonitor);
+                else
+                    list.push_back(info.rcMonitor);
+            }
+            return list.size() < 16;
+        },
+        reinterpret_cast<LPARAM>(&result));
+    return result;
+}
+
+void Host::ack(int frame) {
     std::lock_guard lock(mutex);
-    seen = true;
+    if (frame == serial) {
+        seen = true;
+        changed.notify_one();
+    }
+}
+
+void Host::select(int index) {
+    if (index < 0 || index >= 16)
+        return;
+    std::lock_guard lock(mutex);
+    active = {};
+    refresh = true;
+    selected = index;
     changed.notify_one();
+}
+
+RECT Host::bounds() {
+    std::lock_guard lock(mutex);
+    return active;
+}
+
+void Host::pause(bool value) {
+    std::lock_guard lock(mutex);
+    paused = value;
+    refresh = true;
+    if (value)
+        active = {};
+    changed.notify_all();
 }
 
 void Host::stop() {
@@ -251,14 +298,19 @@ void Host::stop() {
     changed.notify_all();
 }
 
-void Host::stream(const std::shared_ptr<Link>& link, const Notify& notify) {
+void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify) {
     Com com;
     try {
-        DesktopChanges desktop;
+        std::optional<DesktopChanges> desktop;
         Surface surface;
+        unsigned errors = 0;
         Picture previous;
         auto sent = Clock::now() - 10s;
-        int limit = 1920, fast = 0;
+        int limit = 1920, fast = 0, previous_screen = -1;
+        size_t previous_count = 0;
+        auto monitors = screens();
+        auto checked = Clock::now();
+        RECT area{};
         auto interval = 50ms;
         for (;;) {
             auto start = Clock::now();
@@ -266,25 +318,103 @@ void Host::stream(const std::shared_ptr<Link>& link, const Notify& notify) {
                 std::lock_guard lock(mutex);
                 if (stopped)
                     return;
+                if (std::exchange(refresh, false))
+                    previous_screen = -1;
             }
-            check(accessible_desktop(), "locked");
-            bool force = start - sent >= 4s;
-            auto delay = desktop.available() ? 50ms : interval;
-            if ((desktop.dirty() || force) && surface.capture(previous, limit, force)) {
+            if (paused || !accessible_desktop()) {
+                // Desktop duplication handles become invalid on a secure desktop switch.
+                desktop.reset();
+                surface.clear();
+                previous = {};
+                errors = 0;
+                std::unique_lock lock(mutex);
+                active = {};
+                previous_screen = -1;
+                changed.wait_for(lock, 350ms, [&] { return stopped || refresh; });
+                continue;
+            }
+            if (start - checked > 2s || previous_screen < 0) {
+                monitors = screens();
+                checked = start;
+            }
+            if (monitors.empty()) {
+                std::unique_lock lock(mutex);
+                active = {};
+                previous_screen = -1;
+                changed.wait_for(lock, 350ms, [&] { return stopped || refresh; });
+                continue;
+            }
+            int monitor = selected.load();
+            if (monitor >= static_cast<int>(monitors.size()))
+                selected = monitor = 0;
+            bool switched = monitor != previous_screen || !EqualRect(&area, &monitors[monitor]);
+            area = monitors[monitor];
+            if (switched || monitors.size() != previous_count) {
+                // A hot-plug changes the selector even when the primary picture is unchanged.
+                channel->tell({{"kind", "display"}, {"screen", monitor}, {"count", monitors.size()}}, true);
+                previous_count = monitors.size();
+            }
+            previous_screen = monitor;
+            bool force = switched || start - sent >= 4s;
+            if (!monitor && !desktop)
+                desktop.emplace();
+            auto delay = monitor == 0 && desktop->available() ? 50ms : interval;
+            bool captured = false;
+            try {
+                if (monitor != 0 || desktop->dirty() || force) {
+                    captured = surface.capture(previous, limit, force, area);
+                    errors = 0;
+                }
+            } catch (const Failure&) {
+                // BitBlt may lose access between the desktop check and a lock or a
+                // monitor change. Discard the surface and retry only on the user desktop.
+                surface.clear();
+                previous_screen = -1;
+                std::unique_lock lock(mutex);
+                active = {};
+                if (!paused && accessible_desktop() && ++errors >= 5)
+                    throw;
+                changed.wait_for(lock, 350ms, [&] { return stopped || refresh; });
+                continue;
+            }
+            if (captured) {
                 auto jpeg = encode_jpeg(previous, limit >= 1600 ? 0.82f : 0.70f);
-                if (jpeg.size() + sid_size + 1 > max_frame)
+                if (jpeg.size() + 64 > max_frame)
                     jpeg = encode_jpeg(previous, 0.55f);
-                check(jpeg.size() + sid_size + 1 <= max_frame, "frame");
+                if (jpeg.size() + 64 > max_frame && limit > 960) {
+                    limit -= 320;
+                    previous_screen = -1;
+                    continue;
+                }
+                check(jpeg.size() + 64 <= max_frame, "frame");
                 {
                     std::lock_guard lock(mutex);
                     if (stopped)
                         return;
+                    if (refresh || paused || selected != monitor || !accessible_desktop())
+                        continue;
+                    active = area;
                     seen = false;
+                    ++serial;
                 }
-                check(accessible_desktop() && link->send("F" + sid + jpeg, true), "disconnect");
+                string payload = "F" + std::to_string(serial) + "." + std::to_string(monitor) + "." + jpeg;
+                check(channel->send(payload), "disconnect");
                 sent = start;
                 std::unique_lock lock(mutex);
-                check(changed.wait_for(lock, 15s, [&] { return stopped || seen; }), "timeout");
+                auto done = [&] { return stopped || seen || refresh; };
+                if (!changed.wait_for(lock, 2500ms, done)) {
+                    lock.unlock();
+                    channel->fallback();
+                    lock.lock();
+                    if (!done() && !paused && accessible_desktop()) {
+                        lock.unlock();
+                        check(channel->send(payload, true), "disconnect");
+                        lock.lock();
+                    }
+                    // Give the connection watchdog (21 s client, 35 s server) time to
+                    // suspend the session. A frame timeout must not cancel recovery.
+                    check(changed.wait_for(lock, 40s, done), "timeout");
+                }
                 if (stopped)
                     return;
                 auto latency = Clock::now() - start;
@@ -299,8 +429,7 @@ void Host::stream(const std::shared_ptr<Link>& link, const Notify& notify) {
             } else
                 interval = std::min(220ms, interval + 20ms);
             std::unique_lock lock(mutex);
-            if (changed.wait_until(lock, start + delay, [&] { return stopped; }))
-                return;
+            changed.wait_until(lock, start + delay, [&] { return stopped || refresh; });
         }
     } catch (const std::exception& e) {
         notify({{"op", "host_error"}, {"code", e.what()}, {"sid", sid}});

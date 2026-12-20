@@ -234,12 +234,16 @@ void Window::draw_page() {
     float x = sidebar + margin, w = width - x - margin, y = height < 610 ? 21.f : 32.f;
     float action_width = page == Page::remote ? 0.f : 136.f;
     auto name = page == Page::remote ? L"远程控制" : page == Page::tunnels ? L"内网穿透" : L"虚拟组网";
-    auto description = page == Page::remote    ? L"选择在线电脑，等待对方确认后开始远控。"
-                       : page == Page::tunnels ? L"通过公网地址访问本机或内网的网页服务。"
+    auto description = page == Page::remote    ? L"首次连接需确认，已授权设备可直接接入。"
+                       : page == Page::tunnels ? L"分享内网服务，随时调整访问范围或暂停转发。"
                                                : L"加入同一网络的电脑可以通过虚拟 IP 互访。";
     canvas.text({x, y, w - action_width, 40}, name, 26, ink, true);
     canvas.text({x, y + 42, w - action_width, 26}, description, 13.5f, muted);
-    if (page != Page::remote)
+    if (page == Page::remote) {
+        button({x + w - 228, y + 6, 102, 36}, "history", L"访问记录", Style::normal, {}, runtime.online());
+        button({x + w - 115, y + 6, 115, 36}, "assist", L"临时协助", Style::quiet, Icon::link,
+               runtime.online() && runtime.call == CallState::idle);
+    } else
         button({x + w - 126, y + 12, 126, 40}, page == Page::tunnels ? "new_route" : "new_network",
                page == Page::tunnels ? L"新建隧道" : L"创建网络", Style::primary, Icon::add,
                runtime.online() &&

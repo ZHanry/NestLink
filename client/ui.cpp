@@ -4,6 +4,11 @@
 #include <wtsapi32.h>
 
 namespace nl::win {
+bool local_input() {
+    INPUT_MESSAGE_SOURCE source{};
+    return GetCurrentInputMessageSource(&source) && source.originId == IMO_HARDWARE;
+}
+
 HWND Window::create(HINSTANCE app, bool preview) {
     instance = app;
     testing = preview;
@@ -16,6 +21,9 @@ HWND Window::create(HINSTANCE app, bool preview) {
     RegisterClassExW(&wc);
     wc.lpszClassName = L"NestLink.Sharing";
     wc.lpfnWndProc = strip_proc;
+    RegisterClassExW(&wc);
+    wc.lpszClassName = L"NestLink.Visitor";
+    wc.lpfnWndProc = visitor_proc;
     RegisterClassExW(&wc);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -146,7 +154,7 @@ void Window::show_strip(bool on) {
     if (!on || testing)
         return;
     auto dpi = GetDpiForSystem();
-    int w = MulDiv(358, dpi, 96), h = MulDiv(46, dpi, 96);
+    int w = MulDiv(544, dpi, 96), h = MulDiv(46, dpi, 96);
     strip =
         CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"NestLink.Sharing",
                         L"NestLink 正在共享屏幕", WS_POPUP | WS_VISIBLE,
@@ -163,7 +171,17 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (self) {
         if (msg == WM_CLOSE || msg == WM_LBUTTONUP) {
-            self->runtime.end();
+            auto x = MulDiv(GET_X_LPARAM(lp), 96, GetDpiForWindow(wnd));
+            if (msg == WM_CLOSE || x >= 450)
+                self->runtime.end();
+            else if (x >= 249) {
+                if (local_input()) {
+                    if (x >= 340)
+                        self->runtime.permission(!self->runtime.controlling);
+                    else
+                        self->runtime.share_menu(wnd);
+                }
+            }
             self->invalidate();
             return 0;
         }
@@ -182,8 +200,18 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             c.begin(dc, r, dpi);
             c.rect({0, 0, w, 46}, 0x30273e);
             c.circle(17, 23, 4, 0xfe8494);
-            c.text({29, 0, w - 128, 46}, wide(self->runtime.peer) + L" 正在远控本机", 13, palette::white,
-                   true);
+            auto& rt = self->runtime;
+            auto detail = rt.call == CallState::recovering ? L"等待重连"
+                          : rt.controlling                 ? L"正在控制"
+                                                           : L"仅查看";
+            c.text({29, 0, 210, 46},
+                   wide(rt.peer) + L"  ·  " + detail + (rt.direct() ? L"  ·  直连" : L"  ·  中继"), 13,
+                   palette::white, true);
+            c.rect({249, 7, 81, 32}, rt.transfer_label() == L"待接收" ? palette::purple : 0x544861, 7);
+            c.text({249, 7, 81, 32}, rt.transfer_label(), 13, palette::white, true, Align::center);
+            c.rect({340, 7, 100, 32}, 0x544861, 7);
+            c.text({340, 7, 100, 32}, rt.controlling ? L"收回键鼠" : L"允许操作", 13, palette::white, true,
+                   Align::center);
             c.rect({w - 94, 7, 86, 32}, 0xc93959, 7);
             c.text({w - 94, 7, 86, 32}, L"结束远控", 13, palette::white, true, Align::center);
             c.end();
@@ -301,18 +329,22 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             tracking = false;
             invalidate();
             return 0;
-        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDOWN: {
+            if (runtime.hosting() && !local_input())
+                return 0;
             SetFocus(window);
             pressed = hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
             focused.clear();
             SetCapture(window);
             invalidate();
             return 0;
+        }
         case WM_LBUTTONUP: {
+            bool local = !runtime.hosting() || local_input();
             auto over = hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
             auto action = std::exchange(pressed, {});
             ReleaseCapture();
-            if (!over.empty() && action == over)
+            if (local && !over.empty() && action == over)
                 command(over);
             invalidate();
             return 0;
@@ -332,6 +364,8 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER: {
             auto previous = runtime.status;
             runtime.tick();
+            if (visitor)
+                InvalidateRect(visitor, nullptr, FALSE);
             if (runtime.status != previous)
                 invalidate();
             if (!toast.empty() && Clock::now() >= toast_until) {
@@ -341,13 +375,14 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_WTSSESSION_CHANGE:
-            if (wp == WTS_SESSION_LOCK || wp == WTS_SESSION_LOGOFF || wp == WTS_CONSOLE_DISCONNECT ||
-                wp == WTS_REMOTE_DISCONNECT)
+            if (wp == WTS_SESSION_LOGOFF)
                 runtime.end();
+            else
+                runtime.desktop_changed();
             return 0;
         case WM_POWERBROADCAST:
             if (wp == PBT_APMSUSPEND)
-                runtime.end();
+                runtime.suspend();
             if (wp == PBT_APMRESUMEAUTOMATIC)
                 runtime.reconnect();
             return TRUE;
@@ -368,8 +403,6 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_CLOSE:
             if (!exiting && !testing && tray_present && runtime.signed_in()) {
-                if (modal == Modal::invite)
-                    cancel();
                 ShowWindow(window, SW_HIDE);
                 NOTIFYICONDATAW item{sizeof(item)};
                 item.hWnd = window;
@@ -389,6 +422,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 tray(false);
                 WTSUnRegisterSessionNotification(window);
             }
+            show_visitor(false);
             show_strip(false);
             viewer.close();
             runtime.shutdown();

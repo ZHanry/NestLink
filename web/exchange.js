@@ -1,0 +1,176 @@
+
+"use strict";
+const blockSize = 32768;
+const fileLimit = 128 * 1024 * 1024;
+let exchange, transferTimeout, activeDialog, downloadUrl;
+
+function updateTransfer() {
+  clearTimeout(transferTimeout);
+  const t = exchange;
+  const b = $("transfer");
+  b.disabled = !channel || locked || recovering;
+  b.textContent = !t ? "传递" : !t.accepted ? (t.incoming ? "待接收" : "等待接收") :
+    Math.floor(100 * t.confirmed / Math.max(1, t.size)) + "%";
+  b.classList.toggle("primary", !!t?.incoming && !t.accepted);
+  if (t) transferTimeout = setTimeout(() => stopTransfer("传递超时", true), t.accepted ? 30000 : 90000);
+}
+
+function stopTransfer(reason, cancel = false) {
+  if (exchange && cancel) channel?.tell({kind: "cancel", id: exchange.id}, true);
+  clearTimeout(exchange?.retry);
+  exchange = null;
+  if (activeDialog?.isConnected) hideModal();
+  updateTransfer();
+  if (reason) toast(reason);
+}
+
+function clearTransfer() {
+  stopTransfer();
+  if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+  downloadUrl = null;
+}
+
+function transferMenu() {
+  if (!channel || locked || recovering) return;
+  releaseInput();
+  const box = activeDialog = element("div");
+  const t = exchange;
+  if (t) {
+    box.append(element("p", t.type === "text" ? "剪贴板文字" : t.name), element("p", t.size.toLocaleString() + " 字节"));
+    const actions = [button("关闭", hideModal), button(t.incoming && !t.accepted ? "拒绝" : "取消传递",
+      () => stopTransfer("已取消", true))];
+    if (t.incoming && !t.accepted) actions.push(button("接收", () => {
+      if (exchange !== t || !channel || locked || recovering) return;
+      t.accepted = true;
+      t.blocks = [];
+      t.pending = new Map();
+      channel.tell({kind: "accept", id: t.id}, true);
+      hideModal();
+      updateTransfer();
+    }, "primary"));
+    modal(t.incoming ? "接收内容" : "正在发送", box, actions);
+    return;
+  }
+  const field = element("textarea");
+  field.placeholder = "粘贴或输入文字，最多 64 KB";
+  field.setAttribute("aria-label", "要传递的文字");
+  field.rows = 4;
+  const file = element("input");
+  file.type = "file";
+  file.hidden = true;
+  const submit = (type, blob, name = "") => {
+    if (!channel || locked || recovering || exchange) return;
+    if (!blob || blob.size > (type === "text" ? 65536 : fileLimit) ||
+        (type === "text" && !blob.size) || utf.encode(name).length > 192) {
+      toast("文字限 64 KB，文件限 128 MB，请检查内容和文件名。");
+      return;
+    }
+    const description = {kind: "offer", id: nonce().slice(0,16), size: blob.size, name, type};
+    exchange = {...description, blob, offset: 0, confirmed: 0, pending: new Map()};
+    channel.tell(description, true);
+    hideModal();
+    updateTransfer();
+  };
+  file.onchange = () => {
+    const selected = file.files[0];
+    if (selected && file.isConnected) submit("file", selected, selected.name);
+  };
+  box.append(element("p", "对方确认后才会接收。请勿发送密码等敏感信息。"), field, file);
+  modal("传递文字或文件", box, [button("取消", hideModal), button("选择文件", () => file.click()),
+    button("发送文字", () => submit("text", new Blob([field.value])), "primary")]);
+}
+
+async function transferEvent(j) {
+  if (!/^[a-f0-9]{16}$/.test(j.id)) return;
+  if (j.kind === "offer") {
+    if (locked || recovering || exchange || !Number.isInteger(j.size) || j.size < 0 || j.size > fileLimit ||
+        !["text", "file"].includes(j.type) || (j.type === "text" && (!j.size || j.size > 65536)) ||
+        (j.type === "file" && (typeof j.name !== "string" || !j.name || utf.encode(j.name).length > 192 ||
+         /[\\/:*?"<>|\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(j.name)))) {
+      channel.tell({kind: "cancel", id: j.id}, true);
+      return;
+    }
+    exchange = {incoming: true, id: j.id, name: j.name, size: j.size, type: j.type, confirmed: 0};
+    toast("对方请求传递内容，请点击“待接收”查看。");
+    updateTransfer();
+    return;
+  }
+  const t = exchange;
+  if (!t || t.id !== j.id) return;
+  if (j.kind === "cancel") { stopTransfer("已取消传递"); return; }
+  if (t.incoming) return;
+  if (j.kind === "accept" && !t.accepted) t.accepted = true;
+  else if (j.kind === "receipt" && t.accepted && Number.isInteger(j.offset) && j.offset <= t.offset &&
+           j.offset >= 0 && (j.offset === t.size || j.offset % blockSize === 0)) {
+    if (t.size && j.offset <= t.confirmed) return;
+    t.confirmed = j.offset;
+    for (const at of t.pending.keys()) if (at < t.confirmed) t.pending.delete(at);
+    if (t.confirmed === t.size) { stopTransfer("已送达"); return; }
+  } else { stopTransfer("传递失败", true); return; }
+  updateTransfer();
+  try {
+    while ((t.offset < t.size && t.offset - t.confirmed < blockSize * 4) || (!t.size && !t.empty)) {
+      const data = await t.blob.slice(t.offset, t.offset + blockSize).arrayBuffer();
+      if (t !== exchange || !channel) return;
+      if (data.byteLength !== Math.min(blockSize, t.size - t.offset)) throw new Error("size");
+      const position = new Uint8Array(4);
+      new DataView(position.buffer).setUint32(0, t.offset);
+      const packet = concat(utf.encode("B" + t.id), position, data);
+      t.pending.set(t.offset, packet);
+      t.offset += data.byteLength;
+      t.empty = !t.size;
+      channel.send(packet);
+    }
+    clearTimeout(t.retry);
+    t.retry = setTimeout(() => {
+      if (t === exchange && channel)
+        for (const packet of t.pending.values()) channel.send(packet, true);
+    }, 3000);
+  } catch { stopTransfer("文件读取失败", true); }
+}
+
+function receiveBlock(data) {
+  const t = exchange;
+  if (!t?.incoming || !t.accepted || decode.decode(data.subarray(1,17)) !== t.id) return;
+  if (data.length < 21) { stopTransfer("数据不完整", true); return; }
+  const position = new DataView(data.buffer, data.byteOffset + 17, 4).getUint32(0);
+  const part = data.subarray(21);
+  if (position % blockSize || position > t.size || (position === t.size && t.size) ||
+      position >= t.confirmed + 4 * blockSize || part.length !== Math.min(blockSize, t.size - position)) {
+    stopTransfer("数据不完整", true);
+    return;
+  }
+  if (position >= t.confirmed && !t.pending.has(position)) t.pending.set(position, part);
+  while (t.pending.has(t.confirmed)) {
+    const bytes = t.pending.get(t.confirmed);
+    t.pending.delete(t.confirmed);
+    t.blocks.push(bytes);
+    t.confirmed += bytes.length;
+  }
+  channel.tell({kind: "receipt", id: t.id, offset: t.confirmed}, true);
+  if (t.confirmed !== t.size) { updateTransfer(); return; }
+  stopTransfer();
+  const box = activeDialog = element("div");
+  if (t.type === "text") {
+    const field = element("textarea");
+    field.readOnly = true;
+    field.rows = 6;
+    field.value = decode.decode(concat(...t.blocks));
+    box.append(field);
+    modal("已收到文字", box, [button("关闭", hideModal), button("复制文字", () => copy(field.value, "复制文字"), "primary")]);
+  } else {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = URL.createObjectURL(new Blob(t.blocks, {type: "application/octet-stream"}));
+    const link = element("a", "保存文件");
+    link.download = t.name;
+    link.href = downloadUrl;
+    box.append(element("p", t.name + " · " + t.size.toLocaleString() + " 字节"), link);
+    const release = () => {
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+      downloadUrl = null;
+      hideModal();
+    };
+    modal("已收到文件", box, [button("关闭", release)], release);
+  }
+}
+$("transfer").addEventListener("click", transferMenu);

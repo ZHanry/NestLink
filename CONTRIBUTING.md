@@ -1,56 +1,115 @@
 # 开发与验证
 
-根目录的 [CMakeLists.txt](CMakeLists.txt) 在 Windows 构建原生客户端，在 Ubuntu 构建服务端。两端共用 [协议校验](common/protocol.hpp)。[版本](VERSION) 变更时请同步安装入口和文档。
+根目录 [CMake](CMakeLists.txt) 在 Windows 构建桌面端，在 Ubuntu 构建服务端。两端共用 [协议与长度校验](common/protocol.hpp)。版本以 [VERSION](VERSION) 为准。变更协议或安装方式时同步检查根目录安装入口、指南、变更记录和验收用例。
 
-## Windows
+## 代码入口
 
-使用 Visual Studio 2022 C++ 生成工具、Windows SDK、CMake 和 PowerShell 7。首次运行需要联网获取固定版本的 JSON 头文件、Wintun 和 Inno Setup。构建脚本检查下载摘要和二进制签名。
+| 目录 | 责任 |
+| --- | --- |
+| [client](client) | Win32、Direct2D、WinHTTP、WIC 及 Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 复用加密中继和 WebRTC，`Mesh` 负责网内设备互通。 |
+| [server](server) | Boost.Asio / Beast / SQLite / OpenSSL。`Store` 管理持久数据，`Hub` 管理在线状态、会话、授权和路由，密码派生使用独立执行线程。 |
+| [web](web) | 原生浏览器界面，Web Crypto、WebRTC 和 WebSocket。安装包直接包含这些静态资源。 |
+| [packaging](packaging) | Windows 单安装程序、双架构 Ubuntu 归档及 systemd 和 Caddy 接入脚本。 |
+| [tests](tests) | 本地校验、跨端联测、数据格式与隔离安装测试。验证范围见[逐项验收](docs/acceptance.md)。 |
+
+尽量沿用现有连接和状态机。断线后只有双方仍允许的状态才可恢复。会话权限、设备身份、账号令牌分别检查。新增流量类型时为消息长度、队列、并发、取消和空闲时间设置边界。提交前检查 `git diff --check`，C++ 使用根目录的 `.clang-format`。请勿提交本地令牌、密钥、数据库、安装包、用户截图或日志。
+
+## Windows x64
+
+使用 Visual Studio 2022 C++ 生成工具、Windows SDK、CMake 和 PowerShell 7。首次构建联网获取固定版本的 JSON 头文件、libdatachannel、Wintun 和 Inno Setup。脚本核对下载摘要，验证 Wintun 与默认编译器安装程序签名。
 
 ~~~powershell
 ./packaging/windows/build.ps1
 ~~~
 
-客户端和测试位于 `build/win/client/Release`。安装包位于 `dist`。使用 `ui_tests.exe build/preview` 可在独立测试窗口渲染示例页面。网卡和安装测试仅在全新的管理员测试机运行。
+脚本构建 Release、运行 CTest 并生成 `dist` 安装程序。构建目录为 `build/win`。不要在同一构建目录并发配置。已有构建可在开发者 PowerShell 中复验。
+
+~~~powershell
+cmake --build build/win --config Release --parallel 3
+ctest --test-dir build/win -C Release --output-on-failure
+$bin = "build/win/client/Release"
+& "$bin/ui_tests.exe" build/preview
+& "$bin/mesh_tests.exe" --timeouts
+~~~
+
+`mesh_tests.exe --timeouts` 另用真实时钟验证 UDP 的未发送、无回包和迟到回包，约需 30 秒。`ui_tests.exe` 使用演示数据和独立测试桌面。`session_tests.exe` 的采集、输入、锁屏和系统登录由测试替身处理，需下文的临时网关。可用 `session_tests.exe --idle` 先让两个实例每 500 毫秒处理一次事件，连续在线 180 秒后报告合计 CPU 时间和最高采样工作集，再测试远控。`adapter_tests.exe`、[安装测试](packaging/windows/test-install.ps1)及完整的 TLS 证书信任测试只在一次性 Windows 测试机执行。请勿在日常电脑添加测试信任根、改变网卡或切换真实桌面来运行这些用例。
 
 ## Ubuntu 24.04
 
+在隔离的测试系统安装依赖。网关测试需要空闲的本地 TCP 8080、8081、8443、28747，集成测试还会绑定 UDP 28748 和部分端口映射范围。请勿把这些测试入口暴露到公网。
+
 ~~~sh
+sudo apt-get update
 sudo apt-get install -y g++ cmake ninja-build libboost-dev libssl-dev libsqlite3-dev nlohmann-json3-dev python3-websockets caddy
 cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/linux --parallel 2
 ctest --test-dir build/linux --output-on-failure
-python3 -B tests/integration.py build/linux/server/nestlink-server
-python3 -B tests/gateway.py build/linux/server/nestlink-server
+binary=build/linux/server/nestlink-server
+python3 -B tests/integration.py "$binary"
+python3 -B tests/storage.py "$binary"
+python3 -B tests/gateway.py "$binary"
 ~~~
 
-HTTPS 测试使用临时数据库和私有测试 CA，需要空闲的本地 8080、8081、8443、28747 端口。建议在隔离容器运行。不要将测试入口开放到公网。
+`tests/storage.py` 使用临时数据库验证全新初始化、拒绝未知格式且不改动原文件、设备密钥绑定、令牌撤销和同版本重启后的地址及暂停状态。可选执行 `python3 -B tests/lifetimes.py "$binary"`，约 5 分钟，按真实时钟检查来访拒绝、心跳过期、续接超时、历史清理、旧检查结果过期和跨账号协助。
+
+在 x64 和 ARM64 分别编译，执行 `strip -o "nestlink-server-$(dpkg --print-architecture)" "$binary"`。将两份文件汇总到同一个 Ubuntu 构建目录，如 `build/bin`，运行 `bash packaging/server/package.sh build/bin dist`。归档中包含对应架构二进制、网页、许可、安装与卸载脚本及文件摘要。仓库根目录的 `install.sh` 供已有对应 GitHub Release 和资产摘要的版本在线安装使用。本地包安装命令见[指南](docs/guide.md)。
+
+两种安装包放在同一目录后，可在 Ubuntu 中生成供用户核对的 SHA-256 清单。先审查构建来源和版本。文件变更后应重新测试并生成清单。
+
+~~~sh
+v=$(cat VERSION)
+(
+    cd dist
+    sha256sum "NestLink-$v-server.tar.gz" "NestLink-$v-windows-x64-setup.exe" > "NestLink-$v-SHA256SUMS.txt"
+    sha256sum --check --strict "NestLink-$v-SHA256SUMS.txt"
+)
+~~~
 
 ## 跨端联测
 
-在一次性 Ubuntu 测试容器中给 `tests/gateway.py` 的二进制参数后再加一个临时目录，例如 `/tmp/accept`。脚本会在完成网关验证后保持运行。只将容器的 8080 和 8443 映射到 Windows 回环地址的 19241 和 19242 端口。为 Windows 测试进程设置以下环境变量。
+在临时 Ubuntu 容器运行 `python3 -B tests/gateway.py build/linux/server/nestlink-server /tmp/accept`。目录参数会让网关在自检通过后保持运行。每轮使用全新的测试目录。Windows 主机只通过 `127.0.0.1` 访问以下映射。
 
-| 变量 | 值 |
+| Windows 端口 | Ubuntu 端口 | 用途 |
+| --- | --- | --- |
+| 19241/TCP | 8080/TCP | 仅回环的原生协议测试入口 |
+| 19242/TCP | 8443/TCP | Caddy HTTPS、网页、WebSocket |
+| 19243/TCP | 30005/TCP | TCP 映射 |
+| 19244/UDP | 30006/UDP | UDP 映射 |
+
+在 Windows 的临时 Python 虚拟环境中安装 `websockets`、`playwright`、`Pillow`、`cryptography`、`aiohttp`。默认使用 Edge。为当前测试进程设置以下变量。测试 CA 只供相应测试连接使用。
+
+| 变量 | 内容 |
 | --- | --- |
 | `NESTLINK_TEST_URL` | `http://127.0.0.1:19241` |
-| `NESTLINK_TEST_PASSWORD` | 测试目录 `password` 文件内容，去掉换行，禁止使用真实密码 |
-| `NESTLINK_TEST_CA` | 测试目录 `data/caddy/pki/authorities/local/root.crt` 的本机副本路径 |
+| `NESTLINK_TEST_PASSWORD` | 临时目录内 `password` 的内容，去掉换行。切勿使用真实账号口令。 |
+| `NESTLINK_TEST_CA` | 将 `data/caddy/pki/authorities/local/root.crt` 复制到测试机后的文件路径。 |
+| `NESTLINK_PREVIEW` | 可选，存放网页测试截图的已创建目录。 |
 
-在单独的 Python 虚拟环境安装 `websockets`、`playwright` 和 `Pillow`。浏览器测试默认使用 Edge。运行以下 PowerShell 命令验证登录恢复、无响应超时、并发传输、WebSocket 和网页交互。
+第一轮验证两端授权与恢复、网页界面、跨账号组网、浏览器与原生端的数据互通。
 
 ~~~powershell
 $bin = "build/win/client/Release"
-& "$bin/recovery_tests.exe"
-python -B tests/stall.py "$bin/recovery_tests.exe"
-python -B tests/windows_loopback.py "$bin/desktop_tests.exe"
+& "$bin/session_tests.exe"
 python -B tests/browser.py
+python -B tests/network_link.py "$bin/desktop_tests.exe"
+python -B tests/native_browser.py "$bin/desktop_tests.exe"
+& "$bin/recovery_tests.exe"
 ~~~
 
-单独设置 `NESTLINK_SOAK_SECONDS=3600` 后运行 `desktop_tests.exe` 可以测试连续一小时的合成图像收发。测试会使用隔离账号登录，有每分钟登录次数限制。验证完成后移除临时容器、凭据和测试证书副本。WinHTTP 证书测试和真实网卡测试仅在一次性 Windows 云端环境执行。
+可在 `tests/native_browser.py` 的可执行文件参数后加 `--full-size` 测试 128 MiB 上限。测试使用临时文件，模拟两个方向各丢失一个块并比对收发的每个字节。加 `--fallback` 可在直连画面到达后关闭浏览器数据通道，验证同一会话的输入和文件传递自动回到中继。这两个选项可以合用。
 
-## 维护
+认证接口每来源每分钟限制 12 次。第二轮请使用新的临时网关并更新密码和 CA 副本，或等待限速窗口结束。测试普通转发、端口映射、握手超时、无响应后的恢复，以及 Windows 拒绝不可信证书。
 
-- `client` 包含 Win32 窗口、Direct2D 绘制、WinHTTP 连接、桌面共享、本机转发和网卡辅助进程。
-- `server` 使用 Boost.Asio、Beast、SQLite 与 OpenSSL。在线设备、授权和转发由同一事件循环管理，口令派生在单独的线程执行。
-- `web` 使用原生网页接口，无需额外构建工具。服务端只向浏览器提供静态资源和控制接口。
-- [验收工作流](.github/workflows/build.yml) 构建 Windows x64、Ubuntu x64 和 Ubuntu ARM64，检查安装、HTTPS 入口、服务恢复和卸载。
-- 构建目录可复用。不要提交本地令牌、密钥、数据库、安装包或用户日志。
+~~~powershell
+python -B tests/windows_loopback.py "$bin/desktop_tests.exe"
+python -B tests/mapping.py "$bin/desktop_tests.exe"
+python -B tests/stall.py "$bin/recovery_tests.exe"
+& "$bin/desktop_tests.exe"
+python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
+~~~
+
+长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它反复发送合成 JPEG，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
+
+## 安装验证
+
+[验收工作流](.github/workflows/build.yml) 包含 Windows 安装、卸载、Wintun 数据收发、TLS、双架构 Ubuntu 构建、HTTPS 网关、浏览器及系统服务检查。`tests/install.sh` 会实际安装服务、切换配置、终止测试进程及卸载，只用于全新的一次性测试系统。手工执行仅支持已明确标记 `/run/nestlink-disposable` 且被系统识别为 QEMU 的临时虚拟机。请保留脚本的环境检查。

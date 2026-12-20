@@ -13,10 +13,14 @@ enum class Modal {
     settings,
     publish,
     create,
+    services,
+    diagnose,
+    decline,
     remove_device,
     remove_route,
     remove_network,
-    invite,
+    assist,
+    history,
     waiting,
     logout
 };
@@ -29,7 +33,17 @@ struct Hit {
 
 class Window {
     friend struct ScreenTest;
-    HWND window{}, strip{};
+    HWND window{}, strip{}, visitor{};
+    bool remember_visitor{};
+    int visitor_down{}, history_offset{};
+    Json history = Json::array();
+    bool history_more{};
+    Clock::time_point visitor_deadline{};
+    void show_visitor(bool on);
+    void paint_visitor(Canvas& c);
+    void draw_history(float x, float y, float w);
+    void update_viewer();
+    static LRESULT CALLBACK visitor_proc(HWND, UINT, WPARAM, LPARAM);
     HINSTANCE instance{};
     Runtime runtime;
     Viewer viewer;
@@ -42,6 +56,8 @@ class Window {
     std::vector<string> tab_order;
     float width{}, height{}, scale = 1, sidebar = 204, scroll{}, max_scroll{}, clip_start{}, clip_end{};
     bool clipped{}, remember{}, show_password{}, testing{}, exiting{}, tracking{}, tray_present{};
+    string share_protocol = "http";
+    bool share_public{}, rotate_access{};
     Page page = Page::remote;
     Modal modal = Modal::none;
     string hover, pressed, focused, selection;
@@ -57,6 +73,13 @@ class Window {
     void draw_remote(Box space);
     void draw_tunnels(Box space);
     void draw_networks(Box space);
+    void draw_services(float x, float y, float w);
+    void draw_diagnostics(float x, float y, float w);
+    int grant_offset{};
+    string grant_protocol = "tcp";
+    bool application_pending{}, application_udp{};
+    int observed_port{};
+    wstring application_result;
     void draw_modal();
     void layout_edits();
     void field(int index, Box area, wstring_view caption, wstring_view hint, bool eye = false);
@@ -95,8 +118,11 @@ class Window {
     static LRESULT CALLBACK strip_proc(HWND, UINT, WPARAM, LPARAM);
 
 public:
+    bool can_hide() const { return tray_present && runtime.signed_in(); }
+
     HWND create(HINSTANCE app, bool preview = false);
 };
 
+bool local_input();
 wstring explain(const string& code);
 } // namespace nl::win
