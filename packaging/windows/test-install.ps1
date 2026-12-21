@@ -111,3 +111,18 @@ $before = (Get-FileHash -LiteralPath $fixture).Hash
 Invoke-NestLinkInstaller $Installer -ExpectRejection
 if ((Get-FileHash -LiteralPath $fixture).Hash -ne $before) { throw 'The existing file was changed' }
 Write-Output 'PASS: unrecognized installation was rejected without changes'
+
+# The final test uses a separate protected test executable, never the user's
+# profile. Run only on a fresh manually requested GitHub-hosted VM.
+if ($env:NESTLINK_RUNNER -eq 'github-hosted' -and $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+    $probe = Join-Path $env:ProgramFiles 'NestLink-Console-Test'
+    if ((Test-Path -LiteralPath $probe) -or (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue)) {
+        throw 'Expected a clean console test VM'
+    }
+    New-Item -ItemType Directory -Path $probe | Out-Null
+    foreach ($name in @('console_tests.exe','datachannel.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
+        Copy-Item -LiteralPath "$tests\$name" -Destination $probe
+    }
+    & "$probe\console_tests.exe" --hosted-console
+    if (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue) { throw 'Test service left behind' }
+}

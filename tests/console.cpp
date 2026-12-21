@@ -1,11 +1,83 @@
 #include "console.hpp"
+#include "network.hpp"
+#include "video.hpp"
 #include <iostream>
+#include <shlobj.h>
 
 using namespace nl;
 using namespace nl::win;
 
-int main() {
+namespace {
+bool hosted_runner() {
+    auto matches = [](const wchar_t* name, wstring_view expected) {
+        wchar_t value[64]{};
+        return GetEnvironmentVariableW(name, value, 64) == expected.size() && value == expected;
+    };
+    return matches(L"GITHUB_ACTIONS", L"true") && matches(L"NESTLINK_RUNNER", L"github-hosted") &&
+           matches(L"RUNNER_OS", L"Windows") && matches(L"GITHUB_EVENT_NAME", L"workflow_dispatch");
+}
+
+// Isolated CI only. Use the production broker and the same local capture path,
+// without a network connection, account profile, simulated input or credentials.
+int hosted_console(int argc, wchar_t** argv) {
+    PWSTR root{};
+    check(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, 0, nullptr, &root)), "Program Files");
+    const auto expected = wstring(root) + LR"(\NestLink-Console-Test\console_tests.exe)";
+    CoTaskMemFree(root);
+    check(!_wcsicmp(expected.c_str(), executable().c_str()), "isolated test directory");
+    if (argc == 2 && wstring_view(argv[1]) == L"--service")
+        return service_main();
+    if (argc == 4 && wstring_view(argv[1]) == L"--console")
+        return console_main(argv[2], argv[3]);
+    check(argc == 2 && wstring_view(argv[1]) == L"--hosted-console" && hosted_runner() && elevated(),
+          "manual disposable runner required");
+    if (local_station() != Station::normal) {
+        std::cout << "SKIP: runner has no unlocked interactive console\n";
+        return 0;
+    }
+    check(service_setup(L"--install-service") == 0, "test service installation");
+
+    struct Cleanup {
+        ~Cleanup() { service_setup(L"--remove-service"); }
+    } cleanup;
+
+    check(WaitNamedPipeW(pipe_name(console_pipe).c_str(), 3000) != FALSE, "test service readiness");
+    auto permit = std::make_shared<ConsolePermit>();
+    check(permit->alive(), "unlocked permit");
+    std::cout << "PASS: signed-in Windows console and local authorization" << std::endl;
+    if (!LockWorkStation()) {
+        std::cout << "SKIP: hosted VM policy does not allow locking the session\n";
+        return 0;
+    }
+    for (int i = 0; i < 100 && local_station() != Station::locked; ++i)
+        Sleep(100);
+    check(local_station() == Station::locked && permit->alive(), "Windows session lock");
+    std::cout << "PASS: Windows reported a locked console, prior authorization preserved" << std::endl;
+    // The runner is discarded in the locked state. Do not attempt an unlock.
+    bool frame = false;
+    for (int i = 0; i < 4 && permit->alive() && !frame; ++i) {
+        Sleep(750);
+        try {
+            ConsoleView view(permit);
+            Picture picture;
+            frame = view.capture(picture, 640, true, false) && console_size(picture.width, picture.height);
+            if (!picture.bgra.empty())
+                SecureZeroMemory(picture.bgra.data(), picture.bgra.size());
+            view.stop();
+        } catch (const Failure& e) {
+            std::cout << "Waiting for Windows sign-in UI (" << e.what() << ")\n";
+        }
+    }
+    check(frame, "login screen unavailable on locked CI console");
+    std::cout << "PASS: job-bound helper and one local frame, no input, no saved pixels\n";
+    return 0;
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc > 1)
+            return hosted_console(argc, argv);
         for (auto state : {Station::normal, Station::locked, Station::offline})
             for (int mask = 0; mask < 16; ++mask)
                 check(can_open_console(mask & 1, mask & 2, mask & 4, mask & 8, state) ==

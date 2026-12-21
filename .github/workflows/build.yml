@@ -30,6 +30,8 @@ jobs:
           python -B tests/tls.py build/win/client/Release/desktop_tests.exe
       - name: Test service isolation, reinstall, elevated launch, Wintun, uninstall and existing files
         shell: pwsh
+        env:
+          NESTLINK_RUNNER: ${{ runner.environment }}
         run: |
           $file = (Get-Item -Path dist/NestLink-*-setup.exe).FullName
           ./packaging/windows/test-install.ps1 -Installer $file -Build "$pwd\build\win"
