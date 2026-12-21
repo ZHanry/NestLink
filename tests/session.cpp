@@ -249,6 +249,13 @@ void run(const string& url, const string& password, bool measure_idle) {
     std::cout << "PASS: native H.264 playback, missing frame repair and live route changes\n";
     auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
     v.input(key);
+    unlocked = false;
+    h.desktop_changed();
+    wait("same account view-only lock", [&] { return v.locked && v.desktop == "locked"; });
+    check(h.console_ready() && !v.controlling && !console_inputs, "view only reached console");
+    unlocked = true;
+    h.desktop_changed();
+    wait("return to view only", [&] { return !v.locked && !v.controlling; });
     h.permission(true);
     wait("control granted", [&] { return v.controlling; });
     v.input(key);
@@ -366,6 +373,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.answer(true, false);
     wait("temporary view", [&] { return viewer.starts == 7; });
     check(!v.controlling && !h.same_account() && host.invites == 1, "temporary trust");
+    h.permission(true);
+    wait("temporary operator", [&] { return v.controlling && v.temporary; });
     wait("local permission restored", [&] { return h.console_ready(); });
     unlocked = false;
     h.desktop_changed();
@@ -374,7 +383,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(console_inputs == 1, "temporary session reached console");
     unlocked = true;
     h.desktop_changed();
-    wait("temporary view resumed", [&] { return !v.locked; });
+    wait("temporary access resumed", [&] { return !v.locked && v.controlling; });
     v.suspend();
     v.end();
     wait("cancel while offline", [&] { return v.online() && idle(); });

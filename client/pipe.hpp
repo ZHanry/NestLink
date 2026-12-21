@@ -136,6 +136,9 @@ public:
     }
 
     bool send(string_view msg, HANDLE stop = nullptr) {
+        // A synchronous WriteFile can complete without passing through IO::wait.
+        if (stop && WaitForSingleObject(stop, 0) != WAIT_TIMEOUT)
+            return false;
         output.reset();
         DWORD n = 0;
         if (!WriteFile(pipe.value, msg.data(), static_cast<DWORD>(msg.size()), nullptr, &output.ov)) {

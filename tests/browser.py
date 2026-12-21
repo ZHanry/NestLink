@@ -122,7 +122,7 @@ def browser(ws):
         engine = p.chromium.launch(channel=os.environ.get("NESTLINK_TEST_BROWSER", "msedge"),
             args=[f"--host-resolver-rules=MAP {HOST} 127.0.0.1:{TLS_PORT}, MAP {SITE} 127.0.0.1:{TLS_PORT}"])
         protected_share(ws, engine)
-        tab = engine.new_page(ignore_https_errors=True, viewport=dict(width=1152, height=704))
+        tab = engine.new_page(ignore_https_errors=True, has_touch=True, viewport=dict(width=1152, height=704))
         failures = []
         tab.on("pageerror", lambda e: failures.append(str(e)))
         tab.set_default_timeout(8000)
@@ -216,8 +216,23 @@ def browser(ws):
         assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
         tab.mouse.move(80, 300)
         tab.locator(".viewer-bar").wait_for(state="hidden")
+        tab.touchscreen.tap(100, 2)
+        tab.locator(".viewer-bar").wait_for()
+        assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
         tab.evaluate("document.exitFullscreen()")
         tab.locator(".viewer-bar").wait_for()
+        # A headless browser cannot operate the OS window manager. Simulate only
+        # F11 and the resulting viewport notification, independently of the API.
+        assert tab.evaluate("""() => {
+          const toggle = () => {
+            window.dispatchEvent(new KeyboardEvent('keydown', {key: 'F11'}));
+            window.dispatchEvent(new Event('resize'));
+          };
+          toggle();
+          const hidden = getComputedStyle(document.querySelector('.viewer-bar')).visibility === 'hidden';
+          toggle();
+          return hidden && !document.querySelector('#viewer').classList.contains('immersive');
+        }""")
         tab.get_by_role("button", name="屏幕 1/2").click()
         assert channel.event(ws,"select")["screen"] == 1
         ws.send(channel.seal(dict(kind="display", count=2, screen=1)))

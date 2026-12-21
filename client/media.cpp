@@ -193,6 +193,10 @@ void console_frames(Pipe& pipe) {
 }
 
 bool accessible_desktop() {
+    DWORD session{};
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session ||
+        session != WTSGetActiveConsoleSessionId())
+        return false;
     auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     if (!desk)
         return false;

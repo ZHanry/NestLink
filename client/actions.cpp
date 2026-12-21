@@ -461,14 +461,25 @@ void Window::command(const string& key) {
             return;
         if (runtime.profile.lock_access)
             runtime.set_lock_access(false);
-        else if (local_input() &&
-                 MessageBoxW(window,
-                             L"锁屏后，允许同一账号的设备查看并操作这台电脑的 Windows 登录界面。"
-                             L"仍须使用 Windows 凭据解锁。请只在你自己的电脑上开启。\n\n"
-                             L"切换用户、注销、退出 NestLink 或暂停远控会停止授权。"
-                             L"系统提权提示仍需在本机确认。\n\n启用锁屏连接？",
-                             L"锁屏连接", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
-            runtime.set_lock_access(true);
+        else if (local_input()) {
+            const bool startup = runtime.profile.remember && !starts_at_login();
+            wstring description = L"锁屏后，允许同一账号的设备查看并操作这台电脑的 Windows 登录界面。"
+                                  L"仍须使用 Windows 凭据解锁。请只在你自己的电脑上开启。\n\n"
+                                  L"切换用户、注销、退出 NestLink 或暂停远控会停止授权。"
+                                  L"系统提权提示仍需在本机确认。\n\n";
+            if (startup)
+                description +=
+                    L"同时开启随 Windows 登录启动，重新登录系统后自动上线。可在账号设置中关闭。\n\n";
+            else if (!runtime.profile.remember)
+                description += L"未选择保持登录，下次启动后需要先登录 NestLink。\n\n";
+            description += L"启用锁屏连接？";
+            if (MessageBoxW(window, description.c_str(), L"锁屏连接",
+                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+                runtime.set_lock_access(true);
+                if (startup && runtime.profile.lock_access && !set_start_at_login(true))
+                    notice(L"未能随 Windows 登录启动，请检查 Windows 启动应用设置。", true);
+            }
+        }
     } else if (action == "startup") {
         if (!testing && !set_start_at_login(!starts_at_login()))
             notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);

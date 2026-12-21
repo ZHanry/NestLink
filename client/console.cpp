@@ -85,9 +85,9 @@ bool ConsolePermit::alive() const {
 
 DWORD ConsolePermit::open(wstring_view nonce, HANDLE stop) {
     std::lock_guard guard(requests);
+    check(WaitForSingleObject(stop, 0) == WAIT_TIMEOUT, "cancel");
     try {
-        check(alive() && WaitForSingleObject(stop, 0) == WAIT_TIMEOUT && control.send(utf8(nonce), stop),
-              "service");
+        check(alive() && control.send(utf8(nonce)), "service");
         // Always consume the matching reply, even if the viewer disconnects.
         int pid = decimal(control.receive(nullptr, 3000));
         check(pid > 0, "service");
@@ -122,7 +122,9 @@ void ConsoleView::queue(const Json& command, bool reset) {
 }
 
 bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) {
-    check(cancel && permit->alive() && local_station() == Station::locked, "service");
+    check(cancel && WaitForSingleObject(cancel.value, 0) == WAIT_TIMEOUT && permit->alive() &&
+              local_station() == Station::locked,
+          "service");
     if (!data.pipe)
         connect();
     std::deque<Json> pending;

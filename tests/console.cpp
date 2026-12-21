@@ -1,6 +1,6 @@
 #include "console.hpp"
 #include "network.hpp"
-#include "video.hpp"
+#include "media.hpp"
 #include <iostream>
 #include <shlobj.h>
 
@@ -35,6 +35,7 @@ int hosted_console(int argc, wchar_t** argv) {
         std::cout << "SKIP: runner has no unlocked interactive console\n";
         return 0;
     }
+    check(accessible_desktop() && !login_desktop(), "user desktop boundary");
     check(service_setup(L"--install-service") == 0, "test service installation");
 
     struct Cleanup {
@@ -50,25 +51,56 @@ int hosted_console(int argc, wchar_t** argv) {
     }
     for (int i = 0; i < 100 && local_station() != Station::locked; ++i)
         Sleep(100);
-    check(local_station() == Station::locked && permit->alive(), "Windows session lock");
+    check(local_station() == Station::locked && permit->alive() && !accessible_desktop(),
+          "Windows session lock");
     std::cout << "PASS: Windows reported a locked console, prior authorization preserved" << std::endl;
     // The runner is discarded in the locked state. Do not attempt an unlock.
+    Com com;
     bool frame = false;
     for (int i = 0; i < 4 && permit->alive() && !frame; ++i) {
         Sleep(750);
         try {
             ConsoleView view(permit);
             Picture picture;
-            frame = view.capture(picture, 640, true, false) && console_size(picture.width, picture.height);
-            if (!picture.bgra.empty())
-                SecureZeroMemory(picture.bgra.data(), picture.bgra.size());
+            check(view.capture(picture, 640, true, false) && console_size(picture.width, picture.height),
+                  "frame size");
+            bool varied = false;
+            for (size_t n = 4; n < picture.bgra.size(); n += 4) {
+                if (memcmp(picture.bgra.data(), picture.bgra.data() + n, 3)) {
+                    varied = true;
+                    break;
+                }
+            }
+            if (varied) {
+                VideoEncoder encoder(true);
+                auto payload = encoder.encode(picture, 1, 0, true);
+                auto video = VideoFrame::parse(payload);
+                check(video && video->key, "console IDR");
+                VideoDecoder decoder;
+                auto decoded = decoder.decode(*video);
+                frame = decoded.width == picture.width && decoded.height == picture.height;
+                SecureZeroMemory(decoded.bgra.data(), decoded.bgra.size());
+                SecureZeroMemory(payload.data(), payload.size());
+            }
+            SecureZeroMemory(picture.bgra.data(), picture.bgra.size());
             view.stop();
         } catch (const Failure& e) {
             std::cout << "Waiting for Windows sign-in UI (" << e.what() << ")\n";
         }
     }
     check(frame, "login screen unavailable on locked CI console");
-    std::cout << "PASS: job-bound helper and one local frame, no input, no saved pixels\n";
+    std::cout << "PASS: job-bound helper, non-uniform login frame and H.264 round trip, no input or saved "
+                 "pixels\n";
+    check(service_setup(L"--install-service") == 0 && !permit->alive(), "restart invalidates permit");
+    bool issued = false;
+    try {
+        ConsolePermit denied;
+        issued = denied.alive();
+    } catch (const Failure&) {
+        // A fresh permit requires an unlocked, logged-in desktop.
+    }
+    check(!issued && local_station() == Station::locked, "re-armed while locked");
+    std::cout << "PASS: restart revoked access and new authorization denied while locked\n";
     return 0;
 }
 } // namespace
