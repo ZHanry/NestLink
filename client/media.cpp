@@ -300,8 +300,6 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         };
 
         std::deque<Flight> pending;
-        auto unresponsive = Clock::time_point{};
-        bool previous_direct = false;
         FramePacing pacing;
         auto sent = Clock::now() - 10s;
         int previous_screen = -1;
@@ -314,10 +312,9 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         std::shared_ptr<ConsoleView> view;
         for (;;) {
             auto start = Clock::now();
-            bool direct = channel->direct(), key = direct != previous_direct;
-            if (key)
-                pacing = {};
-            previous_direct = direct;
+            if (!channel->direct())
+                return;
+            bool key = false;
             {
                 std::unique_lock lock(mutex);
                 if (stopped)
@@ -335,10 +332,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 if (std::exchange(refresh, false)) {
                     previous_screen = -1;
                     key = true;
-                    unresponsive = {};
                 }
                 while (!pending.empty() && pending.front().serial <= acknowledged) {
-                    unresponsive = {};
                     if (pending.front().serial == acknowledged) {
                         auto last_delay = int(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                   received_at - pending.front().captured)
@@ -353,16 +348,11 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     }
                     pending.pop_front();
                 }
-                const auto timeout = !acknowledged ? 3500ms : direct ? 900ms : 2500ms;
-                if (!pending.empty() && start - pending.front().transmitted > timeout) {
-                    if (unresponsive == Clock::time_point{})
-                        unresponsive = start;
-                    check(start - unresponsive < 40s, "timeout");
-                    if (direct) {
-                        channel->fallback();
-                        previous_direct = false;
-                    }
-                    key = true;
+                // A high RTT is not a path failure. Stop capture if the
+                // viewer stops acknowledging frames, and re-negotiate.
+                if (!pending.empty() && start - pending.front().transmitted > 5s) {
+                    channel->interrupt();
+                    return;
                 }
                 if (key)
                     pending.clear();
@@ -416,8 +406,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 channel->tell({{"kind", "display"},
                                {"screen", monitor},
                                {"count", monitors.size()},
-                               {"first", serial + 1LL}},
-                              true);
+                               {"first", serial + 1LL}});
                 previous_count = monitors.size();
             }
             previous_screen = monitor;
@@ -490,7 +479,10 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     active = area;
                     ++serial;
                 }
-                check(channel->send(payload), "disconnect");
+                if (!channel->send(payload)) {
+                    channel->interrupt();
+                    return;
+                }
                 pending.push_back({serial, start, Clock::now(), payload.size()});
                 sent = start;
                 interval = pacing.interval();

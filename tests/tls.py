@@ -32,9 +32,9 @@ async def check(exe, folder, untrusted_only):
         return web.json_response(dict(token=token, id=secrets.token_hex(8), version=body["version"]))
 
     async def health(request):
-        if "X-NestLink-Access" not in request.headers:
+        assert "X-NestLink-Access" not in request.headers
+        if "GET" in visited:
             raise web.HTTPTemporaryRedirect("/unexpected")
-        assert request.headers["X-NestLink-Access"] == "a" * 32
         visited.append(request.method)
         return web.Response(status=405 if request.method == "HEAD" else 204)
 

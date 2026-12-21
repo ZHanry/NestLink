@@ -1,6 +1,5 @@
 """Use a separate browser profile and the disposable gateway in tests/gateway.py."""
 import http.client
-import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import struct
 import secrets
@@ -14,7 +13,6 @@ from websockets.sync.client import connect
 
 HOST = "console.localhost"
 SITE = "preview.tunnel." + HOST
-ACCESS = secrets.token_hex(16)
 VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
 PASSWORD = os.environ["NESTLINK_TEST_PASSWORD"]
 PORT = int(os.getenv("NESTLINK_TEST_HTTP", "19241"))
@@ -23,7 +21,11 @@ TLS_PORT = int(os.getenv("NESTLINK_TEST_HTTPS", "19242"))
 
 def receive(ws, op):
     for _ in range(30):
-        j = json.loads(ws.recv(timeout=8))
+        message = ws.recv(timeout=8)
+        if isinstance(message, bytes):
+            assert message[:1] == b"R" and message[17:19] == b"S2"
+            continue
+        j = json.loads(message)
         if j["op"] == op:
             return j
         assert j["op"] != "error", j
@@ -60,7 +62,7 @@ def host(ws):
     send(ws, "ready", network=info["network"], ip=info["ip"])
     send(ws,"grant_service",guest=guest,network=info["network"],protocol="tcp",port=8080)
     receive(ws,"granted")
-    send(ws, "publish", protocol="http", guard=hashlib.sha256(ACCESS.encode()).hexdigest(),
+    send(ws, "publish", protocol="https", public=True,
          label="preview", port=8080)
     route = receive(ws, "published")
     route.pop("op")
@@ -70,20 +72,11 @@ def host(ws):
     return info["network"]
 
 
-def protected_share(ws, engine):
-    # Use the browser's normal Origin and secure cookie rules, including the
-    # redirect back to the originally requested URL after a failed attempt.
+def public_share(ws, engine):
     page = engine.new_page(ignore_https_errors=True, viewport=dict(width=376, height=710))
     page.set_default_timeout(10000)
     page.route("**/favicon.ico", lambda route: route.abort())
     url = "https://" + SITE + "/documents?section=5"
-    assert page.goto(url).status == 403
-    if os.getenv("NESTLINK_PREVIEW"):
-        page.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-access.png")
-    page.locator("[name=code]").fill("0" * 32)
-    page.get_by_role("button", name="继续访问").click()
-    page.get_by_text("访问码不正确", exact=False).wait_for()
-    page.locator("[name=code]").fill(ACCESS)
 
     def respond():
         ticket = receive(ws, "stream")
@@ -91,37 +84,36 @@ def protected_share(ws, engine):
             send(stream, "stream", ticket=ticket["ticket"])
             header = stream.recv(timeout=8)
             assert header.startswith(b"GET /documents?section=5 HTTP/1.1")
-            assert b"__Host-NestLink" not in header and ACCESS.encode() not in header
+            assert b"__Host-NestLink" not in header
             assert b"x-nestlink" not in header.lower()
             stream.send(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 8\r\n"
                         b"Connection: close\r\n\r\nVerified")
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        result = pool.submit(respond)
-        page.get_by_role("button", name="继续访问").click()
-        result.result(timeout=10)
-        page.get_by_text("Verified").wait_for()
-        assert page.url == url
-        cookie = next(c for c in page.context.cookies() if c["name"] == "__Host-NestLink")
-        assert cookie["httpOnly"] and cookie["secure"] and cookie["sameSite"] == "Strict"
-        result = pool.submit(respond)
-        assert page.reload().status == 200
-        result.result(timeout=10)
-    send(ws, "pause_route", id=route["id"], revision=route["revision"], paused=True)
-    send(ws, "pause_route", id=route["id"], revision=route["revision"], paused=False)
-    send(ws, "enable", **route)
-    send(ws, "ping")
-    receive(ws, "pong")
-    assert page.reload().status == 403
+        for attempt in range(2):
+            if attempt:
+                for paused in (True, False):
+                    send(ws, "pause_route", id=route["id"], revision=route["revision"], paused=paused)
+                    send(ws, "ping")
+                    receive(ws, "pong")
+                    assert page.reload().status == 404
+                send(ws, "enable", **route)
+                send(ws, "ping")
+                receive(ws, "pong")
+            result = pool.submit(respond)
+            assert page.goto(url).status == 200
+            result.result(timeout=10)
+            page.get_by_text("Verified").wait_for()
+            assert page.url == url and not page.context.cookies()
     page.close()
-    print("PASS: protected share, bad code, HTTPS redirect, private cookie and revocation", flush=True)
+    print("PASS: public HTTPS, no interstitial or cookies, pause and exact reactivation", flush=True)
 
 
 def browser(ws):
     with sync_playwright() as p:
         engine = p.chromium.launch(channel=os.environ.get("NESTLINK_TEST_BROWSER", "msedge"),
             args=[f"--host-resolver-rules=MAP {HOST} 127.0.0.1:{TLS_PORT}, MAP {SITE} 127.0.0.1:{TLS_PORT}"])
-        protected_share(ws, engine)
+        public_share(ws, engine)
         tab = engine.new_page(ignore_https_errors=True, has_touch=True, viewport=dict(width=1152, height=704))
         failures = []
         tab.on("pageerror", lambda e: failures.append(str(e)))
@@ -169,15 +161,21 @@ def browser(ws):
                 tab.get_by_role("dialog").get_by_role("button",name="撤销服务授权",exact=True).click()
                 rule.wait_for(state="detached")
         studio = tab.locator(".row:not(.off)").filter(has_text="Studio-PC")
-        studio.get_by_role("button", name="连接", exact=True).click()
+        start = studio.get_by_role("button", name="连接", exact=True)
+        for code, caption in (("off", "被控端未开启锁屏连接"), ("authorization", "当前 Windows 会话未授权"),
+                              ("service", "锁屏服务准备中"), ("system", "等待本机确认"),
+                              ("ready", "已锁屏 · 可登录 Windows")):
+            send(ws, "allow", enabled=True, locked=True, desktop="locked", lockState=code)
+            studio.get_by_text(caption, exact=False).wait_for()
+            assert start.is_enabled() == (code == "ready")
+        start.click()
         sid = receive(ws, "invite")["sid"]
         assert tab.get_by_role("dialog").is_visible()
         send(ws, "answer", sid=sid, accept=True, control=True, nonce=secrets.token_hex(16))
         channel = Channel(identity, host_id, receive(ws, "start"))
-        channel.event(ws,"hello")
-        grant = secrets.token_hex(8)
-        ws.send(channel.seal(dict(kind="rights",control=True,locked=False,grant=grant)))
-        ws.send(channel.seal(dict(kind="display",count=2,screen=0)))
+        channel.connect(tab, ws)
+        initial_grant = secrets.token_hex(8)
+        channel.send(dict(kind="rights", control=True, locked=False, desktop="console", grant=initial_grant))
         # A real, self-contained Annex B IDR. Native/browser tests separately
         # exercise Media Foundation output and predictive frames.
         image = bytes(tab.evaluate("""async () => {
@@ -203,9 +201,19 @@ def browser(ws):
         def video(serial, screen):
             return b"V" + struct.pack(">IBBHH", serial, screen, 1, 640, 360) + image
 
-        ws.send(channel.seal(video(1, 0)))
+        # Simulate an already-locked, authorized host, then a Windows-verified unlock.
+        channel.send(video(1, 0))
+        tab.locator("#access").filter(has_text="Windows 登录").wait_for()
+        assert channel.event("seen")["frame"] == 1
+        assert tab.locator("#transfer").is_disabled() and tab.locator("#monitor").is_hidden()
+        assert tab.evaluate("inputGrant") == initial_grant
+        send(ws, "allow", enabled=True, locked=False, desktop="", lockState="ready")
+        grant = secrets.token_hex(8)
+        channel.send(dict(kind="rights", control=True, locked=False, grant=grant, first=2))
+        channel.send(dict(kind="display", count=2, screen=0, first=2))
+        channel.send(video(2, 0))
         tab.get_by_text("640 × 360").wait_for()
-        assert channel.event(ws,"seen")["frame"] == 1
+        assert channel.event("seen")["frame"] == 2
         assert tab.locator("#screen").evaluate("c => getComputedStyle(c).cursor") == "default"
         tab.locator('[data-action="full"]').click()
         tab.wait_for_function("document.fullscreenElement === document.getElementById('viewer')")
@@ -234,20 +242,20 @@ def browser(ws):
           return hidden && !document.querySelector('#viewer').classList.contains('immersive');
         }""")
         tab.get_by_role("button", name="屏幕 1/2").click()
-        assert channel.event(ws,"select")["screen"] == 1
-        ws.send(channel.seal(dict(kind="display", count=2, screen=1)))
-        ws.send(channel.seal(video(2, 1)))
-        assert channel.event(ws,"seen")["frame"] == 2
+        assert channel.event("select")["screen"] == 1
+        channel.send(dict(kind="display", count=2, screen=1))
+        channel.send(video(3, 1))
+        assert channel.event("seen")["frame"] == 3
         tab.locator("#screen").click(position=dict(x=130, y=70))
-        event = channel.event(ws)
+        event = channel.event()
         for _ in range(5):
             if event["kind"] == "button" and event["down"]:
                 break
-            event = channel.event(ws)
+            event = channel.event()
         assert event["kind"] == "button" and event["down"] and 0 < event["x"] < 65535
         tab.keyboard.press("a")
         for _ in range(5):
-            key = channel.event(ws)
+            key = channel.event()
             if key["kind"] == "key":
                 break
         assert key["kind"] == "key" and key["key"] == 65
@@ -255,71 +263,69 @@ def browser(ws):
         tab.locator("#transfer").click()
         tab.locator("textarea").fill("传递测试 123")
         tab.get_by_role("button", name="发送文字").click()
-        offer = channel.event(ws,"offer")
+        offer = channel.event("offer")
         assert offer["type"]=="text"
-        ws.send(channel.seal(dict(kind="accept",id=offer["id"])))
+        channel.send(dict(kind="accept",id=offer["id"]))
         while True:
-            payload=ws.recv(timeout=5)
-            if isinstance(payload,bytes):
-                clear=channel.open(payload)
-                if clear.startswith(b"B"):
-                    break
+            clear = channel.read()
+            if clear.startswith(b"B"):
+                break
         assert clear[1:17]==offer["id"].encode() and clear[17:21]==bytes(4) and clear[21:].decode()=="传递测试 123"
-        ws.send(channel.seal(dict(kind="receipt",id=offer["id"],offset=offer["size"])))
+        channel.send(dict(kind="receipt",id=offer["id"],offset=offer["size"]))
         data=os.urandom(70400)
         file_id=secrets.token_hex(8)
-        ws.send(channel.seal(dict(kind="offer",id=file_id,name="fixture.bin",size=len(data),type="file")))
+        channel.send(dict(kind="offer",id=file_id,name="fixture.bin",size=len(data),type="file"))
         tab.get_by_role("button", name="待接收", exact=True).click()
         tab.get_by_role("button", name="接收",exact=True).click()
-        assert channel.event(ws,"accept")["id"]==file_id
+        assert channel.event("accept")["id"]==file_id
         for offset,confirmed in [(32768,0),(32768,0),(0,65536),(65536,len(data))]:
-            ws.send(channel.seal(b"B"+file_id.encode()+offset.to_bytes(4,"big")+data[offset:offset+32768]))
-            assert channel.event(ws,"receipt")["offset"]==confirmed
+            channel.send(b"B"+file_id.encode()+offset.to_bytes(4,"big")+data[offset:offset+32768])
+            assert channel.event("receipt")["offset"]==confirmed
         with tab.expect_download() as download:
             tab.get_by_role("link",name="保存文件").click()
         assert download.value.path().read_bytes()==data
         tab.get_by_role("button",name="关闭",exact=True).click()
-        ws.send(channel.seal(dict(kind="offer",id=file_id,name="demo.txt",size=6,type="file")))
+        channel.send(dict(kind="offer",id=file_id,name="demo.txt",size=6,type="file"))
         tab.get_by_role("button", name="待接收", exact=True).click()
         tab.get_by_role("button", name="拒绝").click()
-        assert channel.event(ws,"cancel")["id"]==file_id
+        assert channel.event("cancel")["id"]==file_id
         tab.set_viewport_size(dict(width=376, height=710))
         bounds = tab.locator("#screen").bounding_box()
         tab.mouse.click(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
         for _ in range(10):
-            event = channel.event(ws)
+            event = channel.event()
             if event["kind"] == "button" and event["down"]:
                 break
         assert event["kind"] == "button" and event["down"]
         assert abs(event["x"] - 32768) < 400 and abs(event["y"] - 32768) < 400
-        ws.send(channel.seal(dict(kind="rights", control=True, locked=True, desktop="secure")))
+        channel.send(dict(kind="rights", control=True, locked=True, desktop="secure"))
         tab.get_by_text("请在对方电脑完成系统确认", exact=False).wait_for()
         assert tab.locator("#transfer").is_disabled()
         login_grant = secrets.token_hex(8)
-        ws.send(channel.seal(dict(kind="rights", control=True, locked=False,
-                                  desktop="console", grant=login_grant, first=3)))
-        ws.send(channel.seal(video(3, 0)))
+        channel.send(dict(kind="rights", control=True, locked=False,
+                                  desktop="console", grant=login_grant, first=4))
+        channel.send(video(4, 0))
         tab.locator("#access").filter(has_text="Windows 登录").wait_for()
         tab.locator("#cover").wait_for(state="hidden")
-        channel.event(ws, "seen")
+        channel.event("seen")
         assert tab.locator("#transfer").is_disabled()
         assert tab.locator("#monitor").is_hidden()
         tab.locator("#screen").press("q")
-        key = channel.event(ws, "key")
+        key = channel.event("key")
         assert key["grant"] == login_grant and key["screen"] == 0 and key["down"] and key["key"] == 81
-        assert channel.event(ws, "key")["down"] is False
-        ws.send(channel.seal(dict(kind="rights",control=False,locked=False)))
-        tab.get_by_text("仅查看 · 中继").wait_for()
+        assert channel.event("key")["down"] is False
+        channel.send(dict(kind="rights",control=False,locked=False))
+        tab.get_by_text("仅查看 · 直连").wait_for()
         tab.keyboard.press("q")
-        ws.send(channel.seal(dict(kind="rights",control=False,locked=True)))
+        channel.send(dict(kind="rights",control=False,locked=True))
         tab.locator("#cover").wait_for()
-        ws.send(channel.seal(dict(kind="rights",control=False,locked=False)))
-        ws.send(channel.seal(dict(kind="display",count=2,screen=1,first=4)))
-        ws.send(channel.seal(video(4, 1)))
+        channel.send(dict(kind="rights",control=False,locked=False))
+        channel.send(dict(kind="display",count=2,screen=1,first=5))
+        channel.send(video(5, 1))
         for _ in range(20):
-            response=channel.event(ws)
+            response=channel.event()
             assert not (response["kind"]=="key" and response["key"]==81)
-            if response["kind"]=="seen" and response["frame"]==4:
+            if response["kind"]=="seen" and response["frame"]==5:
                 break
         else:
             raise AssertionError("unlock resume")
@@ -333,22 +339,19 @@ def browser(ws):
         assert restarted["sid"] == sid
         old = channel
         channel = Channel(identity, host_id, restarted)
-        channel.event(ws, "hello")
-        ws.send(old.seal(dict(kind="rights", control=True, locked=False, grant=grant)))
-        ws.send(channel.seal(dict(kind="rights", control=False, locked=False)))
-        ws.send(channel.seal(video(1, 0)))
-        assert channel.event(ws, "seen")["frame"] == 1
-        tab.get_by_text("仅查看 · 中继").wait_for()
+        channel.connect(tab, ws)
+        old.send(dict(kind="rights", control=True, locked=False, grant=grant))
+        channel.send(dict(kind="rights", control=False, locked=False))
+        channel.send(video(1, 0))
+        assert channel.event("seen")["frame"] == 1
+        tab.get_by_text("仅查看 · 直连").wait_for()
         tab.get_by_role("button", name="结束远控").click()
         receive(ws, "ended")
         tab.get_by_role("button", name="访问记录").click()
         tab.locator(".audit").first.wait_for()
         tab.keyboard.press("Escape")
         tab.get_by_role("button", name="账号设置").click()
-        tab.get_by_role("button", name="网页远控 · 自动直连").click()
-        assert tab.evaluate("relayOnly && localStorage.getItem('nestlink.relayOnly') === '1'")
-        tab.get_by_role("button", name="网页远控 · 仅中继").click()
-        assert tab.evaluate("!relayOnly && localStorage.getItem('nestlink.relayOnly') === '0'")
+        assert tab.get_by_role("dialog").get_by_text("仅中继", exact=False).count() == 0
         tab.get_by_role("button", name="修改密码").click()
         tab.locator("input[name=newPassword]").wait_for()
         tab.keyboard.press("Escape")

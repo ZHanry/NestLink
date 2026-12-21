@@ -70,18 +70,23 @@ void Window::draw_remote(Box b) {
     for (const auto& row : devices) {
         auto id = str(row, "id");
         bool online = runtime.online() && flag(row, "online");
-        bool locked = flag(row, "locked"), unlock = flag(row, "lockAccess");
+        auto lock = str(row, "lockState");
+        bool locked = flag(row, "locked"), unlock = str(row, "desktop") == "locked" && lock == "ready";
         bool enabled = online && flag(row, "allow") && !flag(row, "busy") && (!locked || unlock) &&
                        runtime.call == CallState::idle;
-        wstring label = !runtime.online()                  ? L"状态未知"
-                        : !online                          ? L"离线"
-                        : !flag(row, "allow")              ? L"已暂停远控"
-                        : flag(row, "busy")                ? L"正在使用"
-                        : str(row, "desktop") == "offline" ? L"等待用户登录"
-                        : str(row, "desktop") == "secure"  ? L"等待本机确认"
-                        : str(row, "desktop") == "display" ? L"正在恢复显示"
-                        : locked                           ? (unlock ? L"已锁屏 · 可登录" : L"等待对方解锁")
-                                                           : L"在线";
+        wstring label = !runtime.online()                   ? L"状态未知"
+                        : !online                           ? L"离线"
+                        : !flag(row, "allow")               ? L"已暂停远控"
+                        : flag(row, "busy")                 ? L"正在使用"
+                        : str(row, "desktop") == "offline"  ? L"等待用户登录"
+                        : str(row, "desktop") == "secure"   ? L"等待本机确认"
+                        : str(row, "desktop") == "display"  ? L"正在恢复显示"
+                        : locked && unlock                  ? L"已锁屏 · 可登录 Windows"
+                        : locked && lock == "service"       ? L"锁屏服务准备中"
+                        : locked && lock == "authorization" ? L"当前会话未授权"
+                        : locked && lock == "system"        ? L"等待本机确认"
+                        : locked                            ? L"被控端未开启锁屏连接"
+                                                            : L"在线";
         constexpr auto space = 163.f;
         card({x, y, w, 76}, 12);
         canvas.rect({x + 18, y + 17, 42, 42}, online ? 0xf0edff : backdrop, 11);
@@ -128,13 +133,13 @@ void Window::draw_tunnels(Box b) {
     auto& routes = list(runtime.state, "tunnels");
     if (routes.empty()) {
         max_scroll = scroll = 0;
-        empty(b, Icon::globe, L"分享内网服务", L"选择“新建隧道”，填写服务地址和访问范围。");
+        empty(b, Icon::globe, L"分享内网服务", L"选择“新建隧道”，填写内网服务地址和公网入口。");
         return;
     }
     auto x = b.x, y = b.y, w = b.w;
     canvas.rect({x, y, w, 46}, 0xedeafa, 10);
     canvas.icon(Icon::shield, x + 15, y + 13, 19, purple);
-    canvas.text({x + 46, y, w - 60, 46}, L"请分开发送地址和访问码。暂停会断开访客并保留原地址。", 13,
+    canvas.text({x + 46, y, w - 60, 46}, L"网站通过 HTTPS 公开访问。请使用应用自身的登录保护。", 13,
                 purple_dark);
     y += 62;
     Box body{x, y, w, b.bottom() - y};
@@ -144,7 +149,7 @@ void Window::draw_tunnels(Box b) {
         auto id = str(route, "id"), device = str(route, "device"), protocol = str(route, "protocol");
         bool active = runtime.online() && flag(route, "active"), paused = flag(route, "paused");
         bool local = device == runtime.profile.id, web = website(protocol),
-             guarded = flag(route, "protected");
+             restricted = flag(route, "restricted");
         bool online = local;
         wstring owner = local ? L"本机" : L"其他设备";
         if (!local)
@@ -155,10 +160,12 @@ void Window::draw_tunnels(Box b) {
                 }
         auto url = public_address(route, str(runtime.state, "domain"));
         auto target = runtime.profile.target(id);
-        auto endpoint = target.empty()
-                            ? L"端口 " + std::to_wstring(number(route, "port"))
-                            : wide(Target{str(target, "host"), number(target, "port")}.display());
-        auto scope = guarded ? (web ? L"访问码保护" : L"指定 IP") : L"完全公开";
+        auto endpoint =
+            target.empty()
+                ? L"端口 " + std::to_wstring(number(route, "port"))
+                : wide(Target{str(target, "host"), number(target, "port"), flag(target, "originTls")}
+                           .display());
+        auto scope = restricted ? L"指定 IP" : L"完全公开";
         auto r = b.right();
         card({x, y, w, 143}, 13);
         canvas.rect({x + 18, y + 19, 43, 43}, lavender, 13);
@@ -166,7 +173,7 @@ void Window::draw_tunnels(Box b) {
         canvas.text({x + 75, y + 12, w - 244, 30}, wide(web ? url.substr(8) : url), 15, ink, true);
         canvas.text({x + 75, y + 44, w - 98, 24},
                     owner + L"   ·   " + wide(protocol) + L"   " + endpoint + L"   ·   " + scope, 13,
-                    guarded ? muted : amber);
+                    restricted ? muted : amber);
         chip(r - 155, y + 16, 87,
              !runtime.online() ? L"状态未知"
              : paused          ? L"已暂停"
@@ -183,8 +190,6 @@ void Window::draw_tunnels(Box b) {
             at += size + 8;
         };
         control("copy_url", L"复制地址", 83, Style::quiet);
-        if (web && guarded && !target.empty())
-            control("copy_access", L"访问码", 68);
         if (runtime.online()) {
             control("pause_route", paused ? L"恢复" : L"暂停", 58);
             if (local)
@@ -265,6 +270,7 @@ void Window::draw_modal() {
               : modal == Modal::publish    ? 462.f
               : modal == Modal::create     ? 300.f
               : modal == Modal::quality    ? (show_diagnostics ? 500.f : 288.f)
+              : modal == Modal::lock_setup ? 342.f
               : modal == Modal::connection ? 436.f
               : modal == Modal::settings   ? 474.f
                                            : 254.f;
@@ -317,11 +323,10 @@ void Window::draw_modal() {
             bool web = website(share_protocol);
             float left = x + 30;
             auto protocol_button = [&](string name, wstring_view caption) {
-                button({left, y + 72, 105, 36}, "protocol:" + name, caption,
+                button({left, y + 72, 142, 36}, "protocol:" + name, caption,
                        share_protocol == name ? Style::quiet : Style::normal, {}, !busy);
-                left += 115;
+                left += 154;
             };
-            protocol_button("http", L"HTTP");
             protocol_button("https", L"HTTPS");
             protocol_button("tcp", L"TCP");
             protocol_button("udp", L"UDP");
@@ -332,29 +337,35 @@ void Window::draw_modal() {
             auto preview = web ? L"https://" + (edit(1).empty() ? L"demo" : edit(1)) + L".tunnel." + domain
                                : domain + L":" + (edit(1).empty() ? L"30000" : edit(1));
             canvas.text({x + 30, y + 195, w - 60, 28}, preview, 12.5f, purple);
-            canvas.text({x + 30, y + 232, w - 60, 24}, L"访问范围", 13, ink, true);
-            button({x + 30, y + 261, 220, 36}, "visibility:guard", web ? L"需要访问码" : L"指定来源 IP",
-                   !share_public ? Style::quiet : Style::normal, {}, !busy);
-            button({x + 260, y + 261, 220, 36}, "visibility:public", L"完全公开",
-                   share_public ? Style::danger : Style::normal, {}, !busy);
-            if (share_public)
-                canvas.text({x + 30, y + 307, w - 60, 57},
-                            L"任何人都能访问此入口。请启用服务自身的身份验证。设备重新上线后将继续开放。",
-                            13, amber, false, Align::left, true);
-            else if (web) {
-                bool renew = hex_id(str(runtime.profile.target(selection), "access"), 32);
-                canvas.text({x + 30, y + 306, renew ? 316.f : w - 60, 54},
-                            renew ? (rotate_access ? L"保存后将生成新访问码，原访问码失效。"
-                                                   : L"保存后访客须重新验证。更换前缀会生成新码。")
-                                  : L"保存后在列表单独复制访问码。访客需先验证访问码，再访问网站。",
+            if (web) {
+                canvas.text({x + 30, y + 230, w - 60, 24}, L"公网 HTTPS · 自动申请证书", 14, ink, true);
+                canvas.text({x + 30, y + 261, w - 60, 52},
+                            L"填写端口即可发布普通 HTTP 网站。内网服务也使用 HTTPS 时，请填写完整的 "
+                            L"https:// 地址。",
                             13, mid, false, Align::left, true);
-                if (renew)
-                    button({x + 353, y + 316, 127, 34}, "rotate",
-                           rotate_access ? L"取消更换" : L"更换访问码", Style::quiet, {}, !busy);
-            } else
-                field(2, {x + 30, y + 333, w - 60, 35}, L"允许访问的来源 IPv4",
-                      L"输入访客在服务器上显示的来源地址");
-            accept = busy ? L"正在检查…" : selection.empty() ? L"创建隧道" : L"保存修改";
+                canvas.text(
+                    {x + 30, y + 320, w - 60, 44},
+                    L"任何人都能通过此网址访问。请确认服务有自己的登录保护，设备重新上线后将继续开放。", 13,
+                    amber, false, Align::left, true);
+            } else {
+                canvas.text({x + 30, y + 232, w - 60, 24}, L"访问范围", 13, ink, true);
+                button({x + 30, y + 261, 220, 36}, "visibility:source", L"指定来源 IP",
+                       !share_public ? Style::quiet : Style::normal, {}, !busy);
+                button({x + 260, y + 261, 220, 36}, "visibility:public", L"完全公开",
+                       share_public ? Style::danger : Style::normal, {}, !busy);
+                if (share_public)
+                    canvas.text(
+                        {x + 30, y + 307, w - 60, 57},
+                        L"任何人都能访问此入口。请启用服务自身的身份验证。设备重新上线后将继续开放。", 13,
+                        amber, false, Align::left, true);
+                else
+                    field(2, {x + 30, y + 333, w - 60, 35}, L"允许访问的来源 IPv4",
+                          L"输入访客在服务器上显示的来源地址");
+            }
+            accept = busy                ? L"正在保存…"
+                     : web               ? (selection.empty() ? L"创建并公开" : L"保存并公开")
+                     : selection.empty() ? L"创建隧道"
+                                         : L"保存修改";
             break;
         }
         case Modal::services:
@@ -377,6 +388,18 @@ void Window::draw_modal() {
             field(0, {x + 30, y + 134, w - 60, 42}, L"网络名称", L"例如  家里的电脑");
             accept = busy ? L"正在创建…" : L"创建并加入";
             break;
+        case Modal::lock_setup:
+            title = L"允许锁屏后连接这台电脑？";
+            body = L"同一账号的设备可在锁屏后连接这台电脑，仍须通过 Windows "
+                   L"身份验证。仅建议在自己的电脑上开启。\n\n"
+                   L"切换用户、注销、退出 NestLink 或暂停远控后停止授权。系统提权仍需在本机确认。\n\n";
+            if (runtime.profile.remember && !starts_at_login())
+                body += L"同时开启随 Windows 登录启动，可在账号设置中单独关闭。";
+            else
+                body += L"可随时在「账号设置 → 锁屏连接」中更改。";
+            accept = L"允许锁屏连接";
+            back = L"暂不开启";
+            break;
         case Modal::settings: {
             title = runtime.administrator ? L"账号设置 · 管理员模式" : L"账号设置";
             auto user = wide(runtime.profile.user);
@@ -398,10 +421,7 @@ void Window::draw_modal() {
                    (runtime.profile.allow && runtime.online() && runtime.call == CallState::idle) ||
                        runtime.profile.lock_access);
             const auto& policy = runtime.profile.ice_policy;
-            auto mode = policy == "system"  ? L"跟随系统"
-                        : policy == "auto"  ? L"多网卡择优"
-                        : policy == "relay" ? L"仅中继"
-                                            : L"指定网卡";
+            auto mode = policy == "system" ? L"跟随系统" : policy == "auto" ? L"多网卡择优" : L"指定网卡";
             button({x + 30, y + 329, w - 60, 40}, "connection", wstring(L"直连设置　·　") + mode);
             canvas.rect({x + 30, y + 387, w - 60, 1}, palette::line);
             canvas.text({x + 30, y + 404, 168, 40}, L"NestLink  " + wide(version), 13, muted);
@@ -411,25 +431,21 @@ void Window::draw_modal() {
         case Modal::connection: {
             title = L"直连设置";
             auto mode = [&](float left, string id, wstring_view name) {
-                button({x + left, y + 79, 144, 38}, "ice:" + id, name,
+                button({x + left, y + 79, 220, 38}, "ice:" + id, name,
                        ice_policy == id ? Style::quiet : Style::normal);
             };
-            mode(30, "system", L"跟随系统");
-            mode(183, "auto", L"多网卡择优");
-            mode(336, "relay", L"仅中继");
-            bool pinned = ice_policy != "system" && ice_policy != "auto" && ice_policy != "relay";
-            wstring selected = pinned ? L"所选网卡离线，暂用中继" : L"指定网卡…";
+            mode(30, "auto", L"多网卡择优");
+            mode(260, "system", L"跟随系统");
+            bool pinned = ice_policy != "system" && ice_policy != "auto";
+            wstring selected = pinned ? L"所选网卡离线，请重新选择" : L"指定网卡…";
             for (const auto& card : cards)
                 if (ice_policy == card.id)
                     selected = interface_label(card.kind) + L"　·　" + card.name;
             button({x + 30, y + 129, w - 60, 38}, "interface", selected,
                    pinned ? Style::quiet : Style::normal, {}, !cards.empty());
-            auto note =
-                ice_policy == "system"
-                    ? L"远控和组网使用系统路由，不主动绑定物理网卡。若只允许代理通信，请选“仅中继”。"
-                : ice_policy == "relay" ? L"远控和组网只使用加密中继，不发起直连或 STUN 探测。"
-                                        : L"允许绑定所选接口或自动探测有线和 "
-                                          L"WLAN。可能绕过代理，并向对端和 STUN 服务暴露真实 IP。";
+            auto note = ice_policy == "system" ? L"远控和组网遵循系统路由，仅允许直连。双方网络需允许 UDP。"
+                                               : L"允许绑定所选接口或自动探测有线和 "
+                                                 L"WLAN。可能绕过代理，并向对端和 STUN 服务暴露真实 IP。";
             canvas.text({x + 30, y + 175, w - 60, 52}, note, 13,
                         pinned || ice_policy == "auto" ? amber : mid, false, Align::left, true);
             field(0, {x + 30, y + 269, w - 60, 40}, L"本机 STUN 地址（选填）", L"留空使用服务端设置");
@@ -495,7 +511,7 @@ void Window::draw_modal() {
     }
     canvas.text({x + 30, y + 20, w - 100, 39}, title, 21, ink, true);
     if (!body.empty())
-        canvas.text({x + 30, y + 65, w - 60, 92}, body, 14, mid, false, Align::left, true);
+        canvas.text({x + 30, y + 65, w - 60, mh - 154}, body, 14, mid, false, Align::left, true);
     if (modal == Modal::services || modal == Modal::diagnose || modal == Modal::quality)
         return;
     if (!validation.empty())

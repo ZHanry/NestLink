@@ -66,7 +66,7 @@ class SecureChannel {
     this.direct = this.closed = false;
   }
 
-  async start(identity, me, j, stun, relayOnly = false, hint = "") {
+  async start(identity, me, j, stun, hint = "") {
     if (!/^04[a-f0-9]{128}$/.test(j.publicKey) || !/^[a-f0-9]{32}$/.test(j.hostNonce))
       throw new Error("identity");
     const raw = Uint8Array.from(j.publicKey.match(/../g), value => parseInt(value, 16));
@@ -82,53 +82,57 @@ class SecureChannel {
     this.stun = stun;
     this.stunHint = hint;
     this.retired = 0;
-    this.relayOnly = relayOnly || !window.RTCPeerConnection;
-    if (this.relayOnly) {
-      this.reason = relayOnly ? "policy" : "unsupported";
+    this.signal({op: "ready"});
+    this.unsupported = !window.RTCPeerConnection;
+    if (this.unsupported) {
+      this.reason = "unsupported";
       this.stage = "disabled";
       this.signal({op: "paths", count: 0, reason: this.reason});
     }
     this.timer = setInterval(() => this.tick(), 1000);
     this.changed = () => {
       clearTimeout(this.changeTimer);
-      this.changeTimer = setTimeout(() => { if (this.stage === "retry") this.retry(); }, 1200);
+      this.changeTimer = setTimeout(() => { if (["retry", "failed"].includes(this.stage)) this.retry(); }, 1200);
     };
     window.addEventListener("online", this.changed);
     navigator.connection?.addEventListener("change", this.changed);
-    this.tell({kind: "hello"}, true);
   }
 
-  tell(event, relay = false) {
-    this.send(utf.encode("J" + JSON.stringify(event)), relay);
+  tell(event) {
+    this.send(utf.encode("J" + JSON.stringify(event)));
   }
 
-  send(data, relay = false) {
-    if (this.closed || !data.byteLength || data.byteLength > 2097100) return;
+  encrypt(data, deliver) {
     this.writer = this.writer.then(async () => {
       if (this.closed) return;
       const iv = new Uint8Array(12);
       new DataView(iv.buffer).setBigUint64(4, ++this.outgoing);
       const ciphertext = await crypto.subtle.encrypt({name: "AES-GCM", iv}, this.tx, data);
-      if (this.closed) return;
-      const packet = concat(iv.subarray(4), ciphertext);
-      if (!relay && this.direct) {
-        try {
-          if (this.dc?.readyState !== "open" || this.dc.bufferedAmount + packet.length > 1048576)
-            throw new Error("stalled");
-          for (let pos = 0; pos < packet.length; pos += 16383) {
-            const last = pos + 16383 >= packet.length;
-            const mark = pos ? (last ? "e" : "c") : (last ? "s" : "b");
-            this.dc.send(concat(utf.encode(mark), packet.subarray(pos, pos + 16383)));
-          }
-          return;
-        } catch { this.fallback("stalled"); }
-      }
-      this.forward(concat(utf.encode("R" + this.sid), packet));
+      if (!this.closed) deliver(concat(iv.subarray(4), ciphertext));
     }).catch(() => { if (!this.closed) this.fail(); });
   }
 
+  send(data) {
+    const dc = this.dc;
+    if (!dc || this.closed || !this.direct || !data.byteLength || data.byteLength > 2097100) return;
+    this.encrypt(data, packet => {
+      // Never move queued input or file data to a replacement connection.
+      if (dc !== this.dc || !this.direct) return;
+      try {
+        if (dc.readyState !== "open" || dc.bufferedAmount + packet.length > 1048576)
+          throw new Error("stalled");
+        for (let pos = 0; pos < packet.length; pos += 16383) {
+          const last = pos + 16383 >= packet.length;
+          const mark = pos ? (last ? "e" : "c") : (last ? "s" : "b");
+          dc.send(concat(utf.encode(mark), packet.subarray(pos, pos + 16383)));
+        }
+      } catch { this.interrupt("stalled"); }
+    });
+  }
+
   receive(packet, direct = false) {
-    if (this.closed || packet.byteLength <= 24 || packet.byteLength > 2097152) return;
+    if (this.closed || packet.byteLength <= 24 || packet.byteLength > (direct ? 2097152 : 32792)) return;
+    const route = this.active;
     this.bytes += packet.byteLength;
     if (this.bytes > 8388608) { this.fail(); return; }
     this.reader = this.reader.then(async () => {
@@ -141,22 +145,19 @@ class SecureChannel {
       try {
         clear = new Uint8Array(await crypto.subtle.decrypt({name: "AES-GCM", iv}, this.rx, packet.subarray(8)));
       } catch { return; }
-      if (this.closed) return;
+      if (this.closed || (direct && (!route || route !== this.active))) return;
       if (sequence > this.highest) {
         this.seen = age <= -2048n ? 0n : BigInt.asUintN(2048, this.seen << -age);
         this.highest = sequence;
       }
       this.seen |= 1n << (this.highest - sequence);
       if (clear[0] === 83) {
-        if (!direct && clear.byteLength <= 32768) {
+        if (clear.byteLength <= 32768) {
           let event;
           try { event = JSON.parse(decode.decode(clear.subarray(1))); } catch { return; }
           this.negotiate(event);
         }
-      } else if (clear[0] === 84 && !direct && clear.length <= 11) {
-        clear[0] = 116;
-        this.send(clear, true);
-      } else {
+      } else if (direct) {
         this.traffic += packet.byteLength;
         await this.consume(clear);
       }
@@ -165,7 +166,10 @@ class SecureChannel {
   }
 
   signal(event) {
-    this.send(utf.encode("S" + JSON.stringify({...event, g: this.generation})), true);
+    const data = utf.encode("S" + JSON.stringify({...event, g: this.generation}));
+    if (this.closed || data.length > 32768) return;
+    if (event.op === "status" && this.direct) this.send(data);
+    else this.encrypt(data, packet => this.forward(concat(utf.encode("R" + this.sid + "S2"), packet)));
   }
 
   update(stage) {
@@ -176,35 +180,40 @@ class SecureChannel {
   negotiate(event) {
     if (!event || !Number.isSafeInteger(event.g) || event.g < this.generation || event.g > 2147483647) return;
     const {op, k, g} = event;
+    if (op === "ready" && !g) {
+      this.authenticated = true;
+      this.onPath();
+      return;
+    }
     if (op === "status" && event.info && typeof event.info === "object") {
       this.info = event.info;
-      const route = this.active || this.routes.values().next().value;
+      const route = this.active || this.routes.values().next().value || this.lastPath;
       const network = ["wifi", "ethernet", "vpn", "cellular"].includes(route?.network) ? route.network : "browser";
       this.signal({op: "status", info: {
         interface: network, hardware: this.video?.hardware, software: this.video?.software,
         fps: Math.round(this.fps || 0),
         kbps: this.kbps || 0, local: [...(route?.local || [])].filter(Boolean),
-        stun: !this.stun || this.relayOnly || this.stage === "disabled" ? "off"
+        stun: !this.stun || this.unsupported || this.stage === "disabled" ? "off"
           : route?.local.has("srflx") ? "mapped" : route?.stunError ? "error"
-          : route?.pc.iceGatheringState === "complete" || !route ? "none" : "pending"
+          : route?.pc?.iceGatheringState === "complete" || !route?.pc ? "none" : "pending"
       }});
-      if (!this.direct && !this.relayOnly && event.info.stage === "disabled") {
+      if (!this.direct && !this.unsupported && event.info.stage === "disabled") {
         this.reason = event.info.reason;
         this.update("disabled");
       }
       this.onPath();
       return;
     }
-    if (this.relayOnly || (g > 0 && g <= this.retired && op !== "paths")) return;
+    if (this.unsupported || (g > 0 && g <= this.retired && !["paths", "pause"].includes(op))) return;
     if (op === "paths" && event.count === 0) {
       this.closeDirect();
       this.reason = event.reason === "interface" ? "interface" : "policy";
       this.update("disabled");
       return;
     }
-    if (op === "fallback") {
+    if (op === "pause") {
       this.generation = g;
-      this.fallback(event.reason, false);
+      this.interrupt(event.reason, false, event.final === true);
       return;
     }
     if (!Number.isInteger(k) || k < 0 || k >= 3 || !g) return;
@@ -213,6 +222,7 @@ class SecureChannel {
       if (g > this.generation) {
         this.closeDirect();
         this.generation = g;
+        this.lastPath = null;
         this.attempt = event.try;
         this.started = this.lastCandidate = performance.now();
         this.update("signaling");
@@ -242,22 +252,23 @@ class SecureChannel {
     this.direct = true;
     this.reason = "";
     this.update("direct");
+    this.tell({kind: "hello"});
     route.stats();
   }
 
   retry() {
-    if (this.closed || this.relayOnly || this.direct || performance.now() - this.lastRetry < 5000) return;
+    if (this.closed || this.unsupported || this.direct || performance.now() - this.lastRetry < 5000) return;
     this.lastRetry = performance.now();
     this.signal({op: "retry", reason: "network"});
     this.update("retry");
   }
 
-  fallback(reason, request = true) {
+  interrupt(reason, request = true, final = false) {
     if (this.closed) return;
     this.retired = this.generation;
     this.closeDirect();
     this.reason = reason;
-    this.update("retry");
+    this.update(final ? "failed" : "retry");
     if (request) this.signal({op: "retry", reason});
   }
 
@@ -265,13 +276,14 @@ class SecureChannel {
     if (this.closed) return;
     const now = performance.now();
     if (this.direct) {
-      if (now - this.active.last > 4000) this.fallback("heartbeat");
+      if (now - this.active.last > 4000) this.interrupt("heartbeat");
       else this.active.stats();
     } else if (this.routes.size && now - this.started > Math.max(15000,
         Math.min(25000, 15000 + (Number(this.info.rtt) || 0) * 4)) &&
         (now - this.lastCandidate > 5000 || now - this.started > 26000)) {
-      this.fallback(this.stage === "heartbeat" ? "heartbeat" : "ice");
+      this.interrupt(this.stage === "heartbeat" ? "heartbeat" : "ice");
     }
+    if (!this.direct) for (const route of this.routes.values()) route.stats();
     const elapsed = now - this.sampleStart;
     if (elapsed >= 900) {
       this.fps = Math.round(this.frames * 10000 / elapsed) / 10;
@@ -299,6 +311,8 @@ class SecureChannel {
 
   closeDirect() {
     this.direct = false;
+    this.video?.reset();
+    this.video = null;
     for (const route of this.routes.values()) route.close();
     this.routes.clear();
     this.active = this.pc = this.dc = this.parts = null;
@@ -306,7 +320,6 @@ class SecureChannel {
 
   close() {
     this.closed = true;
-    this.video?.reset();
     clearInterval(this.timer);
     clearTimeout(this.changeTimer);
     window.removeEventListener("online", this.changed);
@@ -316,8 +329,8 @@ class SecureChannel {
   }
 }
 
-// The host is the only offerer. A new generation creates fresh ICE credentials
-// on both ends, while the encrypted relay and the control grant remain live.
+// The host is the only offerer. Each new generation negotiates fresh
+// ICE credentials and needs a new control grant on the selected channel.
 class DirectRoute {
   constructor(owner, k) {
     this.owner = owner;
@@ -327,15 +340,24 @@ class DirectRoute {
     this.local = new Set();
     this.remote = new Set();
     this.received = this.generated = this.last = this.added = 0;
-    const urls = [owner.stunHint, owner.stun].filter(Boolean);
-    const iceServers = urls.length ? [{urls: urls.length === 1 ? urls[0] : urls}] : [];
+    const urls = owner.stunHint || owner.stun;
+    const iceServers = urls ? [{urls}] : [];
     const pc = this.pc = new RTCPeerConnection({iceServers});
     const dc = this.dc = pc.createDataChannel("nestlink", {negotiated: true, id: 0});
     dc.binaryType = "arraybuffer";
-    dc.onmessage = event => {
+    dc.onmessage = async event => {
       if (!this.current()) return;
       const data = new Uint8Array(event.data);
       if (data[0] === 104 && data.length > 1 && data.length <= 11) {
+        if (owner.active !== this) {
+          await this.stats();
+          if (!this.current()) return;
+          if (!this.pairLocal || !this.pairRemote) {
+            await this.stats();
+            if (!this.current()) return;
+            if (!this.pairLocal || !this.pairRemote) { this.failed("pair"); return; }
+          }
+        }
         this.last = performance.now();
         data[0] = 97;
         try { dc.send(data); } catch { this.failed("channel"); }
@@ -359,6 +381,7 @@ class DirectRoute {
     pc.onicecandidateerror = () => { this.stunError = true; };
     pc.onicecandidate = ({candidate}) => {
       if (!candidate || !this.current() || this.generated >= 48 || candidate.candidate.length > 1024) return;
+      if (candidate.type === "relay" || /^198\.(18|19)\./.test(candidate.address)) return;
       this.generated++;
       this.local.add(candidate.type);
       const event = {op: "candidate", k, candidate: candidate.candidate, mid: candidate.sdpMid || "0"};
@@ -389,8 +412,10 @@ class DirectRoute {
   candidate({candidate, mid}) {
     if (this.received >= 48 || typeof candidate !== "string" || !candidate.startsWith("candidate:") ||
         candidate.length > 1024 || typeof mid !== "string" || mid.length > 32 || /[\r\n\0]/.test(candidate + mid)) return;
+    const type = candidate.match(/ typ (host|srflx|prflx)\b/)?.[1];
+    if (!type || /^198\.(18|19)\./.test(candidate.split(" ")[4])) return;
     this.received++;
-    this.remote.add(candidate.match(/ typ (host|srflx|prflx|relay)\b/)?.[1]);
+    this.remote.add(type);
     const item = {candidate, sdpMid: mid || null, sdpMLineIndex: 0};
     if (this.remoteSet) this.add(item);
     else this.incoming.push(item);
@@ -404,9 +429,11 @@ class DirectRoute {
     }).catch(() => { this.candidateError = true; });
   }
 
-  async stats() {
-    if (this.reading || !this.current()) return;
-    this.reading = true;
+  stats() {
+    return this.reading ??= this.readStats();
+  }
+
+  async readStats() {
     try {
       const report = await this.pc.getStats();
       if (!this.current()) return;
@@ -416,23 +443,30 @@ class DirectRoute {
         rows.find(s => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
       const from = report.get(pair?.localCandidateId), to = report.get(pair?.remoteCandidateId);
       this.network = from?.networkType;
-      this.pairLocal = from?.candidateType;
-      this.pairRemote = to?.candidateType;
+      const selected = this.pc.sctp?.transport?.iceTransport?.getSelectedCandidatePair?.();
+      const local = from?.candidateType || selected?.local?.type;
+      const remote = to?.candidateType || selected?.remote?.type;
+      if (["host", "prflx", "srflx"].includes(local) && ["host", "prflx", "srflx"].includes(remote)) {
+        this.pairLocal = local;
+        this.pairRemote = remote;
+      }
       this.protocol = from?.protocol;
-    } catch { /* Optional stats must never interrupt data. */ }
-    finally { this.reading = false; }
+      this.checks = rows.filter(s => s.type === "candidate-pair").length;
+      this.responses = rows.filter(s => s.type === "candidate-pair" && s.responsesReceived > 0).length;
+    } catch { /* A path without a verifiable pair cannot be selected. */ }
+    finally { this.reading = null; }
   }
 
   failed(reason) {
     if (!this.current()) return;
     if (this.owner.active === this) {
-      this.owner.fallback(reason);
+      this.owner.interrupt(reason);
       return;
     }
     this.owner.signal({op: "failed", k: this.k, reason});
     this.close();
     // An independent offer from the same round may still be in transit.
-    // Only the host's fallback (or our timeout) retires the entire generation.
+    // Only the host's pause (or our timeout) retires the entire generation.
     if (!this.owner.routes.size) {
       this.owner.reason = reason;
       this.owner.update("checking");
@@ -440,6 +474,11 @@ class DirectRoute {
   }
 
   close() {
+    // Keep only counters and coarse candidate types after the final attempt.
+    this.owner.lastPath = {received: this.received, added: this.added, generated: this.generated,
+      local: this.local, remote: this.remote, checks: this.checks, network: this.network,
+      paired: !!this.pairLocal && !!this.pairRemote, open: this.dc.readyState === "open",
+      responses: this.responses, stunError: this.stunError};
     this.owner.routes.delete(this.k);
     this.dc.close();
     this.pc.close();

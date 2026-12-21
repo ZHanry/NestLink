@@ -13,10 +13,14 @@ struct Endpoint {
 struct Target {
     string host;
     int port{};
+    bool tls{}; // local origin only, independent of the public HTTPS entrance
 
-    string display() const { return (host == "::1" ? "[::1]" : host) + ":" + std::to_string(port); }
+    string display() const {
+        return string(tls ? "https://" : "") + (host == "::1" ? "[::1]" : host) + ":" +
+               std::to_string(port);
+    }
 
-    static std::optional<Target> from(string_view input, string* protocol = nullptr);
+    static std::optional<Target> from(string_view input, string_view protocol = "https");
 };
 
 string machine_name();
@@ -27,7 +31,7 @@ struct Profile {
     string address, user, token, id;
     Identity identity;
     string device_key;
-    bool remember{}, allow{true}, lock_access{};
+    bool remember{}, allow{true}, lock_access{}, lock_prompted{};
     string ice_policy{"auto"}, stun_server;
     static Profile device(const string& url, const string& user);
     void bind(const string& new_id);

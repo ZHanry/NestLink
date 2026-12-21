@@ -1,5 +1,6 @@
 #include "hub.hpp"
 #include <iostream>
+#include <sstream>
 
 using namespace nl;
 
@@ -63,8 +64,8 @@ int main() {
     auto pc = std::make_shared<Fake>();
     hub.attach(pc, db.authenticate(str(again, "token")));
     auto web_session = db.login(db.account("one"), "Console", true, {}, key);
-    db.rows("INSERT INTO routes(id,label,device,port,protocol,guard,revision) "
-            "VALUES('0123456789abcdef','site',?,8000,'http','',?)",
+    db.rows("INSERT INTO routes(id,label,device,port,protocol,source,revision) "
+            "VALUES('0123456789abcdef','site',?,8000,'https','',?)",
             {stable.id, random_hex()});
     db.change_password({"one", "new", "updated", true}, str(web_session, "id"));
     hub.sync("one");
@@ -102,10 +103,34 @@ int main() {
     act(a, {{"op", "allow"}, {"enabled", true}});
     act(other, ask);
     CHECK(!a->call);
+    for (auto state : {"off", "authorization", "service", "system"}) {
+        act(a, {{"op", "allow"},
+                {"enabled", true},
+                {"locked", true},
+                {"desktop", "locked"},
+                {"lockState", state}});
+        act(b, ask);
+        CHECK(!a->call && str(b->last("error"), "code") == string("lock_") + state);
+    }
+    act(a, {{"op", "allow"},
+            {"enabled", true},
+            {"locked", true},
+            {"desktop", "secure"},
+            {"lockState", "ready"}});
     act(b, ask);
+    CHECK(!a->call && str(b->last("error"), "code") == "lock_system");
+    act(a, {{"op", "allow"},
+            {"enabled", true},
+            {"locked", true},
+            {"desktop", "locked"},
+            {"lockState", "ready"}});
+    act(other, ask);
+    CHECK(!a->call);
+    act(b, ask);
+    act(a, {{"op", "allow"}, {"enabled", true}});
     CHECK(a->call && !a->call->live);
     auto sid = a->call->sid;
-    auto frame = "R" + sid + string(60, 1);
+    auto frame = "R" + sid + "S2" + string(60, 1);
     hub.message(*a, frame, true);
     CHECK(b->payload.empty());
     auto accept = Json{
@@ -114,7 +139,36 @@ int main() {
     CHECK(!a->call->live);
     act(a, accept);
     CHECK(a->call->live);
+    {
+        std::ostringstream log;
+        auto old = std::clog.rdbuf(log.rdbuf());
+        auto report = Json{{"op", "path"},
+                           {"sid", sid},
+                           {"round", 3},
+                           {"stage", "failed"},
+                           {"reason", "unsafe\ntext"},
+                           {"sdp", "unsafe"},
+                           {"added", 9999}};
+        act(other, report);
+        act(b, report);
+        act(b, report);
+        report["stage"] = "unsafe";
+        act(a, report);
+        report.update({{"stage", "direct"}, {"paired", true}, {"open", true}});
+        act(a, report);
+        std::clog.rdbuf(old);
+        auto summary = log.str();
+        CHECK(std::count(summary.begin(), summary.end(), '\n') == 2 &&
+              summary.find("side=viewer round=3 stage=failed reason=none") != string::npos &&
+              summary.find("side=host round=3 stage=direct") != string::npos &&
+              summary.find("added=144") != string::npos &&
+              summary.find("paired=1 open=1") != string::npos && summary.find("unsafe") == string::npos &&
+              summary.find(sid) == string::npos && summary.find(a->device.id) == string::npos &&
+              summary.find(b->device.id) == string::npos);
+    }
     hub.message(*a, "F" + sid + "plaintext", true);
+    hub.message(*a, "R" + sid + string(60, 1), true);
+    hub.message(*a, "R" + sid + "S2" + string(32768 + 25, 1), true);
     CHECK(b->payload.empty());
     hub.message(*a, frame, true);
     CHECK(b->payload.size() == 1);
@@ -165,9 +219,16 @@ int main() {
     CHECK(a->device.expires > now() + 29 * 86400 && browser->device.expires == web_expiry);
     CHECK(!flag(browser->last("state")["devices"][0], "busy"));
     Json publish = {
-        {"op", "publish"}, {"protocol", "http"}, {"public", true}, {"label", "demo"}, {"port", 3000}};
+        {"op", "publish"}, {"protocol", "https"}, {"public", true}, {"label", "demo"}, {"port", 3000}};
     act(browser, publish);
     CHECK(!browser->last("error").empty());
+    for (auto invalid : {Json{{"protocol", "http"}}, Json{{"public", false}},
+                         Json{{"guard", string(64, 'f')}}, Json{{"source", "127.0.0.1"}}}) {
+        auto request = publish;
+        request.update(invalid);
+        act(a, request);
+        CHECK(a->last("published").empty() && !a->last("error").empty());
+    }
     act(a, publish);
     auto open = a->last("published");
     CHECK(!open.empty());
@@ -199,7 +260,7 @@ int main() {
     auto pair = a->last("pair");
     auto edge = str(pair, "sid");
     CHECK(hex_id(edge) && str(pair, "role") == "member" && str(b->last("pair"), "sid") == edge);
-    string packet = "P" + edge + string(96, 'x');
+    string packet = "P" + edge + "S2" + string(96, 'x');
     hub.message(*a, packet, true);
     CHECK(b->payload.size() == 2);
     auto ready = [&](auto& p, const string& sid) {
@@ -210,6 +271,7 @@ int main() {
     CHECK(str(a->last("pair_start"), "nonce") == str(b->last("pair_start"), "peerNonce"));
     hub.message(*other, packet, true);
     hub.message(*a, "P" + string(28, 'x'), true);
+    hub.message(*a, "P" + edge + string(1030, 'x'), true);
     CHECK(b->payload.size() == 2);
     hub.message(*a, packet, true);
     CHECK(b->payload.size() == 3);

@@ -70,17 +70,31 @@ bool login_desktop() {
     return active && sign_in_window(foreground) && foreground == GetForegroundWindow();
 }
 
-ConsolePermit::ConsolePermit() {
+ConsolePermit::ConsolePermit(std::shared_ptr<ConsoleApproval> previous) {
     control.connect(console_pipe);
     ULONG pid{};
     check(GetNamedPipeServerProcessId(control.pipe.value, &pid) && pid && service_process(pid),
           "service identity");
-    check(control.receive(nullptr, 2000) == "ok" && local_station() == Station::normal,
+    const bool resume = previous && previous->valid();
+    check(control.send(resume ? previous->name : "new"), "service");
+    auto name = control.receive(nullptr, 2500);
+    check(name.starts_with("Global\\NestLink-Approval-") && name.size() < 192 &&
+              local_station() != Station::offline,
           "service authorization");
+    if (resume) {
+        check(name == previous->name && previous->valid(), "service authorization");
+        approval = std::move(previous);
+    } else {
+        approval = std::make_shared<ConsoleApproval>();
+        approval->name = name;
+        approval->event = Handle(OpenEventW(SYNCHRONIZE, FALSE, wide(name).c_str()));
+        check(approval->valid(), "service authorization");
+    }
 }
 
 bool ConsolePermit::alive() const {
-    return !broken && PeekNamedPipe(control.pipe.value, nullptr, 0, nullptr, nullptr, nullptr);
+    return !broken && approval && approval->valid() &&
+           PeekNamedPipe(control.pipe.value, nullptr, 0, nullptr, nullptr, nullptr);
 }
 
 DWORD ConsolePermit::open(wstring_view nonce, HANDLE stop) {

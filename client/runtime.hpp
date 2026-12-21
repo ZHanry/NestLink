@@ -30,19 +30,20 @@ class Runtime {
     void finish_transfer(const string& reason, bool cancel = false);
     void offer(std::shared_ptr<Transfer> pending);
     std::shared_ptr<ConsolePermit> permit;
+    std::shared_ptr<ConsoleApproval> prior_approval;
     std::shared_ptr<ConsoleView> console;
     Clock::time_point permit_retry{}, console_retry{};
     unsigned permit_ticket{}, console_failures{};
-    bool attaching{};
+    bool attaching{}, service_problem{};
     void refresh_console();
     void drop_console();
     std::atomic<std::shared_ptr<Channel>> remote;
     struct Playback;
     std::atomic<std::shared_ptr<Playback>> playback;
     void play_video(const std::shared_ptr<Playback>& video, uint64_t epoch);
-    std::atomic<uint64_t> media_epoch{};
+    std::atomic<uint64_t> media_epoch{}, path_epoch{};
     bool as_host{}, verified{}, resumed{}, direct_path{};
-    string local_desktop;
+    string local_desktop, last_phase;
 
     bool blocked() const { return !local_desktop.empty(); }
 
@@ -69,6 +70,7 @@ class Runtime {
     void begin_host();
     void disconnect_call();
     void stop_media();
+    void pause_media();
     void tick_call();
     std::atomic<std::shared_ptr<Adapter>> adapter;
     std::atomic<std::shared_ptr<Mesh>> mesh;
@@ -114,7 +116,7 @@ public:
     Status status = Status::signed_out;
     CallState call = CallState::idle;
     Json state;
-    string sid, peer, problem;
+    string sid, peer, problem, lock_reason;
     bool web_peer{}, temporary{}, controlling{}, locked{};
     string peer_id, peer_key, peer_user, assist_code, desktop;
     int screen{}, screen_count{1};
@@ -135,6 +137,7 @@ public:
     void permission(bool enabled);
     void desktop_changed();
     bool console_ready() const;
+    string lock_state() const;
     void set_lock_access(bool enabled);
     bool set_ice(const string& policy, const string& server);
 
@@ -173,7 +176,7 @@ public:
     void probe(const string& id);
     void check_application(const string& id, int port, bool udp = false);
     void publish(string name, Target target, const string& protocol, bool open, const string& source,
-                 const string& id = {}, bool rotate = false);
+                 const string& id = {});
     string route_health(const string& id) const;
     void pause_route(const Json& route);
     void unpublish(const string& id);

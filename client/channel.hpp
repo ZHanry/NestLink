@@ -3,30 +3,33 @@
 #include "secure.hpp"
 
 namespace nl::win {
-// Relay, trickled ICE, and direct delivery share one cipher and replay window.
+// Signaling and the direct data channel share one cipher and replay window.
 // Only the offerer starts rounds. Replacing ICE never replaces the session.
 class Channel {
 public:
-    using Relay = std::function<bool(string)>;
+    using Signaler = std::function<bool(string)>;
     using Receiver = std::function<void(string)>;
     struct Inbox;
     struct Route;
 
     Channel(const Identity& local, const string& remote, const string& context, const string& me,
-            const string& peer, Relay relay, Receiver consume);
+            const string& peer, Signaler forward, Receiver consume);
     ~Channel();
     Channel(const Channel&) = delete;
     Channel& operator=(const Channel&) = delete;
     void begin(bool offerer, const IceOptions& options);
     void configure(const IceOptions& options, bool restart);
     void tick();
-    bool send(string_view data, bool via_relay = false);
+    bool send(string_view data);
 
-    bool tell(const Json& event, bool via_relay = false) { return send("J" + event.dump(), via_relay); }
+    bool tell(const Json& event) { return send("J" + event.dump()); }
 
     void receive(string_view envelope);
     bool direct() const;
-    void fallback();
+    void interrupt();
+
+    bool authenticated() const { return peer_ready; }
+
     void stop();
     Json diagnostics() const;
     void viewer_stats(int fps, int kbps, bool hardware);
@@ -40,7 +43,7 @@ public:
     void frame_time(int ms, bool dxgi);
 
 private:
-    Relay relay;
+    Signaler forward;
     std::shared_ptr<Inbox> inbox;
     std::mutex writer;
     std::atomic<int> selected{-1};
@@ -49,7 +52,7 @@ private:
     std::atomic<bool> desktop_changes{};
     IceOptions options;
     std::array<std::shared_ptr<Route>, 3> routes;
-    bool started{}, offer{}, reporting{}, peer_disabled{};
+    bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{};
     int generation{}, tries{}, peer_count{1};
     string stage{"waiting"}, reason, last_stage;
     Json previous, peer_report, probed;

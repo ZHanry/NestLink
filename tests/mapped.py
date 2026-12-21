@@ -21,7 +21,7 @@ def translated_ports():
 
         stun = listen()
         result = SimpleNamespace(port=stun.getsockname()[1], count=0, forwarded=0, blocked=0,
-                                 expire=threading.Event())
+                                 expire=threading.Event(), block_peers=threading.Event())
         inside, outside, attempted, expired = {}, {}, set(), set()
         stop = threading.Event()
 
@@ -56,7 +56,7 @@ def translated_ports():
                     elif sender in inside and outside[incoming] != sender:
                         peer = outside[incoming]
                         attempted.add((sender, peer))
-                        if (peer, sender) not in attempted:
+                        if result.block_peers.is_set() or (peer, sender) not in attempted:
                             result.blocked += 1
                             continue
                         inside[sender].sendto(packet, peer)
@@ -69,3 +69,17 @@ def translated_ports():
         finally:
             stop.set()
             worker.join()
+
+if __name__ == "__main__":
+    import os
+    import subprocess
+    import sys
+    from urllib.parse import urlsplit
+
+    target = urlsplit(os.environ["NESTLINK_TEST_URL"])
+    assert target.scheme == "http" and target.hostname == "127.0.0.1"
+    with translated_ports() as mapped:
+        fixture = {**os.environ, "NESTLINK_TEST_MAPPING_PORT": str(mapped.port)}
+        subprocess.run([sys.argv[1]], check=True, timeout=55, env=fixture)
+        assert mapped.count >= 2 and mapped.forwarded > 0 and mapped.blocked > 0
+    print("PASS: two native WebRTC endpoints with mapped-only candidates and bidirectional UDP")

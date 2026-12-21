@@ -16,13 +16,21 @@ using std::string_view;
 inline constexpr string_view version = NESTLINK_VERSION;
 inline constexpr size_t max_text = 64 * 1024;
 inline constexpr size_t max_snapshot = 512 * 1024;
-inline constexpr size_t network_limit = 1 + 16 + 24 + 32768;
+// Only small, explicitly marked, encrypted negotiation messages can cross
+// the control socket. Desktop and virtual network packets use WebRTC only.
+inline constexpr size_t signal_limit = 1 + 16 + 2 + 24 + 32768;
 inline constexpr size_t max_frame = 2 * 1024 * 1024;
 inline constexpr size_t sid_size = 16;
+
+inline bool signal_packet(string_view data) {
+    return data.size() > 1 + sid_size + 2 + 24 && data.size() <= signal_limit &&
+           (data[0] == 'R' || data[0] == 'P') && data.substr(1 + sid_size, 2) == "S2";
+}
+
 inline constexpr size_t mtu = 1380;
 inline constexpr size_t max_datagram = 65507;
 inline constexpr size_t chunk = 32 * 1024;
-// Keep space for one full picture and control messages during packet bursts.
+// Limit each queue, reserving space for control messages during mesh pairing.
 inline constexpr size_t packet_queue_bytes = 768 * 1024;
 inline constexpr size_t packet_queue_count = 512;
 inline constexpr size_t link_queue_bytes = 4 * 1024 * 1024;
@@ -78,7 +86,7 @@ inline bool label(string_view s) {
 }
 
 inline bool website(string_view protocol) {
-    return protocol == "http" || protocol == "https";
+    return protocol == "https";
 }
 
 inline bool mapping_port(int n) {

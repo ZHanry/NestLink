@@ -27,15 +27,26 @@ inline bool console_size(int width, int height) {
     return width >= 2 && height >= 2 && width <= 1280 && height <= 1280 && !(width & 1) && !(height & 1);
 }
 
-// The lifetime of the control connection bounds the local user's permission.
-// It has no access to the account, transport keys or login credentials.
+// Only the original, still-running desktop process holds this read-only
+// kernel handle. No credential or restart proof is written to disk.
+struct ConsoleApproval {
+    string name;
+    Handle event;
+
+    bool valid() const { return event && WaitForSingleObject(event.value, 0) == WAIT_TIMEOUT; }
+};
+
+// A control pipe may be reopened after an SCM restart. The service validates
+// the same process, Windows logon and approval again before accepting it.
 class ConsolePermit {
     Pipe control;
     std::mutex requests;
     std::atomic<bool> broken{};
 
 public:
-    ConsolePermit();
+    std::shared_ptr<ConsoleApproval> approval;
+
+    explicit ConsolePermit(std::shared_ptr<ConsoleApproval> previous = {});
     bool alive() const;
     DWORD open(wstring_view nonce, HANDLE stop);
 };

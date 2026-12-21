@@ -23,11 +23,6 @@ using Clock = std::chrono::steady_clock;
 struct Bridge;
 struct Mapping;
 
-struct Visit {
-    string route;
-    Clock::time_point until;
-};
-
 struct Server {
     asio::io_context io{1};
     asio::thread_pool passwords{1};
@@ -40,10 +35,6 @@ struct Server {
     std::map<string, std::shared_ptr<Mapping>> mappings;
     bool start_mapping(const Route& route);
     std::map<string, std::deque<Clock::time_point>> limits;
-    std::map<string, Visit> visits;
-    awaitable<bool> authorize(Stream& client, beast::flat_buffer& buffer,
-                              http::request_parser<http::empty_body>& parser, const Route& route);
-    void clear_visits(const string& id);
     size_t connections{}, in_auth{};
     explicit Server(const Json& config);
     awaitable<void> listen();

@@ -138,12 +138,30 @@ def check(ca, where):
         session = test.login((where / "password").read_text().strip(), "Gateway")
         async with test.link() as host:
             await test.attach(host, session, config.get("stunServer", ""))
-            await test.send(host, "publish", protocol="http", public=True, label="music", port=3000)
+            await test.send(host, "publish", protocol="https", public=True, label="music", port=3000)
             entry = await test.get(host, "published")
             entry.pop("op")
+            def allowed():
+                return test.request("/allow?domain=" + test.SITE, host="127.0.0.1:28747", key=None)[0]
+            async def sync():
+                await test.send(host, "ping")
+                await test.get(host, "pong")
+            assert allowed() == 403
+            try:
+                get(test.SITE)
+            except ssl.SSLError:
+                pass
+            else:
+                raise AssertionError("saved but inactive site got a certificate")
             await test.send(host, "enable", **entry)
-            await test.send(host, "ping")
-            await test.get(host, "pong")
+            await sync()
+            assert allowed() == 200
+            assert test.request("/health", host=test.SITE, more={"X-Forwarded-Proto": "http"})[0] == 404
+            # Never forward a cleartext visitor, even with an untrusted spoofed scheme.
+            plain = http.client.HTTPConnection("127.0.0.1", 8080, timeout=2)
+            plain.request("GET", "/", headers={"Host": test.SITE, "X-Forwarded-Proto": "https"})
+            assert plain.getresponse().status == 404
+            plain.close()
             visitor = asyncio.create_task(asyncio.to_thread(get, test.SITE))
             ticket = await test.get(host, "stream")
             async with test.link("stream") as stream:
@@ -153,10 +171,16 @@ def check(ca, where):
                 await stream.send(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nactive")
                 assert await visitor == (200, b"active")
                 await asyncio.wait_for(stream.wait_closed(), 5)
+            for pause in (True, False):
+                await test.send(host, "pause_route", id=entry["id"], revision=entry["revision"], paused=pause)
+                await sync()
+                assert get(test.SITE)[0] == 404 and allowed() == 403
+            await test.send(host, "enable", **entry)
+            await sync()
+            assert allowed() == 200
             await test.send(host, "unpublish", id=entry["id"])
-            await test.send(host, "ping")
-            await test.get(host, "pong")
-            assert get(test.SITE)[0] == 404
+            await sync()
+            assert get(test.SITE)[0] == 404 and allowed() == 403
             await test.send(host, "logout")
             await asyncio.wait_for(host.wait_closed(), 5)
     asyncio.run(published())

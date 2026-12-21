@@ -24,7 +24,7 @@ def boundaries(binary, home):
     reject(binary, "--reset-admin", path, b"Cannot open database")
     reject(binary, "--config", config, b"Cannot open database")
     assert not path.exists()
-    for app, version in ((0, 0), (1, 2), (0x4E4C4E4B, 1), (0x4E4C4E4B, 2), (0x4E4C4E4B, 4)):
+    for app, version in ((0, 0), (1, 2), (0x4E4C4E4B, 1), (0x4E4C4E4B, 2), (0x4E4C4E4B, 3), (0x4E4C4E4B, 5)):
         with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE sample(name TEXT)")
             db.execute("INSERT INTO sample VALUES('unchanged')")
@@ -48,8 +48,9 @@ async def enroll(password):
     for invalid in (form, dict(form, publicKey=public), dict(form, deviceKey=proof), {**device, "web": True}):
         code, body = t.request("/api/login", invalid)
         assert code == 400 and json.loads(body)["error"] == "identity"
-    code, body = t.request("/api/login", {**device, "version": "other"})
-    assert code == 400 and json.loads(body)["error"] == "version"
+    for wrong in ("other", "2.5.0" if "-rc." in t.VERSION else "2.5.0-rc.1"):
+        code, body = t.request("/api/login", {**device, "version": wrong})
+        assert code == 400 and json.loads(body)["error"] == "version"
     code, body = t.request("/api/login", device)
     assert code == 200
     session = {**json.loads(body), "publicKey": public}
@@ -66,7 +67,7 @@ async def enroll(password):
         assert len(state["devices"]) == 1
         await t.send(ws, "create", name="Studio")
         assigned = await t.get(ws, "assigned")
-        await t.send(ws, "publish", label="music", protocol="http", port=8080, guard=secrets.token_hex(32))
+        await t.send(ws, "publish", label="music", protocol="https", port=8080, public=True)
         route = await t.get(ws, "published")
         await t.send(ws, "pause_route", id=route["id"], revision=route["revision"], paused=True)
         await t.send(ws, "ping")
@@ -78,7 +79,7 @@ async def verify(session, device, assigned, route):
     async with t.link() as ws:
         state = await t.attach(ws, session)
         [site] = state["tunnels"]
-        assert site["paused"] and site["protected"] and not site["active"]
+        assert site["paused"] and not site["restricted"] and not site["active"]
         assert site["revision"] == route["revision"] and site["id"] == route["id"]
         await t.send(ws, "join", network=assigned["network"])
         assert (await t.get(ws, "assigned"))["ip"] == assigned["ip"]
@@ -89,7 +90,7 @@ async def verify(session, device, assigned, route):
     async with t.link() as stale:
         await t.send(stale, "auth", version=t.VERSION, token=session["token"], publicKey=device["publicKey"])
         assert (await t.get(stale, "error"))["code"] == "unauthorized"
-    print("PASS: required device keys, stable address, paused protected site, token rotation and revocation")
+    print("PASS: required device keys, stable address, paused HTTPS site, token rotation and revocation")
 
 
 def test(binary, home):
@@ -109,7 +110,7 @@ def test(binary, home):
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute("PRAGMA application_id").fetchone() == (0x4E4C4E4B,)
-        assert db.execute("PRAGMA user_version").fetchone() == (3,)
+        assert db.execute("PRAGMA user_version").fetchone() == (4,)
     with t.running(binary, home / "server.json", t.PORT):
         asyncio.run(verify(*data))
 

@@ -92,6 +92,8 @@ bool reachable(const Target& destination) {
 }
 
 string local_status(const Target& target, const string& protocol) {
+    if (target.tls && !website(protocol))
+        return "unreachable";
     if (protocol == "udp")
         return "udp";
     string status = "unreachable";
@@ -99,7 +101,7 @@ string local_status(const Target& target, const string& protocol) {
     if (s == INVALID_SOCKET)
         return status;
     string result = "connected";
-    if (protocol == "https") {
+    if (target.tls) {
         try {
             LocalTls tls(s, target.host);
         } catch (const std::exception&) {
@@ -128,7 +130,7 @@ void Tunnel::stop() {
 
 bool Tunnel::run(const Endpoint& endpoint, const string& ticket, const Target& destination,
                  const string& protocol) {
-    if (!hex_id(ticket, 64) || !Target::from(destination.display()))
+    if (!hex_id(ticket, 64) || !Target::from(destination.display(), protocol))
         return false;
     const bool udp = protocol == "udp";
     auto target = open_local(destination, udp);
@@ -141,13 +143,13 @@ bool Tunnel::run(const Endpoint& endpoint, const string& ticket, const Target& d
     try {
         Wire wire(endpoint, true);
         std::unique_ptr<LocalTls> tls;
-        if (target != INVALID_SOCKET && protocol == "https") {
+        if (target != INVALID_SOCKET && destination.tls) {
             try {
                 tls = std::make_unique<LocalTls>(target, destination.host);
             } catch (const std::exception&) {
             }
         }
-        const bool failed = target == INVALID_SOCKET || (protocol == "https" && !tls);
+        const bool failed = target == INVALID_SOCKET || (destination.tls && !tls);
         wire.send(Json{{"op", "stream"}, {"ticket", ticket}, {"failed", failed}}.dump());
         if (failed)
             return false;

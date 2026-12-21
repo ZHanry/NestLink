@@ -165,7 +165,7 @@ Json Hub::state(const Peer& peer) {
         device["busy"] = p && p->call;
         device["locked"] = p && p->locked;
         device["desktop"] = p ? p->desktop : "";
-        device["lockAccess"] = p && p->lock_access;
+        device["lockState"] = p ? p->lock_state : "off";
         if (p && p->ready) {
             device["network"] = p->network;
             device["ip"] = format_ip(p->ip);
@@ -200,17 +200,16 @@ void Hub::message(Peer& p, string data, bool binary) {
         return;
     p.last_seen = now();
     if (binary) {
-        if (data.empty())
+        if (!signal_packet(data))
             return;
-        if (data.front() == 'R' && data.size() > 1 + sid_size + 24 && data.size() <= max_frame) {
+        if (data.front() == 'R') {
             auto c = p.call;
             if (!c || !c->live || c->suspended || data.compare(1, sid_size, c->sid) != 0)
                 return;
             auto target = online(p.device.id == c->host ? c->viewer : c->host);
             if (target && target->call == c)
                 target->send(std::move(data), true);
-        } else if (data.front() == 'P' && p.ready && data.size() > 1 + sid_size + 24 &&
-                   data.size() <= network_limit) {
+        } else if (p.ready) {
             auto sid = data.substr(1, sid_size);
             auto it = p.links.find(sid);
             if (it == p.links.end() || !it->second.ready)
@@ -255,7 +254,7 @@ void Hub::action(Peer& p, const Json& j) {
             if (auto account = str(row, "user"); account != d.user)
                 refresh(account);
     } else if (op == "allow" || op == "ask" || op == "answer" || op == "end" || op == "resume" ||
-               op == "permission" || op == "assist" || op == "history") {
+               op == "permission" || op == "assist" || op == "history" || op == "path") {
         remote(p, j, op);
         return;
     } else if (op == "publish" || op == "unpublish" || op == "pause_route" || op == "enable" ||

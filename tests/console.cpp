@@ -100,7 +100,31 @@ int hosted_console(int argc, wchar_t** argv) {
         // A fresh permit requires an unlocked, logged-in desktop.
     }
     check(!issued && local_station() == Station::locked, "re-armed while locked");
-    std::cout << "PASS: restart revoked access and new authorization denied while locked\n";
+    std::cout << "PASS: prior pipe invalid, fresh authorization denied while locked\n";
+    check(permit->approval && permit->approval->valid(), "original approval missing");
+    auto forged = std::make_shared<ConsoleApproval>();
+    forged->event = Handle(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    forged->name = permit->approval->name;
+    forged->name.back() = forged->name.back() == '0' ? '1' : '0';
+    Sleep(500);
+    try {
+        ConsolePermit invalid(forged);
+        issued = invalid.alive();
+    } catch (const Failure&) {
+    }
+    check(!issued, "unknown approval accepted");
+    Sleep(500);
+    auto resumed = std::make_shared<ConsolePermit>(permit->approval);
+    check(resumed->alive() && resumed->approval == permit->approval, "same-session reconnect");
+    {
+        ConsoleView view(resumed);
+        Picture picture;
+        check(view.capture(picture, 640, true, false), "resumed login frame");
+        SecureZeroMemory(picture.bgra.data(), picture.bgra.size());
+        view.stop();
+    }
+    std::cout
+        << "PASS: same-process, same-logon approval survives service restart, resumed frame, no input\n";
     return 0;
 }
 } // namespace

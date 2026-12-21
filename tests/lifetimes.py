@@ -63,7 +63,7 @@ async def run(password):
         await t.send(a, "history", before=second[-1]["cursor"])
         assert not (await t.get(a, "history"))["entries"]
         await t.send(a, "allow", enabled=True)
-        await t.send(a, "publish", protocol="http", label="music", port=8000, public=True)
+        await t.send(a, "publish", protocol="https", label="music", port=8000, public=True)
         site = await t.get(a, "published")
         site.pop("op")
         await t.send(a, "enable", **site)

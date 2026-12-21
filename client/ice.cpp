@@ -111,8 +111,6 @@ string stun_resolution(const string& endpoint) {
 unsigned IceOptions::route_index() const {
     // A VPN can replace the route without changing any adapter address. This
     // lookup only consults the local IP routing table and sends no probes.
-    if (policy == "relay")
-        return 0;
     auto destination = server.substr(0, server.find(':'));
     IN_ADDR address{};
     if (InetPtonA(AF_INET, destination.c_str(), &address) != 1)
@@ -123,8 +121,6 @@ unsigned IceOptions::route_index() const {
 
 std::vector<IcePath> IceOptions::paths(unsigned rotation) const {
     std::vector<IcePath> result;
-    if (policy == "relay")
-        return result;
     string stun = stun_endpoint(server) ? "stun:" + server : "";
     string numeric = stun;
     if (!stun.empty() && !source_address(server.substr(0, server.find(':')))) {
@@ -135,6 +131,10 @@ std::vector<IcePath> IceOptions::paths(unsigned rotation) const {
     }
     if (dns == "fake" && source_address(server.substr(0, server.find(':'))))
         numeric.clear();
+    // Keep the operator's system route. A validated numeric address avoids
+    // handing a synthetic DNS destination to the STUN implementation.
+    if (!numeric.empty() && (policy == "auto" || dns == "fake"))
+        stun = numeric;
     if (policy != "system") {
         for (auto& card : interfaces) {
             if (policy == "auto" ? !card.physical() : policy != card.id)

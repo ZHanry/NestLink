@@ -9,7 +9,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $version = (Get-Content -Raw -LiteralPath "$root\VERSION").Trim()
-if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
+if ($version -cnotmatch '^([0-9]+\.[0-9]+\.[0-9]+)(?:-rc\.([1-9][0-9]*))?$') { throw 'Invalid version' }
+$fileVersion = "$($Matches[1]).$([int]$Matches[2])"
 $Build = [IO.Path]::GetFullPath($Build)
 $Output = [IO.Path]::GetFullPath($Output)
 $payload = "$Build\payload"
@@ -83,5 +84,5 @@ if (!$Compiler) {
     if ($setup.ExitCode) { throw "Compiler extraction failed: $($setup.ExitCode)" }
     $Compiler = "$Build\inno\ISCC.exe"
 }
-& $Compiler '/Qp' "/DVersion=$version" "/DPayload=$payload" "/DOutput=$Output" "$PSScriptRoot\NestLink.iss"
+& $Compiler '/Qp' "/DVersion=$version" "/DFileVersion=$fileVersion" "/DPayload=$payload" "/DOutput=$Output" "$PSScriptRoot\NestLink.iss"
 Get-FileHash -LiteralPath "$Output\NestLink-$version-windows-x64-setup.exe"

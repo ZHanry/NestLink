@@ -133,23 +133,25 @@ struct ScreenTest {
              {"id":"pc1","name":"书房电脑","online":true,"allow":true,"network":1,"ip":"100.96.1.2"},
              {"id":"pc2","name":"Office-PC","online":true,"allow":true,"network":1,"ip":"100.96.1.3"},
              {"id":"pc3","name":"客厅影音主机","online":true,"allow":false},
-             {"id":"pc4","name":"Travel Laptop","online":true,"allow":true,"locked":true,"lockAccess":true}],
+             {"id":"pc4","name":"Travel Laptop","online":true,"allow":true,"locked":true,"desktop":"locked","lockState":"ready"}],
             "networks":[{"id":1,"name":"家里的电脑","owned":true,"owner":"alex","members":[
              {"id":"pc1","name":"书房电脑","user":"alex","online":true,"ready":true,"ip":"100.96.1.2"},
              {"id":"pc2","name":"Office-PC","user":"alex","online":true,"ready":true,"ip":"100.96.1.3"},
              {"id":"pc3","name":"影音主机","user":"lin","online":false,"ready":false,"ip":"100.96.1.4"}],
              "services":[{"id":"demo","guest":"lin","device":"pc1","protocol":"tcp","port":8080}]},
              {"id":2,"name":"工作室","owner":"lin","owned":false,"members":[],"services":[]}],
-            "tunnels":[{"device":"pc1","id":"1234567890abcdef","port":3000,"active":true,"protocol":"http","protected":true,"health":"http","status":200,"label":"studio"},
-             {"device":"pc2","id":"b","port":8080,"active":false,"protocol":"https","protected":true,"paused":true,"label":"office"}]
+            "tunnels":[{"device":"pc1","id":"1234567890abcdef","port":3000,"active":true,"protocol":"https","restricted":false,"health":"http","status":200,"label":"studio"},
+             {"device":"pc2","id":"b","port":8080,"active":false,"protocol":"https","restricted":false,"paused":true,"label":"office"}]
         })json");
         runtime.profile.tunnels.push_back({{"id", "1234567890abcdef"},
                                            {"port", 3000},
                                            {"host", "192.168.1.25"},
                                            {"label", "studio"},
-                                           {"protocol", "http"},
+                                           {"protocol", "https"},
                                            {"revision", "1234567890abcd34"},
-                                           {"access", string(32, 'b')}});
+                                           {"originTls", false},
+                                           {"source", ""},
+                                           {"public", true}});
         app.reset_edits();
         runtime.temporary = true;
         runtime.peer = "Office-PC";
@@ -188,19 +190,24 @@ struct ScreenTest {
                                {"control", 1}});
         render("history", 772, 536);
         app.cancel();
+        runtime.profile.remember = true;
+        app.set_modal(Modal::lock_setup);
+        render("lock-setup", 772, 536);
+        runtime.profile.remember = false;
+        check(!runtime.profile.lock_access, "first login must not silently enable lock access");
+        app.cancel();
         app.command("tunnels");
         render("tunnels", 1060, 664);
         render("tunnels-small", 772, 536);
         app.command("edit_route:1234567890abcdef");
-        check(app.edit(1) == L"studio" && !app.share_public && app.edit(0) == L"192.168.1.25:3000",
+        check(app.edit(1) == L"studio" && app.share_public && app.edit(0) == L"192.168.1.25:3000",
               "saved web target");
-        app.command("rotate");
-        check(app.rotate_access, "rotate");
         render("edit-route", 772, 536);
         app.cancel();
         app.command("new_route");
-        check(!app.share_public && !app.rotate_access && app.share_protocol == "http",
-              "default protection");
+        check(app.share_protocol == "https", "HTTPS by default");
+        app.command("protocol:http");
+        check(app.share_protocol == "https", "public HTTP must not be selectable");
         app.set_edit(0, L"invalid");
         app.set_edit(1, L"studio");
         app.primary();
@@ -209,6 +216,12 @@ struct ScreenTest {
         render("publish", 1060, 664);
         check(app.edit(0) == L"192.168.1.25:3000" && app.edit(1) == L"studio", "route fields");
         check(!app.visible[2] && app.visible[0] && app.visible[1], "field visibility");
+        check(std::none_of(app.hits.begin(), app.hits.end(),
+                           [](auto& hit) {
+                               return hit.key == "protocol:http" || hit.key == "rotate" ||
+                                      hit.key == "copy_access";
+                           }),
+              "retired website options");
         app.command("protocol:udp");
         check(!app.share_public && app.edit(1).empty(), "UDP default requires source IP");
         app.set_edit(1, L"30006");
@@ -256,6 +269,8 @@ struct ScreenTest {
         app.command("quality");
         app.event({{"op", "quality"}});
         render("quality-native", 772, 536);
+        app.command("details");
+        render("quality-details", 772, 536);
         check(app.modal == Modal::quality &&
                   std::any_of(app.hits.begin(), app.hits.end(),
                               [](auto& hit) { return hit.key == "copy_quality"; }),

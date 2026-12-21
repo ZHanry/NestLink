@@ -45,7 +45,11 @@ function button(label, action, cls = "", icon = "") {
 const errors = {
   identity: "无法建立端到端加密，请检查浏览器或更新客户端。",
   assist: "协助码已过期、已使用或输入有误。",
-  revoked: "设备授权已撤销。", locked: "这台电脑尚未开启锁屏连接，请先在本机解锁。",
+  revoked: "设备授权已撤销。", locked: "锁屏时不能使用临时协助。",
+  lock_off: "请在被控电脑的「账号设置」中开启锁屏连接。",
+  lock_service: "锁屏服务尚未就绪，正在自动恢复。",
+  lock_authorization: "当前 Windows 会话未授权，请在被控电脑解锁后确认锁屏连接已就绪。",
+  lock_system: "Windows 要求在被控电脑上确认，完成后可继续。",
   unauthorized: "账号或密码不正确，请重新输入。",
   limit: "操作频繁，请稍后再试。",
   password: "新密码至少 12 个字符，并且需要与原密码不同。",
@@ -162,9 +166,9 @@ function connect() {
         break;
       case "stun":
         stunHint = stunAddress(j.stunAddress, stun);
-        if (channel && !channel.relayOnly) {
+        if (channel && !channel.unsupported) {
           channel.stunHint = stunHint;
-          if (stunHint && channel.stage === "retry") channel.retry();
+          if (stunHint && ["retry", "failed"].includes(channel.stage)) channel.retry();
         }
         break;
       case "state":
@@ -184,7 +188,7 @@ function connect() {
         }
         break;
       case "error":
-        if (j.action === "auth") signOut("登录已失效，请重新登录。");
+        if (j.action === "auth") signOut(j.code === "version" ? message("version") : "登录已失效，请重新登录。");
         else {
           if (["ask","resume"].includes(j.action)) closeViewer();
           toast(message(j.code));
@@ -208,7 +212,7 @@ function connect() {
 
 const headings = {
   devices: ["远程控制", "同账号设备可直接连接。临时协助需要对方确认。", "monitor", "还没有其他设备", "请在 Windows 上安装 NestLink，并用同一账号登录。"],
-  tunnels: ["内网穿透", "检查公网响应、暂停或恢复分享。请在原 Windows 设备上编辑目标和复制访问码。", "globe", "还没有隧道", "在 Windows 客户端选择“新建隧道”，填写服务地址和网址前缀。"],
+  tunnels: ["内网穿透", "网站通过 HTTPS 公开访问。请在原 Windows 设备上编辑内网地址。", "globe", "还没有隧道", "在 Windows 客户端选择“新建隧道”，填写服务地址和网址前缀。"],
   networks: ["虚拟组网", "查看网卡状态与授权。请在 Windows 客户端加入网络、检查互通和邀请成员。", "network", "还没有网络", "在 Windows 客户端创建网络，然后让另一台电脑加入。"],
 };
 function row(icon, title, subtitle, on) {
@@ -224,11 +228,11 @@ async function copy(text, label = "复制地址") {
   catch { modal(label, text, [button("关闭", hideModal)]); }
 }
 function renderShare(d) {
-  const site = ["http","https"].includes(d.protocol);
+  const site = d.protocol === "https";
   const host = site ? d.label + ".tunnel." + state.domain : state.domain + ":" + d.outside;
   const url = site ? "https://" + host : host;
   const owner = state.devices.find(x => x.id === d.device);
-  const scope = !d.protected ? "完全公开" : site ? "访问码保护" : "指定 IP";
+  const scope = d.restricted ? "指定 IP" : "完全公开";
   const active = ready && d.active;
   const last = {checking: "正在检查…", http: (d.status >= 200 && d.status < 400 ? "公网可达" : "网站响应") + " · HTTP " + d.status,
     refused: "内网端口未监听", local_timeout: "内网连接超时", connected: "内网 TCP 可连接", unreachable: "请检查内网服务和防火墙", dns: "公网域名解析失败",
@@ -281,10 +285,12 @@ function render() {
     if (page === "devices") {
       const online = ready && d.online;
       const status = !ready ? "状态未知" : !online ? "离线" : !d.allow ? "已暂停远控" : d.busy ? "正在使用" :
-        !d.locked ? "在线" : d.desktop === "offline" ? "等待用户登录" : d.desktop === "secure" ? "等待本机确认" : d.desktop === "display" ? "正在恢复显示" : d.lockAccess ? "已锁屏 · 可登录 Windows" : "等待对方解锁";
+        !d.locked ? "在线" : d.desktop === "offline" ? "等待用户登录" : d.desktop === "secure" ? "等待本机确认" : d.desktop === "display" ? "正在恢复显示" : d.lockState === "ready" ? "已锁屏 · 可登录 Windows" :
+          d.lockState === "service" ? "锁屏服务准备中" : d.lockState === "system" ? "等待本机确认" :
+          d.lockState === "authorization" ? "当前 Windows 会话未授权" : "被控端未开启锁屏连接";
       const { item, actions } = row(icon, d.name, status, online);
       const start = button("连接", () => ask(d), "primary");
-      start.disabled = !online || !d.allow || d.busy || (d.locked && !d.lockAccess);
+      start.disabled = !online || !d.allow || d.busy || (d.locked && (d.desktop !== "locked" || d.lockState !== "ready"));
       actions.append(start, remove("移除设备", d.name + " 将退出登录，远控授权、分享配置和虚拟地址也会移除。", "revoke", { id: d.id }));
       result.append(item);
     } else if (page === "tunnels") {
@@ -357,11 +363,7 @@ function settings() {
   const box = element("div");
   box.append(element("p", state.user + " · " + state.domain),
     button("修改密码", () => accountForm(false), "wide", "arrow"));
-  box.append(button(relayOnly ? "网页远控 · 仅中继" : "网页远控 · 自动直连", () => {
-    relayOnly = !relayOnly;
-    try { localStorage.setItem("nestlink.relayOnly", relayOnly ? "1" : "0"); } catch {}
-    settings();
-  }, "wide"), element("small", "直连遵循浏览器的网络策略。如需停用网页端的 UDP 探测，可切换为仅中继。"));
+  box.append(element("small", "网页远控仅使用直连，遵循浏览器的网络策略。"));
   if (state.admin) box.append(button("添加账号", () => accountForm(true), "wide", "arrow"));
   modal("账号设置", box, [button("关闭", hideModal)]);
 }

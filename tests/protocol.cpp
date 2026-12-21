@@ -11,6 +11,14 @@
 int main() {
     using namespace nl;
     CHECK(label("site-2") && !label("a.b") && !label("xn--hi") && !label("-bad"));
+    CHECK(website("https") && !website("http") && !website("tcp") && !website("udp"));
+    for (char tag : {'R', 'P'}) {
+        const auto prefix = tag + string(sid_size, '0') + "S2";
+        CHECK(!signal_packet(prefix + string(24, 'x')));
+        CHECK(signal_packet(prefix + string(24 + 32768, 'x')));
+        CHECK(!signal_packet(prefix + string(24 + 32769, 'x')));
+        CHECK(!signal_packet(tag + string(64, 'x')));
+    }
     CHECK(!username("bob\n") && username("alice") && display_name("办公室"));
     CHECK(parse("[").is_null() && parse("null").is_null() && parse(string(500, '[')).is_null());
     CHECK(parse(R"({"k":"hi"})").is_object());

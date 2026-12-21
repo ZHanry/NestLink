@@ -36,7 +36,9 @@ Endpoint Endpoint::from(string text) {
     return {string(tls ? "https://" : "http://") + text, wide(host), static_cast<INTERNET_PORT>(p), tls};
 }
 
-std::optional<Target> Target::from(string_view input, string* protocol) {
+std::optional<Target> Target::from(string_view input, string_view protocol) {
+    if (!website(protocol) && protocol != "tcp" && protocol != "udp")
+        return {};
     auto first = input.find_first_not_of(" \r\n\t");
     if (first == string_view::npos || input.size() > 256 || input.find('\0') != string_view::npos)
         return {};
@@ -46,13 +48,13 @@ std::optional<Target> Target::from(string_view input, string* protocol) {
     input = value;
     auto scheme = input.find("://");
     int default_port = 0;
+    bool tls = false;
     if (scheme != string_view::npos) {
         string site(input.substr(0, scheme));
-        if (!website(site) || (protocol && !website(*protocol)))
+        if (!website(protocol) || (site != "http" && site != "https"))
             return {};
-        if (protocol)
-            *protocol = site;
-        default_port = site == "https" ? 443 : 80;
+        tls = site == "https";
+        default_port = tls ? 443 : 80;
         input.remove_prefix(scheme + 3);
         if (input.ends_with('/'))
             input.remove_suffix(1);
@@ -69,7 +71,7 @@ std::optional<Target> Target::from(string_view input, string* protocol) {
         return {};
     auto host = string(input.substr(0, colon));
     if (host == "localhost" || host == "[::1]")
-        return Target{host == "localhost" ? host : "::1", p};
+        return Target{host == "localhost" ? host : "::1", p, tls};
     if (host.empty() || host.size() > 15)
         return {};
     IN_ADDR addr{};
@@ -82,7 +84,7 @@ std::optional<Target> Target::from(string_view input, string* protocol) {
     if (host != "127.0.0.1" && !(a.s_b1 == 10 || (a.s_b1 == 172 && a.s_b2 >= 16 && a.s_b2 <= 31) ||
                                  (a.s_b1 == 192 && a.s_b2 == 168)))
         return {};
-    return Target{host, p};
+    return Target{host, p, tls};
 }
 
 string machine_name() {
@@ -119,7 +121,7 @@ bool set_start_at_login(bool enabled) {
 }
 
 namespace {
-constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\2.5)";
+constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\)" NESTLINK_VERSION;
 constexpr wchar_t value[] = L"Profile";
 
 struct Blob {
@@ -184,8 +186,9 @@ Profile Profile::device(const string& url, const string& account) {
     profile.id = str(record, "id");
     profile.allow = flag(record, "allow");
     profile.lock_access = flag(record, "lockAccess");
-    if (record.contains("icePolicy"))
-        profile.ice_policy = str(record, "icePolicy");
+    profile.lock_prompted = profile.lock_access || flag(record, "lockPrompted");
+    if (auto policy = str(record, "icePolicy"); !policy.empty())
+        profile.ice_policy = policy == "relay" ? "system" : policy;
     profile.stun_server = str(record, "stunServer");
     if (record["tunnels"].is_array())
         profile.tunnels = record["tunnels"];
@@ -195,7 +198,7 @@ Profile Profile::device(const string& url, const string& account) {
 void Profile::bind(const string& new_id) {
     if (new_id != id) {
         // Never inherit another device’s lock access or published services.
-        lock_access = false;
+        lock_access = lock_prompted = false;
         tunnels = Json::array();
         network = 0;
         ice_policy = "auto";
@@ -235,6 +238,7 @@ bool Profile::save() const {
                                                                    {"secret", identity.secret},
                                                                    {"allow", allow},
                                                                    {"lockAccess", lock_access},
+                                                                   {"lockPrompted", lock_prompted},
                                                                    {"icePolicy", ice_policy},
                                                                    {"stunServer", stun_server},
                                                                    {"tunnels", tunnels}}))
@@ -260,10 +264,13 @@ Json Profile::target(const string& route) const {
     if (hex_id(route))
         for (const auto& j : tunnels)
             if (str(j, "id") == route && port(number(j, "port")) && hex_id(str(j, "revision")) &&
+                !j.contains("access") && j.contains("originTls") && j["originTls"].is_boolean() &&
                 (website(str(j, "protocol"))
-                     ? label(str(j, "label"))
+                     ? label(str(j, "label")) && flag(j, "public") && str(j, "source").empty()
                      : ((str(j, "protocol") == "tcp" || str(j, "protocol") == "udp") &&
-                        mapping_port(number(j, "outside")))) &&
+                        mapping_port(number(j, "outside")) && !flag(j, "originTls") &&
+                        (flag(j, "public") ? str(j, "source").empty()
+                                           : source_address(str(j, "source"))))) &&
                 Target::from(Target{str(j, "host"), number(j, "port")}.display()))
                 return j;
     return nullptr;

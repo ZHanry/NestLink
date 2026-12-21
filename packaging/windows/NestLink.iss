@@ -25,7 +25,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19045
 OutputDir={#Output}
 OutputBaseFilename=NestLink-{#Version}-windows-x64-setup
-VersionInfoVersion={#Version}.0
+VersionInfoVersion={#FileVersion}
 UninstallDisplayIcon={app}\NestLink.exe
 SetupIconFile=..\..\brand\nestlink.ico
 WizardImageFile=..\..\brand\wizard-large.bmp
@@ -70,8 +70,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Filename: "{app}\NestLink.exe"; Description: "{cm:LaunchProgram,NestLink}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Messages]
-chinesesimp.WelcomeLabel2=同账号设备默认可以直接远控。启动时将请求管理员权限，取消后可继续使用当前权限。%n%n自动直连会同时尝试系统路由和物理网卡，可能绕过代理并向对端及 STUN 服务显示真实 IP。可在连接设置中选择跟随系统或仅中继。%n%n将安装本机控制台服务。锁屏连接默认关闭，仅在登录 NestLink 并授权后可用，仍须通过 Windows 身份验证。
-english.WelcomeLabel2=Devices signed in to your account can connect automatically. Cancel the administrator prompt at launch to keep your current privileges.%n%nAutomatic direct connections try both system and physical routes. This may bypass a proxy and reveal your IP to the peer and STUN service. Select system routing or relay only in settings.%n%nSetup installs a local console service. Lock screen access requires local opt-in, an active NestLink session and Windows authentication.
+chinesesimp.WelcomeLabel2=同账号设备默认可以直接远控。启动时将请求管理员权限，取消后可继续使用当前权限。%n%n自动直连会同时尝试系统路由和物理网卡，可能绕过代理并向对端及 STUN 服务显示真实 IP。可在连接设置中选择跟随系统。远控与组网仅支持直连。%n%n将安装本机控制台服务。锁屏连接默认关闭，仅在登录 NestLink 并授权后可用，仍须通过 Windows 身份验证。
+english.WelcomeLabel2=Devices signed in to your account can connect automatically. Cancel the administrator prompt at launch to keep your current privileges.%n%nAutomatic direct connections try both system and physical routes. This may bypass a proxy and reveal your IP to the peer and STUN service. You can select system routing in settings. Desktop and mesh require a direct path.%n%nSetup installs a local console service. Lock screen access requires local opt-in, an active NestLink session and Windows authentication.
 
 [CustomMessages]
 chinesesimp.Unsafe=安装位置不受系统保护。请先移除重定向或为本机使用默认安装目录。
@@ -121,7 +121,7 @@ begin
     Result := CustomMessage('Unsafe')
   else if FileExists(Root + '\NestLink.exe') and
           (not GetVersionNumbersString(Root + '\NestLink.exe', InstalledVersion) or
-           (InstalledVersion <> '{#Version}.0')) then
+           (InstalledVersion <> '{#FileVersion}')) then
     Result := CustomMessage('Existing')
   else if ServicePresent and
           ((not FileExists(Root + '\NestLink.exe')) or (not ManageService('--stop-service'))) then

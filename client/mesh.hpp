@@ -38,12 +38,12 @@ class Mesh {
     IceOptions ice;
     const IP local;
     const int network;
-    Channel::Relay forward;
+    Channel::Signaler forward;
     Channel::Receiver deliver;
 
 public:
     Mesh(const Identity& identity, string id, string user, IceOptions ice, IP local, int network,
-         Channel::Relay forward, Channel::Receiver deliver);
+         Channel::Signaler forward, Channel::Receiver deliver);
     ~Mesh();
     Json invitation(const Json& event);
     bool begin(const Json& event);

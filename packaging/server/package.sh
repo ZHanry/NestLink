@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [[ $# != 2 ]]; then echo "usage: package.sh BINARY_DIRECTORY OUTPUT_DIRECTORY" >&2; exit 2; fi
 version=$(cat VERSION)
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
 out="$2"
 mkdir -p "$out"
 out=$(realpath "$out")

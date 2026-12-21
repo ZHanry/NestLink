@@ -18,13 +18,14 @@ std::shared_ptr<Channel::Route> lookup(int id) {
 
 constexpr size_t piece = 16 * 1024 - 1;
 constexpr size_t candidate_limit = 48;
-constexpr auto round_limit = 12s;
+constexpr auto round_limit = 14s;
+constexpr int attempt_limit = 3;
 constexpr auto max_round = 24s;
 
 struct Probe {
     Clock::time_point sent{}, last{}, next{};
     string pending;
-    int rtt{-1}, jitter{-1}, slow{}, serial{};
+    int rtt{-1}, jitter{-1}, serial{};
 
     string ping(Clock::time_point now, std::chrono::seconds interval) {
         if (now < next || !pending.empty())
@@ -45,7 +46,6 @@ struct Probe {
         if (rtt >= 0)
             jitter = jitter < 0 ? std::abs(rtt - ms) : (3 * jitter + std::abs(rtt - ms) + 2) / 4;
         rtt = ms;
-        slow = ms > 1200 ? slow + 1 : 0;
         return true;
     }
 
@@ -63,7 +63,7 @@ struct Probe {
 };
 
 string candidate_type(string_view line) {
-    for (auto type : {"host", "srflx", "prflx", "relay"}) {
+    for (auto type : {"host", "srflx", "prflx"}) {
         auto mark = string(" typ ") + type;
         auto at = line.find(mark);
         if (at != string_view::npos && (at + mark.size() == line.size() || line[at + mark.size()] == ' '))
@@ -85,8 +85,8 @@ string candidate_address(string_view line) {
 bool valid_candidate(string_view candidate, string_view mid) {
     return candidate.starts_with("candidate:") && candidate.size() <= 1024 &&
            candidate.find_first_of("\r\n\0", 0, 3) == string_view::npos &&
-           !candidate_type(candidate).empty() && mid.size() <= 32 &&
-           mid.find_first_of("\r\n\0", 0, 3) == string_view::npos;
+           !candidate_type(candidate).empty() && !fake_ip(candidate_address(candidate)) &&
+           mid.size() <= 32 && mid.find_first_of("\r\n\0", 0, 3) == string_view::npos;
 }
 
 bool valid_sdp(const string& sdp) {
@@ -96,7 +96,7 @@ bool valid_sdp(const string& sdp) {
 
 string known_reason(const string& reason) {
     for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "quality", "stalled", "network",
-                      "unsupported", "policy", "interface", "timeout", "signaling"})
+                      "unsupported", "pair", "interface", "timeout", "signaling"})
         if (reason == name)
             return reason;
     return "ice";
@@ -109,9 +109,7 @@ struct Channel::Inbox {
     Receiver consume;
     std::deque<string> signals;
     size_t bytes{};
-    Probe relay;
-    // Count the active path's heartbeats across switches. The timeout that
-    // caused a fallback must remain visible after its socket has been retired.
+    // Preserve the last 30 heartbeat results across ICE restarts.
     std::bitset<30> timeouts;
     int samples{};
 
@@ -126,29 +124,22 @@ struct Channel::Inbox {
         : cipher(local, remote, context, me, peer)
         , consume(std::move(callback)) {}
 
-    string deliver(string_view message, bool direct) {
+    void deliver(string_view message, bool direct) {
         if (!consume)
-            return {};
+            return;
         auto plain = cipher.open(message);
-        if (!plain)
-            return {};
+        if (!plain || plain->empty())
+            return;
         if (plain->front() == 'S') {
-            if (!direct && plain->size() <= 32768 && signals.size() < 192 &&
-                bytes + plain->size() <= 256 * 1024) {
+            if (plain->size() <= 32768 && signals.size() < 192 && bytes + plain->size() <= 256 * 1024) {
                 bytes += plain->size();
                 signals.push_back(plain->substr(1));
             }
-        } else if (plain->front() == 'T' || plain->front() == 't') {
-            if (!direct && plain->size() <= 11) {
-                if (plain->front() == 'T')
-                    return "t" + plain->substr(1);
-                if (relay.pong(string_view(*plain).substr(1)))
-                    heartbeat(false);
-            }
-        } else {
+        } else if (direct) {
+            // Even an authenticated envelope injected over WSS cannot deliver
+            // a frame, grant, keystroke, file block or IP packet.
             consume(std::move(*plain));
         }
-        return {};
     }
 };
 
@@ -162,6 +153,8 @@ struct Channel::Route {
     Probe probe;
     Clock::time_point created = Clock::now();
     int mapped_ms{-1};
+    bool binding_seen{}, nominated{}, opened{};
+    string pair_local, pair_remote;
     std::deque<std::pair<string, string>> outgoing, incoming;
     std::set<string> local, remote;
     size_t received{}, generated{}, added{};
@@ -215,8 +208,8 @@ struct Channel::Route {
 };
 
 Channel::Channel(const Identity& local, const string& remote, const string& context, const string& me,
-                 const string& peer, Relay forward, Receiver callback)
-    : relay(std::move(forward))
+                 const string& peer, Signaler signaler, Receiver callback)
+    : forward(std::move(signaler))
     , inbox(std::make_shared<Inbox>(local, remote, context, me, peer, std::move(callback)))
     , reporting(context.starts_with("call/")) {}
 
@@ -264,7 +257,17 @@ void Channel::stop() {
 
 void Channel::signal(Json event) {
     event["g"] = generation;
-    send("S" + event.dump(), true);
+    auto plain = "S" + event.dump();
+    if (plain.size() > 32768 || stopped)
+        return;
+    // Once connected, periodic diagnostic summaries stay on the direct link.
+    if (direct() && str(event, "op") == "status") {
+        send(plain);
+        return;
+    }
+    std::lock_guard lock(writer);
+    if (!stopped)
+        forward("S2" + inbox->cipher.seal(plain));
 }
 
 void Channel::begin(bool initiator, const IceOptions& settings) {
@@ -272,13 +275,18 @@ void Channel::begin(bool initiator, const IceOptions& settings) {
         return;
     started = true;
     offer = initiator;
+    peer_ready = !reporting;
+    // The answerer proves it has the session keys before any offers are sent.
+    // This also keeps offers from racing asynchronous Web Crypto setup.
+    if (reporting && !offer)
+        signal({{"op", "ready"}});
     configure(settings, true);
 }
 
 void Channel::configure(const IceOptions& settings, bool restart) {
-    // DNS may complete after the encrypted relay is already active. Replace
+    // DNS may complete after the initial probes have started. Replace
     // stale physical probes only if their destination actually changed.
-    if (!restart && started && !stopped && !direct() && generation && settings.policy != "relay") {
+    if (!restart && started && !stopped && !direct() && generation) {
         auto old = options.paths();
         auto fresh = settings.paths();
         restart = old.size() == fresh.size() &&
@@ -289,8 +297,9 @@ void Channel::configure(const IceOptions& settings, bool restart) {
     if (!started || stopped || !restart)
         return;
     auto count = options.paths().size();
-    auto why = options.policy == "relay" ? "policy" : "interface";
-    if (generation || !count || stage == "disabled" || (!offer && count > 1))
+    auto why = "interface";
+    if ((!reporting || peer_ready || !offer) &&
+        (generation || !count || stage == "disabled" || (!offer && count > 1)))
         signal({{"op", "paths"}, {"count", count}, {"reason", count ? "" : why}});
     if (!count) {
         retire();
@@ -357,8 +366,13 @@ void Channel::create(int slot, const IcePath& path) {
             std::lock_guard lock(r->inbox->lock);
             if (r->retired || r->generated >= candidate_limit || !valid_candidate(candidate, media))
                 return;
-            ++r->generated;
             auto kind = candidate_type(candidate);
+            if (kind == "host" && !r->path.bind.empty()) {
+                if (candidate_address(candidate) != r->path.bind)
+                    return;
+                r->binding_seen = true;
+            }
+            ++r->generated;
             if (kind == "srflx" && r->mapped_ms < 0)
                 r->mapped_ms =
                     int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - r->created)
@@ -407,6 +421,7 @@ void Channel::start_round() {
     retire();
     ++generation;
     ++tries;
+    measured_rtt = -1;
     probed = {};
     stage = "gathering";
     last_candidate = began = Clock::now();
@@ -420,7 +435,7 @@ void Channel::start_round() {
 }
 
 void Channel::retry(const string& why, bool immediate) {
-    if (stage != "retry")
+    if (stage != "retry" && stage != "failed")
         last_stage = stage;
     previous = diagnostics();
     reason = why;
@@ -429,13 +444,13 @@ void Channel::retry(const string& why, bool immediate) {
     if (immediate || (healthy != Clock::time_point{} && now - healthy >= 20s))
         tries = 0;
     healthy = began = choose = announce = {};
-    stage = "retry";
-    auto delay = immediate ? 0s : tries <= 1 ? 2s : tries == 2 ? 6s : tries == 3 ? 30s : 90s;
+    stage = tries >= attempt_limit ? "failed" : "retry";
+    auto delay = immediate ? 0s : tries <= 1 ? 2s : 5s;
     if (!offer) {
         signal({{"op", "retry"}, {"reason", why}});
     } else {
-        next = now + delay;
-        signal({{"op", "fallback"}, {"reason", why}, {"delay", delay.count()}});
+        next = stage == "failed" ? Clock::time_point::max() : now + delay;
+        signal({{"op", "pause"}, {"reason", why}, {"final", stage == "failed"}});
     }
 }
 
@@ -443,6 +458,15 @@ void Channel::accept(const Json& event) {
     auto op = str(event, "op");
     auto id = number(event, "g"), slot = number(event, "k");
     auto now = Clock::now();
+    if (op == "ready" && reporting && !peer_ready && id == 0) {
+        peer_ready = true;
+        if (offer) {
+            signal({{"op", "ready"}});
+            if (options.paths().empty())
+                signal({{"op", "paths"}, {"count", 0}, {"reason", "interface"}});
+        }
+        return;
+    }
     if (op == "paths") {
         int count = number(event, "count");
         if (count < 0 || count > 3 || id < 0 || id > int64_t(generation) + 1)
@@ -454,7 +478,7 @@ void Channel::accept(const Json& event) {
             began = healthy = choose = announce = {};
             previous = {};
             stage = "disabled";
-            if (options.policy != "relay" && !options.paths().empty())
+            if (!options.paths().empty())
                 reason = str(event, "reason") == "interface"     ? "interface"
                          : str(event, "reason") == "unsupported" ? "unsupported"
                                                                  : "policy";
@@ -492,13 +516,13 @@ void Channel::accept(const Json& event) {
             retry(why);
         return;
     }
-    if (!offer && op == "fallback" && id >= generation) {
+    if (!offer && op == "pause" && id >= generation) {
         if (began != Clock::time_point{})
             previous = diagnostics();
         retire();
         began = healthy = choose = announce = {};
         generation = id;
-        stage = "retry";
+        stage = flag(event, "final") ? "failed" : "retry";
         reason = known_reason(str(event, "reason"));
         return;
     }
@@ -569,6 +593,32 @@ void Channel::poll_routes(Clock::time_point now) {
         string sdp, heartbeat;
         std::deque<std::pair<string, string>> outgoing;
         bool open = r->dc >= 0 && rtcIsOpen(r->dc);
+        bool connected;
+        {
+            std::lock_guard lock(inbox->lock);
+            connected = r->ice == RTC_ICE_CONNECTED || r->ice == RTC_ICE_COMPLETED;
+        }
+        // Check ICE separately from SCTP so a data channel failure after
+        // nomination isn't reported as missing candidates.
+        if ((connected || open) && !r->nominated) {
+            char from[2048]{}, to[2048]{};
+            if (rtcGetSelectedCandidatePair(r->pc, from, sizeof(from), to, sizeof(to)) >= 0) {
+                r->pair_local = candidate_type(from);
+                r->pair_remote = candidate_type(to);
+                const auto address = candidate_address(from);
+                r->nominated = !r->pair_local.empty() && !r->pair_remote.empty() && !fake_ip(address) &&
+                               !fake_ip(candidate_address(to));
+                std::lock_guard lock(inbox->lock);
+                if (!r->path.bind.empty() &&
+                    (!r->binding_seen || (r->pair_local == "host" && address != r->path.bind))) {
+                    r->nominated = false;
+                    if (r->gathered || open)
+                        r->failure = "interface";
+                } else if (!r->nominated && open)
+                    r->failure = "pair";
+            }
+        }
+        r->opened = open;
         {
             std::unique_lock lock(inbox->lock);
             bool paired = !r->local.empty() && !r->remote.empty();
@@ -584,8 +634,6 @@ void Channel::poll_routes(Clock::time_point now) {
             }
             if (!offer && r->confirmed && now - r->probe.last >= 4s)
                 r->failure = "heartbeat";
-            if (r->probe.slow >= 3)
-                r->failure = "quality";
             if (!r->failure.empty()) {
                 failed = r->failure;
                 if (!offer && !direct() && !std::exchange(r->failure_sent, true)) {
@@ -605,16 +653,19 @@ void Channel::poll_routes(Clock::time_point now) {
             }
             if (r->local_set)
                 outgoing.swap(r->outgoing);
-            bool ice_ok = r->ice == RTC_ICE_CONNECTED || r->ice == RTC_ICE_COMPLETED;
-            progress = std::max(progress, open ? 4 : ice_ok ? 3 : r->remote_set ? 2 : r->local_set ? 1 : 0);
+            progress = std::max(progress, open            ? 4
+                                          : connected     ? 3
+                                          : r->remote_set ? 2
+                                          : r->local_set  ? 1
+                                                          : 0);
             if (offer && r->confirmed && r->probe.rtt >= 0)
                 measured_rtt = r->probe.rtt;
-            if (offer && open) {
+            if (offer && open && r->nominated) {
                 auto ping = r->probe.ping(now, 1s);
                 if (!ping.empty())
                     heartbeat = "h" + ping;
             }
-            if (open && (offer ? r->probe.rtt >= 0 : r->confirmed)) {
+            if (open && r->nominated && (offer ? r->probe.rtt >= 0 : r->confirmed)) {
                 // Give already-open alternatives a short measurement window.
                 // Ties keep the first explicitly authorised interface.
                 if (choose == Clock::time_point{})
@@ -692,24 +743,16 @@ void Channel::tick() {
     for (auto& line : incoming)
         accept(parse(line, 32768));
     auto now = Clock::now();
+    if (!peer_ready)
+        return;
     if (offer && now >= next && !peer_disabled)
         start_round();
     if (began != Clock::time_point{} && stage != "disabled")
         poll_routes(now);
     if (reporting && now >= announce) {
-        announce = now + (direct() || stage == "retry" || stage == "disabled" ? 2s : 500ms);
-        if (offer && !direct()) {
-            string ping;
-            {
-                std::lock_guard lock(inbox->lock);
-                if (inbox->relay.expired(now))
-                    inbox->heartbeat(true);
-                measured_rtt = inbox->relay.rtt;
-                ping = inbox->relay.ping(now, 2s);
-            }
-            if (!ping.empty())
-                send("T" + ping, true);
-        }
+        announce = stage == "failed" || stage == "disabled"
+                       ? Clock::time_point::max()
+                       : now + (direct() || stage == "retry" ? 2s : 1s);
         signal({{"op", "status"}, {"info", diagnostics()}});
     }
 }
@@ -718,7 +761,7 @@ bool Channel::direct() const {
     return selected >= 0 && !stopped && !stalled;
 }
 
-void Channel::fallback() {
+void Channel::interrupt() {
     if (selected >= 0)
         stalled = true;
 }
@@ -752,7 +795,7 @@ Json Channel::diagnostics() const {
                                              : "gdi"}};
     if (!offer && viewer_video)
         stats.update({{"fps", viewer_fps}, {"kbps", viewer_kbps}, {"hardware", hardware_video}});
-    if (stage == "retry" && previous.is_object()) {
+    if ((stage == "retry" || stage == "failed") && previous.is_object()) {
         for (auto key : {"local", "remote", "interface", "stun", "paths", "pairLocal", "pairRemote"})
             if (previous.contains(key))
                 stats[key] = previous[key];
@@ -770,17 +813,24 @@ Json Channel::diagnostics() const {
             remote.insert(r->remote.begin(), r->remote.end());
             gathered = gathered && r->gathered;
             probing = probing || !r->path.stun.empty();
-            paths.push_back({{"interface", r->path.kind},
-                             {"bound", !r->path.bind.empty()},
-                             {"selected", chosen},
-                             {"stun", !r->path.stun.empty()},
-                             {"mapping", r->mapped_ms},
-                             {"received", r->received},
-                             {"added", r->added},
-                             {"failure", r->failure},
-                             {"local", r->local},
-                             {"gathered", r->gathered},
-                             {"rtt", r->probe.rtt}});
+            paths.push_back(
+                {{"interface", r->path.kind},
+                 {"bound", r->binding_seen},
+                 {"numeric", r->path.stun.starts_with("stun:") &&
+                                 source_address(r->path.stun.substr(5, r->path.stun.rfind(':') - 5))},
+                 {"ice", int(r->ice)},
+                 {"nominated", r->nominated},
+                 {"open", r->opened},
+                 {"generated", r->generated},
+                 {"selected", chosen},
+                 {"stun", !r->path.stun.empty()},
+                 {"mapping", r->mapped_ms},
+                 {"received", r->received},
+                 {"added", r->added},
+                 {"failure", r->failure},
+                 {"local", r->local},
+                 {"gathered", r->gathered},
+                 {"rtt", r->probe.rtt}});
             if (chosen)
                 r->probe.report(stats);
         }
@@ -817,8 +867,6 @@ Json Channel::diagnostics() const {
     }
     if (offer) {
         std::lock_guard lock(inbox->lock);
-        if (!direct())
-            inbox->relay.report(stats);
         stats["loss"] = inbox->samples ? int(inbox->timeouts.count()) * 1000 / inbox->samples : -1;
     }
     return stats;
@@ -841,32 +889,26 @@ bool Channel::transmit(int channel, string_view envelope) {
     return true;
 }
 
-bool Channel::send(string_view data, bool via_relay) {
-    if (data.empty() || data.size() + 24 + 1 + sid_size > max_frame || stopped)
+bool Channel::send(string_view data) {
+    if (!direct() || data.empty() || data.size() + 24 > max_frame)
         return false;
     try {
         std::lock_guard lock(writer);
-        if (stopped)
+        if (!direct())
             return false;
-        auto envelope = inbox->cipher.seal(data);
-        if (!via_relay && direct()) {
-            if (transmit(selected.load(), envelope))
-                return true;
-            stalled = true;
-        }
-        return relay(std::move(envelope));
+        if (transmit(selected.load(), inbox->cipher.seal(data)))
+            return true;
+        stalled = true;
     } catch (const std::exception&) {
         return false;
     }
+    return false;
 }
 
 void Channel::receive(string_view envelope) {
-    string reply;
-    {
-        std::lock_guard guard(inbox->lock);
-        reply = inbox->deliver(envelope, false);
-    }
-    if (!reply.empty())
-        send(reply, true);
+    if (!envelope.starts_with("S2") || envelope.size() <= 2 + 24 || envelope.size() > 2 + 24 + 32768)
+        return;
+    std::lock_guard guard(inbox->lock);
+    inbox->deliver(envelope.substr(2), false);
 }
 } // namespace nl::win

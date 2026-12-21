@@ -2,7 +2,6 @@
 import asyncio
 import contextlib
 import http.client
-import hashlib
 import json
 import os
 import secrets
@@ -70,8 +69,11 @@ def request(path, obj=None, host=None, key=True, more=None):
     headers = {"Host": host or HOST, "Content-Type": "application/json"}
     if key:
         headers["X-NestLink-Gateway"] = KEY if key is True else key
+        if host and host.endswith(".tunnel." + HOST):
+            headers["X-Forwarded-Proto"] = "https"
     if more:
         headers.update(more)
+        headers = {k: v for k, v in headers.items() if v is not None}
     body = obj if isinstance(obj, bytes) else json.dumps(obj).encode() if obj is not None else None
     httpc.request("GET" if body is None else "POST", path, body, headers)
     res = httpc.getresponse()
@@ -115,7 +117,7 @@ async def attach(ws, session, stun_server=HOST + ":28748"):
 
 
 async def public_site(host):
-    await send(host, "publish", protocol="http", public=True, label="music", port=3000)
+    await send(host, "publish", protocol="https", public=True, label="music", port=3000)
     entry = await get(host, "published")
     entry.pop("op")
     assert request("/", host=SITE)[0] == 404
@@ -149,66 +151,65 @@ async def public_site(host):
     assert request("/allow?domain=" + SITE, host="127.0.0.1:" + str(PORT), key=None)[0] == 403
 
 
-async def protected_site(host):
-    key = secrets.token_hex(16)
-    guard = hashlib.sha256(key.encode()).hexdigest()
-    await send(host, "publish", label="music", port=3000, protocol="https")
-    assert (await get(host, "error"))["code"] == "protection"
-    await send(host, "publish", label="music", port=3000, protocol="https", guard=guard)
+async def website_lifecycle(host):
+    settings = dict(label="music", port=3000, protocol="https", public=True)
+    for invalid in ({"public": False}, {"guard": secrets.token_hex(32)}, {"access": "legacy"},
+                    {"source": "127.0.0.1"}, {"protocol": "http"}):
+        await send(host, "publish", **{**settings, **invalid})
+        assert (await get(host, "error"))["code"] == ("invalid" if "protocol" in invalid else "protection")
+
+    def allowed(name=SITE):
+        return request("/allow?domain=" + name, host="127.0.0.1:" + str(PORT), key=None)[0]
+
+    await send(host, "publish", **settings)
     entry = await get(host, "published")
-    assert "guard" not in entry
+    assert "guard" not in entry and "access" not in entry
     entry.pop("op")
+    assert allowed() == 403
     await send(host, "enable", **entry)
     await send(host, "ping")
     await get(host, "pong")
-    status, body = request("/page?a=1", host=SITE)
-    assert status == 403 and b"nestlink-access?" in body and key.encode() not in body
-    auth = "/.well-known/nestlink-access?" + b"/page?a=1".hex()
-    headers = {"Content-Type": "application/x-www-form-urlencoded", "Origin": "https://" + SITE}
-    assert request(auth, b"code=wrong", SITE, more=headers)[0] == 403
-    assert request(auth, b"code="+key.encode(), SITE, more={**headers, "Origin":"https://elsewhere.invalid"})[0] == 403
-    client = http.client.HTTPConnection("127.0.0.1", PORT, timeout=8)
-    client.request("POST", auth, "code="+key, {**headers, "X-NestLink-Gateway":KEY, "Host":SITE})
-    result=client.getresponse()
-    assert result.status==303 and result.getheader("location")=="/page?a=1"
-    cookies = result.getheader("Set-Cookie")
-    assert "HttpOnly" in cookies and "Secure" in cookies and "SameSite=Strict" in cookies
-    client.close()
-    session=cookies.split(";")[0]
-    for access in ({"Cookie":session+"; site=abc"}, {"X-NestLink-Access":key, "Cookie":"site=abc"}):
-        visit=asyncio.create_task(asyncio.to_thread(request, "/page", host=SITE, more=access))
-        ticket=await get(host,"stream")
-        async with link("stream") as stream:
-            await send(stream,"stream",ticket=ticket["ticket"])
-            head=await asyncio.wait_for(stream.recv(),4)
-            assert b"site=abc" in head and b"__Host-NestLink" not in head and key.encode() not in head
-            await stream.send(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-            assert await visit==(200,b"ok")
+    assert allowed() == 200 and allowed("invalid." + SITE) == 403 and allowed(SITE + ".invalid") == 403
+    assert request("/", host=SITE, key=False)[0] == 403
+    for scheme in ("http", None):
+        assert request("/", host=SITE, more={"X-Forwarded-Proto": scheme})[0] == 404
+    headers = {"Cookie": "site=abc", "Authorization": "Bearer upstream", "X-NestLink-Access": "legacy",
+               "X-NestLink-IP": "192.0.2.1"}
+    visit = asyncio.create_task(asyncio.to_thread(request, "/page", host=SITE, more=headers))
+    ticket = await get(host, "stream")
+    async with link("stream") as stream:
+        await send(stream, "stream", ticket=ticket["ticket"])
+        head = await asyncio.wait_for(stream.recv(), 4)
+        assert b"site=abc" in head and b"Bearer upstream" in head and b"x-nestlink" not in head.lower()
+        await stream.send(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        assert await visit == (200, b"ok")
     await send(host, "check_route", id=entry["id"])
-    query=await get(host, "check_route")
+    query = await get(host, "check_route")
     await send(host, "route_health", id=query["id"], revision=query["revision"], health="http", status=200)
     while True:
         state = await get(host, "state")
-        assert guard not in str(state)
-        if state["tunnels"][0].get("health")=="http":
-            assert state["tunnels"][0]["status"]==200
+        [site] = state["tunnels"]
+        assert not site["restricted"] and "protected" not in site
+        if site.get("health") == "http":
+            assert site["status"] == 200
             break
-    for pause in (True,False):
-        await send(host,"pause_route",id=entry["id"],revision=entry["revision"],paused=pause)
-        await send(host,"ping")
-        await get(host,"pong")
-        assert request("/",host=SITE)[0]==404
-    await send(host,"enable",**entry)
-    await send(host,"ping")
-    await get(host,"pong")
-    assert request("/",host=SITE,more={"Cookie":session})[0]==403
-    await send(host,"publish",**{**entry, "port":3030, "guard":guard})
-    edited=await get(host,"published")
-    assert edited["id"]==entry["id"] and edited["revision"]!=entry["revision"]
-    await send(host,"enable",**entry)
-    assert (await get(host,"error"))["code"]=="missing"
-    await send(host,"unpublish",id=entry["id"])
-    print("PASS: fail-closed access, cookies, upstream header isolation, health, pause, edit and stale revision")
+    for pause in (True, False):
+        await send(host, "pause_route", id=entry["id"], revision=entry["revision"], paused=pause)
+        await send(host, "ping")
+        await get(host, "pong")
+        assert request("/", host=SITE)[0] == 404 and allowed() == 403
+    await send(host, "enable", **entry)
+    await send(host, "ping")
+    await get(host, "pong")
+    assert allowed() == 200
+    await send(host, "publish", **{**entry, "port": 3030, "public": True})
+    edited = await get(host, "published")
+    assert edited["id"] == entry["id"] and edited["revision"] != entry["revision"]
+    assert allowed() == 403
+    await send(host, "enable", **entry)
+    assert (await get(host, "error"))["code"] == "missing"
+    await send(host, "unpublish", id=entry["id"])
+    print("PASS: HTTPS only, public opt-in, header isolation, health, pause, edit and stale revision")
 
 
 async def mappings(host):
@@ -220,7 +221,7 @@ async def mappings(host):
         settings = dict(protocol=protocol, outside=port, port=8030)
         await send(host, "publish", **settings)
         assert (await get(host, "error"))["code"] == "protection"
-        await send(host, "publish", **settings, guard="127.0.0.1")
+        await send(host, "publish", **settings, source="127.0.0.1")
         entry = await get(host, "published")
         entry.pop("op")
         await send(host, "enable", **entry)
@@ -310,7 +311,8 @@ async def test(password):
         await send(a, "answer", sid=sid, accept=True, control=True, nonce=secrets.token_hex(16))
         assert (await get(a, "start"))["role"] == "host"
         assert (await get(w, "start"))["role"] == "viewer"
-        frame = b"R" + sid.encode() + os.urandom(128000)
+        frame = b"R" + sid.encode() + b"S2" + os.urandom(256)
+        await a.send(b"R" + sid.encode() + b"\x00" * 2048)  # legacy opaque data must be dropped
         await a.send(frame)
         while True:
             data = await asyncio.wait_for(w.recv(), 4)
@@ -344,12 +346,13 @@ async def test(password):
             await send(ws,"pair_ready",sid=pa["sid"],nonce=secrets.token_hex(16))
         sa,sb=await get(a,"pair_start"),await get(b,"pair_start")
         assert sa["nonce"]==sb["peerNonce"] and sb["nonce"]==sa["peerNonce"]
-        packet=b"P"+pa["sid"].encode()+os.urandom(1327)
+        packet=b"P"+pa["sid"].encode()+b"S2"+os.urandom(261)
+        await a.send(b"P"+pa["sid"].encode()+bytes(1327))
         await a.send(b"P"+bytes(40))
         await a.send(packet)
         assert await asyncio.wait_for(b.recv(),4)==packet
         await public_site(a)
-        await protected_site(a)
+        await website_lifecycle(a)
         await mappings(b)
         headers = {"Authorization": "Bearer " + web["token"]}
         change = dict(password=password, newPassword=secrets.token_hex(12))
@@ -362,7 +365,7 @@ async def test(password):
             assert (await get(stale, "error"))["code"] == "unauthorized"
         assert request("/api/login", dict(user="admin", password=password, version=VERSION, name="pc"))[0] == 401
         login(change["newPassword"], "desktop")
-    print("PASS: authentication, web consent, opaque data, access history, IPv4, public HTTP streaming, revocation")
+    print("PASS: authentication, web consent, opaque data, access history, IPv4, HTTPS website streaming, revocation")
 
 
 if __name__ == "__main__":

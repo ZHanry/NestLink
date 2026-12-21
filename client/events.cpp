@@ -2,7 +2,7 @@
 
 namespace nl::win {
 bool Runtime::set_ice(const string& policy, const string& server) {
-    if (policy.empty() || (!server.empty() && !stun_endpoint(server)))
+    if (policy.empty() || policy == "relay" || (!server.empty() && !stun_endpoint(server)))
         return false;
     auto previous = std::exchange(profile.ice_policy, policy);
     auto old_server = std::exchange(profile.stun_server, server);
@@ -21,7 +21,7 @@ void Runtime::update_ice(bool restart) {
     ice.server = profile.stun_server.empty() ? server_stun : profile.stun_server;
     ice.hint = profile.stun_server.empty() ? stun_hint : "";
     route_index = ice.route_index();
-    ice.dns = ice.policy == "relay" || ice.server.empty() ? "off" : "pending";
+    ice.dns = ice.server.empty() ? "off" : "pending";
     if (ice.dns == "pending" && source_address(ice.server.substr(0, ice.server.find(':'))))
         ice.dns = stun_resolution(ice.server);
     auto apply = [this](bool reset) {
@@ -34,7 +34,7 @@ void Runtime::update_ice(bool restart) {
     auto id = ++dns_ticket;
     if (ice.dns != "pending")
         return;
-    // DNS is diagnostic only. Never block the first relayed frame or UI on it.
+    // Allow ICE to start while DNS diagnostics run off the UI thread.
     tasks.start([this, id, apply, endpoint = ice.server] {
         auto dns = stun_resolution(endpoint);
         post([this, id, dns, apply] {
@@ -73,7 +73,7 @@ void Runtime::receive(Json j) {
         auto hint = str(j, "stunAddress");
         if ((hint.empty() || public_stun_ip(hint)) && hint != stun_hint) {
             stun_hint = std::move(hint);
-            if (profile.stun_server.empty() && ice.policy != "relay")
+            if (profile.stun_server.empty())
                 update_ice(false);
         }
     } else if (op == "state") {

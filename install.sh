@@ -5,9 +5,8 @@ umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 ]] || { echo "请使用 sudo bash 运行。" >&2; exit 1; }
 [[ $# == 1 || $# == 2 ]] || { echo "用法：sudo bash install.sh [--external] console.example.com" >&2; exit 1; }
-version=2.5.0
-tag=${NESTLINK_RELEASE:-v$version}
-[[ $tag == "v$version" || $tag =~ ^v2\.5\.0-rc\.[1-9][0-9]*$ ]] || { echo "不支持的版本标签。" >&2; exit 1; }
+version=2.5.0-rc.2
+tag=v$version
 file="NestLink-$version-server.tar.gz"
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT

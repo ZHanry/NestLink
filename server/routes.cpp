@@ -3,7 +3,7 @@
 namespace nl {
 Json Hub::shares(const string& user) const {
     auto list = db.rows(R"(SELECT routes.id AS id,device,label,port,protocol,paused,revision,
-                          length(guard)>0 AS protected FROM routes
+                          length(source)>0 AS restricted FROM routes
                           JOIN devices ON devices.id=routes.device
                           WHERE devices.user=? ORDER BY label)",
                         {user});
@@ -11,7 +11,7 @@ Json Hub::shares(const string& user) const {
         auto name = str(item, "label");
         auto it = routes.find(name);
         item["paused"] = number(item, "paused") == 1;
-        item["protected"] = number(item, "protected") == 1;
+        item["restricted"] = number(item, "restricted") == 1;
         item["active"] = it != routes.end();
         if (!website(str(item, "protocol")))
             item["outside"] = decimal(string_view(name).substr(4));
@@ -34,18 +34,19 @@ void Hub::sharing(Peer& peer, const Json& j, const string& op) {
     const auto& d = peer.device;
     if (op == "publish") {
         require(!d.web, "forbidden");
-        auto protocol = str(j, "protocol"), name = str(j, "label"), guard = str(j, "guard");
+        auto protocol = str(j, "protocol"), name = str(j, "label"), source = str(j, "source");
         int local = number(j, "port");
         bool open = flag(j, "public");
+        require(!j.contains("guard") && !j.contains("access") && !j.contains("protected"), "protection");
         require(port(local) && (website(protocol) || protocol == "tcp" || protocol == "udp"));
         if (website(protocol)) {
             require(label(name));
-            require(open ? guard.empty() : hex_id(guard, 64), "protection");
+            require(open && source.empty(), "protection");
         } else {
             auto outside = number(j, "outside");
             require(mapping_port(outside));
             name = protocol + ":" + std::to_string(outside);
-            require(open ? guard.empty() : source_address(guard), "protection");
+            require(open ? source.empty() : source_address(source), "protection");
         }
         bool editing = !id.empty();
         string old;
@@ -62,13 +63,13 @@ void Hub::sharing(Peer& peer, const Json& j, const string& op) {
         }
         auto revision = random_hex();
         if (editing) {
-            db.rows("UPDATE routes SET label=?,port=?,protocol=?,guard=?,revision=? WHERE id=?",
-                    {name, std::to_string(local), protocol, guard, revision, id});
+            db.rows("UPDATE routes SET label=?,port=?,protocol=?,source=?,revision=? WHERE id=?",
+                    {name, std::to_string(local), protocol, source, revision, id});
             stop(old);
         } else {
             db.rows(
-                "INSERT INTO routes(id,label,device,port,protocol,guard,revision) VALUES(?,?,?,?,?,?,?)",
-                {id, name, d.id, std::to_string(local), protocol, guard, revision});
+                "INSERT INTO routes(id,label,device,port,protocol,source,revision) VALUES(?,?,?,?,?,?,?)",
+                {id, name, d.id, std::to_string(local), protocol, source, revision});
         }
         peer.tell({{"op", "published"},
                    {"id", id},
@@ -77,7 +78,7 @@ void Hub::sharing(Peer& peer, const Json& j, const string& op) {
                    {"protocol", protocol},
                    {"revision", revision}});
     } else {
-        auto row = db.one(R"(SELECT label,device,port,protocol,guard,paused,revision FROM routes
+        auto row = db.one(R"(SELECT label,device,port,protocol,source,paused,revision FROM routes
             JOIN devices ON device=devices.id
             WHERE user=? AND routes.id=?)",
                           {d.user, id});
@@ -100,7 +101,7 @@ void Hub::sharing(Peer& peer, const Json& j, const string& op) {
                     "missing");
             if (routes.contains(name))
                 return;
-            Route r{name,     id, device, number(row, "port"), str(row, "protocol"), str(row, "guard"),
+            Route r{name,     id, device, number(row, "port"), str(row, "protocol"), str(row, "source"),
                     revision, {}};
             if (!website(r.protocol) && (!start_mapping || !start_mapping(r))) {
                 db.rows("UPDATE routes SET paused=1 WHERE id=?", {id});

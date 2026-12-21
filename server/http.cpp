@@ -107,15 +107,17 @@ awaitable<void> Server::accept(Stream client) {
         host.resize(host.size() - 4);
     if (host != domain) {
         auto route = hub.find_route(host);
-        if (!route || method == http::verb::connect || path.empty() || path.front() != '/') {
+        // Only the authenticated HTTPS gateway may reach an active website.
+        // Never serve application content over cleartext or CONNECT.
+        if (!route || req["X-Forwarded-Proto"] != "https" || method == http::verb::connect ||
+            path.empty() || path.front() != '/') {
             co_await reply(client, http::status::not_found, "This site is offline.", "text/plain");
             co_return;
         }
-        if (!co_await authorize(client, buffer, parser, *route))
-            co_return;
         auto request = parser.release();
         request.erase("X-NestLink-Gateway");
         request.erase("X-NestLink-IP");
+        request.erase("X-NestLink-Access");
         co_await public_http(std::move(client), std::move(request), std::move(buffer), *route);
         co_return;
     }

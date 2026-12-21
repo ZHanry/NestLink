@@ -11,6 +11,7 @@ enum class Page { remote, tunnels, networks };
 enum class Modal {
     none,
     settings,
+    lock_setup,
     connection,
     quality,
     publish,
@@ -58,12 +59,12 @@ class Window {
     std::vector<string> tab_order;
     float width{}, height{}, scale = 1, sidebar = 204, scroll{}, max_scroll{}, clip_start{}, clip_end{};
     bool clipped{}, remember{}, show_password{}, testing{}, exiting{}, tracking{}, tray_present{};
-    string share_protocol = "http";
+    string share_protocol = "https";
     std::vector<Interface> cards;
     string ice_policy;
     Clock::time_point retry_after{};
     void pick_interface();
-    bool share_public{}, rotate_access{};
+    bool share_public{};
     Page page = Page::remote;
     Modal modal = Modal::none;
     string hover, pressed, focused, selection;

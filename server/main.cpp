@@ -35,10 +35,7 @@ Server::Server(const Json& cfg)
     files["/style.css"] = {read(web + "/style.css"), "text/css; charset=utf-8"};
     files["/icon.svg"] = {read(web + "/icon.svg"), "image/svg+xml"};
     hub.start_mapping = [this](const Route& r) { return start_mapping(r); };
-    hub.stop_streams = [this](const string& route) {
-        clear_visits(route);
-        cancel_routes(route);
-    };
+    hub.stop_streams = [this](const string& route) { cancel_routes(route); };
 }
 
 void close(Stream& stream) {
@@ -76,7 +73,6 @@ awaitable<void> Server::maintenance() {
         hub.expire();
         if (++ticks % 20 == 0) {
             db.remove_expired();
-            clear_visits({});
             std::erase_if(limits, [](const auto& item) {
                 return item.second.empty() || item.second.back() + 60s < Clock::now();
             });

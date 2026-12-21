@@ -4,7 +4,7 @@
 namespace nl::win {
 Json login(const Endpoint&, const Profile& device, const string& password, const string& name);
 
-int check_site(const string& url, const string& access);
+int check_site(const string& url);
 
 struct Message {
     string data;

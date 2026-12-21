@@ -19,7 +19,7 @@ struct Mapping : std::enable_shared_from_this<Mapping> {
         , udp(s.io) {}
 
     bool allowed(const asio::ip::address& source) const {
-        return route.guard.empty() || route.guard == source.to_string();
+        return route.source.empty() || route.source == source.to_string();
     }
 
     void stop() {
@@ -201,7 +201,7 @@ struct Bridge : std::enable_shared_from_this<Bridge> {
             if (mapping) {
                 // Restrict reflection by completely public UDP services. A source-restricted
                 // service may have an arbitrary request/response size ratio.
-                if (route.guard.empty()) {
+                if (route.source.empty()) {
                     if (buffer.size() > allowance) {
                         buffer.consume(buffer.size());
                         continue;

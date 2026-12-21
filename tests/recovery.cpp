@@ -98,13 +98,21 @@ void user_profile() {
     p.tunnels.push_back({{"id", p.id},
                          {"port", 3000},
                          {"label", "demo"},
-                         {"protocol", "http"},
+                         {"protocol", "https"},
+                         {"originTls", false},
+                         {"source", ""},
+                         {"public", true},
                          {"revision", p.id},
                          {"host", "127.0.0.1"}});
     check(p.save(), "DPAPI write");
     auto loaded = Profile::load();
     check(loaded.token == p.token && !loaded.allow && !loaded.target(p.id).empty(), "DPAPI read");
     check(loaded.ice_policy == p.ice_policy && loaded.stun_server == p.stun_server, "DPAPI route policy");
+    loaded.tunnels.front()["access"] = string(32, 'a');
+    check(loaded.target(p.id).empty(), "legacy website must not be made public");
+    loaded.tunnels.front().erase("access");
+    loaded.tunnels.front().erase("public");
+    check(loaded.target(p.id).empty(), "website missing an explicit publication");
     loaded.forget();
     check(Profile::load().token.empty(), "DPAPI forget");
     auto restored = Profile::device(" HTTPS://TEST.EXAMPLE:443/ ", p.user);
@@ -137,13 +145,14 @@ void recovery(const string& url, const string& password) {
         app.wait([&] { return rt.online() && !rt.state.empty(); });
         token = rt.profile.token;
         public_key = rt.profile.identity.public_key;
-        rt.publish(label, Target{"127.0.0.1", local.port}, "http", false, "");
+        rt.publish(label, Target{"127.0.0.1", local.port}, "https", true, "");
         app.wait([&] { return !rt.publishing; });
         check(Profile::load().tunnels.size() == 1, "route not saved");
         auto saved = Profile::load().tunnels.front();
-        auto code = str(saved, "access");
         auto id = str(saved, "id");
-        check(hex_id(code, 32), "protected defaults");
+        check(!saved.contains("access") && flag(saved, "public") && str(saved, "source").empty() &&
+                  !flag(saved, "originTls"),
+              "public HTTPS with a plain HTTP origin");
         app.wait([&] { return rt.route_health(id) == "refused"; });
         check(!app.published(label), "premature activation");
         rt.pause_route(saved);
@@ -155,10 +164,10 @@ void recovery(const string& url, const string& password) {
         });
         check(rt.route_health(id).empty(), "paused retry still scheduled");
         check(!Profile::load().target(id).empty(), "paused configuration retained");
-        rt.publish(label, Target{"127.0.0.1", local.port}, "http", false, "", id, true);
+        rt.publish(label, Target{"127.0.0.1", local.port}, "https", true, "", id);
         app.wait([&] { return !rt.publishing; });
         auto updated = Profile::load().target(id);
-        check(!updated.empty() && str(updated, "access") != code, "rotation");
+        check(!updated.empty() && str(updated, "revision") != str(saved, "revision"), "edit revision");
         updated["paused"] = true;
         rt.pause_route(updated);
         app.wait([&] { return rt.route_health(id) == "refused"; });

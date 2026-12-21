@@ -21,7 +21,7 @@ wstring metric(int n, wstring_view unit, int limit = 1000000, bool tenths = fals
 wstring candidates(const Json& stats, const char* key) {
     auto it = stats.find(key);
     wstring result;
-    for (auto type : {"host", "srflx", "prflx", "relay"}) {
+    for (auto type : {"host", "srflx", "prflx"}) {
         if (it == stats.end() ||
             !(it->is_array() ? std::find(it->begin(), it->end(), type) != it->end() : *it == type))
             continue;
@@ -36,15 +36,16 @@ wstring candidates(const Json& stats, const char* key) {
 // Clipboard and drawing use the same whitelist. The peer may supply arbitrary
 // JSON, including candidate lines, ICE credentials and device identifiers.
 QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase) {
-    static const Labels stages{
-        {"waiting", L"等待对方"},        {"gathering", L"收集候选"},   {"signaling", L"交换连接描述"},
-        {"checking", L"ICE 连通性检查"}, {"channel", L"建立数据通道"}, {"heartbeat", L"验证双向心跳"},
-        {"direct", L"双向心跳正常"},     {"retry", L"等待重试"},       {"disabled", L"直连已停用"}};
+    static const Labels stages{{"waiting", L"等待对方"},       {"gathering", L"收集候选"},
+                               {"signaling", L"交换连接描述"}, {"checking", L"ICE 连通性检查"},
+                               {"channel", L"建立数据通道"},   {"heartbeat", L"验证双向心跳"},
+                               {"direct", L"双向心跳正常"},    {"retry", L"等待重试"},
+                               {"disabled", L"直连不可用"},    {"failed", L"自动重试已停止"}};
     static const Labels reasons{{"ice", L"ICE 未找到可用路径"},       {"sdp", L"连接描述无效"},
                                 {"candidate", L"候选不可用"},         {"channel", L"数据通道中断"},
                                 {"heartbeat", L"心跳超时"},           {"quality", L"持续高延时"},
                                 {"stalled", L"发送积压或帧回执超时"}, {"network", L"网络或策略变更"},
-                                {"unsupported", L"对方不支持直连"},   {"policy", L"仅中继策略"},
+                                {"unsupported", L"对方不支持直连"},   {"pair", L"未确认选中候选对"},
                                 {"interface", L"所选网卡不可用"},     {"timeout", L"协商超时"},
                                 {"signaling", L"等待应答超时"}};
     static const Labels networks{{"system", L"系统路由"},   {"wifi", L"WLAN"},
@@ -57,7 +58,9 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                              {"none", L"未见映射"},
                              {"error", L"探测异常"}};
     static const Labels capture{{"dxgi", L"GDI · DXGI 变化检测"}, {"gdi", L"GDI"}};
-    auto route = direct ? flag(host, "lan") ? L"局域网直连" : L"UDP P2P 直连" : L"服务器中继";
+    auto route = direct              ? flag(host, "lan") ? L"局域网直连" : L"UDP P2P 直连"
+                 : phase == "failed" ? L"直连失败"
+                                     : L"尚未直连";
     auto transport = wstring(route) + L"  ·  " + label(stages, phase);
     if (auto round = number(host, "round"); round > 0 && round <= 1000000)
         transport += L"  ·  第 " + std::to_wstring(round) + L" 轮";
@@ -87,12 +90,17 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                         metric(number(path, "added"), L"", 48) + L"/" +
                         metric(number(path, "received"), L"", 48);
             auto ms = number(path, "mapping");
-            mapping += label(networks, str(path, "interface")) + L" ";
-            mapping += !flag(path, "stun")          ? L"未探测"
-                       : ms >= 0                    ? metric(ms, L" ms", 60000)
-                       : flag(path, "gathered")     ? L"未映射"
-                       : direct || phase == "retry" ? L"未完成"
-                                                    : L"探测中";
+            mapping += label(networks, str(path, "interface"));
+            if (flag(path, "bound"))
+                mapping += L" 已绑定";
+            if (flag(path, "numeric"))
+                mapping += L" 数字 STUN";
+            mapping += L" ";
+            mapping += !flag(path, "stun")                               ? L"未探测"
+                       : ms >= 0                                         ? metric(ms, L" ms", 60000)
+                       : flag(path, "gathered")                          ? L"未映射"
+                       : direct || phase == "retry" || phase == "failed" ? L"未完成"
+                                                                         : L"探测中";
         }
     }
     auto failure = label(reasons, str(host, "reason"), L"无");
@@ -115,7 +123,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                                        viewer.contains("local") ? "local" : "remote")},
             {L"被控端候选", candidates(host, "local")},
             {L"选中候选对", pair},
-            {L"最近回退", failure},
+            {L"最近失败", failure},
             {L"编码 / 解码", codec},
             {L"屏幕采集", label(capture, str(host, "capture"))}};
 }
@@ -135,11 +143,13 @@ wstring Runtime::route_label() const {
         return L"直连 · 质量";
     if (auto channel = remote.load()) {
         if (channel->phase() == "disabled")
-            return L"仅中继";
+            return L"直连不可用";
+        if (channel->phase() == "failed")
+            return L"直连失败";
         if (channel->phase() == "retry")
-            return L"中继 · 重试";
+            return L"等待重试";
     }
-    return L"中继 · 探测";
+    return L"正在直连";
 }
 
 bool Runtime::can_retry_direct() const {
@@ -150,11 +160,15 @@ bool Runtime::can_retry_direct() const {
 bool Runtime::negotiating() const {
     auto channel = remote.load();
     return channel && verified && !channel->direct() && channel->phase() != "retry" &&
-           channel->phase() != "disabled";
+           channel->phase() != "failed" && channel->phase() != "disabled";
 }
 
 void Runtime::retry_direct() {
-    if (can_retry_direct())
+    if (can_retry_direct()) {
+        // A system proxy or DNS change may leave adapter addresses unchanged.
+        ice.interfaces = network_interfaces();
+        update_ice(false);
         remote.load()->configure(ice, true);
+    }
 }
 } // namespace nl::win

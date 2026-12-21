@@ -22,6 +22,6 @@ public:
     ~Tunnel();
     void stop();
     bool run(const Endpoint& endpoint, const string& ticket, const Target& target,
-             const string& protocol = "http");
+             const string& protocol = "https");
 };
 } // namespace nl::win

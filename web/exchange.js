@@ -8,7 +8,7 @@ function updateTransfer() {
   clearTimeout(transferTimeout);
   const t = exchange;
   const b = $("transfer");
-  b.disabled = !channel || locked || desktopState === "console" || recovering;
+  b.disabled = !channel?.direct || locked || desktopState === "console" || recovering;
   b.textContent = !t ? "传递" : !t.accepted ? (t.incoming ? "待接收" : "等待接收") :
     Math.floor(100 * t.confirmed / Math.max(1, t.size)) + "%";
   b.classList.toggle("primary", !!t?.incoming && !t.accepted);
@@ -16,7 +16,7 @@ function updateTransfer() {
 }
 
 function stopTransfer(reason, cancel = false) {
-  if (exchange && cancel) channel?.tell({kind: "cancel", id: exchange.id}, true);
+  if (exchange && cancel) channel?.tell({kind: "cancel", id: exchange.id});
   clearTimeout(exchange?.retry);
   exchange = null;
   if (activeDialog?.isConnected) hideModal();
@@ -31,7 +31,7 @@ function clearTransfer() {
 }
 
 function transferMenu() {
-  if (!channel || locked || desktopState === "console" || recovering) return;
+  if (!channel?.direct || locked || desktopState === "console" || recovering) return;
   releaseInput();
   const box = activeDialog = element("div");
   const t = exchange;
@@ -40,11 +40,11 @@ function transferMenu() {
     const actions = [button("关闭", hideModal), button(t.incoming && !t.accepted ? "拒绝" : "取消传递",
       () => stopTransfer("已取消", true))];
     if (t.incoming && !t.accepted) actions.push(button("接收", () => {
-      if (exchange !== t || !channel || locked || desktopState === "console" || recovering) return;
+      if (exchange !== t || !channel?.direct || locked || desktopState === "console" || recovering) return;
       t.accepted = true;
       t.blocks = [];
       t.pending = new Map();
-      channel.tell({kind: "accept", id: t.id}, true);
+      channel.tell({kind: "accept", id: t.id});
       hideModal();
       updateTransfer();
     }, "primary"));
@@ -59,7 +59,7 @@ function transferMenu() {
   file.type = "file";
   file.hidden = true;
   const submit = (type, blob, name = "") => {
-    if (!channel || locked || desktopState === "console" || recovering || exchange) return;
+    if (!channel?.direct || locked || desktopState === "console" || recovering || exchange) return;
     if (!blob || blob.size > (type === "text" ? 65536 : fileLimit) ||
         (type === "text" && !blob.size) || utf.encode(name).length > 192) {
       toast("文字限 64 KB，文件限 128 MB，请检查内容和文件名。");
@@ -67,7 +67,7 @@ function transferMenu() {
     }
     const description = {kind: "offer", id: nonce().slice(0,16), size: blob.size, name, type};
     exchange = {...description, blob, offset: 0, confirmed: 0, pending: new Map()};
-    channel.tell(description, true);
+    channel.tell(description);
     hideModal();
     updateTransfer();
   };
@@ -87,7 +87,7 @@ async function transferEvent(j) {
         !["text", "file"].includes(j.type) || (j.type === "text" && (!j.size || j.size > 65536)) ||
         (j.type === "file" && (typeof j.name !== "string" || !j.name || utf.encode(j.name).length > 192 ||
          /[\\/:*?"<>|\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(j.name)))) {
-      channel.tell({kind: "cancel", id: j.id}, true);
+      channel.tell({kind: "cancel", id: j.id});
       return;
     }
     exchange = {incoming: true, id: j.id, name: j.name, size: j.size, type: j.type, confirmed: 0};
@@ -111,7 +111,7 @@ async function transferEvent(j) {
   try {
     while ((t.offset < t.size && t.offset - t.confirmed < blockSize * 4) || (!t.size && !t.empty)) {
       const data = await t.blob.slice(t.offset, t.offset + blockSize).arrayBuffer();
-      if (t !== exchange || !channel) return;
+      if (t !== exchange || !channel?.direct) return;
       if (data.byteLength !== Math.min(blockSize, t.size - t.offset)) throw new Error("size");
       const position = new Uint8Array(4);
       new DataView(position.buffer).setUint32(0, t.offset);
@@ -124,7 +124,7 @@ async function transferEvent(j) {
     clearTimeout(t.retry);
     t.retry = setTimeout(() => {
       if (t === exchange && channel)
-        for (const packet of t.pending.values()) channel.send(packet, true);
+        for (const packet of t.pending.values()) channel.send(packet);
     }, 3000);
   } catch { stopTransfer("文件读取失败", true); }
 }
@@ -147,7 +147,7 @@ function receiveBlock(data) {
     t.blocks.push(bytes);
     t.confirmed += bytes.length;
   }
-  channel.tell({kind: "receipt", id: t.id, offset: t.confirmed}, true);
+  channel.tell({kind: "receipt", id: t.id, offset: t.confirmed});
   if (t.confirmed !== t.size) { updateTransfer(); return; }
   stopTransfer();
   const box = activeDialog = element("div");

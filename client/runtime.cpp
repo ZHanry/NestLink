@@ -106,9 +106,9 @@ void Runtime::connect() {
                 Endpoint::from(url), token,
                 [&](Message m) {
                     check(ticket == generation && !quitting, "disconnect");
-                    if (m.binary && m.data.starts_with('P')) {
+                    if (m.binary && signal_packet(m.data) && m.data.starts_with('P')) {
                         auto active = mesh.load();
-                        if (active && m.data.size() <= network_limit && !active->receive(m.data)) {
+                        if (active && !active->receive(m.data)) {
                             // The first encrypted packet can arrive while pair_start is still
                             // queued for the UI thread. Retry in the same ordered mailbox.
                             auto size = m.data.size();
@@ -121,7 +121,7 @@ void Runtime::connect() {
                         }
                         return;
                     }
-                    if (m.binary && m.data.starts_with('R') && m.data.size() > 1 + sid_size + 24) {
+                    if (m.binary && signal_packet(m.data) && m.data.starts_with('R')) {
                         auto weight = m.data.size();
                         if (auto channel = remote.load())
                             channel->receive(string_view(m.data).substr(1 + sid_size));
@@ -201,7 +201,7 @@ void Runtime::reconnect() {
 void Runtime::tick() {
     tasks.collect();
     auto now = Clock::now();
-    if (ice.policy != "relay" && (remote.load() || mesh.load()) && now >= check_interfaces) {
+    if ((remote.load() || mesh.load()) && now >= check_interfaces) {
         check_interfaces = now + 5s;
         auto current = network_interfaces();
         if (ice.interfaces != current || route_index != ice.route_index()) {

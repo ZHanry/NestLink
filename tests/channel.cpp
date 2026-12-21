@@ -27,7 +27,7 @@ int main() {
                                     {"same", "192.168.10.2", "wifi", "", L"duplicate", 24});
         auto paths = automatic.paths();
         check(paths.size() == 3 && paths[0].stun == "stun:8.8.8.8:28748" && paths[1].bind == "10.10.0.2" &&
-                  paths[2].bind.empty() && paths[2].stun == "stun:" + automatic.server &&
+                  paths[2].bind.empty() && paths[2].stun == "stun:8.8.8.8:28748" &&
                   automatic.paths(2)[0].bind == "10.11.0.2",
               "physical route opt-in, limit and rotation");
         check(automatic.on_lan("192.168.10.2", "192.168.10.222") &&
@@ -36,17 +36,17 @@ int main() {
               "LAN classification");
         automatic.policy = "system";
         check(automatic.paths().size() == 1 && automatic.paths()[0].bind.empty() &&
-                  automatic.paths()[0].stun == "stun:" + automatic.server,
+                  automatic.paths()[0].stun == "stun:8.8.8.8:28748",
               "system policy");
         automatic.policy = "tun";
         check(automatic.paths().size() == 1 && automatic.paths()[0].bind == "198.18.0.1" &&
-                  automatic.paths()[0].stun == "stun:" + automatic.server,
+                  automatic.paths()[0].stun == "stun:8.8.8.8:28748",
               "pinned virtual route");
         automatic.policy = "w";
         automatic.hint = "127.0.0.1";
         check(automatic.paths().size() == 1 && automatic.paths()[0].stun.empty(), "no synthetic STUN");
         IceOptions disabled, missing;
-        disabled.policy = "relay";
+        disabled.policy = "missing";
         missing.policy = "unavailable";
         check(disabled.paths().empty() && missing.paths().empty(), "no implicit alternatives");
         // Test-only P-256 fixture generated using Python cryptography. AES-GCM IV is
@@ -90,12 +90,18 @@ int main() {
                 if (data == payload)
                     received++;
             });
-        check(one.send(payload) && right.size() == 1 && right.front().find(string(30, 'x')) == string::npos,
-              "encrypted relay");
-        two.receive(right.front());
-        two.receive(right.front());
-        right.clear();
-        check(received == 1, "replay window");
+        check(!one.send(payload) && !one.tell({{"kind", "hello"}}) && right.empty(),
+              "no application data during setup");
+        {
+            auto test = context + "/isolation";
+            Cipher sender(a, b.public_key, test, alice, bob);
+            Channel receiver(
+                b, a.public_key, test, bob, alice, [](string) { return false; },
+                [&](string) { ++received; });
+            receiver.receive("S2" + sender.seal(reply));
+            receiver.receive("S2" + sender.seal("I" + string(512, 'x')));
+            check(received == 0, "authenticated data disguised as signaling");
+        }
         one.begin(true, disabled);
         two.begin(false, missing);
         auto pump = [&] {
@@ -127,7 +133,7 @@ int main() {
         for (int i = 0; i < 5; ++i)
             pump();
         check(!one.direct() && !two.direct() && number(one.diagnostics(), "round") == 0,
-              "unavailable pinned interface keeps both on relay");
+              "unavailable pinned interface fails closed");
         two.configure({}, true);
         wait_paths(true);
         int round = number(one.diagnostics(), "round");
@@ -144,6 +150,11 @@ int main() {
         while (Clock::now() < until && (!one.direct() || !two.direct()))
             pump();
         check(one.direct() && two.direct(), "WebRTC candidate negotiation");
+        for (auto stats : {one.diagnostics(), two.diagnostics()}) {
+            check(!str(stats, "pairLocal").empty() && !str(stats, "pairRemote").empty() &&
+                      flag(stats.at("paths")[0], "open") && flag(stats.at("paths")[0], "nominated"),
+                  "confirmed candidate pair");
+        }
         pump();
         check(!one.peer_info().empty() && !two.peer_info().empty() && !one.peer_info().contains("info") &&
                   !two.peer_info().contains("info"),
@@ -151,18 +162,19 @@ int main() {
         check(one.send(payload) && two.send(reply) && left.empty() && right.empty(),
               "direct bypasses relay");
         until = Clock::now() + 6s;
-        while (Clock::now() < until && received != 3)
+        while (Clock::now() < until && received != 2)
             pump();
-        check(received == 3, "direct reassembly");
+        check(received == 2, "direct reassembly");
         two.stop();
         until = Clock::now() + 9s;
         while (Clock::now() < until && one.direct())
             pump();
-        check(!one.direct() && one.send(payload) && right.size() == 1, "automatic relay fallback");
+        auto signals = right.size();
+        check(!one.direct() && !one.send(payload) && !one.send(reply) && right.size() == signals,
+              "no application data on loss");
         one.stop();
         check(!one.send(payload), "stop");
-        std::cout << "PASS: authenticated relay, duplicate rejection, ICE P2P, large frames and automatic "
-                     "fallback\n";
+        std::cout << "PASS: signaling isolation, selected pairs, direct frames and fail-closed loss\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
         return 1;

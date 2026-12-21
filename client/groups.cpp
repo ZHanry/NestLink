@@ -43,7 +43,7 @@ wstring link_label(Connectivity status) {
         return L"正在检查…";
     if (!status.reachable)
         return L"两端暂不通";
-    return wstring(status.direct ? L"直连" : L"中继") + L" · " + std::to_wstring(status.latency) + L" ms";
+    return wstring(L"直连 · ") + std::to_wstring(status.latency) + L" ms";
 }
 } // namespace
 

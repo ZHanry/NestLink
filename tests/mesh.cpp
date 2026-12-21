@@ -112,23 +112,17 @@ void check_mesh(bool observe_timeouts) {
           "allowed checks");
     check(!visitor.send(datagram(a, b, 6, 100, 8080)) && !visitor.send(datagram(b, a, 17, 324, 80)),
           "address and port isolation");
-    check(visitor.send(request), "relay send");
-    auto opaque = to_host.get();
-    check(opaque.starts_with("P" + sid) && opaque.find(string(32, 'z')) == string::npos, "opaque envelope");
-    auto damaged = opaque;
-    damaged.back() ^= 1;
-    host.receive(damaged);
-    check(host_ip.get().empty() && host.receive(opaque) && host_ip.get() == request, "relay integrity");
-    host.receive(opaque);
-    check(host_ip.get().empty(), "replay");
-    check(host.send(response) && visitor.receive(to_guest.get()) && guest_ip.get() == response,
-          "response flow");
-
+    check(!visitor.send(request) && to_host.get().empty() && !host.send(response),
+          "mesh packets never use signaling");
+    string opaque;
     auto pump = [&] {
         host.tick();
         visitor.tick();
-        for (auto data = to_host.get(); !data.empty(); data = to_host.get())
+        for (auto data = to_host.get(); !data.empty(); data = to_host.get()) {
+            check(signal_packet(data), "only marked signals");
+            opaque = data;
             host.receive(data);
+        }
         for (auto data = to_guest.get(); !data.empty(); data = to_guest.get())
             visitor.receive(data);
         std::this_thread::sleep_for(20ms);
@@ -140,13 +134,22 @@ void check_mesh(bool observe_timeouts) {
         pump();
     check(host.status(guest).reachable && visitor.status(provider).reachable, "authenticated round trip");
     check(host.status(guest).direct && visitor.status(provider).direct, "direct path");
+    check(visitor.send(request), "direct request");
+    string delivered;
+    deadline = Clock::now() + 5s;
+    while (Clock::now() < deadline && (delivered = host_ip.get()).empty())
+        pump();
+    check(delivered == request && host.send(response), "response flow");
+    deadline = Clock::now() + 5s;
+    while (Clock::now() < deadline && (delivered = guest_ip.get()).empty())
+        pump();
+    check(delivered == response && !opaque.empty(), "direct response");
     auto udp = datagram(b, a, 17, 5555, 7070);
     check(!host.observe_udp(guest, 7070) && !visitor.observe_udp(provider, 8080) &&
               visitor.observe_udp(provider, 7070),
           "UDP checks require a matching grant");
     check(visitor.status(provider).udp == UdpCheck::waiting, "not yet sent");
     check(visitor.send(udp) && visitor.status(provider).udp == UdpCheck::sent, "P2P UDP");
-    string delivered;
     deadline = Clock::now() + 5s;
     while (Clock::now() < deadline && (delivered = host_ip.get()).empty())
         std::this_thread::sleep_for(10ms);
@@ -209,7 +212,8 @@ int main(int argc, char** argv) {
         return 1;
     try {
         check_mesh(timed);
-        std::cout << "PASS: encrypted packet relay, P2P, diagnostics, per-service flows and revocation\n";
+        std::cout << "PASS: signal-only setup, direct IP packets, diagnostics, per-service flows and "
+                     "revocation\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
         return 1;

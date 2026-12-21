@@ -8,13 +8,13 @@ string public_address(const Json& route, const string& domain) {
 }
 
 void Runtime::publish(string name, Target target, const string& protocol, bool open, const string& source,
-                      const string& id, bool rotate) {
+                      const string& id) {
     if (publishing || !online())
         return;
     bool web = website(protocol);
     int outside = web ? 0 : decimal(name);
-    if (!Target::from(target.display()) ||
-        (web ? !label(name)
+    if (!Target::from(target.display(), protocol) ||
+        (web ? !label(name) || !open
              : ((protocol != "tcp" && protocol != "udp") || !mapping_port(outside) ||
                 (!open && !source_address(source))))) {
         error("target");
@@ -33,25 +33,19 @@ void Runtime::publish(string name, Target target, const string& protocol, bool o
             return;
         }
     }
-    string access;
-    if (!open) {
-        access = web ? str(previous, "access") : source;
-        if (web && (rotate || !hex_id(access, 32) || str(previous, "label") != name))
-            access = utf8(random_name());
-    }
-    // Only the local profile holds the internal address and the actual access code.
+    // Keep the private host and its TLS mode exclusively on the publishing device.
     Json settings = {{"id", id},
                      {"revision", revision},
                      {"label", name},
                      {"protocol", protocol},
                      {"port", target.port},
                      {"outside", outside},
-                     {"public", open}};
+                     {"public", open},
+                     {"source", open ? "" : source}};
     publication = settings;
     (*publication)["host"] = target.host;
-    (*publication)["access"] = access;
+    (*publication)["originTls"] = target.tls;
     settings["op"] = "publish";
-    settings["guard"] = web && !open ? sha256(access) : access;
     publishing = true;
     if (!tell(settings)) {
         publication.reset();
@@ -133,7 +127,7 @@ void Runtime::resume_tunnels(const Json& routes) {
                    str(item, "protocol") == str(local, "protocol") &&
                    str(item, "label") == str(local, "label") &&
                    number(item, "port") == number(local, "port") &&
-                   flag(item, "protected") == !str(local, "access").empty();
+                   flag(item, "restricted") == !str(local, "source").empty();
         });
         if (match == routes.end() || profile.target(id).empty()) {
             stop_tunnels(id);
@@ -182,7 +176,9 @@ void Runtime::probe_routes() {
         probe.ticket = ++probe_ticket;
         ++route_workers;
         tasks.start([this, ticket = probe.ticket, local = std::move(local)] {
-            auto health = local_status({str(local, "host"), number(local, "port")}, str(local, "protocol"));
+            auto health =
+                local_status({str(local, "host"), number(local, "port"), flag(local, "originTls")},
+                             str(local, "protocol"));
             post([this, ticket, health, local] {
                 --route_workers;
                 auto id = str(local, "id");
@@ -216,14 +212,14 @@ void Runtime::check_share(const Json& request) {
         return;
     auto domain = str(state, "domain");
     tasks.start([this, id, domain, local, server = profile.address, ticket = generation.load()] {
-        Target target{str(local, "host"), number(local, "port")};
+        Target target{str(local, "host"), number(local, "port"), flag(local, "originTls")};
         auto protocol = str(local, "protocol");
         auto health = local_status(target, protocol);
         int status = 0;
         if (health == "connected" && website(protocol)) {
             try {
                 check(utf8(Endpoint::from(server).host) == domain, "gateway");
-                status = check_site(public_address(local, domain), str(local, "access"));
+                status = check_site(public_address(local, domain));
                 health = (status == 502 || status == 503 || status == 504) ? "gateway" : "http";
             } catch (const std::exception& e) {
                 health = e.what();
@@ -256,7 +252,7 @@ void Runtime::open_stream(const Json& j) {
         return;
     auto stream = std::make_shared<Tunnel>(id);
     streams.push_back(stream);
-    Target target{str(local, "host"), number(local, "port")};
+    Target target{str(local, "host"), number(local, "port"), flag(local, "originTls")};
     tasks.start([this, ticket, stream, target, protocol = str(local, "protocol"), url = profile.address,
                  g = generation.load()] {
         if (!stream->run(Endpoint::from(url), ticket, target, protocol))

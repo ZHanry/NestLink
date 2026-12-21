@@ -10,6 +10,14 @@ struct Call {
     string sid, host, viewer, host_user, viewer_user, host_key, viewer_key, host_nonce, viewer_nonce;
     int64_t deadline{};
     bool live{}, suspended{}, control{}, temporary{};
+    // Ephemeral correlation for bounded, coarse path reports. Never log the SID.
+    unsigned serial{};
+
+    struct Report {
+        unsigned count{};
+        string stage;
+        int round{-1};
+    } host_path, viewer_path;
 };
 
 struct Edge {
@@ -19,10 +27,10 @@ struct Edge {
 
 struct Peer {
     Device device;
-    bool allow{}, ready{}, locked{}, lock_access{};
-    string desktop;
+    bool allow{}, ready{}, locked{};
+    string desktop, lock_state{"off"};
     string assistance;
-    int64_t assist_until{};
+    int64_t assist_until{}, lock_report{};
     int network{};
     IP ip{};
     std::map<string, Edge> links;
@@ -38,7 +46,7 @@ struct Peer {
 struct Route {
     string label, id, device;
     int port;
-    string protocol, guard, revision;
+    string protocol, source, revision;
     string health;
     int64_t checked{}, requested{};
     int status{};
@@ -49,6 +57,7 @@ struct Route {
 class Hub {
     Store& db;
     string domain;
+    unsigned call_count{};
     std::map<string, std::shared_ptr<Peer>> peers;
     std::map<string, Route> routes;
     std::map<string, std::shared_ptr<Call>> calls;

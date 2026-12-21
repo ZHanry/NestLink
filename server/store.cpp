@@ -61,7 +61,7 @@ Store::Store(const string& path, bool initialize) {
         if (initialize) {
             if (app != 0 || format != 0 || !one("SELECT 1 FROM sqlite_schema LIMIT 1").empty())
                 throw std::runtime_error("Initialization requires an empty database");
-        } else if (app != 0x4e4c4e4b || format != 3) {
+        } else if (app != 0x4e4c4e4b || format != 4) {
             throw std::runtime_error("Unrecognized NestLink database. Use a fresh installation.");
         }
         rows("PRAGMA foreign_keys=ON");
@@ -104,10 +104,11 @@ Store::Store(const string& path, bool initialize) {
         CREATE INDEX access_viewer ON access_log(viewer_user,requested DESC);
         CREATE TABLE routes(
           id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE, device TEXT NOT NULL REFERENCES devices ON DELETE CASCADE,
-          port INTEGER NOT NULL, protocol TEXT NOT NULL, guard TEXT NOT NULL,
+          port INTEGER NOT NULL, protocol TEXT NOT NULL CHECK(protocol IN ('https','tcp','udp')),
+          source TEXT NOT NULL CHECK(protocol != 'https' OR source=''),
           revision TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
         PRAGMA application_id=0x4e4c4e4b;
-        PRAGMA user_version=3;
+        PRAGMA user_version=4;
         COMMIT;
     )sql",
                                        nullptr, nullptr, nullptr) != SQLITE_OK)

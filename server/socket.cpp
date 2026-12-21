@@ -10,7 +10,34 @@ class Session final : public Peer, public std::enable_shared_from_this<Session> 
     bool closing{};
     Clock::time_point window = Clock::now();
     unsigned commands{}, events{};
-    size_t received{}, packet_bytes{};
+
+    // Allow one burst of trickled candidates. A call cannot consume the
+    // mesh budget or send a sustained stream through the control socket.
+    struct Budget {
+        int bytes, count, burst;
+        Clock::time_point last = Clock::now();
+
+        explicit Budget(int scale)
+            : bytes(128 * 1024 * scale)
+            , count(192 * scale)
+            , burst(scale) {}
+
+        bool accept(size_t size) {
+            auto now = Clock::now();
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count();
+            if (elapsed >= 100) {
+                int ticks = int(std::min<int64_t>(elapsed / 100, 160));
+                bytes = std::min(128 * 1024 * burst, bytes + 1024 * ticks * burst);
+                count = std::min(192 * burst, count + 2 * ticks * burst);
+                last = now;
+            }
+            if (count <= 0 || size > size_t(bytes))
+                return false;
+            --count;
+            bytes -= int(size);
+            return true;
+        }
+    } call_signals{1}, mesh_signals{4};
 
 public:
     Session(Server& server, Socket&& socket)
@@ -77,28 +104,25 @@ public:
             co_return;
         }
         socket.set_option(ws::stream_base::timeout{10s, 60s, true});
-        socket.read_message_max(max_frame);
+        socket.read_message_max(signal_limit);
         while (!closing) {
             co_await socket.async_read(buffer, use_awaitable);
             if (closing || !server.hub.current(*this))
                 break;
             if (Clock::now() - window >= 1s) {
                 window = Clock::now();
-                packet_bytes = received = commands = events = 0;
+                commands = events = 0;
             }
             auto binary = socket.got_binary();
             auto data = beast::buffers_to_string(buffer.data());
             buffer.consume(buffer.size());
-            if (binary && data.starts_with('P') && data.size() <= network_limit) {
-                packet_bytes += data.size();
-                if (packet_bytes > 32 * 1024 * 1024)
+            if (binary) {
+                if (!signal_packet(data))
                     continue;
-            } else {
-                received += data.size();
-                if (received > 32 * 1024 * 1024)
+                auto& budget = data.front() == 'R' ? call_signals : mesh_signals;
+                if (!budget.accept(data.size()))
                     break;
-            }
-            if (!binary) {
+            } else {
                 if (data.size() > 2048 || ++events > 1200)
                     break;
                 auto op = str(parse(data), "op");

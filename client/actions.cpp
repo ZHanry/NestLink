@@ -25,7 +25,11 @@ wstring explain(const string& code) {
         {"busy", L"设备已有远控会话，请稍后重试。"},
         {"denied", L"请求被拒绝或已取消。"},
         {"timeout", L"等待响应超时，请重试。"},
-        {"locked", L"对方未开启锁屏登录，或 Windows 暂时无法登录。"},
+        {"locked", L"锁屏时不能使用临时协助。"},
+        {"lock_off", L"请在被控电脑的「账号设置」中开启锁屏连接。"},
+        {"lock_service", L"被控电脑的锁屏服务尚未就绪，正在自动重试。"},
+        {"lock_system", L"Windows 要求在被控电脑上确认，完成后可继续。"},
+        {"lock_authorization", L"当前 Windows 会话未授权，请在被控电脑解锁后确认锁屏连接已就绪。"},
         {"assist", L"协助码无效、已用过或已过期。请对方重新生成。"},
         {"revoked", L"对方已撤销访问授权。"},
         {"expired_call", L"上一次远控已经结束。如需继续，请重新连接。"},
@@ -40,7 +44,7 @@ wstring explain(const string& code) {
         {"adapter", L"网卡未能启动，请确认系统授权并重试。"},
         {"route", L"无法分配虚拟地址，请检查本机已有的 VPN 或路由。"},
         {"conflict", L"名称已被使用，请换一个。"},
-        {"protection", L"请先设置访问保护，或主动选择完全公开。"},
+        {"protection", L"请确认公开 HTTPS 网站，或为端口指定允许的来源地址。"},
         {"bind", L"公网端口被占用，已暂停。请编辑隧道，更换端口。"},
         {"target", L"请检查目标地址和网址前缀，前缀最长 32 位。"},
         {"policy", L"当前设备不在授权范围内。"},
@@ -107,8 +111,8 @@ void Window::set_modal(Modal which, string id) {
         }
     }
     if (which == Modal::publish) {
-        share_protocol = "http";
-        share_public = rotate_access = false;
+        share_protocol = "https";
+        share_public = false;
         SendMessageW(edits[2], EM_SETPASSWORDCHAR, 0, 0);
         if (!selection.empty()) {
             auto local = runtime.profile.target(selection);
@@ -116,13 +120,15 @@ void Window::set_modal(Modal which, string id) {
                 if (str(route, "id") != selection)
                     continue;
                 share_protocol = str(route, "protocol");
-                share_public = !flag(route, "protected");
+                share_public = !flag(route, "restricted");
                 bool web = website(share_protocol);
                 set_edit(1, web ? wide(str(route, "label")) : std::to_wstring(number(route, "outside")));
                 if (!local.empty()) {
-                    set_edit(0, wide(Target{str(local, "host"), number(local, "port")}.display()));
+                    set_edit(
+                        0, wide(Target{str(local, "host"), number(local, "port"), flag(local, "originTls")}
+                                    .display()));
                     if (!web)
-                        set_edit(2, wide(str(local, "access")));
+                        set_edit(2, wide(str(local, "source")));
                 }
             }
         }
@@ -174,6 +180,14 @@ void Window::event(const Json& j) {
         validation.clear();
         set_edit(2, L"");
         SetFocus(window);
+    } else if (op == "welcome" && !testing && runtime.profile.allow && !runtime.profile.lock_prompted &&
+               runtime.call == CallState::idle && modal == Modal::none && IsWindowVisible(window) &&
+               local_station() == Station::normal && accessible_desktop()) {
+        set_modal(Modal::lock_setup);
+    } else if (op == "console_ready") {
+        notice(L"锁屏连接已就绪，同账号可在锁屏后连接");
+    } else if (op == "console_unavailable") {
+        notice(L"锁屏服务未就绪，正在重试。若持续失败，请用安装包修复。", true);
     } else if (op == "invite") {
         show_visitor(true);
     } else if (op == "waiting") {
@@ -185,7 +199,7 @@ void Window::event(const Json& j) {
             history.push_back(row);
     } else if (op == "start") {
         show_visitor(false);
-        if (modal == Modal::assist || modal == Modal::waiting)
+        if (modal == Modal::assist || modal == Modal::waiting || modal == Modal::lock_setup)
             set_modal(Modal::none);
         if (runtime.call == CallState::hosting) {
             if (!strip)
@@ -252,12 +266,18 @@ void Window::event(const Json& j) {
 void Window::update_viewer() {
     if (strip)
         InvalidateRect(strip, nullptr, FALSE);
-    viewer.sync(runtime.controlling, runtime.locked, runtime.call == CallState::recovering,
-                runtime.route_label(), runtime.screen, runtime.screen_count, runtime.transfer_label(),
-                runtime.desktop);
+    viewer.sync(runtime.controlling && runtime.direct(), runtime.locked,
+                runtime.call == CallState::recovering, runtime.route_label(), runtime.screen,
+                runtime.screen_count, runtime.transfer_label(),
+                !runtime.direct() ? "negotiating"
+                : runtime.locked && runtime.desktop == "locked" && !runtime.lock_reason.empty()
+                    ? "lock_" + runtime.lock_reason
+                    : runtime.desktop);
 }
 
 void Window::cancel() {
+    if (modal == Modal::lock_setup && !testing && local_input() && !runtime.profile.lock_access)
+        runtime.set_lock_access(false);
     if (modal == Modal::quality && viewer.owner())
         SetForegroundWindow(viewer.owner());
     if (modal == Modal::connection) {
@@ -291,6 +311,18 @@ void Window::primary() {
         return;
     }
     switch (modal) {
+        case Modal::lock_setup: {
+            if (testing || !local_input() || runtime.call != CallState::idle || !runtime.online())
+                return;
+            const bool startup = runtime.profile.remember && !starts_at_login();
+            set_modal(Modal::none);
+            runtime.set_lock_access(true);
+            if (startup && runtime.profile.lock_access && !set_start_at_login(true))
+                notice(L"未能随 Windows 登录启动，请检查 Windows 启动应用设置。", true);
+            else if (runtime.profile.lock_access)
+                notice(L"正在检查锁屏服务…");
+            return;
+        }
         case Modal::connection: {
             auto server = utf8(edit(0));
             std::transform(server.begin(), server.end(), server.begin(),
@@ -313,10 +345,7 @@ void Window::primary() {
             string name = utf8(edit(1));
             std::transform(name.begin(), name.end(), name.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            auto protocol = share_protocol;
-            auto target = Target::from(utf8(edit(0)), &protocol);
-            if (target)
-                share_protocol = protocol;
+            auto target = Target::from(utf8(edit(0)), share_protocol);
             if (runtime.publishing)
                 return;
             bool web = website(share_protocol);
@@ -329,14 +358,14 @@ void Window::primary() {
                 validation = L"公网端口可选 30000 到 30099。";
             else if (!web && !share_public && !source_address(source))
                 validation = L"请填写获准访问的来源 IPv4 地址。";
-            else if (!share_public ||
+            else if (web || !share_public ||
                      (!testing &&
                       MessageBoxW(window,
                                   L"任何人都能访问此入口，网络恢复后会继续开放。请确认服务有独立的访问保护"
                                   L"，且你有权公开它。",
                                   L"确认完全公开？", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES))
-                runtime.publish(name, *target, share_protocol, share_public, source, selection,
-                                rotate_access);
+                runtime.publish(name, *target, share_protocol, web || share_public, web ? "" : source,
+                                selection);
             invalidate();
             return;
         }
@@ -461,25 +490,8 @@ void Window::command(const string& key) {
             return;
         if (runtime.profile.lock_access)
             runtime.set_lock_access(false);
-        else if (local_input()) {
-            const bool startup = runtime.profile.remember && !starts_at_login();
-            wstring description = L"锁屏后，允许同一账号的设备查看并操作这台电脑的 Windows 登录界面。"
-                                  L"仍须使用 Windows 凭据解锁。请只在你自己的电脑上开启。\n\n"
-                                  L"切换用户、注销、退出 NestLink 或暂停远控会停止授权。"
-                                  L"系统提权提示仍需在本机确认。\n\n";
-            if (startup)
-                description +=
-                    L"同时开启随 Windows 登录启动，重新登录系统后自动上线。可在账号设置中关闭。\n\n";
-            else if (!runtime.profile.remember)
-                description += L"未选择保持登录，下次启动后需要先登录 NestLink。\n\n";
-            description += L"启用锁屏连接？";
-            if (MessageBoxW(window, description.c_str(), L"锁屏连接",
-                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
-                runtime.set_lock_access(true);
-                if (startup && runtime.profile.lock_access && !set_start_at_login(true))
-                    notice(L"未能随 Windows 登录启动，请检查 Windows 启动应用设置。", true);
-            }
-        }
+        else if (local_input())
+            set_modal(Modal::lock_setup);
     } else if (action == "startup") {
         if (!testing && !set_start_at_login(!starts_at_login()))
             notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);
@@ -531,19 +543,16 @@ void Window::command(const string& key) {
         set_modal(Modal::remove_device, id);
     else if (action == "new_route" || action == "edit_route")
         set_modal(Modal::publish, id);
-    else if (action == "protocol" && !runtime.publishing) {
+    else if (action == "protocol" && !runtime.publishing && (website(id) || id == "tcp" || id == "udp")) {
         if (website(share_protocol) != website(id))
             set_edit(1, L"");
         share_protocol = id;
         share_public = false;
         validation.clear();
-    } else if (action == "visibility" && !runtime.publishing) {
+    } else if (action == "visibility" && !runtime.publishing && !website(share_protocol)) {
         share_public = id == "public";
         validation.clear();
-    } else if (action == "rotate" && !runtime.publishing) {
-        rotate_access = !rotate_access;
-    } else if (action == "copy_url" || action == "copy_access" || action == "pause_route" ||
-               action == "check_route") {
+    } else if (action == "copy_url" || action == "pause_route" || action == "check_route") {
         if (!runtime.state.contains("tunnels"))
             return;
         for (const auto& route : runtime.state["tunnels"]) {
@@ -551,11 +560,7 @@ void Window::command(const string& key) {
                 continue;
             if (action == "copy_url")
                 copy(wide(public_address(route, str(runtime.state, "domain"))));
-            else if (action == "copy_access") {
-                auto access = str(runtime.profile.target(id), "access");
-                if (hex_id(access, 32))
-                    copy(wide(access));
-            } else if (action == "pause_route")
+            else if (action == "pause_route")
                 runtime.pause_route(route);
             else
                 runtime.tell({{"op", "check_route"}, {"id", id}});
@@ -664,8 +669,9 @@ void Window::key(WPARAM code) {
     } else if (code == VK_RETURN || code == VK_SPACE) {
         if (!focused.empty())
             command(string(focused));
-        else if (code == VK_RETURN && modal != Modal::logout && modal != Modal::remove_network &&
-                 modal != Modal::remove_device && modal != Modal::remove_route)
+        else if (code == VK_RETURN && modal != Modal::lock_setup && modal != Modal::logout &&
+                 modal != Modal::remove_network && modal != Modal::remove_device &&
+                 modal != Modal::remove_route)
             primary();
     }
 }

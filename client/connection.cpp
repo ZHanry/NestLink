@@ -71,18 +71,11 @@ struct Request {
 };
 } // namespace
 
-int check_site(const string& url, const string& access) {
+int check_site(const string& url) {
     auto ep = Endpoint::from(url);
     check(ep.tls, "https");
     auto probe = [&](LPCWSTR verb) {
         Request request(ep, verb, L"/");
-        if (!access.empty()) {
-            check(hex_id(access, 32), "protection");
-            auto header = L"X-NestLink-Access: " + wide(access) + L"\r\n";
-            http_check(
-                WinHttpAddRequestHeaders(request.request.value, header.c_str(), static_cast<DWORD>(-1),
-                                         WINHTTP_ADDREQ_FLAG_REPLACE | WINHTTP_ADDREQ_FLAG_ADD) != FALSE);
-        }
         // Read response headers only. Redirects stay disabled, including on fallback.
         return static_cast<int>(request.send());
     };
@@ -190,6 +183,8 @@ Message Wire::receive(size_t limit) {
 }
 
 bool Link::send(string data, bool binary) {
+    if (binary && !signal_packet(data))
+        return false;
     std::lock_guard lock(mutex);
     if (stopped || !ready)
         return false;

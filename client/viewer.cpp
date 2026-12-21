@@ -142,13 +142,22 @@ void Viewer::paint(HDC dc) {
     if (!picture.width) {
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
         canvas.text({0, 0, width, bounds.bottom / scale},
-                    recovering             ? L"网络暂时中断，正在恢复会话…"
-                    : desktop == "console" ? L"正在连接 Windows 登录界面…"
-                    : desktop == "offline" ? L"等待对方的 Windows 用户会话恢复"
-                    : desktop == "secure"  ? L"请在对方电脑完成系统确认，随后自动继续"
-                    : desktop == "display" ? L"暂时无法获取显示画面，正在重试"
-                    : locked               ? L"对方电脑已锁屏，解锁后自动继续"
-                                           : L"正在等待对方的画面…",
+                    recovering ? L"网络暂时中断，正在恢复会话…"
+                    : desktop == "negotiating"
+                        ? (route == L"直连失败"
+                               ? L"直连失败。请检查双方网络是否允许 UDP，可在连接质量中重试。"
+                           : route == L"直连不可用" ? L"直连不可用，请检查所选网卡"
+                                                    : L"正在建立直连…")
+                    : desktop == "console"            ? L"正在连接 Windows 登录界面…"
+                    : desktop == "offline"            ? L"等待对方的 Windows 用户会话恢复"
+                    : desktop == "secure"             ? L"请在对方电脑完成系统确认，随后自动继续"
+                    : desktop == "display"            ? L"暂时无法获取显示画面，正在重试"
+                    : desktop == "lock_service"       ? L"锁屏服务暂不可用，正在自动恢复…"
+                    : desktop == "lock_system"        ? L"等待 Windows 登录界面，系统确认需在本机完成"
+                    : desktop == "lock_off"           ? L"被控电脑未开启锁屏连接，解锁后自动继续"
+                    : desktop == "lock_authorization" ? L"当前 Windows 会话未授权，需在本机解锁"
+                    : locked                          ? L"对方电脑已锁屏，解锁后自动继续"
+                                                      : L"正在等待对方的画面…",
                     16, white, false, Align::center);
     }
     canvas.rect({0, 0, width, 48}, 0x25263b);
@@ -157,12 +166,15 @@ void Viewer::paint(HDC dc) {
     canvas.rect(quality, 0x403e58, 7);
     canvas.icon(Icon::network, 42, 17, 14, 0x9be8d0);
     canvas.text({60, 8, 80, 32}, route, 13, white, true, Align::center);
-    auto state = wstring(desktop == "console" ? L"Windows 登录" : control ? L"可操作" : L"仅查看");
+    auto state = wstring(desktop == "negotiating" ? L"未连接"
+                         : desktop == "console"   ? L"Windows 登录"
+                         : control                ? L"可操作"
+                                                  : L"仅查看");
     float remaining = width - (displays > 1 ? 557 : 467);
     if (remaining >= 42)
         canvas.text({156, 0, remaining, 48}, remaining > 170 ? state + L"   " + name : state, 13, white,
                     true);
-    if (desktop != "console" && !locked && !recovering) {
+    if (desktop != "console" && desktop != "negotiating" && !locked && !recovering) {
         float offset = displays > 1 ? 391.f : 301.f;
         canvas.rect({width - offset, 8, 80, 32}, share == L"待接收" ? purple : 0x403e58, 7);
         canvas.text({width - offset, 8, 80, 32}, share, 13, white, true, Align::center);
@@ -199,8 +211,8 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(window, &r);
             auto offset = MulDiv(r.right - x, 96, GetDpiForWindow(window));
             auto share_right = displays > 1 ? 311 : 221;
-            if (desktop != "console" && !locked && !recovering && offset >= share_right &&
-                offset <= share_right + 80 && input) {
+            if (desktop != "console" && desktop != "negotiating" && !locked && !recovering &&
+                offset >= share_right && offset <= share_right + 80 && input) {
                 input({{"kind", "share"}});
                 return;
             }

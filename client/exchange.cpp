@@ -74,13 +74,13 @@ void Runtime::finish_transfer(const string& reason, bool cancel) {
     auto t = std::exchange(transfer, {});
     if (cancel)
         if (auto channel = remote.load())
-            channel->tell({{"kind", "cancel"}, {"id", t->id}}, true);
+            channel->tell({{"kind", "cancel"}, {"id", t->id}});
     notify({{"op", "transfer"}, {"status", reason}});
 }
 
 void Runtime::offer(std::shared_ptr<Transfer> pending) {
     auto channel = remote.load();
-    if (!channel || !pending || transfer || !channel->tell(pending->description(), true)) {
+    if (!channel || !pending || transfer || !channel->tell(pending->description())) {
         error("transfer");
         return;
     }
@@ -89,15 +89,16 @@ void Runtime::offer(std::shared_ptr<Transfer> pending) {
 }
 
 void Runtime::share_menu(HWND owner) {
-    if (choosing || !verified || locked || blocked() || desktop == "console" || !accessible_desktop())
+    if (choosing || !verified || !direct_path || locked || blocked() || desktop == "console" ||
+        !accessible_desktop())
         return;
     auto current = transfer;
     auto channel = remote.load();
     if (!channel)
         return;
     auto valid = [&] {
-        return remote.load() == channel && current == transfer && verified && !locked && !blocked() &&
-               desktop != "console" && accessible_desktop();
+        return remote.load() == channel && current == transfer && verified && direct_path && !locked &&
+               !blocked() && desktop != "console" && accessible_desktop();
     };
     choosing = true;
     control.reset();
@@ -149,7 +150,7 @@ void Runtime::share_menu(HWND owner) {
         auto path = current->clipboard ? wstring{} : choose(owner, wide(current->name));
         if (!valid() || (path.empty() && !current->clipboard))
             return;
-        if (!current->accept(path) || !channel->tell({{"kind", "accept"}, {"id", current->id}}, true))
+        if (!current->accept(path) || !channel->tell({{"kind", "accept"}, {"id", current->id}}))
             finish_transfer("failed", true);
         else
             notify({{"op", "transfer"}, {"status", "progress"}});
@@ -165,7 +166,7 @@ void Runtime::exchange_event(const Json& j) {
     if (kind == "offer") {
         if (transfer || choosing || locked || blocked() || desktop == "console" ||
             !(transfer = Transfer::offer(j))) {
-            channel->tell({{"kind", "cancel"}, {"id", id}}, true);
+            channel->tell({{"kind", "cancel"}, {"id", id}});
             return;
         }
         notify({{"op", "transfer"}, {"status", "offer"}});
@@ -198,7 +199,7 @@ void Runtime::exchange_data(string_view packet) {
         finish_transfer("failed", true);
         return;
     }
-    channel->tell({{"kind", "receipt"}, {"id", transfer->id}, {"offset", n}}, true);
+    channel->tell({{"kind", "receipt"}, {"id", transfer->id}, {"offset", n}});
     if (transfer->done())
         finish_transfer("done");
     else if (percent != transfer->percent())

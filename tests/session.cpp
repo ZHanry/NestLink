@@ -16,7 +16,8 @@ bool accessible_desktop() {
     return unlocked && !secure;
 }
 
-bool attached = true, broker_ok = true;
+bool attached = true;
+std::atomic<bool> broker_ok = true;
 int console_inputs{};
 string console_grant;
 
@@ -24,10 +25,15 @@ Station local_station() {
     return !attached ? Station::offline : unlocked ? Station::normal : Station::locked;
 }
 
-ConsolePermit::ConsolePermit() {}
+ConsolePermit::ConsolePermit(std::shared_ptr<ConsoleApproval> previous) {
+    check(broker_ok && (previous || local_station() == Station::normal), "service");
+    approval = previous ? std::move(previous) : std::make_shared<ConsoleApproval>();
+    if (!approval->event)
+        approval->event = Handle(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+}
 
 bool ConsolePermit::alive() const {
-    return broker_ok;
+    return broker_ok && approval && approval->valid();
 }
 
 void ConsoleView::queue(const Json& event, bool) {
@@ -113,6 +119,7 @@ struct Client {
     HWND window{};
     int invites{}, starts{}, resumes{}, connections{}, frames{};
     string error;
+    bool starting{}, resumed{};
     Json history;
 
     explicit Client(const Profile& profile) {
@@ -126,8 +133,13 @@ struct Client {
             if (op == "invite")
                 ++invites;
             if (op == "start") {
+                starting = true;
+                resumed = flag(event, "resumed");
+            }
+            if (op == "rights" && starting) {
+                starting = false;
                 ++starts;
-                if (flag(event, "resumed"))
+                if (resumed)
                     ++resumes;
             }
             if (op == "error")
@@ -241,7 +253,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("native H.264 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
     wait("native direct", [&] { return h.direct() && v.direct(); });
     auto unchanged = v.sid;
-    check(v.set_ice("relay", ""), "switch to relay");
+    check(!v.set_ice("relay", ""), "no legacy relay policy");
+    check(v.set_ice("missing", ""), "switch to unavailable adapter");
     wait("live opt-out", [&] { return !h.direct() && !v.direct() && !h.can_retry_direct(); });
     check(v.set_ice("system", ""), "enable direct");
     wait("live opt-in", [&] { return h.direct() && v.direct(); });
@@ -272,11 +285,17 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.input(key);
     wait("lock screen input", [&] { return console_inputs == 1; });
     check(hex_id(console_grant) && console_grant != last_grant && applied == 1, "lock isolation");
+    auto old_console_grant = console_grant;
     broker_ok = false;
-    wait("service loss", [&] { return v.locked && !h.console_ready(); });
-    broker_ok = true;
+    wait("service loss", [&] { return v.locked && v.lock_reason == "service" && !h.console_ready(); });
     v.input(key);
     check(console_inputs == 1, "retained permission after service loss");
+    broker_ok = true;
+    wait("restore prior session approval while locked",
+         [&] { return h.console_ready() && !v.locked && v.desktop == "console"; });
+    v.input(key);
+    wait("fresh grant after service recovery", [&] { return console_inputs == 2; });
+    check(!console_grant.empty() && old_console_grant != console_grant, "old grant after service restart");
     unlocked = true;
     h.desktop_changed();
     h.set_lock_access(false);
@@ -348,12 +367,16 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("return to signed-in console", [&] { return h.console_ready(); });
     unlocked = false;
     h.desktop_changed();
-    wait("advertised lock", [&] {
+    auto ready_locked = [&] {
         for (auto& d : v.state["devices"])
             if (str(d, "id") == a.id)
-                return flag(d, "locked") && flag(d, "lockAccess");
+                return flag(d, "online") && flag(d, "locked") && str(d, "lockState") == "ready";
         return false;
-    });
+    };
+    wait("advertised lock", ready_locked);
+    h.suspend();
+    check(!h.online() && h.console_ready(), "transport loss revoked console approval");
+    wait("locked host reconnected", [&] { return h.online() && h.console_ready() && ready_locked(); });
     v.ask(a.id);
     wait("trusted locked connection",
          [&] { return viewer.starts == 6 && !v.locked && v.desktop == "console"; });
@@ -380,7 +403,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.desktop_changed();
     wait("temporary sessions cannot operate lock", [&] { return v.locked && v.desktop == "locked"; });
     v.input(key);
-    check(console_inputs == 1, "temporary session reached console");
+    check(console_inputs == 2, "temporary session reached console");
     unlocked = true;
     h.desktop_changed();
     wait("temporary access resumed", [&] { return !v.locked && v.controlling; });

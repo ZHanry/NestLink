@@ -14,35 +14,35 @@ PORT = os.getenv("NESTLINK_TEST_HTTPS", "19242")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe")
 parser.add_argument("--full-size", action="store_true", help="transfer 128 MiB in each direction")
-parser.add_argument("--fallback", action="store_true", help="close the active WebRTC path before input")
+parser.add_argument("--interrupt", action="store_true", help="close the active WebRTC path before input")
 parser.add_argument("--heartbeat", action="store_true", help="drop direct heartbeat echoes on an open path")
 parser.add_argument("--slow", action="store_true", help="delay direct heartbeat echoes by 1.3 s")
 parser.add_argument("--restore", action="store_true", help="allow UDP after the first failed ICE round")
 parser.add_argument("--multipath", action="store_true", help="race local hardware with the system path")
 parser.add_argument("--late-offer", action="store_true", help="fail the first path before accepting the next")
 parser.add_argument("--pinned", action="store_true", help="use only one explicitly allowed physical interface")
-parser.add_argument("--relay", action="store_true", help="disable WebRTC by local browser policy")
+parser.add_argument("--legacy-cache", action="store_true", help="verify removal of cached relay policy")
 parser.add_argument("--blocked", action="store_true", help="force an empty browser UDP candidate set")
 parser.add_argument("--late", action="store_true", help="delay trickled candidates past four seconds")
 parser.add_argument("--motion", action="store_true", help="drop a delta in a continuous H.264 sequence")
 parser.add_argument("--mapped", action="store_true", help="exchange only mapped, translated loopback UDP candidates")
 args = parser.parse_args()
-assert sum([args.slow, args.heartbeat, args.fallback]) <= 1
-args.fallback = args.fallback or args.heartbeat or args.slow
+assert sum([args.slow, args.heartbeat, args.interrupt]) <= 1
+args.interrupt = args.interrupt or args.heartbeat
 full = args.full_size
-no_direct = args.relay or args.blocked
-assert not (no_direct and args.fallback)
+no_direct = args.blocked
+assert not (no_direct and args.interrupt)
 assert not (args.motion and (no_direct or args.heartbeat or args.slow))
 assert not args.late_offer or args.multipath
 assert not (args.multipath and args.pinned)
 assert not (args.restore and (no_direct or args.late))
-assert not (args.mapped and (no_direct or args.multipath or args.pinned))
+assert not (args.mapped and (args.multipath or args.pinned))
 env = {**os.environ, "NESTLINK_SYNTHETIC_HOST": "1", "NESTLINK_TEST_FULL_FILE": "1" if full else "0",
        "NESTLINK_TEST_MULTIPATH": "1" if args.multipath else "0",
        "NESTLINK_TEST_PINNED": "1" if args.pinned else "0",
        "NESTLINK_TEST_MOTION": "1" if args.motion else "0",
-       "NESTLINK_TEST_SWITCHING": "1" if args.motion and args.fallback else "0",
-       "NESTLINK_TEST_RELAY": "1" if no_direct else "0"}
+       "NESTLINK_TEST_SWITCHING": "1" if args.motion and args.interrupt else "0",
+       "NESTLINK_TEST_BLOCKED": "1" if no_direct else "0"}
 
 def wait_until(page, expression, seconds=15):
     # Poll outside the document. No unsafe-eval or CSP bypass on the test console.
@@ -70,9 +70,9 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
     page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
         value: {writeText: async text => { window.copied = text; }}
     })""")
-    if args.relay:
+    if args.legacy_cache:
         page.add_init_script("localStorage.setItem('nestlink.relayOnly', '1')")
-    if args.blocked or args.restore:
+    if (args.blocked or args.restore) and not args.mapped:
         page.add_init_script("""window.allowedPC = window.RTCPeerConnection;
         window.RTCPeerConnection = class extends RTCPeerConnection {
           constructor() { super({iceTransportPolicy:"relay", iceServers:[]}); }
@@ -85,9 +85,32 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
     page.locator("[name=password]").fill(env["NESTLINK_TEST_PASSWORD"])
     page.get_by_role("button", name="登录", exact=True).click()
     page.locator("#workspace").wait_for()
+    if args.legacy_cache:
+        assert not page.evaluate("localStorage.getItem('nestlink.relayOnly')")
+    page.evaluate("""() => {
+        window.signals = window.business = window.checking = 0;
+        const receive = SecureChannel.prototype.receive;
+        SecureChannel.prototype.receive = function(packet, direct) {
+          if (!direct) {
+            ++checking;
+            const iv = concat(new Uint8Array(4), packet.subarray(0, 8));
+            crypto.subtle.decrypt({name:'AES-GCM', iv}, this.rx, packet.subarray(8))
+              .then(data => {
+                const text = decode.decode(data);
+                if (text.startsWith('S') && ['ready','offer','answer','candidate','status','paths',
+                  'retry','pause','failed'].includes(JSON.parse(text.slice(1)).op))
+                  signals += packet.byteLength;
+                else business += packet.byteLength;
+              }).catch(() => business += packet.byteLength).finally(() => --checking);
+          }
+          return receive.call(this, packet, direct);
+        };
+    }""")
     if args.mapped:
         from mapped import translated_ports
         mapped = cleanup.enter_context(translated_ports())
+        if args.blocked or args.restore:
+            mapped.block_peers.set()
         env["NESTLINK_TEST_MAPPING_PORT"] = str(mapped.port)
         page.evaluate(r"""port => {
           stun = 'stun:127.0.0.1:' + port;
@@ -145,28 +168,59 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
         assert child.stdout.readline().strip() == "READY"
         row = page.locator(".row:not(.off)").filter(has_text="Native-Synthetic").first
         row.get_by_role("button", name="连接", exact=True).click()
-        page.get_by_text("1280 × 720").wait_for()
         if no_direct:
-            wait_until(page, "channel?.stage === " + ("'disabled'" if args.relay else "'retry'"), 22)
-            assert page.evaluate("lastFrame === 1 && !channel.direct && !channel.routes.size")
-            print("PASS: relay frame without a direct route", flush=True)
+            wait_until(page, "channel?.stage === 'failed'", 84)
+            assert page.evaluate("""channel.generation === 3 && lastFrame === 0 && !channel.direct &&
+                !channel.routes.size && !inputGrant && !exchange && $('transfer').disabled && !$('cover').hidden""")
+            page.locator("#screen").press("a")
+            page.evaluate("""async () => {
+              channel.tell({kind:'key', key:65});
+              channel.send(utf.encode('B' + 'x'.repeat(4096)));
+              await channel.writer;
+            }""")
+            page.locator("#quality").click()
+            assert "直连失败" in page.locator("#quality-path").inner_text()
+            if args.mapped:
+                wait_until(page, "channel.info.stage === 'failed'")
+                assert page.evaluate("""channel.info.stun === 'mapped' && channel.lastPath.local.has('srflx')
+                    && channel.info.paths[0].added && channel.lastPath.added && !channel.lastPath.responses""")
+                assert mapped.count >= 6 and mapped.blocked > 0 and not mapped.forwarded
+                assert "已获映射 / 已获映射" in page.locator("#quality-details").text_content()
+                assert "未收到 UDP 回应" in page.locator("#cover").text_content()
+                print("PASS: STUN worked on both sides, no peer UDP replies or selected path", flush=True)
+            page.locator("#quality-close").click()
+            wait_until(page, "checking === 0 && signals > 0")
+            assert page.evaluate("business === 0 && !firstFrame && !inputGrant")
+            page.get_by_role("button", name="结束远控").click()
+            out = child.communicate(timeout=12)[0]
+            assert child.returncode == 0 and "application bytes via WSS 0" in out and not errors, (out, errors)
+            print("PASS: three bounded rounds, no frame, no grant, no transfer;", out, flush=True)
+            raise SystemExit(0)
         else:
             if args.restore:
                 wait_until(page, "channel?.stage === 'retry' && channel.info.stage === 'retry'", 20)
-                assert page.evaluate("lastFrame === 1 && !channel.direct && !!channel.info.reason")
-                page.evaluate("() => { window.RTCPeerConnection = window.allowedPC; }")
+                assert page.evaluate("lastFrame === 0 && !channel.direct && !!channel.info.reason")
                 current = page.evaluate("session")
-                page.locator("#quality").click()
-                page.locator("#quality-retry").click()
-                page.locator("#quality-close").click()
+                if args.mapped:
+                    assert mapped.blocked > 0 and not mapped.forwarded
+                    assert page.evaluate("channel.info.stun === 'mapped' && channel.lastPath.local.has('srflx')")
+                    mapped.block_peers.clear()  # let the scheduled second round recover
+                else:
+                    page.evaluate("() => { window.RTCPeerConnection = window.allowedPC; }")
+                    page.locator("#quality").click()
+                    page.locator("#quality-retry").click()
+                    page.locator("#quality-close").click()
                 wait_until(page, "channel.direct && channel.generation >= 2")
                 assert page.evaluate("session") == current
-                print("PASS: UDP restored, manual ICE restart without a new session", flush=True)
+                print("PASS: UDP restored,", "automatic" if args.mapped else "manual",
+                      "ICE restart without a new session", flush=True)
             if args.late:
                 page.wait_for_timeout(4100)
-                assert page.evaluate("lastFrame === 1 && !channel.direct")
+                assert page.evaluate("lastFrame === 0 && !channel.direct")
             wait_until(page, "lastFrame === 2 && channel?.direct && channel.info.direct")
-            assert page.evaluate("channel.active.received > 0 && channel.active.generated > 0")
+            assert page.evaluate("""channel.active.received > 0 && channel.active.generated > 0 &&
+                !!channel.active.pairLocal && !!channel.active.pairRemote &&
+                !!channel.info.pairLocal && !!channel.info.pairRemote && firstFrame && !!inputGrant""")
             if args.mapped:
                 assert page.evaluate("'srflx' === channel.info.pairRemote && channel.info.stun === 'mapped' && !channel.info.lan")
                 assert mapped.forwarded > 0 and mapped.blocked > 0
@@ -181,13 +235,13 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 assert page.evaluate("""channel.info.paths.length >= 2 && channel.info.paths.some(p => p.bound)
                   && channel.info.paths.some(p => !p.bound) && channel.info.paths.filter(p => p.selected).length === 1""")
             print("Selected path", page.evaluate("channel.info.interface"), "LAN", page.evaluate("channel.info.lan"))
-            print("PASS: relay first frame, trickled ICE candidates and direct frame", flush=True)
+            print("PASS: trickled ICE, two selected pairs and direct-only H.264", flush=True)
         page.locator("#quality").click()
         panel = page.locator("#quality-panel")
         panel.wait_for()
         panel.locator("summary").click()
         assert "心跳丢失率" in panel.inner_text() and "STUN 探测" in panel.inner_text()
-        assert ("服务器中继" if no_direct else "直连") in panel.locator("#quality-path").inner_text()
+        assert "直连" in panel.locator("#quality-path").inner_text()
         assert "被控端映射耗时" in panel.inner_text()
         assert "候选" in panel.inner_text()
         page.locator("#quality-copy").click()
@@ -205,7 +259,8 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 page.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/quality-{w}.png")
         page.set_viewport_size(dict(width=1280, height=780))
         page.locator("#quality-close").click()
-        if args.fallback and not args.motion:
+        if (args.interrupt or args.slow) and not args.motion:
+            old_grant = page.evaluate("inputGrant")
             # Wait for the rendered H.264 acknowledgement before dropping only the data path.
             expire = args.mapped and not (args.heartbeat or args.slow)
             current = page.evaluate("""async fault => {
@@ -224,13 +279,18 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             if expire:
                 count = mapped.count
                 mapped.expire.set()
-            wait_until(page, "lastFrame === 3 && !channel.direct")
-            if args.slow or args.heartbeat:
-                expected = "quality" if args.slow else "heartbeat"
-                wait_until(page, f"channel.info.reason === '{expected}'")
+            if args.slow:
+                page.wait_for_timeout(5500)
+                assert page.evaluate("channel.direct && channel.generation === 1 && channel.info.rtt > 1200")
+                print("PASS: high RTT alone does not discard a healthy path", flush=True)
+            else:
+                wait_until(page, "lastFrame === 0 && !channel.direct && !inputGrant && !firstFrame")
+                assert page.locator("#transfer").is_disabled()
                 if args.heartbeat:
+                    wait_until(page, "channel.info.reason === 'heartbeat'")
                     assert page.evaluate("channel.info.loss > 0 && channel.info.lastStage === 'direct'")
-                print("PASS: measured fallback reason", expected, flush=True)
+                wait_until(page, "lastFrame === 4 && channel.direct && channel.generation >= 2 && !!inputGrant", 25)
+                assert page.evaluate("inputGrant") != old_grant
             assert current and page.evaluate("session") == current
         if args.motion:
             current = page.evaluate("session")
@@ -238,29 +298,29 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
               window.drawn = 0;
               window.repair = 0;
               window.blank = 0;
-              window.relayFrames = 0;
+              window.strayFrames = 0;
               window.restoredFrames = 0;
               new MutationObserver(events => {
-                if (!$('cover').hidden || events.some(e => e.oldValue === null)) window.blank++;
+                if (channel?.direct && firstFrame && !$('cover').hidden) window.blank++;
               }).observe($('cover'), {attributeFilter:['hidden'], attributeOldValue:true});
               const tell = channel.tell.bind(channel);
-              channel.tell = (j, relay) => {
+              channel.tell = j => {
                 if (j.kind === 'seen') {
                   window.drawn++;
-                  if (!channel.direct) window.relayFrames++;
-                  else if (window.relayFrames) window.restoredFrames++;
+                  if (!channel.direct) window.strayFrames++;
+                  else if (channel.generation > 1) window.restoredFrames++;
                   if (!$('cover').hidden) window.blank++;
                 }
                 if (j.kind === 'keyframe') window.repair++;
-                return tell(j, relay);
+                return tell(j);
               };
             }""")
         page.locator("#screen").press("a")
         if args.motion:
-            if args.fallback:
+            if args.interrupt:
                 wait_until(page, "lastFrame >= 40 && channel.direct")
                 page.evaluate("async () => { await channel.writer; channel.dc.close(); }")
-                wait_until(page, "relayFrames >= 5")
+                wait_until(page, "!channel.direct && !firstFrame && !inputGrant")
                 wait_until(page, "restoredFrames >= 5 && channel.direct && channel.generation >= 2")
                 assert page.evaluate("session") == current
             if os.getenv("NESTLINK_PREVIEW"):
@@ -268,11 +328,11 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 page.locator("#quality").click()
                 panel.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/quality-motion.png")
                 page.locator("#quality-close").click()
-            last_picture = 210 if args.fallback else 96
+            last_picture = 210 if args.interrupt else 96
             wait_until(page, f"lastFrame === {last_picture} && channel?.direct", 20)
-            assert page.evaluate(f"drawn >= {last_picture - 10} && repair >= 1 && repair < 4 && !blank")
+            assert page.evaluate(f"drawn >= {last_picture - 10} && repair >= 1 && repair < 4 && !blank && !strayFrames")
             print("PASS: continuous H.264, dropped reference, IDR request and recovery",
-                  page.evaluate("({drawn, repair, blank, relayFrames, restoredFrames})"), flush=True)
+                  page.evaluate("({drawn, repair, blank, strayFrames, restoredFrames})"), flush=True)
         page.locator("#transfer").click()
         if full:
             page.set_default_timeout(180000)
@@ -285,13 +345,15 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
         assert filecmp.cmp(source, download.value.path(), shallow=False)
         print("PASS: byte-for-byte comparison in both directions,", source.stat().st_size, "bytes", flush=True)
         page.get_by_role("button", name="关闭", exact=True).click()
-        if args.fallback and not args.motion:
+        if args.interrupt and not args.motion:
             wait_until(page, "lastFrame === 4 && channel.direct && channel.generation >= 2")
             assert page.evaluate("session") == current
             if expire:
                 assert mapped.count >= count + 2
                 print("PASS: silent mapping expiry and new UDP ports at both peers", flush=True)
-            print("PASS: direct → relay → direct with fresh ICE and the original session", flush=True)
+            print("PASS: pause and direct recovery with fresh ICE and input grant", flush=True)
+        wait_until(page, "checking === 0 && signals > 0")
+        assert page.evaluate("business === 0")
         page.get_by_role("button", name="结束远控").click()
         out = child.communicate(timeout=12)[0]
         print(out, flush=True)

@@ -118,19 +118,97 @@ Picture sample() {
     return image;
 }
 
-string record(TestClient& receiver, Cipher& cipher, const string& sid) {
-    for (;;) {
-        auto m = receiver.next();
-        if (m.binary) {
-            CHECK(m.data.starts_with("R" + sid));
-            auto clear = cipher.open(string_view(m.data).substr(17));
-            CHECK(clear);
-            return *clear;
+// Real WSS carries only authenticated negotiation. Every test payload is
+// checked after crossing the selected WebRTC channel in both directions.
+struct DirectCall {
+    TestClient &a, &b;
+    string prefix;
+    std::mutex lock;
+    std::deque<string> to_host, to_viewer;
+    std::optional<Cipher> host_signals, viewer_signals;
+    Channel host, viewer;
+
+    DirectCall(TestClient& a, TestClient& b, const string& sid, const string& context)
+        : a(a)
+        , b(b)
+        , prefix("R" + sid)
+        , host(
+              a.identity, b.identity.public_key, context, a.id, b.id,
+              [this](string data) { return this->a.link.send(prefix + data, true); },
+              [this](string data) {
+                  std::lock_guard guard(lock);
+                  to_host.push_back(std::move(data));
+              })
+        , viewer(
+              b.identity, a.identity.public_key, context, b.id, a.id,
+              [this](string data) { return this->b.link.send(prefix + data, true); },
+              [this](string data) {
+                  std::lock_guard guard(lock);
+                  to_viewer.push_back(std::move(data));
+              }) {
+        IceOptions options;
+        if (int port = decimal(setting(L"NESTLINK_TEST_MAPPING_PORT")); nl::port(port)) {
+            options.server = "127.0.0.1:" + std::to_string(port);
+            options.dns = "literal";
+            host_signals.emplace(a.identity, b.identity.public_key, context, a.id, b.id);
+            viewer_signals.emplace(b.identity, a.identity.public_key, context, b.id, a.id);
+        }
+        host.begin(true, options);
+        viewer.begin(false, options);
+        auto deadline = Clock::now() + 18s;
+        while (Clock::now() < deadline && (!host.direct() || !viewer.direct()))
+            pump();
+        CHECK(host.direct() && viewer.direct());
+        if (host_signals) {
+            for (auto info : {host.diagnostics(), viewer.diagnostics()})
+                CHECK(str(info, "stun") == "mapped" && str(info, "pairRemote") == "srflx" &&
+                      !flag(info, "lan") && !str(info, "pairLocal").empty());
         }
     }
-}
 
-void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Cipher& v, int seconds) {
+    void pump() {
+        auto drain = [&](TestClient& client, Channel& channel, std::optional<Cipher>& signals) {
+            while (auto m = client.poll()) {
+                if (m->binary) {
+                    CHECK(m->data.starts_with(prefix) && signal_packet(m->data));
+                    auto envelope = string_view(m->data).substr(prefix.size());
+                    if (signals) {
+                        // This fixture represents two separate LANs. Don't let same-machine
+                        // host candidates short-circuit the translated UDP endpoints.
+                        auto clear = signals->open(envelope.substr(2));
+                        CHECK(clear && clear->starts_with('S'));
+                        auto message = parse(string_view(*clear).substr(1));
+                        if (str(message, "op") == "candidate" &&
+                            str(message, "candidate").find(" typ srflx") == string::npos)
+                            continue;
+                    }
+                    channel.receive(envelope);
+                }
+            }
+            channel.tick();
+        };
+        drain(a, host, host_signals);
+        drain(b, viewer, viewer_signals);
+        std::this_thread::sleep_for(1ms);
+    }
+
+    string record(bool from_host) {
+        auto until = Clock::now() + 6s;
+        while (Clock::now() < until) {
+            pump();
+            std::lock_guard guard(lock);
+            auto& items = from_host ? to_viewer : to_host;
+            if (!items.empty()) {
+                auto data = std::move(items.front());
+                items.pop_front();
+                return data;
+            }
+        }
+        throw Failure("direct message timeout");
+    }
+};
+
+void soak(DirectCall& call, int seconds) {
     VideoEncoder encoder(setting(L"NESTLINK_TEST_SOFTWARE") == "1");
     VideoDecoder decoder;
     auto source = sample();
@@ -150,8 +228,8 @@ void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Ci
         auto frame = encoder.encode(source, i + 1, 0, i % 90 == 0);
         auto encoded = Clock::now();
         total += frame.size();
-        CHECK(host.link.send("R" + sid + h.seal(frame), true));
-        auto clear = record(viewer, v, sid);
+        CHECK(call.host.send(frame));
+        auto clear = call.record(true);
         CHECK(clear == frame);
         auto view = VideoFrame::parse(clear);
         CHECK(view);
@@ -168,16 +246,16 @@ void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Ci
         auto decoded = Clock::now();
         CHECK(image.width == 1280 && image.height == 720);
         auto seen = "J" + Json{{"kind", "seen"}, {"frame", i + 1}}.dump();
-        CHECK(viewer.link.send("R" + sid + v.seal(seen), true));
-        CHECK(record(host, h, sid) == seen);
+        CHECK(call.viewer.send(seen));
+        CHECK(call.record(false) == seen);
         auto acknowledged = Clock::now();
         encoding.push_back(ms(encoded - t));
         transport.push_back(ms(arrived - encoded + (acknowledged - decoded)));
         decoding.push_back(ms(decoded - arrived));
         if (i % 10 == 0) {
             auto event = Json{{"kind", "move"}, {"x", i % 65536}, {"y", 4567}}.dump();
-            CHECK(viewer.link.send("R" + sid + v.seal("J" + event), true));
-            CHECK(record(host, h, sid) == "J" + event);
+            CHECK(call.viewer.send("J" + event));
+            CHECK(call.record(false) == "J" + event);
         }
         latency.push_back(static_cast<int>(
             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count()));
@@ -203,7 +281,7 @@ void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Ci
 void tls_fixture(const string& url, bool trusted) {
     auto ep = Endpoint::from(url);
     CHECK(ep.tls && ep.host == L"localhost");
-    CHECK(local_status({"127.0.0.1", ep.port}, "https") == (trusted ? "connected" : "certificate"));
+    CHECK(local_status({"127.0.0.1", ep.port, true}, "https") == (trusted ? "connected" : "certificate"));
     auto password = setting(L"NESTLINK_TEST_PASSWORD");
     auto device = test_device(ep, "test");
     if (!trusted) {
@@ -216,8 +294,8 @@ void tls_fixture(const string& url, bool trusted) {
         CHECK(rejected);
         return;
     }
-    CHECK(check_site(url, string(32, 'a')) == 204);
-    CHECK(check_site(url, {}) == 307);
+    CHECK(check_site(url) == 204);
+    CHECK(check_site(url) == 307);
     // Exercise application data (including TLS 1.3 session tickets), not just the handshake.
     {
         auto s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -285,7 +363,7 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         CHECK(physical != options.interfaces.end());
         options.policy = physical->id;
     }
-    bool relay_only = setting(L"NESTLINK_TEST_RELAY") == "1";
+    bool blocked = setting(L"NESTLINK_TEST_BLOCKED") == "1";
     a.link.tell({{"op", "allow"}, {"enabled", true}});
     a.link.tell({{"op", "ping"}});
     a.wait("pong");
@@ -302,7 +380,7 @@ void synthetic_host(const Endpoint& ep, const string& password) {
     bool motion = setting(L"NESTLINK_TEST_MOTION") == "1";
     bool switching = motion && setting(L"NESTLINK_TEST_SWITCHING") == "1";
     int last_picture = switching ? 210 : 96;
-    auto grant = utf8(random_name()).substr(0, 16);
+    string grant;
     std::atomic<int> ack{};
     std::mutex incoming_lock;
     std::deque<string> incoming;
@@ -310,9 +388,23 @@ void synthetic_host(const Endpoint& ep, const string& password) {
     CHECK(!output.empty());
     std::shared_ptr<Transfer> transfer;
     bool dropped = false, sent = false;
+    Cipher check_host(a.identity, str(start, "publicKey"), context, a.id, str(start, "id"));
+    size_t signal_bytes = 0;
+    auto audit = [&](string_view data, Cipher& receiver) {
+        CHECK(data.starts_with("S2"));
+        auto plain = receiver.open(data.substr(2));
+        CHECK(plain && plain->starts_with('S'));
+        auto op = str(parse(string_view(*plain).substr(1)), "op");
+        CHECK(op == "ready" || op == "offer" || op == "answer" || op == "candidate" || op == "status" ||
+              op == "paths" || op == "retry" || op == "pause" || op == "failed");
+        signal_bytes += data.size();
+    };
     Channel channel(
         a.identity, str(start, "publicKey"), context, a.id, str(start, "id"),
-        [&](string data) { return a.link.send("R" + sid + data, true); },
+        [&](string data) {
+            CHECK(data.starts_with("S2"));
+            return a.link.send("R" + sid + data, true);
+        },
         [&](string data) {
             if (data.starts_with('B') || data.starts_with('J')) {
                 std::lock_guard guard(incoming_lock);
@@ -330,10 +422,8 @@ void synthetic_host(const Endpoint& ep, const string& password) {
                 seen = true;
                 ack = number(j, "frame");
             }
-            if (kind == "key" && number(j, "key") == 65 && flag(j, "down") && str(j, "grant") == grant &&
-                number(j, "sequence") > 0)
-                input = true;
         });
+    channel.begin(true, options);
     auto picture = sample();
     VideoEncoder encoder(setting(L"NESTLINK_TEST_SOFTWARE") == "1");
     auto encode = [&](int index, bool key = true) {
@@ -348,29 +438,45 @@ void synthetic_host(const Endpoint& ep, const string& password) {
     Clock::time_point next_motion{};
     std::array<Clock::time_point, 8> sent_at{};
     int timed = 0;
-    auto send_frame = [&](int serial, bool key, bool relay = false) {
+    auto send_frame = [&](int serial, bool key) {
         sent_at[serial % sent_at.size()] = Clock::now();
-        CHECK(channel.send(encode(serial, key), relay));
+        CHECK(channel.send(encode(serial, key)));
     };
     int video_index = 2;
     int skipped = 0;
     bool repaired = false, path_changed = false;
-    auto deadline = Clock::now() + (setting(L"NESTLINK_TEST_FULL_FILE") == "1" ? 360s : 55s);
+    auto deadline = Clock::now() + (setting(L"NESTLINK_TEST_FULL_FILE") == "1" ? 360s : 105s);
     while (Clock::now() < deadline) {
         channel.tick();
         while (auto m = a.poll()) {
-            if (!m->binary && str(parse(m->data), "op") == "ended")
-                throw Failure(verified ? "viewer stopped before direct"
-                                       : "no key confirmation from viewer");
-            if (m->binary && m->data.starts_with("R" + sid))
-                channel.receive(string_view(m->data).substr(17));
+            if (!m->binary && str(parse(m->data), "op") == "ended") {
+                CHECK(blocked && channel.authenticated() && !verified && !started && !channel.direct());
+                CHECK(signal_bytes && !channel.send("V" + string(2048, 'f')) &&
+                      !channel.tell({{"kind", "rights"}}));
+                std::cout << "PASS: blocked UDP, inbound signals " << signal_bytes
+                          << " bytes; application bytes via WSS 0" << std::endl;
+                return;
+            }
+            if (m->binary && m->data.starts_with("R" + sid)) {
+                auto body = string_view(m->data).substr(17);
+                audit(body, check_host);
+                channel.receive(body);
+            }
         }
-        if (verified && !started) {
+        if (verified && !started && channel.direct()) {
             started = true;
-            channel.tell({{"kind", "rights"}, {"grant", grant}, {"control", true}, {"locked", false}},
-                         true);
-            send_frame(1, true, true);
-            channel.begin(true, options);
+            grant = utf8(random_name()).substr(0, 16);
+            CHECK(
+                channel.tell({{"kind", "rights"}, {"grant", grant}, {"control", true}, {"locked", false}}));
+            if (!lost)
+                send_frame(1, true);
+            else {
+                recovered = true;
+                if (switching)
+                    path_changed = true;
+                else
+                    send_frame(4, true);
+            }
         }
         if (int current = ack; current > timed) {
             channel.frame_time(int(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -380,23 +486,16 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             timed = current;
         }
         if (seen && !direct && channel.direct()) {
-            CHECK(!relay_only);
+            CHECK(!blocked);
             direct = true;
             send_frame(2, false);
         } else if (direct && !lost && !channel.direct()) {
             lost = true;
-            if (switching)
-                path_changed = true;
-            else
-                send_frame(3, true);
-        } else if (lost && !recovered && channel.direct()) {
-            recovered = true;
-            if (switching)
-                path_changed = true;
-            else
-                send_frame(4, true);
+            started = verified = false;
+            grant.clear();
+            CHECK(!channel.send("V" + string(4096, 'x')));
         }
-        if (motion && input && (switching || channel.direct()) && video_index < last_picture &&
+        if (motion && input && started && channel.direct() && video_index < last_picture &&
             (path_changed || video_index - ack < 4) && Clock::now() >= next_motion &&
             (!skipped || video_index != skipped + 1 || refresh)) {
             next_motion = Clock::now() + 33ms;
@@ -426,26 +525,29 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         for (auto& data : commands) {
             if (data.front() == 'B') {
                 CHECK(transfer && data.substr(1, 16) == transfer->id);
-                // Simulate a stalled direct path. The first 32 KiB must be retransmitted by relay.
+                // Simulate a stalled direct path. The first 32 KiB must be retransmitted directly.
                 if (!std::exchange(dropped, true))
                     continue;
                 auto n = transfer->receive(string_view(data).substr(17));
                 CHECK(n >= 0);
-                CHECK(channel.tell({{"kind", "receipt"}, {"id", transfer->id}, {"offset", n}}, true));
+                CHECK(channel.tell({{"kind", "receipt"}, {"id", transfer->id}, {"offset", n}}));
                 if (transfer->done()) {
                     transfer = Transfer::send_file(output);
-                    CHECK(transfer && channel.tell(transfer->description(), true));
+                    CHECK(transfer && channel.tell(transfer->description()));
                 }
                 continue;
             }
             auto event = parse(string_view(data).substr(1));
             auto kind = str(event, "kind");
+            if (kind == "key" && number(event, "key") == 65 && flag(event, "down") &&
+                str(event, "grant") == grant && !grant.empty() && number(event, "sequence") > 0)
+                input = true;
             if (kind == "offer") {
-                CHECK(input && (relay_only ? ack == 1 && !direct : ack >= 2 && direct) && !transfer);
+                CHECK(input && ack >= 2 && direct && !transfer);
                 transfer = Transfer::offer(event);
                 CHECK(transfer && !transfer->clipboard && transfer->size > 4 * chunk);
                 CHECK(transfer->accept(output));
-                CHECK(channel.tell({{"kind", "accept"}, {"id", transfer->id}}, true));
+                CHECK(channel.tell({{"kind", "accept"}, {"id", transfer->id}}));
             } else if (kind == "accept" || kind == "receipt") {
                 CHECK(transfer && str(event, "id") == transfer->id);
                 auto offset = kind == "accept" ? -1 : number(event, "offset");
@@ -459,12 +561,12 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             }
         }
         if (transfer && !transfer->incoming) {
-            CHECK(transfer->retry(Clock::now(), [&](string packet) { return channel.send(packet, true); }));
+            CHECK(transfer->retry(Clock::now(), [&](string packet) { return channel.send(packet); }));
             if (transfer->done()) {
                 if (motion)
                     CHECK(repaired && ack == last_picture && (!switching || (lost && recovered)));
-                std::cout << "PASS: WebCrypto, CNG, relay, H.264, input and two-way file retry; direct="
-                          << direct << " fallback=" << lost << " recovered=" << recovered << std::endl;
+                std::cout << "PASS: WebCrypto, CNG, direct H.264, input and two-way file retry; direct="
+                          << direct << " interrupted=" << lost << " recovered=" << recovered << std::endl;
                 // Allow the browser to save the completed file before ending the call.
                 a.wait("ended");
                 return;
@@ -525,7 +627,7 @@ void network_link(const Endpoint& ep, const string& password) {
         return bytes;
     };
     auto expected = packet(12000);
-    std::atomic<int> delivered{}, relayed{};
+    std::atomic<int> delivered{}, signals{};
     Mesh provider(
         a.identity, a.id, "admin", {}, local, net,
         [&](string bytes) { return a.link.send(std::move(bytes), true); },
@@ -538,14 +640,14 @@ void network_link(const Endpoint& ep, const string& password) {
         [&](string bytes) {
             if (bytes.find(string(30, 'x')) != string::npos)
                 return false;
-            ++relayed;
+            ++signals;
             return b.link.send(std::move(bytes), true);
         },
         [](string) {});
     auto x = a.wait("pair"), y = b.wait("pair");
     CHECK(a.link.tell(provider.invitation(x)) && b.link.tell(visitor.invitation(y)));
     CHECK(provider.begin(a.wait("pair_start")) && visitor.begin(b.wait("pair_start")));
-    CHECK(!visitor.send(packet(12001)) && visitor.send(expected));
+    CHECK(!visitor.send(packet(12001)) && !visitor.send(expected));
     auto pump = [](TestClient& client, Mesh& mesh) {
         while (auto message = client.poll()) {
             if (message->binary)
@@ -557,25 +659,25 @@ void network_link(const Endpoint& ep, const string& password) {
     };
     auto deadline = Clock::now() + 16s;
     while (Clock::now() < deadline &&
-           (!delivered || !visitor.status(a.id).direct || !provider.status(b.id).direct)) {
+           (!visitor.status(a.id).reachable || !provider.status(b.id).reachable)) {
         pump(a, provider);
         pump(b, visitor);
         std::this_thread::sleep_for(20ms);
     }
-    CHECK(delivered == 1 && relayed > 0 && visitor.status(a.id).direct && provider.status(b.id).direct);
-    int count = relayed;
+    CHECK(!delivered && signals > 0 && visitor.status(a.id).direct && provider.status(b.id).direct);
+    int count = signals;
     CHECK(visitor.send(expected));
     deadline = Clock::now() + 4s;
-    while (Clock::now() < deadline && delivered < 2)
+    while (Clock::now() < deadline && delivered < 1)
         std::this_thread::sleep_for(10ms);
-    CHECK(delivered == 2 && relayed == count);
+    CHECK(delivered == 1 && signals == count);
     a.link.tell({{"op", "revoke_service"}, {"id", service}, {"network", net}});
     provider.remove(str(a.wait("unpair"), "sid"));
     visitor.remove(str(b.wait("unpair"), "sid"));
     CHECK(str(b.wait("left"), "reason") == "revoked" && !visitor.send(expected));
     a.link.tell({{"op", "delete_network"}, {"network", net}});
     a.wait("left");
-    std::cout << "PASS: cross-account enrollment, scoped encrypted IPv4 relay, direct transfer and live "
+    std::cout << "PASS: cross-account enrollment, scoped direct IPv4 transfer and live "
                  "revocation\n";
 }
 
@@ -607,14 +709,16 @@ void integration(const string& url) {
     auto viewer_start = b.wait("start");
     CHECK(str(host_start, "role") == "host" && str(viewer_start, "role") == "viewer");
     auto context = "call/" + sid + "/" + first + "/" + second;
-    Cipher h(a.identity, str(host_start, "publicKey"), context, a.id, b.id);
-    Cipher v(b.identity, str(viewer_start, "publicKey"), context, b.id, a.id);
-    auto frame = string(240000, 'p');
-    CHECK(a.link.send("R" + sid + h.seal(frame), true));
-    CHECK(record(b, v, sid) == frame);
-    auto duration = decimal(setting(L"NESTLINK_SOAK_SECONDS"));
-    if (duration > 0)
-        soak(a, b, sid, h, v, duration);
+    {
+        DirectCall call(a, b, sid, context);
+        auto frame = string(240000, 'p');
+        CHECK(call.host.send(frame));
+        CHECK(call.record(true) == frame);
+        CHECK(call.viewer.send("test reply") && call.record(false) == "test reply");
+        auto duration = decimal(setting(L"NESTLINK_SOAK_SECONDS"));
+        if (duration > 0)
+            soak(call, duration);
+    }
     b.link.tell({{"op", "end"}, {"sid", sid}});
     a.wait("ended");
     int port_number = decimal(setting(L"NESTLINK_TEST_PORT"));
@@ -622,10 +726,10 @@ void integration(const string& url) {
         Target target{"127.0.0.1", port_number};
         auto protocol = setting(L"NESTLINK_TEST_MAPPING");
         if (protocol.empty())
-            protocol = "http";
+            protocol = "https";
         else
             CHECK((protocol == "tcp" || protocol == "udp") && !ep.tls && ep.host == L"127.0.0.1");
-        if (protocol == "http")
+        if (protocol == "https")
             CHECK(reachable(target));
         a.link.tell({{"op", "publish"},
                      {"protocol", protocol},
@@ -722,12 +826,17 @@ int main() {
             closesocket(v6);
         }
         CHECK(Target::from("3000")->display() == "localhost:3000");
-        string protocol = "http";
-        CHECK(Target::from(" HTTPS://LOCALHOST:8443/ ", &protocol)->display() == "localhost:8443");
-        CHECK(protocol == "https" && Target::from("http://192.168.1.1/")->port == 80);
-        CHECK(Target::from("https://[::1]")->display() == "[::1]:443");
-        protocol = "udp";
-        CHECK(!Target::from("http://localhost", &protocol));
+        CHECK(!Target::from("23062", "http"));
+        CHECK(Target::from("23062")->display() == "localhost:23062");
+        CHECK(!Target::from("23062")->tls && !Target::from("http://localhost:23062")->tls);
+        CHECK(Target::from(" HTTPS://LOCALHOST:8443/ ")->display() == "https://localhost:8443");
+        CHECK(Target::from("http://192.168.1.1/")->port == 80);
+        CHECK(Target::from("https://[::1]")->display() == "https://[::1]:443");
+        for (auto mode : {"tcp", "udp"}) {
+            CHECK(!Target::from("http://localhost", mode));
+            CHECK(!Target::from("https://localhost:8443", mode));
+            CHECK(!Target::from("127.0.0.1:8443", mode)->tls);
+        }
         for (auto valid :
              {"10.10.1.13:80", "172.16.0.1:1", "172.31.0.1:65535", "192.168.1.25:3000", "127.0.0.1:4000"}) {
             auto target = Target::from(valid);

@@ -1,7 +1,39 @@
 
 #include "hub.hpp"
+#include <iostream>
 
 namespace nl {
+namespace {
+// Never print peer-provided text, SDP, names, addresses, tokens or session IDs.
+// These are client observations, not proof of delivery or authorization.
+void report_path(Call& call, const Device& device, const Json& message) {
+    bool host = device.id == call.host;
+    auto& previous = host ? call.host_path : call.viewer_path;
+    auto stage = str(message, "stage");
+    int round = number(message, "round");
+    if (!call.live || call.suspended || previous.count >= 12 || round < 0 || round > 9999 ||
+        (stage != "direct" && stage != "retry" && stage != "failed" && stage != "disabled") ||
+        (previous.stage == stage && previous.round == round))
+        return;
+    previous = {previous.count + 1, stage, round};
+    const auto reason = str(message, "reason");
+    const char* failure = "none";
+    for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "stalled", "network",
+                      "unsupported", "pair", "interface", "timeout", "signaling"})
+        if (stage != "direct" && reason == name)
+            failure = name;
+    auto count = [&](const char* key) { return std::clamp(number(message, key, 0), 0, 144); };
+    std::clog << "NestLink path call=" << call.serial << " side="
+              << (host         ? "host"
+                  : device.web ? "browser"
+                               : "viewer")
+              << " round=" << round << " stage=" << stage << " reason=" << failure
+              << " mapped=" << flag(message, "mapped") << " generated=" << count("generated")
+              << " received=" << count("received") << " added=" << count("added")
+              << " paired=" << flag(message, "paired") << " open=" << flag(message, "open") << std::endl;
+}
+} // namespace
+
 std::shared_ptr<Call> Hub::pending(const string& device) const {
     for (const auto& [sid, c] : calls)
         if (c->host == device || c->viewer == device)
@@ -91,13 +123,22 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
     }
     if (op == "allow") {
         require(!d.web, "forbidden");
+        auto previous = p.locked ? p.lock_state : "";
         p.allow = flag(j, "enabled");
         p.locked = flag(j, "locked");
         p.desktop = str(j, "desktop");
         if (!p.locked || (p.desktop != "secure" && p.desktop != "display" && p.desktop != "offline" &&
                           p.desktop != "locked"))
             p.desktop.clear();
-        p.lock_access = p.desktop == "locked" && flag(j, "lockAccess");
+        auto lock = str(j, "lockState");
+        if (lock != "ready" && lock != "service" && lock != "authorization" && lock != "system")
+            lock = "off";
+        p.lock_state = p.allow ? lock : "off";
+        if (p.locked && p.allow && p.lock_state != previous && p.lock_report <= now()) {
+            p.lock_report = now() + 5;
+            std::clog << "NestLink console desktop=" << (p.desktop.empty() ? "unknown" : p.desktop)
+                      << " status=" << p.lock_state << std::endl;
+        }
         if (!p.allow) {
             p.assistance.clear();
             if (p.call && p.call->host == d.id)
@@ -136,10 +177,17 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         const auto& target = host->device;
         require(host->allow, "disabled");
         require(!host->call, "busy");
-        if (host->locked)
-            require(host->lock_access && !temporary, "locked");
+        if (host->locked) {
+            require(!temporary, "locked");
+            require(host->desktop != "offline", "offline");
+            require(host->desktop == "locked" && host->lock_state != "system", "lock_system");
+            require(host->lock_state != "service", "lock_service");
+            require(host->lock_state != "authorization", "lock_authorization");
+            require(host->lock_state == "ready", "lock_off");
+        }
         auto c = std::make_shared<Call>();
         c->sid = random_hex();
+        c->serial = ++call_count;
         c->host = target.id;
         c->viewer = d.id;
         c->host_user = target.user;
@@ -182,7 +230,9 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
     auto c = p.call;
     if (!c || c->sid != str(j, "sid"))
         return;
-    if (op == "end")
+    if (op == "path")
+        report_path(*c, d, j);
+    else if (op == "end")
         end(c, "closed");
     else if (op == "answer") {
         require(c->host == d.id && !c->live, "forbidden");

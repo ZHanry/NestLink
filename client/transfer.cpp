@@ -167,7 +167,7 @@ bool Transfer::reply(int received, const std::function<bool(string)>& send) {
 bool Transfer::retry(Clock::time_point now, const std::function<bool(string)>& send) {
     if (incoming || complete || retry_at == Clock::time_point{} || now < retry_at)
         return true;
-    // One replay over the ordered relay per stalled window. The receiver de-duplicates offsets.
+    // One direct retry per stalled window. The receiver de-duplicates offsets.
     retry_at = {};
     for (auto& [at, block] : blocks)
         if (!send(block))

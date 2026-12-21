@@ -1,5 +1,6 @@
 #include "console.hpp"
 #include <wtsapi32.h>
+#include <aclapi.h>
 
 namespace nl::win {
 namespace {
@@ -155,6 +156,57 @@ Handle start_console(DWORD session, DWORD client, const string& nonce, DWORD& pi
     return job;
 }
 
+// A read-only event handle survives a broker crash while its authorized
+// client lives. A new logon, a recycled PID, or another executable cannot
+// reuse it. The event contains no keys, account settings or Windows secrets.
+struct Approval {
+    Handle event;
+
+    ~Approval() {
+        if (event && revoked)
+            SetEvent(event.value);
+    }
+
+    void verify(Pipe& pipe, DWORD session, DWORD pid, HANDLE client, LUID logon) {
+        FILETIME created{}, exited{}, kernel{}, user{};
+        check(GetProcessTimes(client, &created, &exited, &kernel, &user) != FALSE, "service");
+        auto prefix = string("Global\\NestLink-Approval-") + std::to_string(session) + "-" +
+                      std::to_string(pid) + "-" + std::to_string(created.dwHighDateTime) + "-" +
+                      std::to_string(created.dwLowDateTime) + "-" + std::to_string(logon.HighPart) + "-" +
+                      std::to_string(logon.LowPart) + "-";
+        auto request = pipe.receive(stop.value, 2000);
+        if (request == "new") {
+            check(station(session) == Station::normal && !revoked, "authorization");
+            request = prefix + utf8(random_name());
+            PSECURITY_DESCRIPTOR security{};
+            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                      L"O:SYD:P(A;;GA;;;SY)(A;;0x00100000;;;IU)", SDDL_REVISION_1, &security, nullptr),
+                  "service");
+            SECURITY_ATTRIBUTES sa{sizeof(sa), security, FALSE};
+            auto h = CreateEventW(&sa, TRUE, FALSE, wide(request).c_str());
+            auto error = GetLastError();
+            LocalFree(security);
+            event = Handle(h);
+            check(h && error != ERROR_ALREADY_EXISTS, "service");
+        } else {
+            check(request.starts_with(prefix) && hex_id(string_view(request).substr(prefix.size()), 32),
+                  "authorization");
+            event = Handle(
+                OpenEventW(READ_CONTROL | SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, wide(request).c_str()));
+            check(bool(event), "authorization");
+            PSID owner{};
+            PSECURITY_DESCRIPTOR security{};
+            auto result = GetSecurityInfo(event.value, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &owner,
+                                          nullptr, nullptr, nullptr, &security);
+            bool trusted = result == ERROR_SUCCESS && owner && IsWellKnownSid(owner, WinLocalSystemSid);
+            LocalFree(security);
+            check(trusted && WaitForSingleObject(event.value, 0) == WAIT_TIMEOUT, "authorization");
+        }
+        check(!revoked && station(session) != Station::offline && pipe.send(request, stop.value),
+              "service");
+    }
+};
+
 void serve(Pipe& control) {
     ULONG pid{}, session{};
     check(GetNamedPipeClientProcessId(control.pipe.value, &pid) &&
@@ -167,7 +219,8 @@ void serve(Pipe& control) {
     revoked = unlocked = false;
     attached = session;
     const auto logon = signed_in_user(session, client.value);
-    check(station(session) == Station::normal && !revoked && control.send("ok", stop.value), "service");
+    Approval approval;
+    approval.verify(control, session, pid, client.value, logon);
     Handle job;
     for (;;) {
         HANDLE waits[] = {stop.value, client.value, changed.value, control.read()};
@@ -175,8 +228,10 @@ void serve(Pipe& control) {
         if (ready < WAIT_OBJECT_0 + 2 || ready >= WAIT_OBJECT_0 + 4 || revoked)
             return;
         auto state = station(session);
-        if (state == Station::offline)
+        if (state == Station::offline) {
+            revoked = true;
             return;
+        }
         if (unlocked.exchange(false) || state != Station::locked)
             job.reset();
         if (ready == WAIT_OBJECT_0 + 2)

@@ -11,7 +11,7 @@ struct Mesh::Member {
     std::atomic<bool> observing{};
     std::array<unsigned short, 8> ports{};
     unsigned cursor{};
-    string challenge;
+    string challenge, pending_answer;
     Connectivity progress{}, shown{};
 
     Member(const Json& event, IP peer)
@@ -50,7 +50,13 @@ struct Mesh::Member {
     void received(string bytes, IP local, const Channel::Receiver& deliver) {
         if (bytes.size() == 17 && bytes[0] == 'Q') {
             bytes[0] = 'A';
-            channel->send(bytes);
+            // The peer's first request can follow its nomination marker
+            // before our next UI tick publishes the same selected channel.
+            if (!channel->direct()) {
+                std::lock_guard guard(lock);
+                pending_answer = std::move(bytes);
+            } else
+                channel->send(bytes);
         } else if (bytes.size() == 17 && bytes[0] == 'A') {
             std::lock_guard guard(lock);
             if (string_view(bytes).substr(1) != challenge)
@@ -59,7 +65,7 @@ struct Mesh::Member {
             progress.checked = progress.reachable = true;
             auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sent);
             progress.latency = std::max(1, static_cast<int>(delay.count()));
-        } else if (bytes.starts_with('I')) {
+        } else if (bytes.starts_with('I') && channel->direct()) {
             auto payload = string_view(bytes).substr(1);
             IP source{};
             if (packet(payload, local, false, &source) && source == address &&
@@ -80,8 +86,8 @@ struct Mesh::Member {
         }
         channel->tick();
         auto now = Clock::now();
-        string ping;
-        bool changed = false, fallback = false;
+        string ping, answer;
+        bool changed = false, stalled = false;
         {
             std::lock_guard guard(lock);
             if (observing && now >= observe_until) {
@@ -90,20 +96,26 @@ struct Mesh::Member {
                 observing = false;
             }
             if (!challenge.empty() && now - sent >= 3s) {
-                fallback = progress.direct;
-                if (!fallback) {
-                    progress.checked = true;
-                    progress.reachable = false;
-                }
+                stalled = progress.direct;
+                progress.checked = true;
+                progress.reachable = false;
                 challenge.clear();
                 next = now;
             }
-            bool direct = channel->direct();
+            bool direct = channel->direct() && !stalled;
             if (progress.direct != direct) {
                 progress.direct = direct;
+                challenge.clear();
+                progress.checked = progress.reachable = false;
                 next = now;
             }
-            if (now >= next && challenge.empty()) {
+            if (!direct)
+                progress.checked = channel->phase() == "failed" || channel->phase() == "disabled";
+            if (direct)
+                answer.swap(pending_answer);
+            else if (channel->phase() != "heartbeat")
+                pending_answer.clear();
+            if (direct && now >= next && challenge.empty()) {
                 challenge = utf8(random_name()).substr(0, 16);
                 ping = "Q" + challenge;
                 sent = now;
@@ -114,16 +126,18 @@ struct Mesh::Member {
                 changed = true;
             }
         }
-        if (fallback)
-            channel->fallback();
+        if (stalled)
+            channel->interrupt();
+        if (!answer.empty())
+            channel->send(answer);
         if (!ping.empty())
-            channel->send(ping, fallback);
+            channel->send(ping);
         return changed;
     }
 };
 
 Mesh::Mesh(const Identity& identity, string id, string user, IceOptions options, IP local, int network,
-           Channel::Relay forward, Channel::Receiver deliver)
+           Channel::Signaler forward, Channel::Receiver deliver)
     : identity(identity)
     , device(std::move(id))
     , user(std::move(user))
@@ -226,7 +240,7 @@ void Mesh::stop() {
 }
 
 bool Mesh::receive(string_view message) {
-    if (!message.starts_with('P') || message.size() <= 1 + sid_size + 24 || message.size() > network_limit)
+    if (!signal_packet(message) || message.front() != 'P')
         return true;
     std::shared_ptr<Channel> active;
     {
@@ -255,14 +269,14 @@ bool Mesh::send(string bytes) {
                 break;
             }
     }
-    if (!target || !target->policy.permit(bytes, true))
+    if (!target || !target->channel->direct() || !target->policy.permit(bytes, true))
         return false;
     target->observe(bytes, true);
     return target->channel->send("I" + bytes);
 }
 
 bool Mesh::tick() {
-    // Session lifecycle is owned by the UI thread. Adapter and relay threads only read the index.
+    // Session lifecycle is owned by the UI thread. Adapter and signaling threads only read the index.
     std::vector<std::shared_ptr<Member>> list;
     {
         std::lock_guard guard(lock);
@@ -277,6 +291,8 @@ bool Mesh::tick() {
 
 void Mesh::probe(const string& id) {
     if (auto m = peer(id)) {
+        if (m->channel && m->channel->phase() == "failed")
+            m->channel->configure(ice, true);
         std::lock_guard guard(m->lock);
         m->next = {};
         m->challenge.clear();

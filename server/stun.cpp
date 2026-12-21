@@ -42,7 +42,7 @@ awaitable<void> Server::binding() {
     if (!ec)
         socket.bind({Udp::v4(), static_cast<unsigned short>(hub.stun_port)}, ec);
     if (ec) {
-        std::cerr << "NestLink: optional STUN socket unavailable; using local ICE and relay\n";
+        std::cerr << "NestLink: optional STUN socket unavailable; only local ICE candidates available\n";
         hub.stun_port = 0;
         co_return;
     }
