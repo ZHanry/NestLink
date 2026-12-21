@@ -131,29 +131,49 @@ string record(TestClient& receiver, Cipher& cipher, const string& sid) {
 }
 
 void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Cipher& v, int seconds) {
-    VideoEncoder encoder;
+    VideoEncoder encoder(setting(L"NESTLINK_TEST_SOFTWARE") == "1");
     VideoDecoder decoder;
     auto source = sample();
     auto start = Clock::now();
     int i = 0;
     size_t total = 0;
-    std::vector<int> latency;
+    std::vector<int> latency, encoding, decoding, transport;
+    int hardware = 0, switches = 0;
+    bool previous_hardware = false;
+    auto ms = [](auto delay) {
+        return int(std::chrono::duration_cast<std::chrono::milliseconds>(delay).count());
+    };
     while (Clock::now() - start < std::chrono::seconds(seconds)) {
         auto t = Clock::now();
         for (unsigned y = 120; y < 440; ++y)
             memset(source.bgra.data() + (y * source.width + (i * 13) % 1100) * 4, i % 255, 150 * 4);
         auto frame = encoder.encode(source, i + 1, 0, i % 90 == 0);
+        auto encoded = Clock::now();
         total += frame.size();
         CHECK(host.link.send("R" + sid + h.seal(frame), true));
         auto clear = record(viewer, v, sid);
         CHECK(clear == frame);
         auto view = VideoFrame::parse(clear);
         CHECK(view);
+        if (view->hardware != previous_hardware) {
+            CHECK(view->key);
+            previous_hardware = view->hardware;
+            ++switches;
+            std::cout << "frame " << i + 1 << ": " << (view->hardware ? "GPU" : "software") << " IDR at "
+                      << ms(Clock::now() - start) << " ms" << std::endl;
+        }
+        hardware += view->hardware;
+        auto arrived = Clock::now();
         auto image = decoder.decode(*view);
+        auto decoded = Clock::now();
         CHECK(image.width == 1280 && image.height == 720);
         auto seen = "J" + Json{{"kind", "seen"}, {"frame", i + 1}}.dump();
         CHECK(viewer.link.send("R" + sid + v.seal(seen), true));
         CHECK(record(host, h, sid) == seen);
+        auto acknowledged = Clock::now();
+        encoding.push_back(ms(encoded - t));
+        transport.push_back(ms(arrived - encoded + (acknowledged - decoded)));
+        decoding.push_back(ms(decoded - arrived));
         if (i % 10 == 0) {
             auto event = Json{{"kind", "move"}, {"x", i % 65536}, {"y", 4567}}.dump();
             CHECK(viewer.link.send("R" + sid + v.seal("J" + event), true));
@@ -163,12 +183,21 @@ void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Ci
             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count()));
         if (++i % 300 == 0)
             std::cout << "frames " << i << ", last " << latency.back() << " ms" << std::endl;
-        std::this_thread::sleep_until(t + 33ms);
+        video_wait_until(t + 33ms);
     }
-    std::sort(latency.begin(), latency.end());
+    auto report = [](const char* stage, std::vector<int>& samples) {
+        std::cout << stage << " first " << samples.front();
+        std::sort(samples.begin(), samples.end());
+        std::cout << ", p50/p95/max (ms) " << samples[samples.size() / 2] << "/"
+                  << samples[samples.size() * 95 / 100] << "/" << samples.back() << std::endl;
+    };
+    report("encoding", encoding);
+    report("transport + acknowledgement", transport);
+    report("decoding", decoding);
+    report("total", latency);
     std::cout << "PASS " << seconds << " s, " << i << " synthetic H.264 frames, " << total / i
-              << " bytes, p50/p95/max (ms) " << latency[latency.size() / 2] << "/"
-              << latency[latency.size() * 95 / 100] << "/" << latency.back() << std::endl;
+              << " bytes/frame, " << hardware << " GPU frames, " << switches << " switches" << std::endl;
+    CHECK(switches <= 2);
 }
 
 void tls_fixture(const string& url, bool trusted) {
@@ -245,8 +274,17 @@ void synthetic_host(const Endpoint& ep, const string& password) {
     options.interfaces = network_interfaces();
     options.server = str(welcome, "stunServer");
     CHECK(options.server.empty() || options.server.starts_with("127.0.0.1:"));
+    if (int port = decimal(setting(L"NESTLINK_TEST_MAPPING_PORT")); nl::port(port))
+        options.server = "127.0.0.1:" + std::to_string(port);
+    options.dns = stun_resolution(options.server);
     if (setting(L"NESTLINK_TEST_MULTIPATH") == "1")
         options.policy = "auto";
+    if (setting(L"NESTLINK_TEST_PINNED") == "1") {
+        auto physical = std::find_if(options.interfaces.begin(), options.interfaces.end(),
+                                     [](const auto& card) { return card.physical(); });
+        CHECK(physical != options.interfaces.end());
+        options.policy = physical->id;
+    }
     bool relay_only = setting(L"NESTLINK_TEST_RELAY") == "1";
     a.link.tell({{"op", "allow"}, {"enabled", true}});
     a.link.tell({{"op", "ping"}});
@@ -262,6 +300,8 @@ void synthetic_host(const Endpoint& ep, const string& password) {
     auto context = "call/" + sid + "/" + str(start, "viewerNonce") + "/" + host_nonce;
     std::atomic<bool> verified{}, seen{}, input{}, refresh{};
     bool motion = setting(L"NESTLINK_TEST_MOTION") == "1";
+    bool switching = motion && setting(L"NESTLINK_TEST_SWITCHING") == "1";
+    int last_picture = switching ? 210 : 96;
     auto grant = utf8(random_name()).substr(0, 16);
     std::atomic<int> ack{};
     std::mutex incoming_lock;
@@ -305,9 +345,16 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         return data;
     };
     bool started = false, direct = false, lost = false, recovered = false;
-    Clock::time_point sent_at, next_motion{};
+    Clock::time_point next_motion{};
+    std::array<Clock::time_point, 8> sent_at{};
+    int timed = 0;
+    auto send_frame = [&](int serial, bool key, bool relay = false) {
+        sent_at[serial % sent_at.size()] = Clock::now();
+        CHECK(channel.send(encode(serial, key), relay));
+    };
     int video_index = 2;
-    bool repaired = false;
+    int skipped = 0;
+    bool repaired = false, path_changed = false;
     auto deadline = Clock::now() + (setting(L"NESTLINK_TEST_FULL_FILE") == "1" ? 360s : 55s);
     while (Clock::now() < deadline) {
         channel.tick();
@@ -322,37 +369,54 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             started = true;
             channel.tell({{"kind", "rights"}, {"grant", grant}, {"control", true}, {"locked", false}},
                          true);
-            sent_at = Clock::now();
-            CHECK(channel.send(encode(1), true));
+            send_frame(1, true, true);
             channel.begin(true, options);
         }
-        if (seen && sent_at != Clock::time_point{}) {
-            channel.frame_time(
-                int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sent_at).count()),
-                false);
-            sent_at = {};
+        if (int current = ack; current > timed) {
+            channel.frame_time(int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       Clock::now() - sent_at[current % sent_at.size()])
+                                       .count()),
+                               false);
+            timed = current;
         }
         if (seen && !direct && channel.direct()) {
             CHECK(!relay_only);
             direct = true;
-            CHECK(channel.send(encode(2, false)));
+            send_frame(2, false);
         } else if (direct && !lost && !channel.direct()) {
             lost = true;
-            CHECK(channel.send(encode(3)));
+            if (switching)
+                path_changed = true;
+            else
+                send_frame(3, true);
         } else if (lost && !recovered && channel.direct()) {
             recovered = true;
-            CHECK(channel.send(encode(4)));
+            if (switching)
+                path_changed = true;
+            else
+                send_frame(4, true);
         }
-        if (motion && input && channel.direct() && video_index < 96 && video_index - ack < 4 &&
-            Clock::now() >= next_motion && (video_index != 21 || refresh)) {
+        if (motion && input && (switching || channel.direct()) && video_index < last_picture &&
+            (path_changed || video_index - ack < 4) && Clock::now() >= next_motion &&
+            (!skipped || video_index != skipped + 1 || refresh)) {
             next_motion = Clock::now() + 33ms;
-            bool force = refresh.exchange(false);
-            if (video_index == 21 && force)
+            bool force = refresh.exchange(false) || path_changed;
+            path_changed = false;
+            if (skipped && video_index == skipped + 1 && force)
                 repaired = true;
-            auto data = encode(++video_index, force);
-            // Frame 21 references frame 20, which was deliberately lost.
-            if (video_index != 20)
-                CHECK(channel.send(data));
+            ++video_index;
+            sent_at[video_index % sent_at.size()] = Clock::now();
+            auto data = encode(video_index, force);
+            // If the encoder switched to a hardware IDR just after the loss,
+            // try again on the next delta. An IDR needs no previous references.
+            auto key = VideoFrame::parse(data)->key;
+            if (video_index == skipped + 1 && key && !repaired)
+                skipped = 0;
+            if (!skipped && video_index >= 20 && !key) {
+                skipped = video_index;
+                continue;
+            }
+            CHECK(channel.send(data));
         }
         std::deque<string> commands;
         {
@@ -398,7 +462,7 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             CHECK(transfer->retry(Clock::now(), [&](string packet) { return channel.send(packet, true); }));
             if (transfer->done()) {
                 if (motion)
-                    CHECK(repaired && ack == 96);
+                    CHECK(repaired && ack == last_picture && (!switching || (lost && recovered)));
                 std::cout << "PASS: WebCrypto, CNG, relay, H.264, input and two-way file retry; direct="
                           << direct << " fallback=" << lost << " recovered=" << recovered << std::endl;
                 // Allow the browser to save the completed file before ending the call.

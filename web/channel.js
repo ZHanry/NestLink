@@ -166,8 +166,9 @@ class SecureChannel {
         interface: network, hardware: this.video?.hardware, software: this.video?.software,
         fps: Math.round(this.fps || 0),
         kbps: this.kbps || 0, local: [...(route?.local || [])].filter(Boolean),
-        stun: !this.stun || this.relayOnly ? "off" : route?.local.has("srflx") ? "mapped"
-          : route?.pc.iceGatheringState === "complete" ? "none" : "pending"
+        stun: !this.stun || this.relayOnly || this.stage === "disabled" ? "off"
+          : route?.local.has("srflx") ? "mapped" : route?.stunError ? "error"
+          : route?.pc.iceGatheringState === "complete" || !route ? "none" : "pending"
       }});
       if (!this.direct && !this.relayOnly && event.info.stage === "disabled") {
         this.reason = event.info.reason;
@@ -221,6 +222,7 @@ class SecureChannel {
     this.pc = route.pc;
     this.dc = route.dc;
     this.direct = true;
+    this.reason = "";
     this.update("direct");
     route.stats();
   }

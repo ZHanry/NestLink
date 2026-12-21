@@ -16,7 +16,7 @@ from websockets.sync.client import connect
 from websockets.sync.server import serve
 
 URL = urllib.parse.urlparse(os.environ["NESTLINK_TEST_URL"])
-SITE = "e2e.tunnel.console.example.test"
+SITE = "e2e.tunnel.console.localhost"
 assert URL.scheme == "http" and URL.hostname == "127.0.0.1"
 PORT = int(os.getenv("NESTLINK_TEST_HTTPS", "19242"))
 

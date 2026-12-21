@@ -6,9 +6,9 @@
 
 | 目录 | 责任 |
 | --- | --- |
-| [client](client) | Win32、Direct2D、WinHTTP、WIC 及 Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 复用加密中继和 WebRTC，`Mesh` 负责网内设备互通。 |
+| [client](client) | Win32、Direct2D、WinHTTP、Media Foundation H.264 及 Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 复用加密中继和 WebRTC，`Mesh` 负责网内设备互通。 |
 | [server](server) | Boost.Asio / Beast / SQLite / OpenSSL。`Store` 管理持久数据，`Hub` 管理在线状态、会话、授权和路由，密码派生使用独立执行线程。 |
-| [web](web) | 原生浏览器界面，Web Crypto、WebRTC 和 WebSocket。安装包直接包含这些静态资源。 |
+| [web](web) | 原生浏览器界面，Web Crypto、WebCodecs、WebRTC 和 WebSocket。安装包直接包含这些静态资源。 |
 | [packaging](packaging) | Windows 单安装程序、双架构 Ubuntu 归档及 systemd 和 Caddy 接入脚本。 |
 | [tests](tests) | 本地校验、跨端联测、数据格式与隔离安装测试。验证范围见[逐项验收](docs/acceptance.md)。 |
 
@@ -75,8 +75,9 @@ v=$(cat VERSION)
 | 19242/TCP | 8443/TCP | Caddy HTTPS、网页、WebSocket |
 | 19243/TCP | 30005/TCP | TCP 映射 |
 | 19244/UDP | 30006/UDP | UDP 映射 |
+| 19245/UDP | 28748/UDP | 可选 STUN 回环测试，在容器里启动网关前设置 `NESTLINK_TEST_STUN_PORT=19245` |
 
-在 Windows 的临时 Python 虚拟环境中安装 `websockets`、`playwright`、`Pillow`、`cryptography`、`aiohttp`。默认使用 Edge。为当前测试进程设置以下变量。测试 CA 只供相应测试连接使用。
+在 Windows 的临时 Python 虚拟环境中安装 `websockets`、`playwright`、`cryptography`、`aiohttp`。默认使用 Edge。为当前测试进程设置以下变量。测试 CA 只供相应测试连接使用。
 
 | 变量 | 内容 |
 | --- | --- |
@@ -96,7 +97,22 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 & "$bin/recovery_tests.exe"
 ~~~
 
-可在 `tests/native_browser.py` 的可执行文件参数后加 `--full-size` 测试 128 MiB 上限。测试使用临时文件，模拟两个方向各丢失一个块并比对收发的每个字节。加 `--fallback` 可在直连画面到达后关闭浏览器数据通道，验证同一会话的输入和文件传递自动回到中继。这两个选项可以合用。
+可在 `tests/native_browser.py` 的可执行文件参数后加 `--full-size` 测试 128 MiB 上限。测试使用临时文件，模拟两个方向各丢失一个块并比对收发的每个字节。加 `--fallback` 可在直连画面到达后关闭浏览器数据通道，验证同一会话的输入和文件传递自动回到中继。这两个选项可以合用。另可选下列场景，每组单独运行。
+
+| 参数 | 检查 |
+| --- | --- |
+| `--multipath --fallback --full-size` | 允许在测试机的物理接口和系统路径竞选，主动关闭选中通道，确认回退并重新直连，核对完整文件。 |
+| `--pinned --fallback` | 仅使用本机第一张可用物理网卡，检查选中的是该接口、断开后仍能中继并重试。 |
+| `--motion` | 连续 H.264 视频中漏发参考帧，验证 WebCodecs 请求关键帧、继续绘制且不出现遮屏。可与 `--fallback` 合用，在运动中关闭数据通道并统计中继与重连后的绘制帧数。 |
+| `--mapped --late --motion` | 仅交换端口转换后的反射候选，双方发包后才允许 UDP 通过，候选延迟 4.7 秒后验证连接和连续画面。 |
+| `--mapped --fallback` | 让既有 UDP 映射静默失效，验证中继回退和双方新端口上的再次直连。 |
+| `--late` | 两端增量候选延迟 4.7 秒，仍能建立直连。 |
+| `--blocked` | 限制浏览器的 UDP 候选，检查回退原因与中继可用性。 |
+| `--restore` | 首轮限制浏览器的 UDP 候选，恢复后点击重试，在同一会话内直连。 |
+| `--heartbeat` 或 `--slow` | 分别丢弃或持续延迟已建立通道的心跳回包，核对回退原因和重新直连。 |
+| `--relay` | 浏览器只允许中继，检查未创建直连通道。 |
+
+用 `NESTLINK_TEST_SOFTWARE=1` 强制合成视频源使用软件编码。仅在允许物理直出的测试环境使用多网卡选项。测试页将 `console.localhost` 映射到临时网关，保留浏览器代理设置。[端口转换测试](tests/mapped.py) 只绑定并转发回环地址。本机模拟无法覆盖两个独立的公网 NAT。
 
 认证接口每来源每分钟限制 12 次。第二轮请使用新的临时网关并更新密码和 CA 副本，或等待限速窗口结束。测试普通转发、端口映射、握手超时、无响应后的恢复，以及 Windows 拒绝不可信证书。
 
@@ -108,8 +124,8 @@ python -B tests/stall.py "$bin/recovery_tests.exe"
 python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 ~~~
 
-长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它反复发送合成 JPEG，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
+长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.264 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
 
 ## 安装验证
 
-[验收工作流](.github/workflows/build.yml) 包含 Windows 安装、卸载、Wintun 数据收发、TLS、双架构 Ubuntu 构建、HTTPS 网关、浏览器及系统服务检查。`tests/install.sh` 会实际安装服务、切换配置、终止测试进程及卸载，只用于全新的一次性测试系统。手工执行仅支持已明确标记 `/run/nestlink-disposable` 且被系统识别为 QEMU 的临时虚拟机。请保留脚本的环境检查。
+[验收工作流](.github/workflows/build.yml) 包含 Windows 安装、管理员启动、卸载、Wintun 数据收发、TLS、双架构 Ubuntu 构建、HTTPS 网关、浏览器及系统服务检查。`tests/install.sh` 会实际安装服务、切换配置、终止测试进程及卸载，只用于全新的一次性测试系统。手工执行仅支持已明确标记 `/run/nestlink-disposable` 且被系统识别为 QEMU 的临时虚拟机。请保留脚本的环境检查。

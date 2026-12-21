@@ -2,6 +2,9 @@
 #include "platform.hpp"
 
 namespace nl::win {
+// Use the calling media thread's timer without changing system-wide resolution.
+void video_wait_until(Clock::time_point deadline);
+
 struct Picture {
     unsigned width{}, height{};
     std::vector<unsigned char> bgra;
@@ -20,6 +23,7 @@ struct VideoFrame {
 class VideoEncoder {
     struct Impl;
     std::unique_ptr<Impl> impl;
+    std::future<std::unique_ptr<Impl>> warming;
     bool software;
 
 public:

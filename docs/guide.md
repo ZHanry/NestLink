@@ -1,4 +1,4 @@
-# NestLink 1.0.0 安装与使用
+# NestLink 2.0.0 安装与使用
 
 [首次部署](#首次部署) · [远控](#远程控制) · [穿透](#内网穿透) · [组网](#虚拟组网) · [排查](#排查与卸载)
 
@@ -21,24 +21,24 @@ Windows 端需要能访问控制台的 HTTPS 和长连接。端到端直连还�
 
 ### 全新安装
 
-**1.0.0 不导入其他版本的数据。** 请先备份已有部署及网关配置，将备份存放在受保护的位置。Ubuntu 请使用未部署过 NestLink 的环境。若发现其他版本的程序、配置或数据目录，安装程序会停止。Windows 如已安装其他版本，请先从托盘退出并卸载原程序。新安装需重新建立账号、登记设备、授权、分享和组网。
+**2.0.0 不导入其他版本的数据。** 请先备份已有部署及网关配置，将备份存放在受保护的位置。Ubuntu 请使用未部署过 NestLink 的环境。若发现其他版本的程序、配置或数据目录，安装程序会停止。Windows 如已安装其他版本，请先从托盘退出并卸载原程序。新安装需重新建立账号、登记设备、授权、分享和组网。
 
 在线安装需要 curl、Python 3 和到 GitHub 的 HTTPS 连接。确认域名和入站端口后，在空目录执行以下命令。使用自管代理时先看[自有网关](#自有网关)。
 
 ~~~sh
-curl -fsSL https://raw.githubusercontent.com/ZHanry/NestLink/v1.0.0/install.sh -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL https://raw.githubusercontent.com/ZHanry/NestLink/v2.0.0/install.sh -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 脚本按 GitHub Release 的 SHA-256 校验服务端包后再解压。已完成在线安装可直接[登录控制台](#首次登录)。
 
 ### 核对文件并安装
 
-也可以从 [1.0.0 发布页](https://github.com/ZHanry/NestLink/releases/tag/v1.0.0) 下载对应平台的安装包和 [NestLink-1.0.0-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-SHA256SUMS.txt)。在只放有服务端安装包和清单的目录，可运行 `sha256sum --check --ignore-missing NestLink-1.0.0-SHA256SUMS.txt` 并确认该压缩包显示 `OK`。Windows 用 `Get-FileHash .\NestLink-1.0.0-windows-x64-setup.exe` 对照清单。摘要可用来发现文件变化，需要独立确认文件来源。Windows 安装程序未做发行者代码签名。
+也可以从 [2.0.0 发布页](https://github.com/ZHanry/NestLink/releases/tag/v2.0.0) 下载对应平台的安装包和 [NestLink-2.0.0-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.0.0/NestLink-2.0.0-SHA256SUMS.txt)。在只放有服务端安装包和清单的目录，可运行 `sha256sum --check --ignore-missing NestLink-2.0.0-SHA256SUMS.txt` 并确认该压缩包显示 `OK`。Windows 用 `Get-FileHash .\NestLink-2.0.0-windows-x64-setup.exe` 对照清单。摘要可用来发现文件变化，需要独立确认文件来源。Windows 安装程序未做发行者代码签名。
 
 将已校验的服务端压缩包放在空目录中，执行以下命令。使用容器网关、自定义证书策略或其他代理时请看[自有网关](#自有网关)。
 
 ~~~sh
-tar -xzf NestLink-1.0.0-server.tar.gz && sudo bash NestLink-1.0.0-server/install.sh console.example.com
+tar -xzf NestLink-2.0.0-server.tar.gz && sudo bash NestLink-2.0.0-server/install.sh console.example.com
 ~~~
 
 安装程序会检查包内文件，选用本机架构，安装所需依赖，接入系统 Caddy，并以独立的 `nestlink` 账户启动系统服务。相同版本、域名和网关模式下可重复执行。发现已有其他部署或 Caddy 文件与运行状态不一致时会停止。
@@ -55,6 +55,8 @@ tar -xzf NestLink-1.0.0-server.tar.gz && sudo bash NestLink-1.0.0-server/install
 
 在 Windows 10 22H2 或 Windows 11 x64 上运行安装程序。安装需要管理员许可。完成后从开始菜单以普通用户权限运行 NestLink，输入服务器域名、账号和密码。只有装好客户端才能创建虚拟网卡。
 
+需要操作已经提升权限的应用时，先右键托盘图标退出已运行的客户端，再右键选择「以管理员身份运行」并按 Windows 提示授权。正常启动仍使用当前权限。管理员模式会提示被控端注意操作范围，普通模式记住的操作授权需要重新确认。锁屏和 UAC 安全桌面会暂停普通画面与输入。
+
 ![Windows 登录页](images/login.png)
 
 - 个人电脑可选「在这台电脑保持登录」。本机通过 Windows DPAPI 分别保存设备身份、设备授权及可选的登录凭据。登录后关窗留在托盘，右键托盘图标可完全退出。
@@ -64,6 +66,12 @@ tar -xzf NestLink-1.0.0-server.tar.gz && sudo bash NestLink-1.0.0-server/install
 - 网页登录只在当前页面内存中存在，最长 12 小时。Windows 登录连续离线约 30 天后会失效，届时需要重新登录。
 
 ## 远程控制
+
+### 画面与设备要求
+
+远控发送 H.264 视频。Windows 通过系统 Media Foundation 先用软件编码出画，显卡准备好后试用硬件编码。硬件不可用，或硬件持续跟不上画面且同一分辨率下软件明显更快时，自动使用软件编码。切换时会发送新关键帧，无需另装视频服务。Windows N 版需先安装对应的媒体功能包。网页请通过 HTTPS 使用支持 H.264 WebCodecs 的新版 Edge 或 Chrome。
+
+运动画面以约 30 帧/秒为目标，采集最长边上限为 1920 像素。静止时主动减少发帧，拥塞时降低分辨率，恢复后逐步调高。丢失参考帧时会请求新的关键帧。实际帧率取决于桌面变化、显卡、CPU、网络和解码能力。
 
 ### 第一次连接
 
@@ -80,6 +88,35 @@ tar -xzf NestLink-1.0.0-server.tar.gz && sudo bash NestLink-1.0.0-server/install
 - 被控端可用共享栏或托盘「结束远控」。在本机设备列表点「撤销授权」可取消指定设备的自动接入并结束相关来访。关闭「允许远程控制本机」会停止来访并暂停新接入。若以后仍希望逐次确认，请同时撤销已记住的权限。
 - 两端首先建立受保护的连接。直连可用后会自动切换，工具栏显示「直连」或「中继」。短时断网时画面和输入暂停，原进程和授权仍有效时，已验证的会话会在最多 90 秒的窗口内尝试续接。主动结束、授权撤销、超时、服务端重启或页面刷新后需重新发起。
 - 「远程控制 → 访问记录」按账号查看最近 180 天内的请求，包括对方、方向、时间、权限、来源和结果。打开列表可刷新，记录不包含画面或输入内容。
+
+### 直连与代理
+
+远控开始后，已有的加密中继可以先传画面。双方随后交换新发现的候选地址，检查连通性并验证数据通道的双向心跳。直连可用时自动切换。路径断开、回执超时或持续高延时会触发回退。中继期间先做两次快速重试，之后约每 90 秒重新探测一次。换网或手动重试会发起新一轮协商。切换路径沿用本次会话的授权。
+
+Windows 在「账号设置 → 直连设置」选择本机策略，同时影响远控和虚拟组网。设置按服务器、账号和设备保存。网页在「账号设置」中独立选择「网页远控 · 自动直连」或「仅中继」。
+
+| 模式 | 适用情况 |
+| --- | --- |
+| 跟随系统 | 默认选项。使用系统 IP 路由，不主动指定物理网卡。仅有 HTTP 代理时，UDP 仍可能直出。 |
+| 多网卡择优 | 明确允许物理直出时使用。每轮同时探测系统路径和最多两张可用物理网卡，按实测往返耗时择优。更多网卡会在后续轮次轮换。 |
+| 指定网卡 | 只从所选 WLAN、有线、VPN 或 TUN 接口尝试直连。该网卡不可用时保持中继。 |
+| 仅中继 | 本机禁用 WebRTC 直连与 STUN 探测，远控和组网继续走加密中继。 |
+
+使用 Clash TUN 和 Fake-IP 时，可以先打开连接质量面板。若 DNS 显示「疑似 Fake-IP」，且允许真实地址暴露给对方及 STUN 服务，可选择「多网卡择优」或指定 WLAN。物理路径可使用服务端对 STUN 域名解析出的公网 IPv4。若服务端也无法获得真实地址，可在本机填入可信的 STUN 服务器真实 IPv4 和端口。无需关闭代理。物理路径可能绕过代理，请按自己的网络策略决定。
+
+![Windows 直连设置，演示多网卡择优选项](images/connection.png)
+
+本机 STUN 地址留空即可使用服务端配置。可选地址格式为 `stun.example.com:3478` 或 IPv4 加端口。不要填写协议前缀、路径或凭据。服务端默认用控制台域名和内置 UDP 28748。需要独立 STUN 时，可在 `/etc/nestlink/server.json` 中将 `stunServer` 设为相同格式的字符串，保留其他字段和文件权限，维护窗口内执行 `sudo systemctl restart nestlink`。重启会中断现有会话。改用外部 STUN 时可将 `stunPort` 设为 `0` 关闭内置监听。配置含网关密钥，请勿公开。
+
+### 连接质量
+
+在网页点「连接质量」，或点 Windows 控制端顶部、被控端共享栏上的连接状态。面板区分局域网直连、UDP P2P 和服务器中继，显示当前协商阶段及最近回退原因。接入中继时可以点「重试直连」。选择「仅中继」或指定网卡离线时，先调整策略或恢复网卡。
+
+- 网络往返为心跳往返时间。帧往返包含采集、编码、传输、解码和回执。心跳丢失率按最近最多 30 次探测的应答超时计算，不能据此推算底层 UDP 丢包率。抖动为往返时间变化的平滑估计。
+- 浏览器可能不提供网卡类别。STUN「已获映射」表示有反射候选，并不保证打洞成功。双方还需要有可达的候选对和能传输数据的通道。
+- 点「复制脱敏诊断」可得到连接和媒体摘要。复制内容省略原始地址、设备标识、凭据和会话描述。反馈问题时，最好在双方同一时刻各复制一次。
+
+![本机合成画面测试的连接质量示例，数值不代表实际公网性能](images/quality.png)
 
 ### 锁屏与身份验证
 
@@ -161,7 +198,7 @@ tar -xzf NestLink-1.0.0-server.tar.gz && sudo bash NestLink-1.0.0-server/install
 默认安装会核对系统 Caddy 的配置和运行状态，备份原文件后验证并平滑加载。要保留完全自管的代理，可解压服务端安装包后运行下列命令。
 
 ~~~sh
-sudo bash NestLink-1.0.0-server/install.sh --external console.example.com
+sudo bash NestLink-2.0.0-server/install.sh --external console.example.com
 ~~~
 
 外部模式只安装服务端。将 `/etc/nestlink/global.caddy` 和 `/etc/nestlink/sites.caddy` 的只读权限限于运行网关的账户。使用 Caddy 时将全局片段导入已有全局选项块，站点片段放到块外。没有全局选项时可按以下结构添加。

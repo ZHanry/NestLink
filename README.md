@@ -1,19 +1,19 @@
-# NestLink 1.0.0
+# NestLink 2.0.0
 
 在 Windows 上远程操作电脑，把内网服务分享给访客，或让指定设备通过虚拟 IPv4 互访。Ubuntu 服务端自带网页控制台，支持浏览器发起远控和管理访问权限。
 
-[English](README.en.md) · [安装与使用](docs/guide.md) · [发布说明](https://github.com/ZHanry/NestLink/releases/tag/v1.0.0) · [功能与验收](docs/acceptance.md) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [安装与使用](docs/guide.md) · [发布说明](https://github.com/ZHanry/NestLink/releases/tag/v2.0.0) · [功能与验收](docs/acceptance.md) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 远程控制页面，使用演示数据](docs/images/remote.png)
 
 ## 选择安装包
 
-| 运行环境 | 下载 1.0.0 |
+| 运行环境 | 下载 2.0.0 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | [NestLink-1.0.0-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-windows-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [NestLink-1.0.0-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-server.tar.gz) |
+| Windows 10 22H2 或 Windows 11 x64 | [NestLink-2.0.0-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v2.0.0/NestLink-2.0.0-windows-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [NestLink-2.0.0-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v2.0.0/NestLink-2.0.0-server.tar.gz) |
 
-**1.0.0 需要全新安装。** 两端请使用相同版本。请先备份已有部署，新安装不会导入其他版本的账号、设备、授权、分享或网络。使用 [NestLink-1.0.0-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-SHA256SUMS.txt) 核对下载。Windows 安装包未做发行者签名。
+**2.0.0 需要全新安装。** 两端请使用相同版本。请先备份已有部署，新安装不会导入其他版本的账号、设备、授权、分享或网络。使用 [NestLink-2.0.0-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.0.0/NestLink-2.0.0-SHA256SUMS.txt) 核对下载。Windows 安装包未做发行者签名。
 
 ## 首次使用
 
@@ -23,8 +23,15 @@
 4. 在 Windows 上安装并正常启动，填写服务器域名、账号和密码。个人电脑可选「在这台电脑保持登录」。登录后关窗会留在托盘，「账号设置」可开启随 Windows 登录启动。
 
 ~~~sh
-curl -fsSL https://raw.githubusercontent.com/ZHanry/NestLink/v1.0.0/install.sh -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL https://raw.githubusercontent.com/ZHanry/NestLink/v2.0.0/install.sh -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
+
+## 远控画面与连接
+
+- **H.264 视频**。Windows 先用系统软件编码出画，显卡就绪后自动试用硬件编码。如果硬件持续跟不上画面、软件明显更快，会切回软件编码。Windows N 版需安装媒体功能包。观看端可用 Windows 客户端或支持 H.264 WebCodecs 的新版 Edge、Chrome。
+- **先显示画面，再尝试直连**。授权后即可用加密中继。后台验证直连，路径中断时回到中继并重试。点网页「连接质量」或 Windows 远控栏的连接状态，可查看延时、帧率、回退原因或复制脱敏诊断。
+- **多网卡按需启用**。默认跟随系统路由。使用 Clash TUN 且允许物理网卡直出时，在「账号设置 → 直连设置」选择「多网卡择优」或指定 WLAN。需要禁用直连和 STUN 时选「仅中继」。详见[直连与代理](docs/guide.md#直连与代理)。
+- **管理员运行**。从托盘完全退出后，可右键选择「以管理员身份运行」。普通模式记住的操作权限需要重新确认才能用于管理员模式。安全桌面仍会暂停远控。
 
 ## 三件常用的事
 

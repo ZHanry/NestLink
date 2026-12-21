@@ -93,6 +93,12 @@ def test(binary, home):
     t.PORT = t.port()
     with t.service(binary, home, t.PORT) as password:
         data = asyncio.run(enroll(password))
+    config = json.loads((home / "server.json").read_text())
+    invalid = home / "bad-stun.json"
+    for bad in ("stun://example.test:3478", "example.test:0", "host.test:3478?token=abc", 123):
+        invalid.write_text(json.dumps({**config, "stunServer": bad}))
+        reject(binary, "--config", invalid, b"Invalid STUN endpoint")
+    print("PASS: invalid STUN endpoints refused")
     path = home / "app.db"
     reject(binary, "--init", path, b"empty database")
     with closing(sqlite3.connect(path)) as db:

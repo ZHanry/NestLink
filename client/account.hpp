@@ -32,6 +32,7 @@ struct Profile {
     string ice_policy{"system"}, stun_server;
     static Profile device(const string& url, const string& user);
     void bind(const string& new_id);
+    std::optional<bool> saved_control(const string& peer, const string& peer_key, bool administrator) const;
     int network{};
     Json tunnels = Json::array();
     static Profile load();

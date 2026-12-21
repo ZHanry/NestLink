@@ -251,6 +251,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         std::deque<Flight> pending;
         auto unresponsive = Clock::time_point{};
         bool previous_direct = false;
+        bool starting = true;
         auto sent = Clock::now() - 10s;
         int limit = 1920, fast = 0, previous_screen = -1;
         Clock::time_point resize_after{};
@@ -281,6 +282,12 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                         channel->frame_time(last_delay,
                                             previous_screen == 0 && desktop && desktop->available());
                         auto delay = received_at - pending.front().transmitted;
+                        // A cold decoder can hold several initial frames. Do
+                        // not infer network congestion from this startup cost.
+                        if (starting) {
+                            starting = false;
+                            resize_after = start + 1s;
+                        }
                         if (start < resize_after)
                             fast = 0;
                         else if (delay > 250ms && limit > 960) {
@@ -296,7 +303,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     }
                     pending.pop_front();
                 }
-                if (!pending.empty() && start - pending.front().transmitted > (direct ? 900ms : 2500ms)) {
+                const auto timeout = !acknowledged ? 3500ms : direct ? 900ms : 2500ms;
+                if (!pending.empty() && start - pending.front().transmitted > timeout) {
                     if (unresponsive == Clock::time_point{})
                         unresponsive = start;
                     check(start - unresponsive < 40s, "timeout");
@@ -364,12 +372,14 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             previous_screen = monitor;
             key = key || switched;
             bool force = key || start - sent >= 4s;
-            if (!monitor && !desktop)
+            // The first GDI frame does not need a desktop duplication device.
+            if (!monitor && !desktop && previous.width)
                 desktop.emplace();
-            auto delay = monitor == 0 && desktop->available() ? 33ms : interval;
+            bool tracked = !monitor && desktop && desktop->available();
+            auto delay = tracked ? 33ms : interval;
             bool captured = false;
             try {
-                if (monitor != 0 || desktop->dirty() || force) {
+                if (!tracked || desktop->dirty() || force) {
                     captured = surface.capture(previous, limit, force, area);
                     errors = 0;
                 }
@@ -416,8 +426,12 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 interval = 33ms;
             } else
                 interval = std::min(160ms, interval + 16ms);
-            std::unique_lock lock(mutex);
-            changed.wait_until(lock, start + delay, [&] { return stopped || refresh; });
+            if (captured) {
+                video_wait_until(start + 33ms);
+            } else {
+                std::unique_lock lock(mutex);
+                changed.wait_until(lock, start + delay, [&] { return stopped || refresh; });
+            }
         }
     } catch (const std::exception& e) {
         notify({{"op", "host_error"}, {"code", e.what()}, {"sid", sid}});

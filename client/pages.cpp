@@ -291,7 +291,7 @@ void Window::draw_modal() {
                     canvas.text({left, top, 162, 20}, name, 12, mid, false, Align::center);
                     canvas.text({left, top + 20, 162, 25}, value, 16, ink, true, Align::center);
                 } else {
-                    float top = y + 186 + (i - 6) * 22.f;
+                    float top = y + 184 + (i - 6) * 20.5f;
                     canvas.text({x + 32, top, 136, 22}, name, 13, mid);
                     canvas.text({x + 166, top, w - 198, 22}, value, 13, i == 6 ? purple_dark : ink, i == 6,
                                 Align::right);

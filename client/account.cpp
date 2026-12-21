@@ -181,6 +181,19 @@ void Profile::bind(const string& new_id) {
     id = new_id;
 }
 
+std::optional<bool> Profile::saved_control(const string& peer, const string& peer_key,
+                                           bool administrator) const {
+    auto grant = trusted.find(peer);
+    if (grant == trusted.end() || peer_key.empty() || str(*grant, "key") != peer_key ||
+        !grant->contains("control") || !grant->at("control").is_boolean())
+        return {};
+    bool control = flag(*grant, "control");
+    // A remembered ordinary grant must never expand to administrator control.
+    if (administrator && control && !flag(*grant, "administrator"))
+        return {};
+    return control;
+}
+
 Profile Profile::load() {
     auto j = protected_read(value);
     Profile profile;

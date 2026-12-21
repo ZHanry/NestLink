@@ -49,10 +49,10 @@ private:
     std::array<std::shared_ptr<Route>, 3> routes;
     bool started{}, offer{}, reporting{}, peer_disabled{};
     int generation{}, tries{}, peer_count{1};
-    string stage{"waiting"}, reason;
-    Json previous, peer_report;
+    string stage{"waiting"}, reason, last_stage;
+    Json previous, peer_report, probed;
     int viewer_fps{}, viewer_kbps{};
-    bool hardware_video{};
+    bool hardware_video{}, viewer_video{};
     Clock::time_point began{}, next{}, choose{}, announce{}, last_request{}, healthy{};
     void retire(int keep = -1);
     void retry(const string& why, bool immediate = false);

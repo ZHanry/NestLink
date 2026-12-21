@@ -111,7 +111,16 @@ void user_profile() {
               restored.token.empty() && !restored.allow,
           "stable identity without remembered login");
     check(Profile::device("https://other.example", p.user).device_key != p.device_key, "origin isolation");
-    restored.trusted["peer"] = "sample";
+    restored.trusted["peer"] = {{"key", "test"}, {"control", true}};
+    check(restored.saved_control("peer", "test", false) == true &&
+              !restored.saved_control("peer", "test", true).has_value(),
+          "normal grant cannot expand to elevated control");
+    restored.trusted["peer"]["administrator"] = true;
+    check(restored.saved_control("peer", "test", true) == true &&
+              !restored.saved_control("peer", "changed", true).has_value(),
+          "admin grants remain bound to peer identity");
+    restored.trusted["peer"]["control"] = false;
+    check(restored.saved_control("peer", "test", true) == false, "view-only grant");
     restored.bind("0123456789abcdef");
     check(restored.trusted.empty() && restored.tunnels.empty(), "removed device inherited permissions");
     check(restored.ice_policy == "system" && restored.stun_server.empty(), "new identity inherited routes");

@@ -7,6 +7,20 @@
 #include <wmcodecdsp.h>
 
 namespace nl::win {
+void video_wait_until(Clock::time_point deadline) {
+    auto remaining = deadline - Clock::now();
+    if (remaining <= Clock::duration::zero())
+        return;
+    thread_local Handle timer(CreateWaitableTimerExW(
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE));
+    LARGE_INTEGER delay{};
+    using Ticks = std::chrono::duration<int64_t, std::ratio<1, 10000000>>;
+    delay.QuadPart = -std::max<int64_t>(1, std::chrono::duration_cast<Ticks>(remaining).count());
+    if (!timer || !SetWaitableTimer(timer.value, &delay, 0, nullptr, nullptr, FALSE) ||
+        WaitForSingleObject(timer.value, 60) != WAIT_OBJECT_0)
+        std::this_thread::sleep_until(deadline);
+}
+
 namespace {
 constexpr int64_t duration = 10'000'000 / 30;
 constexpr size_t header = 11;
@@ -116,7 +130,6 @@ struct Transform {
     ComPtr<ICodecAPI> settings;
     ComPtr<IMFActivate> activation;
     ComPtr<IMFMediaEventGenerator> events;
-    Handle event_wait;
     unsigned width, height;
     int64_t time{};
     int needs{}, available{};
@@ -154,9 +167,6 @@ struct Transform {
             if (MFGetAttributeUINT32(attributes.Get(), MF_TRANSFORM_ASYNC, 0)) {
                 media(attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE), "async");
                 media(codec.As(&events), "events");
-                event_wait =
-                    Handle(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                                  TIMER_MODIFY_STATE | SYNCHRONIZE));
             }
             attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
         }
@@ -178,12 +188,7 @@ struct Transform {
             ComPtr<IMFMediaEvent> event;
             auto result = events->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
             if (result == MF_E_NO_EVENTS_AVAILABLE) {
-                LARGE_INTEGER delay{};
-                delay.QuadPart = -10000; // 1 ms, without changing system timer resolution.
-                if (event_wait && SetWaitableTimer(event_wait.value, &delay, 0, nullptr, nullptr, FALSE))
-                    WaitForSingleObject(event_wait.value, 16);
-                else
-                    std::this_thread::sleep_for(1ms);
+                video_wait_until(Clock::now() + 1ms);
                 continue;
             }
             media(result, "media event");
@@ -334,8 +339,10 @@ std::optional<VideoFrame> VideoFrame::parse(string_view packet) {
 }
 
 struct VideoEncoder::Impl : Transform {
-    Impl(const Picture& frame, IMFActivate* hardware)
-        : Transform(frame.width, frame.height) {
+    unsigned samples{}, fast{}, slow{};
+
+    Impl(unsigned w, unsigned h, IMFActivate* hardware)
+        : Transform(w, h) {
         if (hardware) {
             activation = hardware;
             media(hardware->ActivateObject(IID_PPV_ARGS(&codec)), "hardware encoder");
@@ -407,46 +414,96 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
     check(serial > 0 && monitor >= 0 && monitor < 16 && dimensions(picture.width, picture.height) &&
               picture.bgra.size() == size_t(picture.width) * picture.height * 4,
           "frame");
-    if (impl && (impl->width != picture.width || impl->height != picture.height))
+    auto w = picture.width, h = picture.height;
+    if (impl && (impl->width != w || impl->height != h || (software && impl->activation)))
         impl.reset();
+    // GPU drivers can take seconds to activate on a cold machine. Prepare the
+    // transform in the MTA without copying any pixels or holding up the first
+    // software frame. Only one encoder ever processes a given frame.
+    if (!software && impl && !impl->activation && !warming.valid()) {
+        try {
+            warming = std::async(std::launch::async, [w, h]() -> std::unique_ptr<Impl> {
+                Com apartment;
+                if (FAILED(apartment.result))
+                    return {};
+                Foundation mf;
+                Encoders hardware;
+                for (UINT i = 0; i < hardware.count; ++i) {
+                    try {
+                        return std::make_unique<Impl>(w, h, hardware.list[i]);
+                    } catch (const Failure&) {
+                    }
+                }
+                return {};
+            });
+        } catch (const std::system_error&) {
+            software = true;
+        }
+    }
+    // Compare predictive frames at the same resolution. Skip transform setup
+    // and IDRs so a cold driver or one expensive keyframe cannot decide this.
+    constexpr unsigned baseline = 6;
+    if (warming.valid() && impl && impl->samples >= baseline &&
+        warming.wait_for(0ms) == std::future_status::ready) {
+        try {
+            auto ready = warming.get();
+            if (!ready)
+                software = true;
+            else if (ready->width == w && ready->height == h) {
+                ready->fast = impl->fast;
+                impl = std::move(ready);
+                force = true;
+            }
+        } catch (const std::exception&) {
+            software = true;
+        }
+    }
     if (impl) {
         try {
-            return impl->encode(picture, serial, monitor, force);
+            auto start = Clock::now();
+            auto packet = impl->encode(picture, serial, monitor, force);
+            if (!software && !(packet[6] & 1)) {
+                auto elapsed = Clock::now() - start;
+                if (!impl->activation && impl->samples < baseline) {
+                    ++impl->samples;
+                    impl->fast += elapsed < 20ms;
+                } else if (impl->activation && impl->fast >= baseline - 1) {
+                    // Leave room for capture in the 33 ms budget. Require a
+                    // sustained miss, then switch once on a new software IDR.
+                    impl->slow += elapsed > 28ms;
+                    if (++impl->samples == 32) {
+                        software = impl->slow >= 24;
+                        impl->samples = impl->slow = 0;
+                    }
+                }
+            }
+            return packet;
         } catch (const Failure&) {
-            // A driver may disappear on a GPU or desktop switch. A fresh software
-            // encoder always restarts the reference chain with an IDR.
+            // A disappearing GPU or driver error starts a fresh software IDR.
             if (impl->activation)
                 software = true;
             impl.reset();
         }
     }
-    if (!software) {
-        Foundation mf;
-        Encoders hardware;
-        for (UINT i = 0; i < hardware.count; ++i) {
-            try {
-                impl = std::make_unique<Impl>(picture, hardware.list[i]);
-                return impl->encode(picture, serial, monitor, true);
-            } catch (const Failure&) {
-                impl.reset();
-            }
-        }
-        software = true;
-    }
-    impl = std::make_unique<Impl>(picture, nullptr);
+    impl = std::make_unique<Impl>(w, h, nullptr);
     return impl->encode(picture, serial, monitor, true);
 }
 
 struct VideoDecoder::Impl : Transform {
     int last{}, screen{};
 
-    explicit Impl(const VideoFrame& frame)
-        : Transform(frame.width, frame.height)
-        , screen(frame.monitor) {
+    Impl()
+        : Transform(0, 0) {
         media(
             CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&codec)),
             "decoder");
         low_delay();
+    }
+
+    void configure(const VideoFrame& frame) {
+        screen = frame.monitor;
+        width = frame.width;
+        height = frame.height;
         auto compressed = format(MFVideoFormat_H264, width, height);
         media(codec->SetInputType(0, compressed.Get(), 0), "decoder input");
         decoder_output();
@@ -475,16 +532,20 @@ struct VideoDecoder::Impl : Transform {
     }
 };
 
-VideoDecoder::VideoDecoder() = default;
+VideoDecoder::VideoDecoder()
+    : impl(std::make_unique<Impl>()) {}
+
 VideoDecoder::~VideoDecoder() = default;
 
 Picture VideoDecoder::decode(const VideoFrame& frame) {
     if (frame.key) {
-        if (!impl || frame.width != impl->width || frame.height != impl->height ||
-            frame.monitor != impl->screen || frame.serial != impl->last + 1)
-            impl = std::make_unique<Impl>(frame);
+        if (impl->width && (frame.width != impl->width || frame.height != impl->height ||
+                            frame.monitor != impl->screen || frame.serial != impl->last + 1))
+            impl = std::make_unique<Impl>();
+        if (!impl->width)
+            impl->configure(frame);
     } else
-        check(impl && frame.serial == impl->last + 1 && frame.monitor == impl->screen &&
+        check(frame.serial == impl->last + 1 && frame.monitor == impl->screen &&
                   frame.width == impl->width && frame.height == impl->height,
               "keyframe");
     return impl->decode(frame);

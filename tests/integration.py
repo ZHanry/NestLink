@@ -18,7 +18,7 @@ from websockets.legacy.client import connect
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "VERSION").read_text().strip()
-HOST = "console.example.test"
+HOST = "console.localhost"
 SITE = "music.tunnel." + HOST
 KEY = secrets.token_hex(32)
 
@@ -106,9 +106,11 @@ def link(name="link"):
                    extra_headers={"X-NestLink-Gateway": KEY}, close_timeout=1)
 
 
-async def attach(ws, session):
+async def attach(ws, session, stun_server=HOST + ":28748"):
     await send(ws, "auth", version=VERSION, token=session["token"], publicKey=session["publicKey"])
-    assert (await get(ws, "welcome"))["id"] == session["id"]
+    hello = await get(ws, "welcome")
+    assert hello["id"] == session["id"]
+    assert hello["stunServer"] == stun_server and not hello["stunAddress"]
     return await get(ws, "state")
 
 

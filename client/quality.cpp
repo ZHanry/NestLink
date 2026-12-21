@@ -76,6 +76,24 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     static const Labels dns{{"fake", L"疑似 Fake-IP"},   {"resolved", L"未发现常见 Fake-IP"},
                             {"failed", L"域名解析失败"}, {"literal", L"指定 IPv4"},
                             {"pending", L"解析中"},      {"off", L"未探测"}};
+    wstring mapping;
+    if (auto paths = host.find("paths"); paths != host.end() && paths->is_array() && paths->size() <= 3) {
+        for (const auto& path : *paths) {
+            if (!mapping.empty())
+                mapping += L" / ";
+            auto ms = number(path, "mapping");
+            mapping += label(networks, str(path, "interface")) + L" ";
+            mapping += !flag(path, "stun")          ? L"未探测"
+                       : ms >= 0                    ? metric(ms, L" ms", 60000)
+                       : flag(path, "gathered")     ? L"未映射"
+                       : direct || phase == "retry" ? L"未完成"
+                                                    : L"探测中";
+        }
+    }
+    auto failure = label(reasons, str(host, "reason"), L"无");
+    auto last = label(stages, str(host, "lastStage"), L"");
+    if (!last.empty() && phase != "disabled" && failure != L"无")
+        failure = last + L" → " + failure;
     return {{L"网络往返", metric(number(host, "rtt"), L" ms")},
             {L"帧往返", metric(number(host, "frameMs"), L" ms")},
             {L"帧率", metric(number(viewer, "fps"), L" FPS", 240)},
@@ -86,11 +104,12 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
             {L"控制端 / 被控端", endpoints(networks, "interface")},
             {L"STUN 探测", endpoints(stun, "stun")},
             {L"被控端 DNS", label(dns, str(host, "dns"))},
+            {L"被控端映射耗时", mapping.empty() ? L"—" : mapping},
             {L"控制端候选", candidates(viewer.contains("local") ? viewer : host,
                                        viewer.contains("local") ? "local" : "remote")},
             {L"被控端候选", candidates(host, "local")},
             {L"选中候选对", pair},
-            {L"最近回退", label(reasons, str(host, "reason"), L"无")},
+            {L"最近回退", failure},
             {L"编码 / 解码", codec},
             {L"屏幕采集", label(capture, str(host, "capture"))}};
 }

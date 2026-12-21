@@ -238,6 +238,8 @@ struct ScreenTest {
         app.command("settings");
         render("settings-small", 772, 536);
         app.command("connection");
+        app.cards = {{"w", "192.168.10.2", "wifi", "", L"WLAN", 24},
+                     {"v", "198.18.0.1", "tun", "", L"TUN", 30}};
         check(app.modal == Modal::connection && app.ice_policy == "system", "system route by default");
         app.command("ice:auto");
         render("connection", 772, 536);

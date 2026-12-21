@@ -404,10 +404,19 @@ function connectionQuality(link) {
     types([route?.pairRemote || info.pairLocal]) : "未选中";
   const local = route ? [...route.local] : Array.isArray(info.remote) ? info.remote : [];
   const host = info.local || (route ? [...route.remote] : []);
-  const browserStun = !link.stun || link.relayOnly ? "未探测" : local?.includes("srflx") ? "已获映射"
+  const browserStun = !link.stun || link.relayOnly || link.stage === "disabled" ? "未探测" : local?.includes("srflx") ? "已获映射"
     : route?.stunError ? "探测异常" : route?.pc.iceGatheringState === "complete" || !route ? "未见映射" : "探测中";
   const hostStun = label(stunResults, info.stun);
-  const failure = label(iceReasons, link.reason || info.reason, "无");
+  const mapping = (Array.isArray(info.paths) ? info.paths.slice(0, 3) : []).map(p => {
+    const name = label(networkTypes, p?.interface);
+    const time = p?.stun !== true ? "未探测" : Number.isInteger(p.mapping) && p.mapping >= 0
+      ? number(p.mapping, " ms", 60000) : p.gathered === true ? "未映射"
+      : direct || link.stage === "retry" ? "未完成" : "探测中";
+    return name + " " + time;
+  }).join(" / ") || "—";
+  const last = label(iceStages, info.lastStage, "");
+  const cause = label(iceReasons, link.reason || info.reason, "无");
+  const failure = last && link.stage !== "disabled" && cause !== "无" ? last + " → " + cause : cause;
   const metrics = [
     ["网络往返", number(info.rtt, " ms")], ["帧往返", number(info.frameMs, " ms")],
     ["帧率", number(link.fps, " FPS")], ["接收带宽", link.kbps >= 1000 ?
@@ -420,6 +429,7 @@ function connectionQuality(link) {
     ["控制端 / 被控端", network + " / " + hostNetwork],
     ["STUN 探测", browserStun + " / " + hostStun],
     ["被控端 DNS", label(dnsResults, info.dns)],
+    ["被控端映射耗时", mapping],
     ["控制端候选", types(local)], ["被控端候选", types(host)],
     ["选中候选对", pair], ["最近回退", failure],
     ["视频编码", link.video ? (link.video.hardware ? "H.264 · 硬件" : "H.264 · 软件") : "—"],

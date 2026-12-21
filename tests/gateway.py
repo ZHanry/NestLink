@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging/server"))
 from gateway import domain_ok, fragments, merge  # noqa: E402
 
-HOST = "console.example.test"
+HOST = "console.localhost"
 VERSION = (ROOT / "VERSION").read_text().strip()
 
 
@@ -127,10 +127,11 @@ def check(ca, where):
     async def published():
         import integration as test
         test.PORT = 28747
-        test.KEY = json.loads((where / "config.json").read_text())["gateway"]
+        config = json.loads((where / "config.json").read_text())
+        test.KEY = config["gateway"]
         session = test.login((where / "password").read_text().strip(), "Gateway")
         async with test.link() as host:
-            await test.attach(host, session)
+            await test.attach(host, session, config.get("stunServer", ""))
             await test.send(host, "publish", protocol="http", public=True, label="music", port=3000)
             entry = await test.get(host, "published")
             entry.pop("op")

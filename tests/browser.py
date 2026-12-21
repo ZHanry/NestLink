@@ -12,7 +12,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 from websockets.sync.client import connect
 
-HOST = "console.example.test"
+HOST = "console.localhost"
 SITE = "preview.tunnel." + HOST
 ACCESS = secrets.token_hex(16)
 VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
@@ -120,8 +120,7 @@ def protected_share(ws, engine):
 def browser(ws):
     with sync_playwright() as p:
         engine = p.chromium.launch(channel=os.environ.get("NESTLINK_TEST_BROWSER", "msedge"),
-            args=[f"--host-resolver-rules=MAP {HOST} 127.0.0.1:{TLS_PORT}, MAP {SITE} 127.0.0.1:{TLS_PORT}",
-                  "--no-proxy-server"])
+            args=[f"--host-resolver-rules=MAP {HOST} 127.0.0.1:{TLS_PORT}, MAP {SITE} 127.0.0.1:{TLS_PORT}"])
         protected_share(ws, engine)
         tab = engine.new_page(ignore_https_errors=True, viewport=dict(width=1152, height=704))
         failures = []
@@ -295,6 +294,10 @@ def browser(ws):
         tab.locator(".audit").first.wait_for()
         tab.keyboard.press("Escape")
         tab.get_by_role("button", name="账号设置").click()
+        tab.get_by_role("button", name="网页远控 · 自动直连").click()
+        assert tab.evaluate("relayOnly && localStorage.getItem('nestlink.relayOnly') === '1'")
+        tab.get_by_role("button", name="网页远控 · 仅中继").click()
+        assert tab.evaluate("!relayOnly && localStorage.getItem('nestlink.relayOnly') === '0'")
         tab.get_by_role("button", name="修改密码").click()
         tab.locator("input[name=newPassword]").wait_for()
         tab.keyboard.press("Escape")

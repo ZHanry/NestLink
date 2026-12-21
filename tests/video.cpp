@@ -22,18 +22,22 @@ void run(bool software, unsigned width, unsigned height) {
     bool hardware = false;
     auto start = Clock::now();
     auto steady = start;
-    for (int n = 1; n <= 15; ++n) {
+    int frames = software ? 15 : 90;
+    int first_hardware = 0;
+    for (int n = 1; n <= frames; ++n) {
         for (unsigned y = 20; y < 64; ++y)
-            memset(source.bgra.data() + (y * width + 16 * n) * 4, 255, 16 * 4);
+            memset(source.bgra.data() + (y * width + 16 * (n % 70)) * 4, 255, 16 * 4);
         bool key = n == 1 || n == 9;
         auto data = encoder.encode(source, n, 0, key);
         auto frame = VideoFrame::parse(data);
         check(frame && frame->serial == n && frame->monitor == 0 && (!key || frame->key),
               "H.264 frame type");
+        check(!(software || n == 1) || !frame->hardware, "software startup");
+        check(frame->key || hardware == frame->hardware, "encoder change requires an IDR");
         if (n == 1) {
             for (int pos : {0, 1, 5, 6, 7, 8, 9, 10}) {
                 auto damaged = data;
-                damaged[pos] = char(255);
+                damaged[pos] = '\xff';
                 check(!VideoFrame::parse(damaged), "invalid video header");
             }
             auto damaged = data;
@@ -44,6 +48,8 @@ void run(bool software, unsigned width, unsigned height) {
             ++key_count;
             key_size += frame->data.size();
             hardware = frame->hardware;
+            if (hardware && !first_hardware)
+                first_hardware = n;
         } else {
             ++delta_count;
             deltas += frame->data.size();
@@ -73,10 +79,10 @@ void run(bool software, unsigned width, unsigned height) {
     }
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
     check(delta_count && key_count >= 2, "interframe encoding");
-    std::cout << "PASS: " << width << "x" << height << ", hardware=" << hardware << ", 15 frames in "
-              << elapsed.count() << "ms (warm: "
+    std::cout << "PASS: " << width << "x" << height << ", hardware=" << hardware << ", first GPU frame "
+              << first_hardware << ", " << frames << " frames in " << elapsed.count() << "ms (warm: "
               << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - steady).count()
-              << "ms for 14), mean IDR " << key_size / key_count << " bytes, mean P "
+              << "ms for " << frames - 1 << "), mean IDR " << key_size / key_count << " bytes, mean P "
               << deltas / delta_count << " bytes\n";
     if (software)
         check(!hardware && deltas / delta_count < key_size / key_count, "predictive coding");

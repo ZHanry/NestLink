@@ -32,6 +32,13 @@ struct Runtime::Playback {
 void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch) {
     Com com;
     std::optional<VideoDecoder> decoder;
+    // Activate the MFT while the first screen is being captured and encoded.
+    // Frame dimensions are configured when its first IDR arrives.
+    try {
+        decoder.emplace();
+    } catch (const Failure&) {
+        // Retry in the normal frame error path below.
+    }
     int accepted = 0, errors = 0;
     Clock::time_point next_request{};
     for (;;) {
@@ -378,13 +385,10 @@ void Runtime::remote_event(const Json& j) {
         call = invitation ? CallState::invited : CallState::waiting;
         call_timeout = Clock::now() + (invitation ? 32s : 38s);
         if (invitation) {
-            if (can_trust() && profile.trusted.contains(peer_id)) {
-                auto& grant = profile.trusted[peer_id];
-                // A grant saved during normal use must never silently expand to admin control.
-                if (str(grant, "key") == peer_key &&
-                    (!administrator || flag(grant, "administrator") || !flag(grant, "control"))) {
+            if (can_trust()) {
+                if (auto grant = profile.saved_control(peer_id, peer_key, administrator)) {
                     trusted_peer = true;
-                    answer(true, flag(grant, "control"));
+                    answer(true, *grant);
                     return;
                 }
             }
