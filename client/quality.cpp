@@ -1,0 +1,135 @@
+#include "runtime.hpp"
+
+namespace nl::win {
+namespace {
+using Labels = std::map<string, wstring>;
+
+wstring label(const Labels& labels, const string& key, const wchar_t* fallback = L"—") {
+    auto it = labels.find(key);
+    return it == labels.end() ? fallback : it->second;
+}
+
+wstring metric(int n, wstring_view unit, int limit = 1000000, bool tenths = false) {
+    if (n < 0 || n > limit)
+        return L"—";
+    auto value = std::to_wstring(tenths ? n / 10 : n);
+    if (tenths && n % 10)
+        value += L"." + std::to_wstring(n % 10);
+    return value + wstring(unit);
+}
+
+wstring candidates(const Json& stats, const char* key) {
+    auto it = stats.find(key);
+    wstring result;
+    for (auto type : {"host", "srflx", "prflx", "relay"}) {
+        if (it == stats.end() ||
+            !(it->is_array() ? std::find(it->begin(), it->end(), type) != it->end() : *it == type))
+            continue;
+        if (!result.empty())
+            result += L" / ";
+        result += wide(type);
+    }
+    return result.empty() ? L"—" : result;
+}
+} // namespace
+
+// Clipboard and drawing use the same whitelist. The peer may supply arbitrary
+// JSON, including candidate lines, ICE credentials and device identifiers.
+QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase) {
+    static const Labels stages{
+        {"waiting", L"等待对方"},        {"gathering", L"收集候选"},   {"signaling", L"交换连接描述"},
+        {"checking", L"ICE 连通性检查"}, {"channel", L"建立数据通道"}, {"heartbeat", L"验证双向心跳"},
+        {"direct", L"双向心跳正常"},     {"retry", L"等待重试"},       {"disabled", L"直连已停用"}};
+    static const Labels reasons{{"ice", L"ICE 未找到可用路径"},       {"sdp", L"连接描述无效"},
+                                {"candidate", L"候选不可用"},         {"channel", L"数据通道中断"},
+                                {"heartbeat", L"心跳超时"},           {"quality", L"持续高延时"},
+                                {"stalled", L"发送积压或帧回执超时"}, {"network", L"网络或策略变更"},
+                                {"unsupported", L"对方不支持直连"},   {"policy", L"仅中继策略"},
+                                {"interface", L"所选网卡不可用"},     {"timeout", L"协商超时"},
+                                {"signaling", L"等待应答超时"}};
+    static const Labels networks{{"system", L"系统路由"},   {"wifi", L"WLAN"},
+                                 {"ethernet", L"有线"},     {"virtual", L"虚拟网卡"},
+                                 {"tun", L"TUN"},           {"vpn", L"VPN"},
+                                 {"cellular", L"蜂窝网络"}, {"browser", L"浏览器未提供"}};
+    static const Labels stun{{"off", L"未探测"},
+                             {"pending", L"探测中"},
+                             {"mapped", L"已获映射"},
+                             {"none", L"未见映射"},
+                             {"error", L"探测异常"}};
+    static const Labels capture{{"dxgi", L"GDI · DXGI 变化检测"}, {"gdi", L"GDI"}};
+    auto route = direct ? flag(host, "lan") ? L"局域网直连" : L"UDP P2P 直连" : L"服务器中继";
+    auto transport = wstring(route) + L"  ·  " + label(stages, phase);
+    if (auto round = number(host, "round"); round > 0 && round <= 1000000)
+        transport += L"  ·  第 " + std::to_wstring(round) + L" 轮";
+    auto kbps = number(viewer, "kbps");
+    wstring codec = L"—";
+    if (viewer.contains("hardware") && viewer["hardware"].is_boolean()) {
+        codec = flag(viewer, "hardware") ? L"H.264 硬件编码" : L"H.264 软件编码";
+        codec += web ? flag(viewer, "software") ? L" / WebCodecs 优先软件" : L" / WebCodecs 自动"
+                     : L" / Media Foundation";
+    }
+    auto endpoints = [&](const Labels& values, const char* key) {
+        return label(values, str(viewer, key)) + L" / " + label(values, str(host, key));
+    };
+    auto pair =
+        direct ? candidates(host, "pairRemote") + L" ↔ " + candidates(host, "pairLocal") : L"未选中";
+    static const Labels dns{{"fake", L"疑似 Fake-IP"},   {"resolved", L"未发现常见 Fake-IP"},
+                            {"failed", L"域名解析失败"}, {"literal", L"指定 IPv4"},
+                            {"pending", L"解析中"},      {"off", L"未探测"}};
+    return {{L"网络往返", metric(number(host, "rtt"), L" ms")},
+            {L"帧往返", metric(number(host, "frameMs"), L" ms")},
+            {L"帧率", metric(number(viewer, "fps"), L" FPS", 240)},
+            {L"接收带宽", kbps < 1000 ? metric(kbps, L" Kbps") : metric(kbps / 100, L" Mbps", 10000, true)},
+            {L"心跳丢失率", metric(number(host, "loss"), L"%", 1000, true)},
+            {L"抖动", metric(number(host, "jitter"), L" ms")},
+            {L"连接方式", transport},
+            {L"控制端 / 被控端", endpoints(networks, "interface")},
+            {L"STUN 探测", endpoints(stun, "stun")},
+            {L"被控端 DNS", label(dns, str(host, "dns"))},
+            {L"控制端候选", candidates(viewer.contains("local") ? viewer : host,
+                                       viewer.contains("local") ? "local" : "remote")},
+            {L"被控端候选", candidates(host, "local")},
+            {L"选中候选对", pair},
+            {L"最近回退", label(reasons, str(host, "reason"), L"无")},
+            {L"编码 / 解码", codec},
+            {L"屏幕采集", label(capture, str(host, "capture"))}};
+}
+
+QualityRows Runtime::quality() const {
+    auto channel = remote.load();
+    auto local = channel ? channel->diagnostics() : Json{};
+    const auto& other = channel ? channel->peer_info() : Json{};
+    return quality_rows(as_host ? local : other, as_host ? other : local, web_peer, direct(),
+                        channel ? channel->phase() : "waiting");
+}
+
+wstring Runtime::route_label() const {
+    if (call == CallState::recovering)
+        return L"重连中";
+    if (direct())
+        return L"直连 · 质量";
+    if (auto channel = remote.load()) {
+        if (channel->phase() == "disabled")
+            return L"仅中继";
+        if (channel->phase() == "retry")
+            return L"中继 · 重试";
+    }
+    return L"中继 · 探测";
+}
+
+bool Runtime::can_retry_direct() const {
+    auto channel = remote.load();
+    return channel && verified && !channel->direct() && channel->phase() != "disabled";
+}
+
+bool Runtime::negotiating() const {
+    auto channel = remote.load();
+    return channel && verified && !channel->direct() && channel->phase() != "retry" &&
+           channel->phase() != "disabled";
+}
+
+void Runtime::retry_direct() {
+    if (can_retry_direct())
+        remote.load()->configure(ice, true);
+}
+} // namespace nl::win

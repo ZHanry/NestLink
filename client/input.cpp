@@ -93,7 +93,7 @@ bool Control::apply(const Json& j, const RECT& screen) {
             }
         }
     }
-    // Windows integrity checks intentionally prevent control of elevated apps.
+    // Windows still enforces the caller's integrity level and desktop boundary.
     return SendInput(1, &item, sizeof(item)) == 1;
 }
 } // namespace nl::win

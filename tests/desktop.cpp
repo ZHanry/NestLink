@@ -105,7 +105,7 @@ public:
     }
 };
 
-string sample() {
+Picture sample() {
     Picture image{1280, 720, {}};
     image.bgra.resize(1280 * 720 * 4);
     for (unsigned y = 0; y < image.height; ++y)
@@ -115,11 +115,7 @@ string sample() {
             image.bgra[i + 1] = static_cast<BYTE>((x / 20 + y / 20) % 2 ? 80 : 160);
             image.bgra[i + 2] = static_cast<BYTE>(y / 4);
         }
-    auto data = encode_jpeg(image, 0.8f);
-    auto copy = decode_jpeg(data);
-    CHECK(copy.width == image.width && copy.height == image.height &&
-          copy.bgra.size() == image.bgra.size());
-    return data;
+    return image;
 }
 
 string record(TestClient& receiver, Cipher& cipher, const string& sid) {
@@ -135,20 +131,29 @@ string record(TestClient& receiver, Cipher& cipher, const string& sid) {
 }
 
 void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Cipher& v, int seconds) {
-    auto jpeg = sample();
-    auto frame = "F1.0." + jpeg;
+    VideoEncoder encoder;
+    VideoDecoder decoder;
+    auto source = sample();
     auto start = Clock::now();
     int i = 0;
+    size_t total = 0;
     std::vector<int> latency;
     while (Clock::now() - start < std::chrono::seconds(seconds)) {
         auto t = Clock::now();
+        for (unsigned y = 120; y < 440; ++y)
+            memset(source.bgra.data() + (y * source.width + (i * 13) % 1100) * 4, i % 255, 150 * 4);
+        auto frame = encoder.encode(source, i + 1, 0, i % 90 == 0);
+        total += frame.size();
         CHECK(host.link.send("R" + sid + h.seal(frame), true));
         auto clear = record(viewer, v, sid);
         CHECK(clear == frame);
-        auto image = decode_jpeg(string_view(clear).substr(5));
+        auto view = VideoFrame::parse(clear);
+        CHECK(view);
+        auto image = decoder.decode(*view);
         CHECK(image.width == 1280 && image.height == 720);
-        CHECK(viewer.link.send("R" + sid + v.seal(R"(J{"kind":"seen","frame":1})"), true));
-        CHECK(record(host, h, sid) == R"(J{"kind":"seen","frame":1})");
+        auto seen = "J" + Json{{"kind", "seen"}, {"frame", i + 1}}.dump();
+        CHECK(viewer.link.send("R" + sid + v.seal(seen), true));
+        CHECK(record(host, h, sid) == seen);
         if (i % 10 == 0) {
             auto event = Json{{"kind", "move"}, {"x", i % 65536}, {"y", 4567}}.dump();
             CHECK(viewer.link.send("R" + sid + v.seal("J" + event), true));
@@ -158,10 +163,10 @@ void soak(TestClient& host, TestClient& viewer, const string& sid, Cipher& h, Ci
             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count()));
         if (++i % 300 == 0)
             std::cout << "frames " << i << ", last " << latency.back() << " ms" << std::endl;
-        std::this_thread::sleep_until(t + 200ms);
+        std::this_thread::sleep_until(t + 33ms);
     }
     std::sort(latency.begin(), latency.end());
-    std::cout << "PASS " << seconds << " s, " << i << " synthetic frames, " << jpeg.size()
+    std::cout << "PASS " << seconds << " s, " << i << " synthetic H.264 frames, " << total / i
               << " bytes, p50/p95/max (ms) " << latency[latency.size() / 2] << "/"
               << latency[latency.size() * 95 / 100] << "/" << latency.back() << std::endl;
 }
@@ -235,7 +240,14 @@ void tls_fixture(const string& url, bool trusted) {
 void synthetic_host(const Endpoint& ep, const string& password) {
     CHECK(!ep.tls && ep.host == L"127.0.0.1");
     TestClient a(ep, "admin", password, "Native-Synthetic");
-    a.wait("welcome");
+    auto welcome = a.wait("welcome");
+    IceOptions options;
+    options.interfaces = network_interfaces();
+    options.server = str(welcome, "stunServer");
+    CHECK(options.server.empty() || options.server.starts_with("127.0.0.1:"));
+    if (setting(L"NESTLINK_TEST_MULTIPATH") == "1")
+        options.policy = "auto";
+    bool relay_only = setting(L"NESTLINK_TEST_RELAY") == "1";
     a.link.tell({{"op", "allow"}, {"enabled", true}});
     a.link.tell({{"op", "ping"}});
     a.wait("pong");
@@ -248,7 +260,8 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         {{"op", "answer"}, {"sid", sid}, {"accept", true}, {"control", true}, {"nonce", host_nonce}});
     auto start = a.wait("start");
     auto context = "call/" + sid + "/" + str(start, "viewerNonce") + "/" + host_nonce;
-    std::atomic<bool> verified{}, seen{}, input{};
+    std::atomic<bool> verified{}, seen{}, input{}, refresh{};
+    bool motion = setting(L"NESTLINK_TEST_MOTION") == "1";
     auto grant = utf8(random_name()).substr(0, 16);
     std::atomic<int> ack{};
     std::mutex incoming_lock;
@@ -271,6 +284,8 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             auto kind = str(j, "kind");
             if (kind == "hello")
                 verified = true;
+            if (kind == "keyframe")
+                refresh = true;
             if (kind == "seen") {
                 seen = true;
                 ack = number(j, "frame");
@@ -279,8 +294,20 @@ void synthetic_host(const Endpoint& ep, const string& password) {
                 number(j, "sequence") > 0)
                 input = true;
         });
-    auto jpeg = sample();
-    bool started = false, direct = false;
+    auto picture = sample();
+    VideoEncoder encoder(setting(L"NESTLINK_TEST_SOFTWARE") == "1");
+    auto encode = [&](int index, bool key = true) {
+        for (unsigned y = 32; y < 124; ++y)
+            memset(picture.bgra.data() + (y * picture.width + (index * 20) % 1100) * 4, 245, 20 * 4);
+        auto data = encoder.encode(picture, index, 0, key);
+        auto view = VideoFrame::parse(data);
+        CHECK(view && (!key || view->key));
+        return data;
+    };
+    bool started = false, direct = false, lost = false, recovered = false;
+    Clock::time_point sent_at, next_motion{};
+    int video_index = 2;
+    bool repaired = false;
     auto deadline = Clock::now() + (setting(L"NESTLINK_TEST_FULL_FILE") == "1" ? 360s : 55s);
     while (Clock::now() < deadline) {
         channel.tick();
@@ -295,12 +322,37 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             started = true;
             channel.tell({{"kind", "rights"}, {"grant", grant}, {"control", true}, {"locked", false}},
                          true);
-            channel.send("F1.0." + jpeg, true);
-            channel.begin(true, "");
+            sent_at = Clock::now();
+            CHECK(channel.send(encode(1), true));
+            channel.begin(true, options);
+        }
+        if (seen && sent_at != Clock::time_point{}) {
+            channel.frame_time(
+                int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sent_at).count()),
+                false);
+            sent_at = {};
         }
         if (seen && !direct && channel.direct()) {
+            CHECK(!relay_only);
             direct = true;
-            CHECK(channel.send("F2.0." + jpeg));
+            CHECK(channel.send(encode(2, false)));
+        } else if (direct && !lost && !channel.direct()) {
+            lost = true;
+            CHECK(channel.send(encode(3)));
+        } else if (lost && !recovered && channel.direct()) {
+            recovered = true;
+            CHECK(channel.send(encode(4)));
+        }
+        if (motion && input && channel.direct() && video_index < 96 && video_index - ack < 4 &&
+            Clock::now() >= next_motion && (video_index != 21 || refresh)) {
+            next_motion = Clock::now() + 33ms;
+            bool force = refresh.exchange(false);
+            if (video_index == 21 && force)
+                repaired = true;
+            auto data = encode(++video_index, force);
+            // Frame 21 references frame 20, which was deliberately lost.
+            if (video_index != 20)
+                CHECK(channel.send(data));
         }
         std::deque<string> commands;
         {
@@ -325,7 +377,7 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             auto event = parse(string_view(data).substr(1));
             auto kind = str(event, "kind");
             if (kind == "offer") {
-                CHECK(input && ack == 2 && direct && !transfer);
+                CHECK(input && (relay_only ? ack == 1 && !direct : ack >= 2 && direct) && !transfer);
                 transfer = Transfer::offer(event);
                 CHECK(transfer && !transfer->clipboard && transfer->size > 4 * chunk);
                 CHECK(transfer->accept(output));
@@ -345,8 +397,10 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         if (transfer && !transfer->incoming) {
             CHECK(transfer->retry(Clock::now(), [&](string packet) { return channel.send(packet, true); }));
             if (transfer->done()) {
-                std::cout << "PASS: WebCrypto, CNG, WSS relay, WebRTC JPEG, input and two-way file retry"
-                          << std::endl;
+                if (motion)
+                    CHECK(repaired && ack == 96);
+                std::cout << "PASS: WebCrypto, CNG, relay, H.264, input and two-way file retry; direct="
+                          << direct << " fallback=" << lost << " recovered=" << recovered << std::endl;
                 // Allow the browser to save the completed file before ending the call.
                 a.wait("ended");
                 return;
@@ -409,14 +463,14 @@ void network_link(const Endpoint& ep, const string& password) {
     auto expected = packet(12000);
     std::atomic<int> delivered{}, relayed{};
     Mesh provider(
-        a.identity, a.id, "admin", "", local, net,
+        a.identity, a.id, "admin", {}, local, net,
         [&](string bytes) { return a.link.send(std::move(bytes), true); },
         [&](string bytes) {
             if (bytes == expected)
                 ++delivered;
         });
     Mesh visitor(
-        b.identity, b.id, guest, "", remote, net,
+        b.identity, b.id, guest, {}, remote, net,
         [&](string bytes) {
             if (bytes.find(string(30, 'x')) != string::npos)
                 return false;
@@ -555,7 +609,7 @@ int main() {
         return 1;
     try {
         Com com;
-        CHECK(!sample().empty());
+        CHECK(!sample().bgra.empty());
         RECT desktop{-1920, -300, 1920, 1080}, left{-1920, -300, 0, 780}, right{0, 0, 1920, 1080};
         auto start = absolute_point(left, desktop, 0, 0),
              end = absolute_point(right, desktop, 65535, 65535);
@@ -573,13 +627,7 @@ int main() {
         CHECK(out.open(in.seal("reply")) == "reply");
         Cipher other(remote, local.public_key, "net/v1", peer, me);
         CHECK(!other.open(out.seal("another session")));
-        bool rejected = false;
-        try {
-            decode_jpeg("invalid");
-        } catch (const Failure&) {
-            rejected = true;
-        }
-        CHECK(rejected);
+        CHECK(!VideoFrame::parse("invalid"));
         auto ep = Endpoint::from("  My.Home.TEST:444/  ");
         CHECK(ep.host == L"my.home.test" && ep.port == 444 && ep.tls);
         for (auto bad : {"http://example.com", "https://u@host", "example.com/home", "a:0", "host:65536",

@@ -1,21 +1,9 @@
 #include "media.hpp"
-#include <wincodec.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 
 namespace nl::win {
 namespace {
-ComPtr<IWICImagingFactory> imaging() {
-    ComPtr<IWICImagingFactory> factory;
-    hr(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
-       "codec");
-    return factory;
-}
-
-bool dimensions(unsigned width, unsigned height) {
-    return width > 0 && height > 0 && width <= 2560 && height <= 2560 && width * height <= 2560 * 1440;
-}
-
 class DesktopChanges {
     ComPtr<IDXGIOutputDuplication> source;
     ComPtr<ID3D11Device> device;
@@ -143,7 +131,9 @@ struct Surface {
         const int w = area.right - area.left, h = area.bottom - area.top;
         check(screen.dc && w > 0 && h > 0, "capture");
         int scale = std::max({w, h, limit});
-        resize(screen.dc, std::max(1, MulDiv(w, limit, scale)), std::max(1, MulDiv(h, limit, scale)));
+        // 4:2:0 video requires even dimensions. Keep the source area unchanged for input mapping.
+        resize(screen.dc, std::max(2, MulDiv(w, limit, scale) & ~1),
+               std::max(2, MulDiv(h, limit, scale) & ~1));
         BOOL ok = static_cast<int>(width) == w && static_cast<int>(height) == h
                       ? BitBlt(memory, 0, 0, w, h, screen.dc, area.left, area.top, SRCCOPY | CAPTUREBLT)
                       : StretchBlt(memory, 0, 0, width, height, screen.dc, area.left, area.top, w, h,
@@ -162,72 +152,6 @@ struct Surface {
     }
 };
 } // namespace
-
-string encode_jpeg(const Picture& p, float quality) {
-    check(dimensions(p.width, p.height) && p.bgra.size() == size_t(p.width) * p.height * 4, "frame");
-    auto factory = imaging();
-    ComPtr<IWICBitmap> bitmap;
-    hr(factory->CreateBitmapFromMemory(p.width, p.height, GUID_WICPixelFormat32bppBGR, p.width * 4,
-                                       static_cast<UINT>(p.bgra.size()), const_cast<BYTE*>(p.bgra.data()),
-                                       &bitmap),
-       "codec");
-    ComPtr<IWICBitmapSource> rgb;
-    hr(WICConvertBitmapSource(GUID_WICPixelFormat24bppBGR, bitmap.Get(), &rgb), "codec");
-    ComPtr<IStream> stream;
-    hr(CreateStreamOnHGlobal(nullptr, TRUE, &stream), "codec");
-    ComPtr<IWICBitmapEncoder> encoder;
-    hr(factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &encoder), "codec");
-    hr(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache), "codec");
-    ComPtr<IWICBitmapFrameEncode> frame;
-    ComPtr<IPropertyBag2> options;
-    hr(encoder->CreateNewFrame(&frame, &options), "codec");
-    PROPBAG2 property{};
-    property.pstrName = const_cast<LPWSTR>(L"ImageQuality");
-    VARIANT v{};
-    v.vt = VT_R4;
-    v.fltVal = quality;
-    hr(options->Write(1, &property, &v), "codec");
-    hr(frame->Initialize(options.Get()), "codec");
-    hr(frame->SetSize(p.width, p.height), "codec");
-    WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
-    hr(frame->SetPixelFormat(&format), "codec");
-    hr(frame->WriteSource(rgb.Get(), nullptr), "codec");
-    hr(frame->Commit(), "codec");
-    hr(encoder->Commit(), "codec");
-    STATSTG stat{};
-    hr(stream->Stat(&stat, STATFLAG_NONAME), "codec");
-    check(stat.cbSize.QuadPart <= 16 * 1024 * 1024, "frame");
-    string encoded(static_cast<size_t>(stat.cbSize.QuadPart), '\0');
-    hr(stream->Seek({}, STREAM_SEEK_SET, nullptr), "codec");
-    ULONG read{};
-    hr(stream->Read(encoded.data(), static_cast<ULONG>(encoded.size()), &read), "codec");
-    check(read == encoded.size(), "frame");
-    return encoded;
-}
-
-Picture decode_jpeg(string_view bytes) {
-    check(bytes.size() >= 4 && bytes.size() <= max_frame && bytes.starts_with("\xff\xd8"), "frame");
-    auto factory = imaging();
-    ComPtr<IWICStream> stream;
-    hr(factory->CreateStream(&stream), "codec");
-    hr(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data())),
-                                    static_cast<DWORD>(bytes.size())),
-       "frame");
-    ComPtr<IWICBitmapDecoder> decoder;
-    hr(factory->CreateDecoder(GUID_ContainerFormatJpeg, nullptr, &decoder), "codec");
-    hr(decoder->Initialize(stream.Get(), WICDecodeMetadataCacheOnDemand), "frame");
-    ComPtr<IWICBitmapFrameDecode> frame;
-    hr(decoder->GetFrame(0, &frame), "frame");
-    Picture p;
-    hr(frame->GetSize(&p.width, &p.height), "frame");
-    check(dimensions(p.width, p.height), "frame");
-    ComPtr<IWICBitmapSource> converted;
-    hr(WICConvertBitmapSource(GUID_WICPixelFormat32bppBGR, frame.Get(), &converted), "frame");
-    p.bgra.resize(size_t(p.width) * p.height * 4);
-    hr(converted->CopyPixels(nullptr, p.width * 4, static_cast<UINT>(p.bgra.size()), p.bgra.data()),
-       "frame");
-    return p;
-}
 
 bool accessible_desktop() {
     auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
@@ -262,10 +186,21 @@ std::vector<RECT> screens() {
 
 void Host::ack(int frame) {
     std::lock_guard lock(mutex);
-    if (frame == serial) {
-        seen = true;
+    if (frame > acknowledged && frame <= serial) {
+        acknowledged = frame;
+        received_at = Clock::now();
         changed.notify_one();
     }
+}
+
+void Host::keyframe() {
+    std::lock_guard lock(mutex);
+    auto now = Clock::now();
+    if (now < request_after)
+        return;
+    request_after = now + 500ms;
+    refresh = true;
+    changed.notify_one();
 }
 
 void Host::select(int index) {
@@ -305,25 +240,93 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         Surface surface;
         unsigned errors = 0;
         Picture previous;
+        std::optional<VideoEncoder> encoder;
+
+        struct Flight {
+            int serial;
+            Clock::time_point captured, transmitted;
+            size_t bytes;
+        };
+
+        std::deque<Flight> pending;
+        auto unresponsive = Clock::time_point{};
+        bool previous_direct = false;
         auto sent = Clock::now() - 10s;
         int limit = 1920, fast = 0, previous_screen = -1;
+        Clock::time_point resize_after{};
         size_t previous_count = 0;
         auto monitors = screens();
         auto checked = Clock::now();
         RECT area{};
-        auto interval = 50ms;
+        auto interval = 33ms;
         for (;;) {
             auto start = Clock::now();
+            bool direct = channel->direct(), key = direct != previous_direct;
+            previous_direct = direct;
             {
-                std::lock_guard lock(mutex);
+                std::unique_lock lock(mutex);
                 if (stopped)
                     return;
-                if (std::exchange(refresh, false))
+                if (std::exchange(refresh, false)) {
                     previous_screen = -1;
+                    key = true;
+                    unresponsive = {};
+                }
+                while (!pending.empty() && pending.front().serial <= acknowledged) {
+                    unresponsive = {};
+                    if (pending.front().serial == acknowledged) {
+                        auto last_delay = int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                  received_at - pending.front().captured)
+                                                  .count());
+                        channel->frame_time(last_delay,
+                                            previous_screen == 0 && desktop && desktop->available());
+                        auto delay = received_at - pending.front().transmitted;
+                        if (start < resize_after)
+                            fast = 0;
+                        else if (delay > 250ms && limit > 960) {
+                            limit = std::max(960, limit - 320);
+                            fast = 0;
+                            resize_after = start + 2s;
+                        } else if (delay < 110ms && limit < 1920 && ++fast >= 60) {
+                            limit = std::min(1920, limit + 320);
+                            fast = 0;
+                            resize_after = start + 2s;
+                        } else if (delay >= 110ms)
+                            fast = 0;
+                    }
+                    pending.pop_front();
+                }
+                if (!pending.empty() && start - pending.front().transmitted > (direct ? 900ms : 2500ms)) {
+                    if (unresponsive == Clock::time_point{})
+                        unresponsive = start;
+                    check(start - unresponsive < 40s, "timeout");
+                    if (direct) {
+                        channel->fallback();
+                        previous_direct = false;
+                    }
+                    key = true;
+                }
+                if (key)
+                    pending.clear();
+                // Bounded pipelining avoids a one-frame-per-RTT limit. Never
+                // build an unbounded video backlog on a slow or paused viewer.
+                size_t bytes = 0;
+                for (const auto& sent_frame : pending)
+                    bytes += sent_frame.bytes;
+                // Reserve room for a maximum-size IDR and control traffic on
+                // the existing link. Acknowledgements release both budgets.
+                if (pending.size() >= 4 || bytes >= link_queue_bytes / 4) {
+                    changed.wait_for(lock, 33ms, [&] {
+                        return stopped || refresh || acknowledged >= pending.front().serial;
+                    });
+                    continue;
+                }
             }
             if (paused || !accessible_desktop()) {
                 // Desktop duplication handles become invalid on a secure desktop switch.
                 desktop.reset();
+                encoder.reset();
+                pending.clear();
                 surface.clear();
                 previous = {};
                 errors = 0;
@@ -351,14 +354,19 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             area = monitors[monitor];
             if (switched || monitors.size() != previous_count) {
                 // A hot-plug changes the selector even when the primary picture is unchanged.
-                channel->tell({{"kind", "display"}, {"screen", monitor}, {"count", monitors.size()}}, true);
+                channel->tell({{"kind", "display"},
+                               {"screen", monitor},
+                               {"count", monitors.size()},
+                               {"first", serial + 1LL}},
+                              true);
                 previous_count = monitors.size();
             }
             previous_screen = monitor;
-            bool force = switched || start - sent >= 4s;
+            key = key || switched;
+            bool force = key || start - sent >= 4s;
             if (!monitor && !desktop)
                 desktop.emplace();
-            auto delay = monitor == 0 && desktop->available() ? 50ms : interval;
+            auto delay = monitor == 0 && desktop->available() ? 33ms : interval;
             bool captured = false;
             try {
                 if (monitor != 0 || desktop->dirty() || force) {
@@ -378,56 +386,36 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 continue;
             }
             if (captured) {
-                auto jpeg = encode_jpeg(previous, limit >= 1600 ? 0.82f : 0.70f);
-                if (jpeg.size() + 64 > max_frame)
-                    jpeg = encode_jpeg(previous, 0.55f);
-                if (jpeg.size() + 64 > max_frame && limit > 960) {
+                if (!encoder)
+                    encoder.emplace();
+                check(serial < INT_MAX, "frame");
+                string payload;
+                try {
+                    payload = encoder->encode(previous, serial + 1, monitor, key);
+                } catch (const Failure&) {
+                    if (limit <= 960)
+                        throw Failure("codec");
                     limit -= 320;
                     previous_screen = -1;
                     continue;
                 }
-                check(jpeg.size() + 64 <= max_frame, "frame");
                 {
                     std::lock_guard lock(mutex);
                     if (stopped)
                         return;
-                    if (refresh || paused || selected != monitor || !accessible_desktop())
+                    if (refresh || paused || selected != monitor || !accessible_desktop()) {
+                        previous_screen = -1;
                         continue;
+                    }
                     active = area;
-                    seen = false;
                     ++serial;
                 }
-                string payload = "F" + std::to_string(serial) + "." + std::to_string(monitor) + "." + jpeg;
                 check(channel->send(payload), "disconnect");
+                pending.push_back({serial, start, Clock::now(), payload.size()});
                 sent = start;
-                std::unique_lock lock(mutex);
-                auto done = [&] { return stopped || seen || refresh; };
-                if (!changed.wait_for(lock, 2500ms, done)) {
-                    lock.unlock();
-                    channel->fallback();
-                    lock.lock();
-                    if (!done() && !paused && accessible_desktop()) {
-                        lock.unlock();
-                        check(channel->send(payload, true), "disconnect");
-                        lock.lock();
-                    }
-                    // Give the connection watchdog (21 s client, 35 s server) time to
-                    // suspend the session. A frame timeout must not cancel recovery.
-                    check(changed.wait_for(lock, 40s, done), "timeout");
-                }
-                if (stopped)
-                    return;
-                auto latency = Clock::now() - start;
-                if (latency > 250ms) {
-                    limit = std::max(960, limit - 320);
-                    fast = 0;
-                } else if (latency < 110ms && ++fast >= 12) {
-                    limit = std::min(1920, limit + 320);
-                    fast = 0;
-                }
-                interval = 50ms;
+                interval = 33ms;
             } else
-                interval = std::min(220ms, interval + 20ms);
+                interval = std::min(160ms, interval + 16ms);
             std::unique_lock lock(mutex);
             changed.wait_until(lock, start + delay, [&] { return stopped || refresh; });
         }

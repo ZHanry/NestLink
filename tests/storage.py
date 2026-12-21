@@ -24,7 +24,7 @@ def boundaries(binary, home):
     reject(binary, "--reset-admin", path, b"Cannot open database")
     reject(binary, "--config", config, b"Cannot open database")
     assert not path.exists()
-    for app, version in ((0, 0), (1, 1), (0x4E4C4E4B, 2)):
+    for app, version in ((0, 0), (1, 2), (0x4E4C4E4B, 1), (0x4E4C4E4B, 3)):
         with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE sample(name TEXT)")
             db.execute("INSERT INTO sample VALUES('unchanged')")
@@ -99,7 +99,7 @@ def test(binary, home):
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute("PRAGMA application_id").fetchone() == (0x4E4C4E4B,)
-        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
     with t.running(binary, home / "server.json", t.PORT):
         asyncio.run(verify(*data))
 

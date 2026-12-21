@@ -122,12 +122,12 @@ struct Mesh::Member {
     }
 };
 
-Mesh::Mesh(const Identity& identity, string id, string user, string stun, IP local, int network,
+Mesh::Mesh(const Identity& identity, string id, string user, IceOptions options, IP local, int network,
            Channel::Relay forward, Channel::Receiver deliver)
     : identity(identity)
     , device(std::move(id))
     , user(std::move(user))
-    , stun(std::move(stun))
+    , ice(std::move(options))
     , local(local)
     , network(network)
     , forward(std::move(forward))
@@ -183,8 +183,21 @@ bool Mesh::begin(const Json& event) {
             if (auto active = owner.lock())
                 active->received(std::move(data), ip, deliver);
         });
-    m->channel->begin(first, stun);
+    m->channel->begin(first, ice);
     return true;
+}
+
+void Mesh::configure(const IceOptions& options, bool reset) {
+    ice = options;
+    std::vector<std::shared_ptr<Channel>> active;
+    {
+        std::lock_guard guard(lock);
+        for (auto& [key, member] : members)
+            if (member->channel)
+                active.push_back(member->channel);
+    }
+    for (auto& channel : active)
+        channel->configure(ice, reset);
 }
 
 void Mesh::remove(const string& sid) {

@@ -27,6 +27,38 @@ try {
         $path = Join-Path ([Environment]::GetFolderPath($place)) 'NestLink.lnk'
         if (!(Test-Path -LiteralPath $path) -or (New-Object -ComObject WScript.Shell).CreateShortcut($path).TargetPath -ine "$root\NestLink.exe") { throw "Shortcut missing: $place" }
     }
+    # The runner is already elevated for the isolated adapter test. Check that
+    # the actual installed program reaches its main window, not a warning box.
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Expected an elevated CI worker' }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class NestLinkWindowCheck {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint owner);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+}
+'@
+    $desktop = Start-Process -FilePath "$root\NestLink.exe" -PassThru -WindowStyle Hidden
+    try {
+        $until = [DateTime]::UtcNow.AddSeconds(20)
+        do {
+            Start-Sleep -Milliseconds 200
+            $window = [NestLinkWindowCheck]::FindWindow('NestLink.Desktop', 'NestLink')
+            $owner = [uint32]0
+            if ($window -ne [IntPtr]::Zero) {
+                [void][NestLinkWindowCheck]::GetWindowThreadProcessId($window, [ref]$owner)
+            }
+        } while ($owner -ne $desktop.Id -and !$desktop.HasExited -and [DateTime]::UtcNow -lt $until)
+        if ($owner -ne $desktop.Id) { throw 'Administrator launch did not reach the NestLink main window' }
+        [void][NestLinkWindowCheck]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        if (!$desktop.WaitForExit(10000) -or $desktop.ExitCode -ne 0) { throw 'Administrator exit failed' }
+        Write-Output 'PASS: installed desktop starts and exits as administrator'
+    } finally {
+        if (!$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }
+        $desktop.Dispose()
+    }
     Copy-Item -LiteralPath "$root\wintun.dll" -Destination "$tests\wintun.dll" -Force
     & "$tests\adapter_tests.exe" --isolated
 } finally {

@@ -131,6 +131,49 @@ inline bool port(int p) {
     return p > 0 && p <= 65535;
 }
 
+// Only a plain DNS name or canonical IPv4 plus a UDP port. In particular this is
+// not a user-supplied ICE URL, TURN credential or arbitrary URI.
+inline bool stun_endpoint(string_view value) {
+    auto colon = value.find(':');
+    if (colon == string_view::npos || !port(decimal(value.substr(colon + 1))))
+        return false;
+    auto host = value.substr(0, colon);
+    if (host.empty() || host.size() > 253 || host.back() == '.')
+        return false;
+    if (source_address(host))
+        return true;
+    if (host.find('.') == string_view::npos)
+        return false;
+    for (;;) {
+        auto dot = host.find('.');
+        auto part = host.substr(0, dot);
+        if (part.empty() || part.size() > 63 || !alnum(part.front()) || !alnum(part.back()) ||
+            !std::all_of(part.begin(), part.end(), [](char c) { return alnum(c) || c == '-'; }))
+            return false;
+        if (dot == string_view::npos)
+            return part.front() >= 'a' && part.front() <= 'z';
+        host.remove_prefix(dot + 1);
+    }
+}
+
+inline bool fake_ip(string_view address) {
+    return (address.starts_with("198.18.") || address.starts_with("198.19.")) && source_address(address);
+}
+
+// Only a routable unicast address may be used as a server-supplied DNS hint.
+// Explicitly configured test/LAN STUN endpoints do not use this hint.
+inline bool public_stun_ip(string_view ip) {
+    if (!source_address(ip) || fake_ip(ip))
+        return false;
+    auto second = ip.substr(ip.find('.') + 1);
+    int b = decimal(second.substr(0, second.find('.')));
+    return !(ip.starts_with("10.") || ip.starts_with("127.") || ip.starts_with("169.254.") ||
+             ip.starts_with("192.168.") || ip.starts_with("192.0.0.") || ip.starts_with("192.0.2.") ||
+             ip.starts_with("198.51.100.") || ip.starts_with("203.0.113.") ||
+             (ip.starts_with("100.") && b >= 64 && b <= 127) ||
+             (ip.starts_with("172.") && b >= 16 && b <= 31));
+}
+
 using IP = std::array<uint8_t, 4>;
 
 inline IP network_address(int net, int n) {

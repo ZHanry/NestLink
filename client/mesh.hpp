@@ -34,18 +34,20 @@ class Mesh {
     std::map<string, std::shared_ptr<Member>> members;
     std::shared_ptr<Member> peer(const string& id) const;
     const Identity identity;
-    const string device, user, stun;
+    const string device, user;
+    IceOptions ice;
     const IP local;
     const int network;
     Channel::Relay forward;
     Channel::Receiver deliver;
 
 public:
-    Mesh(const Identity& identity, string id, string user, string stun, IP local, int network,
+    Mesh(const Identity& identity, string id, string user, IceOptions ice, IP local, int network,
          Channel::Relay forward, Channel::Receiver deliver);
     ~Mesh();
     Json invitation(const Json& event);
     bool begin(const Json& event);
+    void configure(const IceOptions& options, bool reset);
     void remove(const string& sid);
     void stop();
     bool receive(string_view data);

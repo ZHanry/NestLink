@@ -146,7 +146,8 @@ function connect() {
       case "welcome":
         clearTimeout(opening);
         ready = true;
-        stun = j.stunPort ? "stun:" + location.hostname + ":" + j.stunPort : "";
+        stun = typeof j.stunServer === "string" && /^[a-z0-9.-]{1,253}:[1-9]\d{0,4}$/.test(j.stunServer)
+          && Number(j.stunServer.split(":")[1]) <= 65535 ? "stun:" + j.stunServer : "";
         if (session && recovering && session !== j.resume) {
           closeViewer();
           toast("上一次远控已经结束。如需继续，请重新连接。");
@@ -348,6 +349,11 @@ function settings() {
   const box = element("div");
   box.append(element("p", state.user + " · " + state.domain),
     button("修改密码", () => accountForm(false), "wide", "arrow"));
+  box.append(button(relayOnly ? "网页远控 · 仅中继" : "网页远控 · 自动直连", () => {
+    relayOnly = !relayOnly;
+    try { localStorage.setItem("nestlink.relayOnly", relayOnly ? "1" : "0"); } catch {}
+    settings();
+  }, "wide"), element("small", "直连遵循浏览器的网络策略。如需停用网页端的 UDP 探测，可切换为仅中继。"));
   if (state.admin) box.append(button("添加账号", () => accountForm(true), "wide", "arrow"));
   modal("账号设置", box, [button("关闭", hideModal)]);
 }

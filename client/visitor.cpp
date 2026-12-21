@@ -56,7 +56,10 @@ void Window::paint_visitor(Canvas& c) {
     c.text({22, 53, 340, 26},
            wide(runtime.peer) + L"  ·  " + wide(runtime.peer_user) + (runtime.web_peer ? L"（网页）" : L""),
            15, ink, true);
-    c.text({22, 80, 341, 24}, L"允许操作后，对方可以看到屏幕并使用键盘和鼠标。", 12.5f, mid);
+    c.text({22, 80, 341, 24},
+           runtime.administrator ? L"管理员模式下，允许操作也能控制已提权的应用。"
+                                 : L"允许操作后，对方可以看到屏幕并使用键盘和鼠标。",
+           12.5f, runtime.administrator ? amber : mid);
     c.text({22, 105, 341, 24}, L"请与对方核对安全码   " + wide(runtime.fingerprint()), 12.5f, purple, true);
     if (runtime.can_trust()) {
         c.rect({22, 143, 17, 17}, remember_visitor ? purple : white, 4);

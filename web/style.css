@@ -114,7 +114,7 @@ dialog button.wide { justify-content: space-between; margin-top: 12px }
 .viewer-bar strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .viewer-bar button { min-height: 32px; padding: 6px 13px }
 #frame-status { color: #dedfee; font-size: 13px }
-.stage { flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; grid-template: minmax(0,1fr) / minmax(0,1fr) }
+.stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; grid-template: minmax(0,1fr) / minmax(0,1fr) }
 canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; outline: none; cursor: crosshair }
 #toast { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); z-index: 10; padding: 13px 20px; color: white; background: #25263b; box-shadow: 0 12px 40px #25263b24; border-radius: 12px; max-width: 92vw; width: max-content }
 @media (max-width: 800px) {
@@ -160,7 +160,30 @@ canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; out
 
 #remote-actions { margin: -7px 0 20px; justify-content: flex-end }
 #cover { position: absolute; padding: 15px; color: #eee9ff; text-align: center; pointer-events: none }
-#access { color: #b3f1de; font-size: 13px }
+#access { color: #e4defc; font-size: 13px }
+#access.direct { color: #a7ecd4 }
+#quality { border-color: #605c7f; color: #f4f3ff; background: #403e58 }
+#quality[aria-expanded="true"], #quality:hover { background: #5e528d }
+#quality-panel {
+  position: absolute; top: 12px; right: 12px; width: min(372px, calc(100% - 24px)); max-height: calc(100% - 24px);
+  overflow: auto; overscroll-behavior: contain; padding: 15px 18px 18px; border: 1px solid #55536c;
+  background: #25263bf7; box-shadow: 0 14px 35px #08092052; border-radius: 15px; font-variant-numeric: tabular-nums;
+}
+.quality-title, .quality-actions, #quality-details div { display: flex; justify-content: space-between; align-items: center; gap: 8px }
+#quality-panel button { min-height: 32px; padding: 5px 12px; font-size: 13px; border-color: transparent; color: white; background: #44435d }
+#quality-panel button:hover { background: #5e528d }
+#quality-panel #quality-close { font-size: 22px; width: 30px; line-height: 1; background: transparent; color: #cdcce5 }
+#quality-panel #quality-copy { background: #7152dd; flex: 1 }
+#quality-panel #quality-copy:hover { background: #815dee }
+#quality-path { margin: 1px 0 14px; font-size: 13px; color: #b9f0dc }
+#quality-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 6px; padding: 12px 6px; background: #191a2d; border-radius: 10px; text-align: center }
+#quality-metrics small { display: block; font-size: 12px; color: #c1bfd7 }
+#quality-metrics b { font-size: 15px }
+#quality-details { margin: 13px 0 10px; font-size: 12.5px }
+#quality-details div { align-items: baseline; padding: 3px 0 }
+#quality-details dt { flex-shrink: 0; color: #c1bfd7 }
+#quality-details dd { text-align: right; margin: 0; overflow-wrap: anywhere }
+#quality-panel p { margin: 10px 0 14px; color: #c1bfd7; font-size: 12px }
 .audit { padding: 12px 0; border-bottom: 1px solid #e8e8f6; overflow-wrap: anywhere }
 .audit small { display: block; margin-top: 5px; color: var(--muted) }
 #safety { display: block; padding-top: 15px; font-variant-numeric: tabular-nums; color: var(--accent) }
@@ -176,8 +199,8 @@ dialog textarea {
 }
 dialog a { display: inline-block; color: var(--accent); font-weight: 600 }
 @media (max-width: 500px) {
-  .viewer-bar strong { flex: 1 1 35%; min-width: 0 }
-  .viewer-bar #access { flex: 0 0 53%; text-align: right }
+  .viewer-bar strong { flex: 1 1 25%; min-width: 0 }
+  .viewer-bar #access { flex: 0 0 67%; text-align: right }
   .viewer-bar button { padding: 5px 8px }
 }
 

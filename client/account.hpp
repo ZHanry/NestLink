@@ -29,6 +29,7 @@ struct Profile {
     string device_key;
     Json trusted = Json::object();
     bool remember{}, allow{true}, lock_access{};
+    string ice_policy{"system"}, stun_server;
     static Profile device(const string& url, const string& user);
     void bind(const string& new_id);
     int network{};

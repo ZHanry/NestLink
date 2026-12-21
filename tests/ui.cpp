@@ -237,8 +237,52 @@ struct ScreenTest {
         app.cancel();
         app.command("settings");
         render("settings-small", 772, 536);
+        app.command("connection");
+        check(app.modal == Modal::connection && app.ice_policy == "system", "system route by default");
+        app.command("ice:auto");
+        render("connection", 772, 536);
+        app.set_edit(0, L"stun:wrong.test");
+        app.primary();
+        check(!app.validation.empty() && app.modal == Modal::connection, "reject invalid STUN address");
+        app.cancel();
+        check(app.modal == Modal::settings && runtime.profile.ice_policy == "system",
+              "cancel routing changes");
         app.cancel();
         app.command("remote");
+        runtime.call = CallState::viewing;
+        app.command("quality");
+        app.event({{"op", "quality"}});
+        render("quality-native", 772, 536);
+        check(app.modal == Modal::quality &&
+                  std::any_of(app.hits.begin(), app.hits.end(),
+                              [](auto& hit) { return hit.key == "copy_quality"; }),
+              "quality controls");
+        auto rows = quality_rows({{"interface", "wifi"},
+                                  {"rtt", 46},
+                                  {"loss", 14},
+                                  {"local", {"host", "srflx", "secret"}},
+                                  {"reason", "secret"},
+                                  {"pairRemote", "secret"},
+                                  {"dns", "fake"},
+                                  {"stun", "mapped"}},
+                                 {{"interface", "secret"},
+                                  {"fps", 1000000},
+                                  {"kbps", 2147483647},
+                                  {"hardware", true},
+                                  {"software", false},
+                                  {"local", {"secret"}}},
+                                 true, true, "direct");
+        wstring stats;
+        for (auto& [name, value] : rows)
+            stats += name + value;
+        check(stats.find(L"secret") == wstring::npos && stats.find(L"1000000") == wstring::npos &&
+                  stats.find(L"214748") == wstring::npos && stats.find(L"46 ms") != wstring::npos &&
+                  stats.find(L"1.4%") != wstring::npos && stats.find(L"WLAN") != wstring::npos &&
+                  stats.find(L"host / srflx") != wstring::npos && stats.find(L"H.264") != wstring::npos,
+              "whitelisted quality export");
+        app.event({{"op", "call_closed"}});
+        check(app.modal == Modal::none, "close quality panel with session");
+        runtime.call = CallState::idle;
         runtime.status = Status::offline;
         runtime.problem = "disconnect";
         render("reconnect", 772, 536);

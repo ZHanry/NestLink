@@ -47,7 +47,8 @@ void Hub::attach(const std::shared_ptr<Peer>& peer, Device d) {
     peer->tell({{"op", "welcome"},
                 {"id", peer->device.id},
                 {"version", version},
-                {"stunPort", stun_port},
+                {"stunServer", stun_endpoint_name()},
+                {"stunAddress", stun_address},
                 {"resume", resumable ? call->sid : ""}});
     if (resumable) {
         peer->call = call;

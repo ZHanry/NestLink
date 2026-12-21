@@ -80,10 +80,10 @@ void check_mesh(bool observe_timeouts) {
     auto h = Identity::create(), v = Identity::create();
     string provider(16, 'a'), guest(16, 'b'), sid(16, 'c');
     Mesh host(
-        h, provider, "home", "", a, 5, [&](string data) { return to_guest.put(std::move(data)); },
+        h, provider, "home", {}, a, 5, [&](string data) { return to_guest.put(std::move(data)); },
         [&](string data) { host_ip.put(std::move(data)); });
     Mesh visitor(
-        v, guest, "away", "", b, 5, [&](string data) { return to_host.put(std::move(data)); },
+        v, guest, "away", {}, b, 5, [&](string data) { return to_host.put(std::move(data)); },
         [&](string data) { guest_ip.put(std::move(data)); });
     auto pair = [&] {
         auto first = host.invitation({{"id", guest},

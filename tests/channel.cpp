@@ -11,6 +11,42 @@ int main() {
     if (WSAStartup(MAKEWORD(2, 2), &wsa))
         return 1;
     try {
+        IceOptions automatic;
+        automatic.policy = "auto";
+        automatic.interfaces = {{"w", "192.168.10.2", "wifi", "", L"WLAN", 24},
+                                {"tun", "198.18.0.1", "tun", "", L"TUN", 30},
+                                {"e", "10.10.0.2", "ethernet", "", L"LAN", 24},
+                                {"third", "10.11.0.2", "ethernet", "", L"LAN 2", 24}};
+        automatic.server = "stun.example.com:28748";
+        automatic.hint = "8.8.8.8";
+        automatic.dns = "fake";
+        check(stun_resolution("198.19.1.7:3478") == "fake" &&
+                  stun_resolution("127.0.0.1:3478") == "literal",
+              "numeric STUN diagnosis");
+        auto paths = automatic.paths();
+        check(paths.size() == 3 && paths[0].stun == "stun:8.8.8.8:28748" && paths[1].bind == "10.10.0.2" &&
+                  paths[2].bind.empty() && paths[2].stun == "stun:" + automatic.server &&
+                  automatic.paths(2)[0].bind == "10.11.0.2",
+              "physical route opt-in, limit and rotation");
+        check(automatic.on_lan("192.168.10.2", "192.168.10.222") &&
+                  !automatic.on_lan("192.168.10.2", "192.168.11.5") &&
+                  !automatic.on_lan("198.18.0.1", "198.18.0.2"),
+              "LAN classification");
+        automatic.policy = "system";
+        check(automatic.paths().size() == 1 && automatic.paths()[0].bind.empty() &&
+                  automatic.paths()[0].stun == "stun:" + automatic.server,
+              "system policy");
+        automatic.policy = "tun";
+        check(automatic.paths().size() == 1 && automatic.paths()[0].bind == "198.18.0.1" &&
+                  automatic.paths()[0].stun == "stun:" + automatic.server,
+              "pinned virtual route");
+        automatic.policy = "w";
+        automatic.hint = "127.0.0.1";
+        check(automatic.paths().size() == 1 && automatic.paths()[0].stun.empty(), "no synthetic STUN");
+        IceOptions disabled, missing;
+        disabled.policy = "relay";
+        missing.policy = "unavailable";
+        check(disabled.paths().empty() && missing.paths().empty(), "no implicit alternatives");
         // Test-only P-256 fixture generated using Python cryptography. AES-GCM IV is
         // uint96be(1), context "test", ids b... -> a... as documented in secure.cpp.
         auto fixture =
@@ -58,8 +94,8 @@ int main() {
         two.receive(right.front());
         right.clear();
         check(received == 1, "replay window");
-        one.begin(true, "");
-        two.begin(false, "");
+        one.begin(true, disabled);
+        two.begin(false, missing);
         auto pump = [&] {
             one.tick();
             two.tick();
@@ -73,10 +109,43 @@ int main() {
             }
             std::this_thread::sleep_for(20ms);
         };
+        auto wait_paths = [&](bool active) {
+            auto until = Clock::now() + 12s;
+            do {
+                pump();
+                if (active ? (one.direct() && two.direct())
+                           : (one.phase() == "disabled" && two.phase() == "disabled" && !one.direct() &&
+                              !two.direct()))
+                    return;
+            } while (Clock::now() < until);
+            throw Failure("dynamic route policy");
+        };
+        wait_paths(false);
+        one.configure({}, true);
+        for (int i = 0; i < 5; ++i)
+            pump();
+        check(!one.direct() && !two.direct() && number(one.diagnostics(), "round") == 0,
+              "unavailable pinned interface keeps both on relay");
+        two.configure({}, true);
+        wait_paths(true);
+        int round = number(one.diagnostics(), "round");
+        two.configure(disabled, true);
+        wait_paths(false);
+        two.configure({}, true);
+        wait_paths(true);
+        check(number(one.diagnostics(), "round") > round, "new credentials on restart");
+        one.configure(missing, true);
+        wait_paths(false);
+        check(str(one.diagnostics(), "reason") == "interface", "pinned adapter lost");
+        one.configure({}, true);
         auto until = Clock::now() + 12s;
         while (Clock::now() < until && (!one.direct() || !two.direct()))
             pump();
         check(one.direct() && two.direct(), "WebRTC candidate negotiation");
+        pump();
+        check(!one.peer_info().empty() && !two.peer_info().empty() && !one.peer_info().contains("info") &&
+                  !two.peer_info().contains("info"),
+              "bounded status in both directions");
         check(one.send(payload) && two.send(reply) && left.empty() && right.empty(),
               "direct bypasses relay");
         until = Clock::now() + 6s;

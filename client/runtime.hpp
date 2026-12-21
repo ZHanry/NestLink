@@ -11,6 +11,8 @@ bool write_clipboard(HWND owner, const wstring& text);
 constexpr UINT dispatch_message = WM_APP + 20;
 enum class Status { signed_out, signing_in, connecting, online, offline };
 enum class CallState { idle, requesting, waiting, invited, accepting, hosting, viewing, recovering };
+using QualityRows = std::vector<std::pair<wstring, wstring>>;
+QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase);
 
 class Runtime {
     HWND window{};
@@ -36,11 +38,23 @@ class Runtime {
     void stop_login();
     void bridge_login(const string& id);
     std::atomic<std::shared_ptr<Channel>> remote;
+    struct Playback;
+    std::atomic<std::shared_ptr<Playback>> playback;
+    void play_video(const std::shared_ptr<Playback>& video, uint64_t epoch);
     std::atomic<uint64_t> media_epoch{};
     bool as_host{}, verified{}, save_grant{}, resumed{}, local_locked{}, direct_path{};
-    string local_nonce, stun, input_grant;
+    string local_nonce, input_grant;
+    IceOptions ice;
+    string server_stun, stun_hint;
+    unsigned dns_ticket{}, route_index{};
+    Clock::time_point check_interfaces{};
+    void update_ice(bool restart);
     int input_sequence{};
     int last_frame{};
+    int received_frames{}, frame_rate{}, kbps{};
+    size_t video_bytes{};
+    bool hardware_video{};
+    Clock::time_point sampled{};
     Clock::time_point proof_deadline{}, assist_deadline{};
     void announce();
     void remote_event(const Json& j);
@@ -81,6 +95,7 @@ class Runtime {
     void release();
 
 public:
+    const bool administrator = elevated();
     Profile profile;
     Status status = Status::signed_out;
     CallState call = CallState::idle;
@@ -92,6 +107,12 @@ public:
 
     bool direct() const { return direct_path; }
 
+    QualityRows quality() const;
+    wstring route_label() const;
+    bool can_retry_direct() const;
+    bool negotiating() const;
+    void retry_direct();
+
     bool hosting() const { return as_host && call != CallState::idle; }
 
     bool can_trust() const { return !web_peer && !temporary && peer_user == profile.user; }
@@ -101,6 +122,10 @@ public:
     void untrust(const string& id);
     void desktop_changed();
     void set_lock_access(bool enabled);
+    bool set_ice(const string& policy, const string& server);
+
+    bool fake_stun() const { return ice.dns == "fake"; }
+
     void unlock();
     void share_menu(HWND owner);
     wstring transfer_label() const;

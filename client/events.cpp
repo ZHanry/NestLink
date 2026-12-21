@@ -1,6 +1,53 @@
 #include "runtime.hpp"
 
 namespace nl::win {
+bool Runtime::set_ice(const string& policy, const string& server) {
+    if (policy.empty() || (!server.empty() && !stun_endpoint(server)))
+        return false;
+    auto previous = std::exchange(profile.ice_policy, policy);
+    auto old_server = std::exchange(profile.stun_server, server);
+    if (!profile.save()) {
+        profile.ice_policy = std::move(previous);
+        profile.stun_server = std::move(old_server);
+        return false;
+    }
+    ice.interfaces = network_interfaces();
+    update_ice(true);
+    return true;
+}
+
+void Runtime::update_ice(bool restart) {
+    ice.policy = profile.ice_policy;
+    ice.server = profile.stun_server.empty() ? server_stun : profile.stun_server;
+    ice.hint = profile.stun_server.empty() ? stun_hint : "";
+    route_index = ice.route_index();
+    ice.dns = ice.policy == "relay" || ice.server.empty() ? "off" : "pending";
+    if (ice.dns == "pending" && source_address(ice.server.substr(0, ice.server.find(':'))))
+        ice.dns = stun_resolution(ice.server);
+    auto apply = [this](bool reset) {
+        if (auto call = remote.load())
+            call->configure(ice, reset);
+        if (auto active = mesh.load())
+            active->configure(ice, reset);
+    };
+    if (restart)
+        apply(true);
+    auto id = ++dns_ticket;
+    if (ice.dns != "pending")
+        return;
+    // DNS is diagnostic only. Never block the first relayed frame or UI on it.
+    tasks.start([this, id, apply, endpoint = ice.server] {
+        auto dns = stun_resolution(endpoint);
+        post([this, id, dns, apply] {
+            if (id != dns_ticket)
+                return;
+            ice.dns = dns;
+            apply(false);
+            notify({{"op", "ice"}});
+        });
+    });
+}
+
 void Runtime::receive(Json j) {
     auto op = str(j, "op");
     if (op == "welcome") {
@@ -17,9 +64,10 @@ void Runtime::receive(Json j) {
         problem.clear();
         retries = 0;
         restoring = true;
-        auto udp = number(j, "stunPort");
-        stun = port(udp) ? "stun:" + utf8(Endpoint::from(profile.address).host) + ":" + std::to_string(udp)
-                         : "";
+        server_stun = str(j, "stunServer");
+        stun_hint = str(j, "stunAddress");
+        ice.interfaces = network_interfaces();
+        update_ice(false);
         local_locked = !accessible_desktop();
         announce();
         notify(j);

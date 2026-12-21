@@ -3,6 +3,34 @@
 #include <iostream>
 
 namespace nl {
+// Resolve only the administrator's configured name in the server's DNS context.
+// This optional hint never holds up login. Peers decide locally whether to use it.
+awaitable<void> Server::resolve_stun() {
+    auto endpoint = hub.stun_endpoint_name();
+    auto name = endpoint.substr(0, endpoint.find(':'));
+    if (name.empty() || source_address(name))
+        co_return;
+    asio::ip::udp::resolver resolver(io);
+    asio::steady_timer timer(io);
+    for (;;) {
+        beast::error_code ec;
+        auto results = co_await resolver.async_resolve(asio::ip::udp::v4(), name, "0",
+                                                       asio::redirect_error(use_awaitable, ec));
+        hub.stun_address.clear();
+        if (!ec && !hub.stun_endpoint_name().empty()) {
+            for (const auto& result : results) {
+                auto ip = result.endpoint().address().to_string();
+                if (public_stun_ip(ip)) {
+                    hub.stun_address = std::move(ip);
+                    break;
+                }
+            }
+        }
+        timer.expires_after(10min);
+        co_await timer.async_wait(use_awaitable);
+    }
+}
+
 // RFC 8489 Binding only. No allocations for relays, credentials, redirects or
 // third-party address changes. If UDP isn't available, the WSS link still works.
 awaitable<void> Server::binding() {

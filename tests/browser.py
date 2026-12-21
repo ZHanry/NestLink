@@ -2,14 +2,13 @@
 import http.client
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
-import io
+import struct
 import secrets
 from secure import Channel, Identity
 import json
 import os
 from pathlib import Path
 
-from PIL import Image
 from playwright.sync_api import sync_playwright
 from websockets.sync.client import connect
 
@@ -173,15 +172,38 @@ def browser(ws):
         grant = secrets.token_hex(8)
         ws.send(channel.seal(dict(kind="rights",control=True,locked=False,grant=grant)))
         ws.send(channel.seal(dict(kind="display",count=2,screen=0)))
-        image = io.BytesIO()
-        Image.new("RGB", (640, 360), (39, 37, 73)).save(image, "JPEG")
-        ws.send(channel.seal(b"F1.0." + image.getvalue()))
+        # A real, self-contained Annex B IDR. Native/browser tests separately
+        # exercise Media Foundation output and predictive frames.
+        image = bytes(tab.evaluate("""async () => {
+          const canvas = new OffscreenCanvas(640, 360);
+          const c = canvas.getContext('2d');
+          c.fillStyle = '#272549';
+          c.fillRect(0, 0, 640, 360);
+          let encoded;
+          const encoder = new VideoEncoder({
+            output(chunk) { encoded = new Uint8Array(chunk.byteLength); chunk.copyTo(encoded); },
+            error(err) { throw err; }
+          });
+          encoder.configure({codec:'avc1.42e01f', width:640, height:360, bitrate:1800000, framerate:30,
+                             latencyMode:'realtime', avc:{format:'annexb'}});
+          const frame = new VideoFrame(canvas, {timestamp:0});
+          encoder.encode(frame, {keyFrame:true});
+          frame.close();
+          await encoder.flush();
+          encoder.close();
+          return Array.from(encoded);
+        }"""))
+
+        def video(serial, screen):
+            return b"V" + struct.pack(">IBBHH", serial, screen, 1, 640, 360) + image
+
+        ws.send(channel.seal(video(1, 0)))
         tab.get_by_text("640 × 360").wait_for()
         assert channel.event(ws,"seen")["frame"] == 1
         tab.get_by_role("button", name="屏幕 1/2").click()
         assert channel.event(ws,"select")["screen"] == 1
         ws.send(channel.seal(dict(kind="display", count=2, screen=1)))
-        ws.send(channel.seal(b"F2.1." + image.getvalue()))
+        ws.send(channel.seal(video(2, 1)))
         assert channel.event(ws,"seen")["frame"] == 2
         tab.locator("#screen").click(position=dict(x=130, y=70))
         event = channel.event(ws)
@@ -243,7 +265,7 @@ def browser(ws):
         ws.send(channel.seal(dict(kind="rights",control=False,locked=True)))
         tab.locator("#cover").wait_for()
         ws.send(channel.seal(dict(kind="rights",control=False,locked=False)))
-        ws.send(channel.seal(b"F3.1." + image.getvalue()))
+        ws.send(channel.seal(video(3, 1)))
         for _ in range(20):
             response=channel.event(ws)
             assert not (response["kind"]=="key" and response["key"]==81)
@@ -264,7 +286,7 @@ def browser(ws):
         channel.event(ws, "hello")
         ws.send(old.seal(dict(kind="rights", control=True, locked=False, grant=grant)))
         ws.send(channel.seal(dict(kind="rights", control=False, locked=False)))
-        ws.send(channel.seal(b"F1.0." + image.getvalue()))
+        ws.send(channel.seal(video(1, 0)))
         assert channel.event(ws, "seen")["frame"] == 1
         tab.get_by_text("仅查看 · 中继").wait_for()
         tab.get_by_role("button", name="结束远控").click()

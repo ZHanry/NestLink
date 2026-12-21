@@ -200,11 +200,19 @@ void Runtime::reconnect() {
 
 void Runtime::tick() {
     tasks.collect();
+    auto now = Clock::now();
+    if (ice.policy != "relay" && (remote.load() || mesh.load()) && now >= check_interfaces) {
+        check_interfaces = now + 5s;
+        auto current = network_interfaces();
+        if (ice.interfaces != current || route_index != ice.route_index()) {
+            ice.interfaces = std::move(current);
+            update_ice(true);
+        }
+    }
     tick_call();
     if (auto active = mesh.load(); active && active->tick())
         notify({{"op", "connectivity"}});
     std::erase_if(streams, [](auto& p) { return p.expired(); });
-    auto now = Clock::now();
     if (status == Status::offline && now >= retry_at)
         connect();
     if (drop_at != Clock::time_point{} && now >= drop_at)
@@ -218,6 +226,10 @@ void Runtime::tick() {
 
 void Runtime::release() {
     ++generation;
+    ++dns_ticket;
+    ice = {};
+    server_stun.clear();
+    stun_hint.clear();
     clear_call();
     stop_adapter();
     stop_tunnels();
@@ -299,7 +311,7 @@ void Runtime::adapter_ready() {
     address = format_ip(card->address);
     drop_at = {};
     auto active = std::make_shared<Mesh>(
-        profile.identity, profile.id, profile.user, stun, card->address, network,
+        profile.identity, profile.id, profile.user, ice, card->address, network,
         [session = link](string bytes) { return session->send(std::move(bytes), true); },
         [weak = std::weak_ptr<Adapter>(card)](string packet) {
             if (auto device = weak.lock())

@@ -5,7 +5,7 @@ umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 ]] || { echo "请使用 sudo bash 运行。" >&2; exit 1; }
 [[ $# == 1 || $# == 2 ]] || { echo "用法：sudo bash install.sh [--external] console.example.com" >&2; exit 1; }
-version=1.0.0
+version=2.0.0
 file="NestLink-$version-server.tar.gz"
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT

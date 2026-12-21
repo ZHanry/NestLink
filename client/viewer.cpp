@@ -31,7 +31,7 @@ void Viewer::open(const wstring& peer, std::function<void(Json)> send, std::func
     SetForegroundWindow(handle);
 }
 
-void Viewer::sync(bool operate, bool hidden, bool offline, bool p2p, int selected, int count,
+void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
                   bool can_unlock, bool active, const wstring& transfer) {
     share = transfer;
     unlock = can_unlock;
@@ -39,7 +39,7 @@ void Viewer::sync(bool operate, bool hidden, bool offline, bool p2p, int selecte
     control = operate;
     locked = hidden;
     recovering = offline;
-    direct = p2p;
+    route = path;
     displays = count;
     if (locked || recovering || monitor != selected)
         picture = {};
@@ -155,11 +155,15 @@ void Viewer::paint(HDC dc) {
     }
     canvas.rect({0, 0, width, 48}, 0x25263b);
     canvas.circle(20, 24, 4, recovering ? 0xf1bf69 : 0x64dbb6);
-    auto state = wstring(control ? L"可操作" : L"仅查看") + (recovering ? L" · 重连中"
-                                                             : direct   ? L" · 直连"
-                                                                        : L" · 中继");
-    canvas.text({34, 0, width - (displays > 1 ? 427 : 333), 48},
-                width >= 630 ? name + L"   " + state : state, 13, white, true);
+    quality = {32, 8, 112, 32};
+    canvas.rect(quality, 0x403e58, 7);
+    canvas.icon(Icon::network, 42, 17, 14, 0x9be8d0);
+    canvas.text({60, 8, 80, 32}, route, 13, white, true, Align::center);
+    auto state = wstring(control ? L"可操作" : L"仅查看");
+    float remaining = width - (displays > 1 ? 557 : 467);
+    if (remaining >= 42)
+        canvas.text({156, 0, remaining, 48}, remaining > 170 ? state + L"   " + name : state, 13, white,
+                    true);
     if (!locked && !recovering) {
         float offset = displays > 1 ? 391.f : 301.f;
         canvas.rect({width - offset, 8, 80, 32}, share == L"待接收" ? purple : 0x403e58, 7);
@@ -194,6 +198,12 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (y < header && !drag && msg != WM_MOUSEWHEEL) {
         if (msg == WM_LBUTTONDOWN) {
+            auto scale = GetDpiForWindow(window) / 96.f;
+            if (!recovering && input && quality.contains(x / scale, y / scale)) {
+                pending_move = false;
+                input({{"kind", "quality"}});
+                return;
+            }
             RECT r{};
             GetClientRect(window, &r);
             auto offset = MulDiv(r.right - x, 96, GetDpiForWindow(window));

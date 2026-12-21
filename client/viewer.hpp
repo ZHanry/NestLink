@@ -8,14 +8,14 @@ class Viewer {
     HWND window{};
     Picture picture;
     RECT content{}, restore{};
-    bool full{}, drag{}, pending_move{}, control{true}, locked{}, recovering{}, direct{};
+    bool full{}, drag{}, pending_move{}, control{true}, locked{}, recovering{};
     int monitor{}, displays{1};
     bool unlock{}, authenticating{};
-    Box login;
+    Box login, quality;
     int header{}, last_x{-1}, last_y{-1};
     std::function<void()> end;
     std::function<void(Json)> input;
-    wstring name, share = L"传递";
+    wstring name, route, share = L"传递";
     Canvas canvas;
     void toggle();
     void paint(HDC dc);
@@ -27,8 +27,10 @@ class Viewer {
 public:
     void open(const wstring& peer, std::function<void(Json)> input, std::function<void()> end);
     void show(Picture p);
-    void sync(bool operate, bool hidden, bool offline, bool p2p, int selected, int count, bool can_unlock,
-              bool active, const wstring& transfer);
+    void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
+              bool can_unlock, bool active, const wstring& transfer);
+
+    const wstring& path() const { return route; }
 
     HWND owner() const { return window; }
 

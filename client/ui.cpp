@@ -174,12 +174,14 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto x = MulDiv(GET_X_LPARAM(lp), 96, GetDpiForWindow(wnd));
             if (msg == WM_CLOSE || x >= 450)
                 self->runtime.end();
-            else if (x >= 249) {
+            else if (x >= 148) {
                 if (local_input()) {
                     if (x >= 340)
                         self->runtime.permission(!self->runtime.controlling);
-                    else
+                    else if (x >= 249)
                         self->runtime.share_menu(wnd);
+                    else
+                        self->command("quality");
                 }
             }
             self->invalidate();
@@ -204,9 +206,9 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto detail = rt.call == CallState::recovering ? L"等待重连"
                           : rt.controlling                 ? L"正在控制"
                                                            : L"仅查看";
-            c.text({29, 0, 210, 46},
-                   wide(rt.peer) + L"  ·  " + detail + (rt.direct() ? L"  ·  直连" : L"  ·  中继"), 13,
-                   palette::white, true);
+            c.text({29, 0, 112, 46}, wstring(detail) + L" · " + wide(rt.peer), 13, palette::white, true);
+            c.rect({148, 7, 91, 32}, 0x544861, 7);
+            c.text({148, 7, 91, 32}, rt.route_label(), 13, palette::white, true, Align::center);
             c.rect({249, 7, 81, 32}, rt.transfer_label() == L"待接收" ? palette::purple : 0x544861, 7);
             c.text({249, 7, 81, 32}, rt.transfer_label(), 13, palette::white, true, Align::center);
             c.rect({340, 7, 100, 32}, 0x544861, 7);
@@ -364,6 +366,11 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER: {
             auto previous = runtime.status;
             runtime.tick();
+            // Drain trickled candidates promptly only while a call negotiates.
+            if (bool fast = runtime.negotiating(); fast != fast_timer && !testing) {
+                fast_timer = fast;
+                SetTimer(window, 1, fast ? 90 : 500, nullptr);
+            }
             if (visitor)
                 InvalidateRect(visitor, nullptr, FALSE);
             if (runtime.status != previous)

@@ -1,16 +1,10 @@
 #pragma once
 #include "connection.hpp"
 #include "channel.hpp"
+#include "video.hpp"
 #include <bitset>
 
 namespace nl::win {
-struct Picture {
-    unsigned width{}, height{};
-    std::vector<unsigned char> bgra;
-};
-
-string encode_jpeg(const Picture& picture, float quality);
-Picture decode_jpeg(string_view bytes);
 bool accessible_desktop();
 std::vector<RECT> screens();
 POINT absolute_point(const RECT& screen, const RECT& desktop, int x, int y);
@@ -29,8 +23,9 @@ public:
 class Host {
     std::mutex mutex;
     std::condition_variable changed;
-    bool stopped{}, seen{}, refresh{};
-    int serial{};
+    bool stopped{}, refresh{};
+    int serial{}, acknowledged{};
+    Clock::time_point request_after{}, received_at{};
     RECT active{};
     std::atomic<int> selected{};
     std::atomic<bool> paused{};
@@ -42,6 +37,7 @@ public:
         : sid(std::move(sid)) {}
 
     void ack(int frame);
+    void keyframe();
     void pause(bool value);
     void select(int index);
 

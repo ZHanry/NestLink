@@ -11,6 +11,8 @@ enum class Page { remote, tunnels, networks };
 enum class Modal {
     none,
     settings,
+    connection,
+    quality,
     publish,
     create,
     services,
@@ -34,7 +36,7 @@ struct Hit {
 class Window {
     friend struct ScreenTest;
     HWND window{}, strip{}, visitor{};
-    bool remember_visitor{};
+    bool remember_visitor{}, fast_timer{};
     int visitor_down{}, history_offset{};
     Json history = Json::array();
     bool history_more{};
@@ -57,6 +59,10 @@ class Window {
     float width{}, height{}, scale = 1, sidebar = 204, scroll{}, max_scroll{}, clip_start{}, clip_end{};
     bool clipped{}, remember{}, show_password{}, testing{}, exiting{}, tracking{}, tray_present{};
     string share_protocol = "http";
+    std::vector<Interface> cards;
+    string ice_policy;
+    Clock::time_point retry_after{};
+    void pick_interface();
     bool share_public{}, rotate_access{};
     Page page = Page::remote;
     Modal modal = Modal::none;

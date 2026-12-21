@@ -2,6 +2,8 @@
 "use strict";
 
 let identity, channel, host, challenge, stun = "", recovering = false, resumeDeadline, proofDeadline;
+let relayOnly = false;
+try { relayOnly = localStorage.getItem("nestlink.relayOnly") === "1"; } catch {}
 let inputGrant = "", inputSequence = 0;
 let firstFrame = false, moveHandle = 0, nextMove, control = false, locked = false, screens = 1, monitor = 0, lastFrame = 0;
 const screenCanvas = $("screen");
@@ -45,6 +47,10 @@ function showHistory(entries) {
 
 function ask(d) {
   if (!ready || session || waiting) return;
+  if (!window.VideoDecoder || !window.EncodedVideoChunk) {
+    toast("此浏览器不支持 H.264 视频解码，请使用新版 Edge 或 Chrome。");
+    return;
+  }
   challenge = nonce();
   if (!send("ask", {id: d.id, code: d.code, nonce: challenge})) return;
   waiting = true;
@@ -77,8 +83,14 @@ function cover(message) {
 }
 
 function access() {
+  const state = channel?.direct ? (channel.info.lan === true ? "直连 · 局域网" : "直连 · UDP P2P")
+    : "中继 · " + (channel?.stage === "disabled" ? "未启用直连" :
+      channel?.stage === "retry" ? "等待重试" : "尝试直连中");
   $("access").textContent = recovering ? "正在重连" : locked ? "等待解锁" :
-    (control ? "可操作" : "仅查看") + " · " + (channel?.direct ? "直连" : "中继");
+    (control ? "可操作" : "仅查看") + " · " + state;
+  $("access").classList.toggle("direct", Boolean(channel?.direct));
+  $("quality").disabled = !channel || recovering;
+  if (!$("quality-panel").hidden) drawQuality();
   $("monitor").hidden = screens < 2 || locked || recovering;
   $("monitor").textContent = "屏幕 " + (monitor + 1) + "/" + screens;
 }
@@ -86,6 +98,7 @@ function access() {
 function suspendViewer(id) {
   if (session !== id || waiting) { send("end", {sid: id}); return; }
   recovering = true;
+  toggleQuality(false);
   clearTransfer();
   control = false;
   channel?.close();
@@ -127,7 +140,7 @@ function startViewer(j) {
     if (ready && channel === current && socket?.readyState === WebSocket.OPEN) socket.send(data);
   }, data => remoteData(current, data), fail, access);
   proofDeadline = setTimeout(fail, 12000);
-  current.start(identity, state.me, j, stun).catch(fail);
+  current.start(identity, state.me, j, stun, relayOnly).catch(fail);
   access();
 }
 
@@ -151,7 +164,7 @@ async function remoteData(current, data) {
       moveHandle = inputSequence = 0;
       inputGrant = j.grant || "";
       if (!locked && control && !/^[a-f0-9]{16}$/.test(inputGrant)) throw new Error("identity");
-      if (locked) clearTransfer();
+      if (locked) { current.video?.reset(); clearTransfer(); }
       else updateTransfer();
       if (locked || !firstFrame) cover(locked ? "对方已锁屏或处于安全桌面，解锁后自动继续" : "等待画面…");
       access();
@@ -159,36 +172,122 @@ async function remoteData(current, data) {
     if (j.kind === "display" && Number.isInteger(j.count) && j.count > 0 && j.count <= 16 &&
         Number.isInteger(j.screen) && j.screen >= 0 && j.screen < j.count) {
       screens = j.count;
-      if (monitor !== j.screen) cover("正在切换屏幕…");
-      monitor = j.screen;
+      // A new video path can deliver the IDR ahead of the display message.
+      // Never erase that frame or show a late frame from the old screen.
+      const first = Number.isInteger(j.first) && j.first > 0 && j.first <= 2147483647 ? j.first : 0;
+      if (!first || first > lastFrame) {
+        if (monitor !== j.screen) {
+          current.video?.reset();
+          cover("正在切换屏幕…");
+        }
+        monitor = j.screen;
+        if (first) lastFrame = first - 1;
+      }
       access();
     }
     return;
   }
-  if (data[0] !== 70) return;
-  const first = data.indexOf(46, 1), second = data.indexOf(46, first + 1);
-  if (first < 2 || first > 11 || second <= first + 1 || second > first + 3) return;
-  const serial = Number(decode.decode(data.subarray(1, first)));
-  const selected = Number(decode.decode(data.subarray(first + 1, second)));
-  if (!Number.isInteger(serial) || serial < 1 || !Number.isInteger(selected) || selected < 0 || selected >= 16) return;
-  if (!locked && lastFrame < serial) {
-    const frame = await createImageBitmap(new Blob([data.subarray(second + 1)], {type: "image/jpeg"}));
-    try {
-      if (channel !== current || locked || recovering) return;
-      if (frame.width > 2560 || frame.height > 2560 || frame.width * frame.height > 3686400) throw new Error("frame");
-      if (screenCanvas.width !== frame.width || screenCanvas.height !== frame.height) {
-        screenCanvas.width = frame.width;
-        screenCanvas.height = frame.height;
-      }
-      context.drawImage(frame, 0, 0);
-      firstFrame = true;
-      monitor = selected;
-      lastFrame = serial;
-      $("cover").hidden = true;
-      $("frame-status").textContent = screenCanvas.width + " × " + screenCanvas.height;
-    } finally { frame.close(); }
+  if (data[0] === 86 && !locked) {
+    current.video ??= new RemoteVideo(current);
+    current.video.push(data);
   }
-  current.tell({kind: "seen", frame: serial});
+}
+
+// Each packet is one H.264 Annex B access unit. A transport change must never
+// blank the last good frame. Missing references are repaired with a fresh IDR.
+class RemoteVideo {
+  constructor(owner) {
+    this.owner = owner;
+    this.serial = this.failures = 0;
+    this.requestAfter = 0;
+  }
+
+  reset() {
+    if (this.decoder?.state !== "closed") this.decoder?.close();
+    this.decoder = null;
+    this.serial = 0;
+  }
+
+  repair(failed = false) {
+    this.reset();
+    if (this.owner !== channel || locked || recovering) return;
+    if (failed) {
+      this.software = true;
+      if (++this.failures >= 3) {
+        end();
+        toast("无法解码 H.264 视频，请使用支持视频解码的新版 Edge 或 Chrome。");
+        return;
+      }
+    }
+    if (performance.now() >= this.requestAfter) {
+      this.requestAfter = performance.now() + 500;
+      this.owner.tell({kind: "keyframe"}, true);
+    }
+  }
+
+  push(packet) {
+    if (packet.length <= 11) return this.repair(true);
+    const header = new DataView(packet.buffer, packet.byteOffset, 11);
+    const serial = header.getUint32(1), screen = packet[5], key = Boolean(packet[6] & 1);
+    const w = header.getUint16(7), h = header.getUint16(9);
+    if (!serial || serial > 2147483647 || screen >= 16 || packet[6] > 3 || !w || !h ||
+        w % 2 || h % 2 || w > 2560 || h > 2560 || w * h > 3686400) return this.repair(true);
+    if (serial <= lastFrame || serial <= this.serial) return;
+    const gap = serial !== this.serial + 1 || this.screen !== screen || this.width !== w || this.height !== h;
+    if (!key && (gap || !this.decoder || this.decoder.decodeQueueSize >= 4)) return this.repair();
+    const bytes = packet.subarray(11);
+    let codec;
+    if (key) {
+      for (let i = 0; i + 6 < bytes.length; ++i) {
+        if (bytes[i] === 0 && bytes[i+1] === 0 && bytes[i+2] === 1 && (bytes[i+3] & 31) === 7) {
+          codec = "avc1." + hex(bytes.slice(i+4, i+7));
+          break;
+        }
+      }
+      if (!codec) return this.repair(true);
+    }
+    try {
+      if (key && (!this.decoder || gap || codec !== this.codec || this.decoder.decodeQueueSize >= 4)) {
+        this.reset();
+        this.width = w;
+        this.height = h;
+        this.screen = screen;
+        this.codec = codec;
+        const decoder = this.decoder = new VideoDecoder({
+          output: frame => {
+            try {
+              if (this.decoder !== decoder || this.owner !== channel || locked || recovering) return;
+              const id = Math.round(frame.timestamp / 33333);
+              if (id <= lastFrame || id > this.serial) return;
+              if (frame.displayWidth !== w || frame.displayHeight !== h) return this.repair(true);
+              if (screenCanvas.width !== w || screenCanvas.height !== h) {
+                screenCanvas.width = w;
+                screenCanvas.height = h;
+              }
+              context.drawImage(frame, 0, 0, w, h);
+              this.failures = 0;
+              this.owner.frames++;
+              firstFrame = true;
+              monitor = screen;
+              lastFrame = id;
+              $("cover").hidden = true;
+              $("frame-status").textContent = w + " × " + h;
+              this.owner.tell({kind: "seen", frame: id});
+            } catch { this.repair(true); }
+            finally { frame.close(); }
+          },
+          error: () => { if (this.decoder === decoder) this.repair(true); }
+        });
+        decoder.configure({codec, codedWidth: w, codedHeight: h, optimizeForLatency: true,
+          hardwareAcceleration: this.software ? "prefer-software" : "no-preference"});
+      }
+      this.hardware = Boolean(packet[6] & 2);
+      this.serial = serial;
+      this.decoder.decode(new EncodedVideoChunk({
+        type: key ? "key" : "delta", timestamp: serial * 33333, data: bytes
+      }));
+    } catch { this.repair(true); }
+  }
 }
 
 function end() {
@@ -196,6 +295,7 @@ function end() {
   closeViewer();
 }
 function closeViewer() {
+  toggleQuality(false);
   clearTransfer();
   clearTimeout(proofDeadline);
   clearTimeout(resumeDeadline);
@@ -268,3 +368,105 @@ function releaseInput() {
 for (const type of ["blur", "pointercancel"]) screenCanvas.addEventListener(type, releaseInput);
 window.addEventListener("blur", releaseInput);
 window.addEventListener("pagehide", () => { if (session) end(); });
+
+// The visible panel and clipboard share a whitelist. Never serialize a raw
+// RTCStatsReport, SDP, candidate, account, browser error or peer-supplied text.
+const iceStages = {
+  waiting: "等待对端", signaling: "交换连接描述", gathering: "收集候选",
+  checking: "ICE 连通性检查", channel: "建立数据通道", heartbeat: "验证双向心跳",
+  direct: "双向心跳正常", retry: "中继可用，等待重试", disabled: "直连已停用"
+};
+const iceReasons = {
+  ice: "ICE 未找到可用路径", sdp: "连接描述无效", candidate: "候选不可用", channel: "数据通道中断",
+  heartbeat: "心跳超时", quality: "持续高延时", stalled: "发送积压或帧回执超时",
+  network: "网络或策略变更", unsupported: "浏览器不支持直连", policy: "仅中继策略",
+  interface: "所选网卡不可用", timeout: "协商超时", signaling: "等待应答超时"
+};
+const networkTypes = {wifi: "WLAN", ethernet: "有线", virtual: "虚拟网卡", tun: "TUN",
+  vpn: "VPN", system: "系统路由", cellular: "蜂窝网络"};
+const stunResults = {off: "未探测", pending: "探测中", mapped: "已获映射", none: "未见映射"};
+const dnsResults = {off: "未探测", pending: "解析中", fake: "疑似 Fake-IP", resolved: "未发现常见 Fake-IP",
+  literal: "指定 IPv4", failed: "域名解析失败"};
+
+function connectionQuality(link) {
+  const number = (n, unit = "", max = 1000000) =>
+    Number.isFinite(n) && n >= 0 && n <= max ? Math.round(n * 10) / 10 + unit : "—";
+  const label = (labels, key, fallback = "—") =>
+    typeof key === "string" && Object.hasOwn(labels, key) ? labels[key] : fallback;
+  const types = values => ["host", "srflx", "prflx", "relay"].filter(k =>
+    Array.isArray(values) && values.includes(k)).join(" / ") || "—";
+  const route = link.active || link.routes.values().next().value;
+  const info = link.info, direct = link.direct;
+  const path = direct ? (info.lan === true ? "局域网直连" : "UDP P2P 直连") : "服务器中继";
+  const network = label(networkTypes, route?.network, "浏览器未提供");
+  const hostNetwork = label(networkTypes, info.interface);
+  const pair = direct ? types([route?.pairLocal || info.pairRemote]) + " ↔ " +
+    types([route?.pairRemote || info.pairLocal]) : "未选中";
+  const local = route ? [...route.local] : Array.isArray(info.remote) ? info.remote : [];
+  const host = info.local || (route ? [...route.remote] : []);
+  const browserStun = !link.stun || link.relayOnly ? "未探测" : local?.includes("srflx") ? "已获映射"
+    : route?.stunError ? "探测异常" : route?.pc.iceGatheringState === "complete" || !route ? "未见映射" : "探测中";
+  const hostStun = label(stunResults, info.stun);
+  const failure = label(iceReasons, link.reason || info.reason, "无");
+  const metrics = [
+    ["网络往返", number(info.rtt, " ms")], ["帧往返", number(info.frameMs, " ms")],
+    ["帧率", number(link.fps, " FPS")], ["接收带宽", link.kbps >= 1000 ?
+      number(link.kbps / 1000, " Mbps") : number(link.kbps, " Kbps")],
+    ["心跳丢失率", info.loss >= 0 ? number(info.loss / 10, "%", 100) : "—"],
+    ["抖动", number(info.jitter, " ms")]
+  ];
+  const details = [
+    ["协商进度", label(iceStages, link.stage)],
+    ["控制端 / 被控端", network + " / " + hostNetwork],
+    ["STUN 探测", browserStun + " / " + hostStun],
+    ["被控端 DNS", label(dnsResults, info.dns)],
+    ["控制端候选", types(local)], ["被控端候选", types(host)],
+    ["选中候选对", pair], ["最近回退", failure],
+    ["视频编码", link.video ? (link.video.hardware ? "H.264 · 硬件" : "H.264 · 软件") : "—"],
+    ["视频解码", link.video ? (link.video.software ? "WebCodecs · 优先软件" : "WebCodecs · 自动") : "—"],
+    ["屏幕采集", info.capture === "dxgi" ? "GDI · DXGI 变化检测" : info.capture === "gdi" ? "GDI" : "—"]
+  ];
+  return {path, round: number(link.generation), metrics, details};
+}
+
+function drawQuality() {
+  if (!channel) return;
+  const data = connectionQuality(channel);
+  $("quality-path").textContent = data.path + (channel.generation ? "  ·  第 " + data.round + " 轮协商" : "");
+  $("quality-metrics").replaceChildren(...data.metrics.map(([label, value]) => {
+    const item = element("div");
+    item.append(element("small", label), element("b", value));
+    return item;
+  }));
+  $("quality-details").replaceChildren(...data.details.map(([label, value]) => {
+    const row = element("div");
+    row.append(element("dt", label), element("dd", value));
+    return row;
+  }));
+  $("quality-retry").hidden = channel.direct || channel.relayOnly || channel.stage === "disabled";
+  $("quality-retry").disabled = performance.now() - channel.lastRetry < 5000;
+}
+
+function toggleQuality(show) {
+  $("quality-panel").hidden = !show;
+  $("quality").setAttribute("aria-expanded", String(show));
+  if (show) {
+    drawQuality();
+    $("quality-close").focus();
+  } else if (channel && !recovering && !$("viewer").hidden) {
+    screenCanvas.focus();
+  }
+}
+$("quality").onclick = () => toggleQuality($("quality-panel").hidden);
+$("quality-close").onclick = () => toggleQuality(false);
+$("quality-panel").addEventListener("keydown", event => {
+  if (event.key === "Escape") toggleQuality(false);
+});
+$("quality-copy").onclick = () => {
+  if (!channel) return;
+  const snapshot = connectionQuality(channel);
+  const release = /^\d+\.\d+\.\d+$/.test(version) ? version : "";
+  const rows = [["连接方式", snapshot.path], ["协商轮次", snapshot.round], ...snapshot.metrics, ...snapshot.details];
+  copy(["NestLink " + release, ...rows.map(pair => pair.join("  "))].join("\n"), "脱敏诊断");
+};
+$("quality-retry").onclick = () => channel?.retry();

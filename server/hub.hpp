@@ -78,6 +78,14 @@ public:
         , domain(std::move(domain)) {}
 
     int stun_port{};
+    string stun_server, stun_address;
+
+    string stun_endpoint_name() const {
+        if (!stun_server.empty())
+            return stun_server;
+        return stun_port ? domain + ":" + std::to_string(stun_port) : "";
+    }
+
     std::function<void(const string&)> stop_streams;
     std::function<bool(const Route&)> start_mapping;
     void attach(const std::shared_ptr<Peer>& peer, Device d);

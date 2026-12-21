@@ -39,12 +39,18 @@ class SecureChannel {
     this.onPath = onPath;
     this.outgoing = this.highest = this.seen = 0n;
     this.writer = this.reader = Promise.resolve();
-    this.last = 0;
-    this.bytes = 0;
+    this.bytes = this.traffic = this.frames = 0;
+    this.sampleStart = performance.now();
+    this.generation = 0;
+    this.lastRetry = -Infinity;
+    this.routes = new Map();
+    this.stage = "waiting";
+    this.reason = "";
+    this.info = {};
     this.direct = this.closed = false;
   }
 
-  async start(identity, me, j, stun) {
+  async start(identity, me, j, stun, relayOnly = false) {
     if (!/^04[a-f0-9]{128}$/.test(j.publicKey) || !/^[a-f0-9]{32}$/.test(j.hostNonce))
       throw new Error("identity");
     const raw = Uint8Array.from(j.publicKey.match(/../g), value => parseInt(value, 16));
@@ -58,6 +64,19 @@ class SecureChannel {
     [this.tx, this.rx] = await Promise.all([key(me, j.id, "encrypt"), key(j.id, me, "decrypt")]);
     if (this.closed) return;
     this.stun = stun;
+    this.relayOnly = relayOnly || !window.RTCPeerConnection;
+    if (this.relayOnly) {
+      this.reason = relayOnly ? "policy" : "unsupported";
+      this.stage = "disabled";
+      this.signal({op: "paths", count: 0, reason: this.reason});
+    }
+    this.timer = setInterval(() => this.tick(), 1000);
+    this.changed = () => {
+      clearTimeout(this.changeTimer);
+      this.changeTimer = setTimeout(() => { if (this.stage === "retry") this.retry(); }, 1200);
+    };
+    window.addEventListener("online", this.changed);
+    navigator.connection?.addEventListener("change", this.changed);
     this.tell({kind: "hello"}, true);
   }
 
@@ -74,15 +93,17 @@ class SecureChannel {
       const ciphertext = await crypto.subtle.encrypt({name: "AES-GCM", iv}, this.tx, data);
       if (this.closed) return;
       const packet = concat(iv.subarray(4), ciphertext);
-      if (!relay && this.direct && this.dc?.readyState === "open" && this.dc.bufferedAmount < 1048576) {
+      if (!relay && this.direct) {
         try {
+          if (this.dc?.readyState !== "open" || this.dc.bufferedAmount + packet.length > 1048576)
+            throw new Error("stalled");
           for (let pos = 0; pos < packet.length; pos += 16383) {
             const last = pos + 16383 >= packet.length;
             const mark = pos ? (last ? "e" : "c") : (last ? "s" : "b");
             this.dc.send(concat(utf.encode(mark), packet.subarray(pos, pos + 16383)));
           }
           return;
-        } catch { this.path(false); }
+        } catch { this.fallback("stalled"); }
       }
       this.forward(concat(utf.encode("R" + this.sid), packet));
     }).catch(() => { if (!this.closed) this.fail(); });
@@ -109,25 +130,138 @@ class SecureChannel {
       }
       this.seen |= 1n << (this.highest - sequence);
       if (clear[0] === 83) {
-        if (!direct && !this.pc && clear.byteLength <= 32768)
-          this.answer(decode.decode(clear.subarray(1))).catch(() => this.closeDirect());
-      } else await this.consume(clear);
+        if (!direct && clear.byteLength <= 32768) {
+          let event;
+          try { event = JSON.parse(decode.decode(clear.subarray(1))); } catch { return; }
+          this.negotiate(event);
+        }
+      } else if (clear[0] === 84 && !direct && clear.length <= 11) {
+        clear[0] = 116;
+        this.send(clear, true);
+      } else {
+        this.traffic += packet.byteLength;
+        await this.consume(clear);
+      }
     }).catch(() => { if (!this.closed) this.fail(); })
       .finally(() => { this.bytes -= packet.byteLength; });
   }
 
-  path(on) {
-    if (this.direct !== on) {
-      this.direct = on;
-      if (!this.closed) this.onPath(on);
+  signal(event) {
+    this.send(utf.encode("S" + JSON.stringify({...event, g: this.generation})), true);
+  }
+
+  update(stage) {
+    this.stage = stage;
+    if (!this.closed) this.onPath();
+  }
+
+  negotiate(event) {
+    if (!event || !Number.isSafeInteger(event.g) || event.g < this.generation || event.g > 2147483647) return;
+    const {op, k, g} = event;
+    if (op === "status" && event.info && typeof event.info === "object") {
+      this.info = event.info;
+      const route = this.active || this.routes.values().next().value;
+      const network = ["wifi", "ethernet", "vpn", "cellular"].includes(route?.network) ? route.network : "browser";
+      this.signal({op: "status", info: {
+        interface: network, hardware: this.video?.hardware, software: this.video?.software,
+        fps: Math.round(this.fps || 0),
+        kbps: this.kbps || 0, local: [...(route?.local || [])].filter(Boolean),
+        stun: !this.stun || this.relayOnly ? "off" : route?.local.has("srflx") ? "mapped"
+          : route?.pc.iceGatheringState === "complete" ? "none" : "pending"
+      }});
+      if (!this.direct && !this.relayOnly && event.info.stage === "disabled") {
+        this.reason = event.info.reason;
+        this.update("disabled");
+      }
+      this.onPath();
+      return;
+    }
+    if (this.relayOnly) return;
+    if (op === "paths" && event.count === 0) {
+      this.closeDirect();
+      this.reason = event.reason === "interface" ? "interface" : "policy";
+      this.update("disabled");
+      return;
+    }
+    if (op === "fallback") {
+      this.generation = g;
+      this.fallback(event.reason, false);
+      return;
+    }
+    if (!Number.isInteger(k) || k < 0 || k >= 3 || !g) return;
+    if (op === "offer" && typeof event.sdp === "string" && event.sdp.startsWith("v=0") &&
+        event.sdp.length <= 24576 && !event.sdp.includes("\0")) {
+      if (g > this.generation) {
+        this.closeDirect();
+        this.generation = g;
+        this.attempt = event.try;
+        this.started = performance.now();
+        this.update("signaling");
+      }
+      if (this.direct || this.routes.has(k) || this.stage === "retry") return;
+      let route;
+      try {
+        route = new DirectRoute(this, k);
+        this.routes.set(k, route);
+        route.answer(event.sdp).catch(() => route.failed("sdp"));
+      } catch {
+        this.signal({op: "failed", k, reason: "unsupported"});
+        this.reason = "unsupported";
+        this.update("retry");
+      }
+    } else if (op === "candidate" && g === this.generation) {
+      this.routes.get(k)?.candidate(event);
+    }
+  }
+
+  select(route) {
+    if (this.direct || !route.current()) return;
+    for (const other of this.routes.values()) if (other !== route) other.close();
+    this.active = route;
+    this.pc = route.pc;
+    this.dc = route.dc;
+    this.direct = true;
+    this.update("direct");
+    route.stats();
+  }
+
+  retry() {
+    if (this.closed || this.relayOnly || this.direct || performance.now() - this.lastRetry < 5000) return;
+    this.lastRetry = performance.now();
+    this.signal({op: "retry", reason: "network"});
+    this.update("retry");
+  }
+
+  fallback(reason, request = true) {
+    if (this.closed) return;
+    this.closeDirect();
+    this.reason = reason;
+    this.update("retry");
+    if (request) this.signal({op: "retry", reason});
+  }
+
+  tick() {
+    if (this.closed) return;
+    const now = performance.now();
+    if (this.direct) {
+      if (now - this.active.last > 4000) this.fallback("heartbeat");
+      else this.active.stats();
+    } else if (this.routes.size && now - this.started > 15000) {
+      this.fallback(this.stage === "heartbeat" ? "heartbeat" : "ice");
+    }
+    const elapsed = now - this.sampleStart;
+    if (elapsed >= 900) {
+      this.fps = Math.round(this.frames * 10000 / elapsed) / 10;
+      this.kbps = Math.round(this.traffic * 8 / elapsed);
+      this.frames = this.traffic = 0;
+      this.sampleStart = now;
+      this.onPath();
     }
   }
 
   fragment(data) {
     if (this.closed || !data.byteLength || data.byteLength > 16384) return;
-    this.last = Date.now();
     const mark = String.fromCharCode(data[0]);
-    if (mark === "h") return;
     if (mark === "s") { this.parts = null; this.receive(data.subarray(1), true); return; }
     if (mark === "b") { this.parts = []; this.total = 0; }
     if (!this.parts || !["b", "c", "e"].includes(mark)) return;
@@ -140,42 +274,144 @@ class SecureChannel {
     }
   }
 
-  async answer(sdp) {
-    if (!window.RTCPeerConnection || !sdp.startsWith("v=0")) return;
-    const pc = this.pc = new RTCPeerConnection({iceServers: this.stun ? [{urls: this.stun}] : []});
-    const dc = this.dc = pc.createDataChannel("nestlink", {negotiated: true, id: 0});
-    dc.binaryType = "arraybuffer";
-    dc.onmessage = event => this.fragment(new Uint8Array(event.data));
-    dc.onclose = () => this.path(false);
-    const ping = () => {
-      if (dc.readyState === "open") {
-        try { dc.send(utf.encode("h")); this.path(Date.now() - this.last < 6000); }
-        catch { this.path(false); }
-      }
-    };
-    dc.onopen = () => { ping(); this.timer = setInterval(ping, 2000); };
-    await pc.setRemoteDescription({type: "offer", sdp});
-    await pc.setLocalDescription(await pc.createAnswer());
-    if (pc.iceGatheringState !== "complete") await new Promise(resolve => {
-      const deadline = setTimeout(resolve, 4000);
-      pc.onicegatheringstatechange = () => {
-        if (pc.iceGatheringState === "complete") { clearTimeout(deadline); resolve(); }
-      };
-    });
-    if (!this.closed && this.pc === pc) this.send(utf.encode("S" + pc.localDescription.sdp), true);
-  }
-
   closeDirect() {
-    clearInterval(this.timer);
-    this.dc?.close();
-    this.pc?.close();
-    this.pc = this.dc = this.parts = null;
-    this.path(false);
+    this.direct = false;
+    for (const route of this.routes.values()) route.close();
+    this.routes.clear();
+    this.active = this.pc = this.dc = this.parts = null;
   }
 
   close() {
     this.closed = true;
+    this.video?.reset();
+    clearInterval(this.timer);
+    clearTimeout(this.changeTimer);
+    window.removeEventListener("online", this.changed);
+    navigator.connection?.removeEventListener("change", this.changed);
     this.closeDirect();
     this.tx = this.rx = null;
+  }
+}
+
+// The host is the only offerer. A new generation creates fresh ICE credentials
+// on both ends, while the encrypted relay and the control grant remain live.
+class DirectRoute {
+  constructor(owner, k) {
+    this.owner = owner;
+    this.k = k;
+    this.incoming = [];
+    this.outgoing = [];
+    this.local = new Set();
+    this.remote = new Set();
+    this.received = this.generated = this.last = 0;
+    const iceServers = owner.stun ? [{urls: owner.stun}] : [];
+    const pc = this.pc = new RTCPeerConnection({iceServers});
+    const dc = this.dc = pc.createDataChannel("nestlink", {negotiated: true, id: 0});
+    dc.binaryType = "arraybuffer";
+    dc.onmessage = event => {
+      if (!this.current()) return;
+      const data = new Uint8Array(event.data);
+      if (data[0] === 104 && data.length > 1 && data.length <= 11) {
+        this.last = performance.now();
+        data[0] = 97;
+        try { dc.send(data); } catch { this.failed("channel"); }
+      } else if (data[0] === 117 && data.length === 1 && this.last) {
+        owner.select(this);
+      } else if (owner.active === this) owner.fragment(data);
+    };
+    dc.onopen = () => { if (this.current() && !owner.direct) owner.update("heartbeat"); };
+    dc.onclose = dc.onerror = () => this.failed("channel");
+    pc.oniceconnectionstatechange = () => {
+      if (!this.current()) return;
+      const state = pc.iceConnectionState;
+      if (state === "failed" || state === "closed" || (owner.active === this && state === "disconnected"))
+        this.failed("ice");
+      else if (!owner.direct && dc.readyState !== "open")
+        owner.update(["connected", "completed"].includes(state) ? "channel" : "checking");
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed") this.failed("channel");
+    };
+    pc.onicecandidateerror = () => { this.stunError = true; };
+    pc.onicecandidate = ({candidate}) => {
+      if (!candidate || !this.current() || this.generated >= 48 || candidate.candidate.length > 1024) return;
+      this.generated++;
+      this.local.add(candidate.type);
+      const event = {op: "candidate", k, candidate: candidate.candidate, mid: candidate.sdpMid || "0"};
+      if (this.sent) owner.signal(event);
+      else this.outgoing.push(event);
+    };
+  }
+
+  current() {
+    return !this.owner.closed && this.owner.routes.get(this.k) === this;
+  }
+
+  async answer(sdp) {
+    await this.pc.setRemoteDescription({type: "offer", sdp});
+    if (!this.current()) return;
+    this.remoteSet = true;
+    for (const candidate of this.incoming.splice(0)) this.add(candidate);
+    const answer = await this.pc.createAnswer();
+    if (!this.current()) return;
+    await this.pc.setLocalDescription(answer);
+    if (!this.current()) return;
+    this.owner.signal({op: "answer", k: this.k, sdp: answer.sdp});
+    this.sent = true;
+    for (const event of this.outgoing.splice(0)) this.owner.signal(event);
+    if (!this.owner.direct) this.owner.update("checking");
+  }
+
+  candidate({candidate, mid}) {
+    if (this.received >= 48 || typeof candidate !== "string" || !candidate.startsWith("candidate:") ||
+        candidate.length > 1024 || typeof mid !== "string" || mid.length > 32 || /[\r\n\0]/.test(candidate + mid)) return;
+    this.received++;
+    this.remote.add(candidate.match(/ typ (host|srflx|prflx|relay)\b/)?.[1]);
+    const item = {candidate, sdpMid: mid || null, sdpMLineIndex: 0};
+    if (this.remoteSet) this.add(item);
+    else this.incoming.push(item);
+  }
+
+  add(item) {
+    this.pc.addIceCandidate(item).catch(() => { this.candidateError = true; });
+  }
+
+  async stats() {
+    if (this.reading || !this.current()) return;
+    this.reading = true;
+    try {
+      const report = await this.pc.getStats();
+      if (!this.current()) return;
+      const rows = Array.from(report.values());
+      const transport = rows.find(s => s.type === "transport" && s.selectedCandidatePairId);
+      const pair = report.get(transport?.selectedCandidatePairId) ||
+        rows.find(s => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
+      const from = report.get(pair?.localCandidateId), to = report.get(pair?.remoteCandidateId);
+      this.network = from?.networkType;
+      this.pairLocal = from?.candidateType;
+      this.pairRemote = to?.candidateType;
+      this.protocol = from?.protocol;
+    } catch { /* Optional stats must never interrupt data. */ }
+    finally { this.reading = false; }
+  }
+
+  failed(reason) {
+    if (!this.current()) return;
+    if (this.owner.active === this) {
+      this.owner.fallback(reason);
+      return;
+    }
+    this.owner.signal({op: "failed", k: this.k, reason});
+    this.close();
+    if (!this.owner.routes.size) {
+      this.owner.reason = reason;
+      this.owner.update("retry");
+    }
+  }
+
+  close() {
+    this.owner.routes.delete(this.k);
+    this.dc.close();
+    this.pc.close();
   }
 }

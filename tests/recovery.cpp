@@ -91,6 +91,8 @@ void user_profile() {
     p.id = utf8(random_name()).substr(0, 16);
     p.remember = true;
     p.allow = false;
+    p.ice_policy = "auto";
+    p.stun_server = "stun.example.com:3478";
     p.tunnels.push_back({{"id", p.id},
                          {"port", 3000},
                          {"label", "demo"},
@@ -100,6 +102,7 @@ void user_profile() {
     check(p.save(), "DPAPI write");
     auto loaded = Profile::load();
     check(loaded.token == p.token && !loaded.allow && !loaded.target(p.id).empty(), "DPAPI read");
+    check(loaded.ice_policy == p.ice_policy && loaded.stun_server == p.stun_server, "DPAPI route policy");
     loaded.forget();
     check(Profile::load().token.empty(), "DPAPI forget");
     auto restored = Profile::device(" HTTPS://TEST.EXAMPLE:443/ ", p.user);
@@ -111,6 +114,7 @@ void user_profile() {
     restored.trusted["peer"] = "sample";
     restored.bind("0123456789abcdef");
     check(restored.trusted.empty() && restored.tunnels.empty(), "removed device inherited permissions");
+    check(restored.ice_policy == "system" && restored.stun_server.empty(), "new identity inherited routes");
 }
 
 void recovery(const string& url, const string& password) {

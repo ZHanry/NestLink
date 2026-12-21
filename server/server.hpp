@@ -48,6 +48,7 @@ struct Server {
     explicit Server(const Json& config);
     awaitable<void> listen();
     awaitable<void> binding();
+    awaitable<void> resolve_stun();
     awaitable<void> maintenance();
     awaitable<void> accept(Stream client);
     awaitable<Json> account_api(string path, Json body, string token);

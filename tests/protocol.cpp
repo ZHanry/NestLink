@@ -16,6 +16,13 @@ int main() {
     CHECK(parse(R"({"k":"hi"})").is_object());
     CHECK(number(parse(R"({"p":18446744073709551615})"), "p") == -1);
     CHECK(decimal("09") == -1 && decimal("1a") == -1 && decimal("65535") == 65535);
+    CHECK(stun_endpoint("console.example.test:28748") && stun_endpoint("192.168.1.2:3478"));
+    for (auto value : {"stun:host.test:123", "a.com", "a.test:0", "x.test:65536", "x.test:99?tcp",
+                       "user@a.test:123", "a..test:1", "127.1:53", "999.1.1.1:53", "abc\n.test:99"})
+        CHECK(!stun_endpoint(value));
+    CHECK(fake_ip("198.18.0.1") && fake_ip("198.19.255.255") && !fake_ip("198.20.0.1"));
+    CHECK(!public_stun_ip("198.18.1.3") && !public_stun_ip("192.168.4.1") &&
+          !public_stun_ip("100.64.0.1") && !public_stun_ip("172.31.0.2") && public_stun_ip("1.1.1.1"));
     CHECK(!parse_ip("100.96.1.1") && !parse_ip("100.112.1.2") && !parse_ip("10.0.0.2"));
     CHECK(!parse_ip("100.096.1.2") && !parse_ip("100.96.1.2.") && !parse_ip("100.96.1"));
     auto a = *parse_ip("100.96.1.2"), b = *parse_ip("100.96.1.3");

@@ -15,11 +15,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
     bool startup = count == 2 && wstring_view(args[1]) == L"--tray";
     if (count != 1 && !startup)
         return 1;
-    if (elevated()) {
-        MessageBoxW(nullptr, L"请用普通用户权限打开 NestLink。组网时会单独请求网卡授权。", L"NestLink",
-                    MB_ICONINFORMATION);
-        return 1;
-    }
     Handle single(CreateMutexW(nullptr, FALSE, LR"(Local\NestLink.Native.Desktop)"));
     if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (auto window = FindWindowW(window_class, nullptr); window && !startup)

@@ -93,7 +93,7 @@ bool set_start_at_login(bool enabled) {
 }
 
 namespace {
-constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\1)";
+constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\2)";
 constexpr wchar_t value[] = L"Profile";
 
 struct Blob {
@@ -158,6 +158,9 @@ Profile Profile::device(const string& url, const string& account) {
     profile.id = str(record, "id");
     profile.allow = flag(record, "allow");
     profile.lock_access = flag(record, "lockAccess");
+    if (record.contains("icePolicy"))
+        profile.ice_policy = str(record, "icePolicy");
+    profile.stun_server = str(record, "stunServer");
     if (record["trusted"].is_object())
         profile.trusted = record["trusted"];
     if (record["tunnels"].is_array())
@@ -172,6 +175,8 @@ void Profile::bind(const string& new_id) {
         lock_access = false;
         tunnels = Json::array();
         network = 0;
+        ice_policy = "system";
+        stun_server.clear();
     }
     id = new_id;
 }
@@ -207,6 +212,8 @@ bool Profile::save() const {
                                                                    {"secret", identity.secret},
                                                                    {"allow", allow},
                                                                    {"lockAccess", lock_access},
+                                                                   {"icePolicy", ice_policy},
+                                                                   {"stunServer", stun_server},
                                                                    {"trusted", trusted},
                                                                    {"tunnels", tunnels}}))
             return false;

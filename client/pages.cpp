@@ -252,16 +252,21 @@ void Window::draw_history(float x, float y, float w) {
 }
 
 void Window::draw_modal() {
-    auto mh = modal == Modal::services   ? 486.f
-              : modal == Modal::diagnose ? 390.f
-              : modal == Modal::assist   ? 396.f
-              : modal == Modal::history  ? 442.f
-              : modal == Modal::publish  ? 462.f
-              : modal == Modal::create   ? 300.f
-              : modal == Modal::settings ? 431.f
-                                         : 254.f;
-    float w = modal == Modal::publish || modal == Modal::services || modal == Modal::diagnose ? 510.f
-                                                                                              : 434.f,
+    auto mh = modal == Modal::services     ? 486.f
+              : modal == Modal::diagnose   ? 390.f
+              : modal == Modal::assist     ? 396.f
+              : modal == Modal::history    ? 442.f
+              : modal == Modal::publish    ? 462.f
+              : modal == Modal::create     ? 300.f
+              : modal == Modal::quality    ? 490.f
+              : modal == Modal::connection ? 436.f
+              : modal == Modal::settings   ? 474.f
+                                           : 254.f;
+    float w = modal == Modal::quality ? 546.f
+              : modal == Modal::publish || modal == Modal::services || modal == Modal::diagnose ||
+                      modal == Modal::connection
+                  ? 510.f
+                  : 434.f,
           x = (width - w) / 2, y = (height - mh) / 2;
     canvas.rect({x - 4, y + 5, w + 8, mh + 5}, 0x111128, 20, 0.07f);
     canvas.rect({x, y, w, mh}, white, 17);
@@ -275,6 +280,30 @@ void Window::draw_modal() {
     wstring title, body, accept = L"确认", back = L"取消";
     Box controls{x + 30, y + mh - 68, w - 60, 40};
     switch (modal) {
+        case Modal::quality: {
+            title = L"连接质量";
+            auto rows = runtime.quality();
+            canvas.rect({x + 30, y + 68, w - 60, 108}, backdrop, 10);
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto& [name, value] = rows[i];
+                if (i < 6) {
+                    float left = x + 30 + (i % 3) * 162.f, top = y + 73 + (i / 3) * 50.f;
+                    canvas.text({left, top, 162, 20}, name, 12, mid, false, Align::center);
+                    canvas.text({left, top + 20, 162, 25}, value, 16, ink, true, Align::center);
+                } else {
+                    float top = y + 186 + (i - 6) * 22.f;
+                    canvas.text({x + 32, top, 136, 22}, name, 13, mid);
+                    canvas.text({x + 166, top, w - 198, 22}, value, 13, i == 6 ? purple_dark : ink, i == 6,
+                                Align::right);
+                }
+            }
+            if (runtime.can_retry_direct())
+                button({x + 30, controls.y, 132, 40}, "retry_direct", L"重试直连", Style::normal,
+                       Icon::refresh, Clock::now() >= retry_after);
+            button({controls.right() - 166, controls.y, 166, 40}, "copy_quality", L"复制脱敏诊断",
+                   Style::primary, Icon::copy);
+            break;
+        }
         case Modal::publish: {
             title = selection.empty() ? L"新建隧道" : L"编辑隧道";
             bool web = website(share_protocol);
@@ -341,7 +370,7 @@ void Window::draw_modal() {
             accept = busy ? L"正在创建…" : L"创建并加入";
             break;
         case Modal::settings: {
-            title = L"账号设置";
+            title = runtime.administrator ? L"账号设置 · 管理员模式" : L"账号设置";
             auto user = wide(runtime.profile.user);
             canvas.text({x + 30, y + 70, w - 60, 25}, user, 16, ink, true);
             canvas.text({x + 30, y + 99, w - 60, 24}, wide(runtime.profile.address), 13, muted);
@@ -356,9 +385,47 @@ void Window::draw_modal() {
                    runtime.profile.lock_access ? L"锁屏连接　·　已开启" : L"锁屏连接　·　已关闭",
                    runtime.profile.lock_access ? Style::quiet : Style::normal, Icon::lock,
                    runtime.call == CallState::idle || runtime.profile.lock_access);
-            canvas.rect({x + 30, y + 336, w - 60, 1}, palette::line);
-            canvas.text({x + 30, y + 354, 168, 40}, L"NestLink  " + wide(version), 13, muted);
-            button({x + w - 148, y + 356, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);
+            const auto& policy = runtime.profile.ice_policy;
+            auto mode = policy == "system"  ? L"跟随系统"
+                        : policy == "auto"  ? L"多网卡择优"
+                        : policy == "relay" ? L"仅中继"
+                                            : L"指定网卡";
+            button({x + 30, y + 329, w - 60, 40}, "connection", wstring(L"直连设置　·　") + mode);
+            canvas.rect({x + 30, y + 387, w - 60, 1}, palette::line);
+            canvas.text({x + 30, y + 404, 168, 40}, L"NestLink  " + wide(version), 13, muted);
+            button({x + w - 148, y + 406, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);
+            break;
+        }
+        case Modal::connection: {
+            title = L"直连设置";
+            auto mode = [&](float left, string id, wstring_view name) {
+                button({x + left, y + 79, 144, 38}, "ice:" + id, name,
+                       ice_policy == id ? Style::quiet : Style::normal);
+            };
+            mode(30, "system", L"跟随系统");
+            mode(183, "auto", L"多网卡择优");
+            mode(336, "relay", L"仅中继");
+            bool pinned = ice_policy != "system" && ice_policy != "auto" && ice_policy != "relay";
+            wstring selected = pinned ? L"所选网卡离线，暂用中继" : L"指定网卡…";
+            for (const auto& card : cards)
+                if (ice_policy == card.id)
+                    selected = interface_label(card.kind) + L"　·　" + card.name;
+            button({x + 30, y + 129, w - 60, 38}, "interface", selected,
+                   pinned ? Style::quiet : Style::normal, {}, !cards.empty());
+            auto note =
+                ice_policy == "system"
+                    ? L"远控和组网使用系统路由，不主动绑定物理网卡。若只允许代理通信，请选“仅中继”。"
+                : ice_policy == "relay" ? L"远控和组网只使用加密中继，不发起直连或 STUN 探测。"
+                                        : L"允许绑定所选接口或自动探测有线和 "
+                                          L"WLAN。可能绕过代理，并向对端和 STUN 服务暴露真实 IP。";
+            canvas.text({x + 30, y + 175, w - 60, 52}, note, 13,
+                        pinned || ice_policy == "auto" ? amber : mid, false, Align::left, true);
+            field(0, {x + 30, y + 269, w - 60, 40}, L"本机 STUN 地址（选填）", L"留空使用服务端设置");
+            canvas.text({x + 30, y + 314, w - 60, 24},
+                        runtime.fake_stun() ? L"当前地址疑似 Fake-IP，可指定可信服务器的真实 IPv4 和端口。"
+                                            : L"例：stun.example.com:3478。设置仅在本机生效。",
+                        12.5f, runtime.fake_stun() ? amber : muted);
+            accept = L"保存设置";
             break;
         }
         case Modal::remove_device:
@@ -417,7 +484,7 @@ void Window::draw_modal() {
     canvas.text({x + 30, y + 20, w - 100, 39}, title, 21, ink, true);
     if (!body.empty())
         canvas.text({x + 30, y + 65, w - 60, 92}, body, 14, mid, false, Align::left, true);
-    if (modal == Modal::services || modal == Modal::diagnose)
+    if (modal == Modal::services || modal == Modal::diagnose || modal == Modal::quality)
         return;
     if (!validation.empty())
         canvas.text({x + 30, controls.y - 25, w - 60, 23}, validation, 12.5f, red);

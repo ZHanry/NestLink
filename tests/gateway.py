@@ -39,7 +39,10 @@ def gateway(binary, where):
         (where / "password").write_bytes(subprocess.check_output([binary, "--init", db]))
     key = os.urandom(32).hex()
     cfg = where / "config.json"
-    cfg.write_text(json.dumps(dict(database=str(db), web=str(web), gateway=key, port=28747, domain=HOST)))
+    config = dict(database=str(db), web=str(web), gateway=key, port=28747, domain=HOST)
+    if os.getenv("NESTLINK_TEST_STUN_PORT"):
+        config.update(stunPort=28748, stunServer="127.0.0.1:" + str(int(os.environ["NESTLINK_TEST_STUN_PORT"])))
+    cfg.write_text(json.dumps(config))
     options, sites = fragments(HOST, key)
     # Use the product proxy rules, but issue certificates from an isolated local CA.
     caddy = where / "Caddyfile"

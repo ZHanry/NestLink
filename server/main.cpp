@@ -24,6 +24,10 @@ Server::Server(const Json& cfg)
     hub.stun_port = number(cfg, "stunPort", 0);
     if (hub.stun_port && (!port(hub.stun_port) || hub.stun_port < 1024))
         throw std::runtime_error("Invalid STUN port");
+    hub.stun_server = str(cfg, "stunServer");
+    if ((cfg.contains("stunServer") && !cfg.at("stunServer").is_string()) ||
+        (!hub.stun_endpoint_name().empty() && !stun_endpoint(hub.stun_endpoint_name())))
+        throw std::runtime_error("Invalid STUN endpoint (expected host:port)");
     auto web = str(cfg, "web");
     files["/"] = {read(web + "/index.html"), "text/html; charset=utf-8"};
     for (auto name : {"app.js", "channel.js", "remote.js", "exchange.js"})
@@ -120,6 +124,8 @@ int main(int argc, char** argv) {
         };
         if (server.hub.stun_port)
             asio::co_spawn(server.io, server.binding(), fatal);
+        if (!server.hub.stun_endpoint_name().empty())
+            asio::co_spawn(server.io, server.resolve_stun(), fatal);
         asio::co_spawn(server.io, server.listen(), fatal);
         asio::co_spawn(server.io, server.maintenance(), fatal);
         server.io.run();

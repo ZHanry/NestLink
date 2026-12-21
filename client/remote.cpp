@@ -2,8 +2,106 @@
 #include "runtime.hpp"
 
 namespace nl::win {
+// Decode on a single MTA worker, never on the WebSocket reader, ICE callback,
+// or the UI thread. A slow viewer asks for a new IDR instead of queuing seconds
+// of old desktop data.
+struct Runtime::Playback {
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<string> packets;
+    bool stopped{};
+
+    void put(string data) {
+        std::lock_guard lock(mutex);
+        if (stopped)
+            return;
+        if (packets.size() >= 4)
+            packets.clear();
+        packets.push_back(std::move(data));
+        ready.notify_one();
+    }
+
+    void stop() {
+        std::lock_guard lock(mutex);
+        stopped = true;
+        packets.clear();
+        ready.notify_one();
+    }
+};
+
+void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch) {
+    Com com;
+    std::optional<VideoDecoder> decoder;
+    int accepted = 0, errors = 0;
+    Clock::time_point next_request{};
+    for (;;) {
+        string packet;
+        {
+            std::unique_lock lock(video->mutex);
+            video->ready.wait(lock, [&] { return video->stopped || !video->packets.empty(); });
+            if (video->stopped)
+                return;
+            packet = std::move(video->packets.front());
+            video->packets.pop_front();
+        }
+        auto view = VideoFrame::parse(packet);
+        if (view && view->serial <= accepted)
+            continue;
+        try {
+            check(view.has_value(), "frame");
+            if (!decoder)
+                decoder.emplace();
+            auto picture = decoder->decode(*view);
+            accepted = view->serial;
+            errors = 0;
+            auto weight = picture.bgra.size();
+            post(
+                [this, epoch, serial = accepted, monitor = view->monitor, hardware = view->hardware,
+                 bytes = packet.size(), picture = std::move(picture)]() mutable {
+                    if (epoch != media_epoch || call != CallState::viewing || !verified)
+                        return;
+                    if (serial > last_frame && !locked) {
+                        last_frame = serial;
+                        if (screen != monitor) {
+                            screen = monitor;
+                            notify({{"op", "display"}});
+                        }
+                        hardware_video = hardware;
+                        video_bytes += bytes;
+                        ++received_frames;
+                        frame(std::move(picture));
+                    }
+                    if (auto channel = remote.load())
+                        channel->tell({{"kind", "seen"}, {"frame", serial}});
+                },
+                weight);
+        } catch (const std::exception&) {
+            decoder.reset();
+            if ((!view || view->key) && ++errors >= 3) {
+                post([this, epoch] {
+                    if (epoch == media_epoch) {
+                        end();
+                        error("codec");
+                    }
+                });
+                return;
+            }
+            if (Clock::now() >= next_request) {
+                next_request = Clock::now() + 500ms;
+                post([this, epoch] {
+                    if (epoch == media_epoch && verified && !locked)
+                        if (auto channel = remote.load())
+                            channel->tell({{"kind", "keyframe"}}, true);
+                });
+            }
+        }
+    }
+}
+
 void Runtime::stop_media() {
     ++media_epoch;
+    if (auto active = playback.exchange(nullptr))
+        active->stop();
     transfer.reset();
     stop_login();
     if (host)
@@ -15,6 +113,10 @@ void Runtime::stop_media() {
     verified = direct_path = false;
     input_grant.clear();
     input_sequence = last_frame = 0;
+    received_frames = frame_rate = kbps = 0;
+    video_bytes = 0;
+    hardware_video = false;
+    sampled = Clock::now();
     proof_deadline = {};
 }
 
@@ -102,6 +204,19 @@ void Runtime::tick_call() {
             return;
         }
         channel->tick();
+        auto now = Clock::now();
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - sampled).count();
+        if (verified && ms >= 1000) {
+            if (!as_host) {
+                frame_rate = int((received_frames * 1000LL + ms / 2) / ms);
+                kbps = int(video_bytes * 8 / ms);
+                channel->viewer_stats(frame_rate, kbps, hardware_video);
+                received_frames = 0;
+                video_bytes = 0;
+            }
+            sampled = now;
+            notify({{"op", "quality"}});
+        }
         if (direct_path != channel->direct()) {
             direct_path = channel->direct();
             if (!direct_path)
@@ -265,7 +380,9 @@ void Runtime::remote_event(const Json& j) {
         if (invitation) {
             if (can_trust() && profile.trusted.contains(peer_id)) {
                 auto& grant = profile.trusted[peer_id];
-                if (str(grant, "key") == peer_key) {
+                // A grant saved during normal use must never silently expand to admin control.
+                if (str(grant, "key") == peer_key &&
+                    (!administrator || flag(grant, "administrator") || !flag(grant, "control"))) {
                     trusted_peer = true;
                     answer(true, flag(grant, "control"));
                     return;
@@ -326,7 +443,10 @@ void Runtime::start_call(const Json& j) {
     remote.store(channel);
     call = as_host ? CallState::hosting : CallState::viewing;
     if (!as_host) {
-        channel->begin(false, stun);
+        auto video = std::make_shared<Playback>();
+        playback.store(video);
+        tasks.start([this, video, epoch] { play_video(video, epoch); });
+        channel->begin(false, ice);
         check(channel->tell({{"kind", "hello"}}, true), "disconnect");
     }
 }
@@ -349,46 +469,9 @@ void Runtime::remote_data(uint64_t epoch, string data) {
             active->receive(data);
         return;
     }
-    if (data.front() == 'F') {
-        auto payload = string_view(data).substr(1);
-        auto i = payload.find('.');
-        if (i == string_view::npos || i > 10)
-            return;
-        auto serial = decimal(payload.substr(0, i));
-        payload.remove_prefix(i + 1);
-        i = payload.find('.');
-        if (i == string_view::npos || i > 2 || serial < 1)
-            return;
-        auto monitor = decimal(payload.substr(0, i));
-        if (monitor < 0 || monitor >= 16)
-            return;
-        Com com;
-        try {
-            auto picture = decode_jpeg(payload.substr(i + 1));
-            auto weight = picture.bgra.size();
-            post(
-                [this, epoch, serial, monitor, picture = std::move(picture)]() mutable {
-                    if (epoch != media_epoch || call != CallState::viewing || !verified)
-                        return;
-                    if (serial > last_frame && !locked) {
-                        last_frame = serial;
-                        screen = monitor;
-                        frame(std::move(picture));
-                    }
-                    if (auto channel = remote.load())
-                        channel->tell({{"kind", "seen"}, {"frame", serial}});
-                },
-                weight);
-        } catch (const Failure&) {
-            post(
-                [this, epoch] {
-                    if (epoch == media_epoch) {
-                        end();
-                        error("frame");
-                    }
-                },
-                1);
-        }
+    if (data.front() == 'V') {
+        if (auto video = playback.load())
+            video->put(std::move(data));
     } else if (data.front() == 'J' && data.size() <= max_text) {
         auto j = parse(string_view(data).substr(1));
         if (!j.empty())
@@ -410,12 +493,15 @@ void Runtime::begin_host() {
     verified = true;
     if (save_grant && can_trust()) {
         save_grant = false;
-        profile.trusted[peer_id] = {{"key", peer_key}, {"control", controlling}, {"name", peer}};
+        profile.trusted[peer_id] = {{"key", peer_key},
+                                    {"control", controlling},
+                                    {"name", peer},
+                                    {"administrator", administrator && controlling}};
         trusted_peer = true;
         persist();
     }
     local_locked = !accessible_desktop();
-    channel->begin(true, stun);
+    channel->begin(true, ice);
     host = std::make_shared<Host>(sid);
     host->pause(local_locked);
     notify({{"op", "start"}, {"resumed", resumed}});
@@ -475,11 +561,18 @@ void Runtime::remote_command(const Json& j) {
     }
     if (call == CallState::viewing && kind == "display") {
         screen_count = std::clamp(number(j, "count"), 1, 16);
-        screen = std::clamp(number(j, "screen"), 0, screen_count - 1);
+        auto first = number(j, "first");
+        if (first <= 0 || first > last_frame) {
+            screen = std::clamp(number(j, "screen"), 0, screen_count - 1);
+            if (first > 0)
+                last_frame = first - 1;
+        }
         notify({{"op", "display"}});
     } else if (host && call == CallState::hosting) {
         if (kind == "seen")
             host->ack(number(j, "frame"));
+        else if (kind == "keyframe" && !local_locked)
+            host->keyframe();
         else if (kind == "select" && !local_locked) {
             control.reset();
             host->select(number(j, "screen"));

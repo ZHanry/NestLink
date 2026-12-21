@@ -31,7 +31,7 @@ wstring explain(const string& code) {
         {"expired_call", L"上一次远控已经结束。如需继续，请重新连接。"},
         {"input", L"Windows 已阻止远程输入，已切换为仅查看。"},
         {"capture", L"无法读取桌面，请检查显示器及桌面状态。"},
-        {"codec", L"无法处理画面，请检查 Windows 图像组件。"},
+        {"codec", L"无法处理 H.264 视频，请检查 Windows 媒体功能包和显卡驱动。"},
         {"frame", L"收到的画面无效，已中断远控。"},
         {"offline", L"设备不在线，请稍后重试。"},
         {"missing", L"项目已被移除。"},
@@ -80,7 +80,11 @@ void Window::set_modal(Modal which, string id) {
     validation.clear();
     toast.clear();
     reset_edits();
-    if (which == Modal::services) {
+    if (which == Modal::connection) {
+        ice_policy = runtime.profile.ice_policy;
+        cards = testing ? std::vector<Interface>{} : network_interfaces();
+        set_edit(0, wide(runtime.profile.stun_server));
+    } else if (which == Modal::services) {
         grant_offset = 0;
         grant_protocol = "tcp";
     } else if (which == Modal::diagnose) {
@@ -191,7 +195,9 @@ void Window::event(const Json& j) {
                 wide(runtime.peer),
                 [this](Json input) {
                     auto kind = str(input, "kind");
-                    if (kind == "share")
+                    if (kind == "quality")
+                        command("quality");
+                    else if (kind == "share")
                         runtime.share_menu(viewer.owner());
                     else if (kind == "unlock")
                         runtime.unlock();
@@ -216,13 +222,20 @@ void Window::event(const Json& j) {
             notice(L"传递已取消");
         else if (status == "failed")
             notice(explain("transfer"), true);
+    } else if (op == "quality") {
+        if (viewer.path() != runtime.route_label())
+            update_viewer();
+        if (modal != Modal::quality)
+            return;
     } else if (op == "rights" || op == "recovering" || op == "display" || op == "path") {
+        if (op == "recovering" && modal == Modal::quality)
+            set_modal(Modal::none);
         update_viewer();
     } else if (op == "call_closed") {
         show_visitor(false);
         show_strip(false);
         viewer.close();
-        if (modal == Modal::waiting)
+        if (modal == Modal::waiting || modal == Modal::quality)
             set_modal(Modal::none);
     } else if (op == "published") {
         set_modal(Modal::none);
@@ -242,11 +255,17 @@ void Window::update_viewer() {
     if (strip)
         InvalidateRect(strip, nullptr, FALSE);
     viewer.sync(runtime.controlling, runtime.locked, runtime.call == CallState::recovering,
-                runtime.direct(), runtime.screen, runtime.screen_count, runtime.lock_access,
+                runtime.route_label(), runtime.screen, runtime.screen_count, runtime.lock_access,
                 runtime.authenticating(), runtime.transfer_label());
 }
 
 void Window::cancel() {
+    if (modal == Modal::quality && viewer.owner())
+        SetForegroundWindow(viewer.owner());
+    if (modal == Modal::connection) {
+        set_modal(Modal::settings);
+        return;
+    }
     if (modal == Modal::waiting)
         runtime.end();
     else if (modal == Modal::publish && runtime.publishing)
@@ -274,6 +293,24 @@ void Window::primary() {
         return;
     }
     switch (modal) {
+        case Modal::connection: {
+            auto server = utf8(edit(0));
+            std::transform(server.begin(), server.end(), server.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!server.empty() && !stun_endpoint(server)) {
+                validation = L"请填写域名或 IPv4 和端口，例如 stun.example.com:3478。";
+                invalidate();
+                return;
+            }
+            if (!testing && !runtime.set_ice(ice_policy, server)) {
+                validation = explain("save");
+                invalidate();
+                return;
+            }
+            set_modal(Modal::settings);
+            notice(L"已保存直连设置");
+            return;
+        }
         case Modal::publish: {
             string name = utf8(edit(1));
             auto target = Target::from(utf8(edit(0)));
@@ -382,6 +419,22 @@ void Window::command(const string& key) {
     if (action == "remote" || action == "networks" || action == "tunnels") {
         page = action == "remote" ? Page::remote : action == "tunnels" ? Page::tunnels : Page::networks;
         scroll = 0;
+    } else if (action == "quality") {
+        if (runtime.call != CallState::viewing && runtime.call != CallState::hosting)
+            return;
+        show();
+        if (modal == Modal::none || modal == Modal::settings)
+            set_modal(Modal::quality);
+        else if (modal != Modal::quality)
+            notice(L"请先完成当前操作，再查看连接质量。");
+    } else if (action == "copy_quality" && modal == Modal::quality) {
+        wstring summary = L"NestLink " + wide(version) + L" · 连接质量";
+        for (const auto& [name, value] : runtime.quality())
+            summary += L"\r\n" + name + L"　" + value;
+        copy(summary);
+    } else if (action == "retry_direct" && modal == Modal::quality && Clock::now() >= retry_after) {
+        retry_after = Clock::now() + 5s;
+        runtime.retry_direct();
     } else if (action == "login" || action == "confirm")
         primary();
     else if (action == "cancel")
@@ -421,7 +474,13 @@ void Window::command(const string& key) {
             notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);
         else
             validation.clear();
-    } else if (action == "settings")
+    } else if (action == "connection")
+        set_modal(Modal::connection);
+    else if (action == "interface")
+        pick_interface();
+    else if (action == "ice")
+        ice_policy = id;
+    else if (action == "settings")
         set_modal(Modal::settings);
     else if (action == "logout")
         set_modal(Modal::logout);
@@ -536,6 +595,27 @@ void Window::command(const string& key) {
     else if (action == "delete_net")
         set_modal(Modal::remove_network, id);
     invalidate();
+}
+
+void Window::pick_interface() {
+    if (cards.empty() || testing)
+        return;
+    HMENU list = CreatePopupMenu();
+    if (!list)
+        return;
+    for (size_t i = 0; i < cards.size(); ++i) {
+        const auto& card = cards[i];
+        auto title = interface_label(card.kind) + L"    " + card.name;
+        std::replace(title.begin(), title.end(), L'&', L'＆');
+        AppendMenuW(list, MF_STRING | (ice_policy == card.id ? MF_CHECKED : 0), i + 1, title.c_str());
+    }
+    POINT location{};
+    GetCursorPos(&location);
+    int choice =
+        TrackPopupMenu(list, TPM_RETURNCMD | TPM_NONOTIFY, location.x, location.y, 0, window, nullptr);
+    DestroyMenu(list);
+    if (choice > 0 && choice <= int(cards.size()) && modal == Modal::connection)
+        ice_policy = cards[choice - 1].id;
 }
 
 string Window::hit(POINT p) const {

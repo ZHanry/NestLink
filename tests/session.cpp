@@ -9,6 +9,8 @@ namespace nl::win {
 bool unlocked = true;
 unsigned applied{};
 string last_grant;
+std::atomic<bool> send_video{};
+std::atomic<int> seen_video{};
 
 bool accessible_desktop() {
     return unlocked;
@@ -38,10 +40,6 @@ bool Control::apply(const Json& input, const RECT&) {
     return true;
 }
 
-Picture decode_jpeg(string_view) {
-    return {};
-}
-
 void Host::select(int index) {
     selected = index;
 }
@@ -50,15 +48,55 @@ void Host::pause(bool value) {
     paused = value;
 }
 
-void Host::stop() {}
+void Host::stop() {
+    std::lock_guard lock(mutex);
+    stopped = true;
+    changed.notify_one();
+}
 
-void Host::ack(int) {}
+void Host::ack(int frame) {
+    std::lock_guard lock(mutex);
+    acknowledged = frame;
+    seen_video = frame;
+    changed.notify_one();
+}
+
+void Host::keyframe() {
+    std::lock_guard lock(mutex);
+    refresh = true;
+    changed.notify_one();
+}
 
 RECT Host::bounds() {
     return {0, 0, 1920, 1080};
 }
 
-void Host::stream(const std::shared_ptr<Channel>&, const Notify&) {}
+void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify) {
+    if (!send_video.exchange(false))
+        return;
+    Com com;
+    try {
+        VideoEncoder encoder(true);
+        Picture image{640, 360, std::vector<BYTE>(640 * 360 * 4, 72)};
+        for (int i = 1; i <= 6; ++i) {
+            for (int y = 100; y < 200; ++y)
+                memset(image.bgra.data() + (y * 640 + i * 50) * 4, 189, 50 * 4);
+            auto data = encoder.encode(image, i, 0, i == 1 || i == 5);
+            if (i == 3)
+                continue; // Force the real native receiver to request a new IDR.
+            check(channel->send(data), "synthetic video");
+            std::unique_lock lock(mutex);
+            check(changed.wait_for(lock, 5s,
+                                   [&] { return stopped || (i == 4 ? refresh : acknowledged == i); }),
+                  "missing frame acknowledgement or IDR request");
+            if (stopped)
+                return;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "synthetic H.264 stream: " << e.what() << '\n';
+        notify({{"op", "host_error"}, {"code", "codec"}});
+    }
+}
 } // namespace nl::win
 
 using namespace nl;
@@ -68,7 +106,7 @@ namespace {
 struct Client {
     Runtime app;
     HWND window{};
-    int invites{}, starts{}, resumes{}, connections{};
+    int invites{}, starts{}, resumes{}, connections{}, frames{};
     string error;
     Json history;
 
@@ -92,7 +130,10 @@ struct Client {
             if (op == "history")
                 history = event.at("entries");
         };
-        app.frame = [](Picture) {};
+        app.frame = [&](Picture p) {
+            check(p.width == 640 && p.height == 360 && p.bgra.size() == 640 * 360 * 4, "native playback");
+            ++frames;
+        };
         app.init(window);
         check(app.profile.id == profile.id, "wrong profile");
     }
@@ -192,9 +233,19 @@ void run(const string& url, const string& password, bool measure_idle) {
     viewer.error.clear();
     v.ask(a.id);
     wait("new request", [&] { return h.call == CallState::invited; });
+    send_video = true;
     h.answer(true, false, true);
     wait("view only", [&] { return host.starts == 1 && viewer.starts == 1; });
     check(!v.controlling && h.trusted_peer && !flag(h.profile.trusted[b.id], "control"), "view grant");
+    wait("native H.264 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
+    wait("native direct", [&] { return h.direct() && v.direct(); });
+    auto unchanged = v.sid;
+    check(v.set_ice("relay", ""), "switch to relay");
+    wait("live opt-out", [&] { return !h.direct() && !v.direct() && !h.can_retry_direct(); });
+    check(v.set_ice("system", ""), "enable direct");
+    wait("live opt-in", [&] { return h.direct() && v.direct(); });
+    check(unchanged == v.sid && host.invites == 2 && !v.controlling, "route change widened access");
+    std::cout << "PASS: native H.264 playback, missing frame repair and live route changes\n";
     auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
     v.input(key);
     h.permission(true);
