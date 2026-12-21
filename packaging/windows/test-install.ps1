@@ -28,8 +28,24 @@ function Test-NestLinkService {
     }
     if (Get-NetTCPConnection -OwningProcess $process.Id -ErrorAction SilentlyContinue) { throw 'Unexpected service TCP socket' }
     if (Get-NetUDPEndpoint -OwningProcess $process.Id -ErrorAction SilentlyContinue) { throw 'Unexpected service UDP socket' }
-    if (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)") { throw 'Unexpected worker before authorization' }
-    return $process.Id
+    # Windows may reuse the PID of a long-exited build process. A process
+    # created before this service cannot be its child. Also check for orphan
+    # NestLink workers regardless of who launched them on the clean runner.
+    $broker = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)"
+    if (!$broker.CreationDate -or $process.HasExited) { throw 'Service exited during isolation check' }
+    $related = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) OR Name='NestLink.exe'"
+    foreach ($child in $related) {
+        if ($child.ProcessId -eq $process.Id) { continue }
+        $details = "$($child.Name) session=$($child.SessionId) born=$($child.CreationDate) service=$($broker.CreationDate)"
+        if ($child.Name -ine 'NestLink.exe' -and $child.CreationDate -and $child.CreationDate -lt $broker.CreationDate) {
+            Write-Host "Older process with a reused parent ID: $details"
+            continue
+        }
+        throw "Unexpected process before authorization: $details"
+    }
+    if ($process.HasExited) { throw 'Service stopped during isolation check' }
+    Write-Host "PASS: service in session 0, no sockets or workers before authorization (PID $($process.Id))"
+    return $broker.CreationDate
 }
 if (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue) { throw 'Existing service' }
 $tests = Join-Path $Build 'client\Release'
@@ -39,8 +55,12 @@ try {
     Invoke-NestLinkInstaller $Installer
     $second = Test-NestLinkService
     if ($first -eq $second) { throw 'Old console service was not stopped' }
-    Restart-Service -Name NestLinkConsole
-    [void](Test-NestLinkService)
+    foreach ($attempt in 1..3) {
+        Restart-Service -Name NestLinkConsole
+        $restarted = Test-NestLinkService
+        if ($restarted -le $second) { throw 'Service did not restart' }
+        $second = $restarted
+    }
     $unprivileged = Start-Process -FilePath "$root\NestLink.exe" -ArgumentList '--console','1','00000000000000000000000000000000' -WindowStyle Hidden -Wait -PassThru
     if ($unprivileged.ExitCode -ne 1) { throw 'Direct console invocation was not rejected' }
     # A different executable cannot acquire an authorization on the control pipe.
