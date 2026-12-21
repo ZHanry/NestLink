@@ -13,7 +13,7 @@
 | Windows 10 22H2 或 Windows 11 x64 | [NestLink-2.5.0-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.1/NestLink-2.5.0-windows-x64-setup.exe) |
 | Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [NestLink-2.5.0-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.1/NestLink-2.5.0-server.tar.gz) |
 
-**这是供实机验证的候选版，需要全新安装。** 包内版本为 2.5.0。 两端请使用相同版本。请先备份已有部署，新安装不会导入其他版本的账号、设备、授权、分享或网络。使用 [NestLink-2.5.0-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.1/NestLink-2.5.0-SHA256SUMS.txt) 核对下载。Windows 安装包未做发行者签名。
+**这是供实机验证的候选版，需要全新安装。** 包内版本为 2.5.0。两端请使用相同版本。请先备份已有部署，新安装不会导入其他版本的账号、设备、授权、分享或网络。使用 [NestLink-2.5.0-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.1/NestLink-2.5.0-SHA256SUMS.txt) 核对下载。Windows 安装包未做发行者签名。
 
 ## 首次使用
 

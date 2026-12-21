@@ -82,7 +82,7 @@ def gateway(binary, where):
         for _ in range(100):
             if service.poll() is not None or proxy.poll() is not None:
                 raise RuntimeError("deployment failed")
-            if ca.exists() and test_ready():
+            if ca.exists() and test_ready(ca):
                 break
             time.sleep(.1)
         else:
@@ -94,10 +94,16 @@ def gateway(binary, where):
             proc.wait(timeout=10)
 
 
-def test_ready():
+def test_ready(ca):
+    # Caddy binds before issuing the first certificate. A TCP accept alone
+    # cannot establish readiness, especially on a busy disposable runner.
     try:
-        with socket.create_connection(("127.0.0.1", 8443), timeout=.2):
-            return True
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_verify_locations(cafile=str(ca))
+        with socket.create_connection(("127.0.0.1", 8443), timeout=.5) as conn:
+            with tls.wrap_socket(conn, server_hostname=HOST):
+                return True
     except OSError:
         return False
 
