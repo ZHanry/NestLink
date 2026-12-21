@@ -93,7 +93,10 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         require(!d.web, "forbidden");
         p.allow = flag(j, "enabled");
         p.locked = flag(j, "locked");
-        p.lock_access = flag(j, "lockAccess");
+        p.desktop = str(j, "desktop");
+        if (!p.locked || (p.desktop != "secure" && p.desktop != "display" && p.desktop != "locked"))
+            p.desktop.clear();
+        p.lock_access = p.desktop == "locked" && flag(j, "lockAccess");
         if (!p.allow) {
             p.assistance.clear();
             if (p.call && p.call->host == d.id)
@@ -133,7 +136,7 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         require(host->allow, "disabled");
         require(!host->call, "busy");
         if (host->locked)
-            require(host->lock_access && !d.web && !temporary, "locked");
+            require(host->lock_access && !temporary, "locked");
         auto c = std::make_shared<Call>();
         c->sid = random_hex();
         c->host = target.id;

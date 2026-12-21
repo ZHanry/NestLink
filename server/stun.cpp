@@ -16,17 +16,18 @@ awaitable<void> Server::resolve_stun() {
         beast::error_code ec;
         auto results = co_await resolver.async_resolve(asio::ip::udp::v4(), name, "0",
                                                        asio::redirect_error(use_awaitable, ec));
-        hub.stun_address.clear();
+        string address;
         if (!ec && !hub.stun_endpoint_name().empty()) {
             for (const auto& result : results) {
                 auto ip = result.endpoint().address().to_string();
                 if (public_stun_ip(ip)) {
-                    hub.stun_address = std::move(ip);
+                    address = std::move(ip);
                     break;
                 }
             }
         }
-        timer.expires_after(10min);
+        hub.update_stun(std::move(address));
+        timer.expires_after(ec ? 30s : 10min);
         co_await timer.async_wait(use_awaitable);
     }
 }

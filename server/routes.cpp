@@ -123,8 +123,9 @@ void Hub::sharing(Peer& peer, const Json& j, const string& op) {
                 require(device == d.id && str(j, "revision") == revision && r.requested > r.checked);
                 auto health = str(j, "health");
                 require(health == "http" || health == "connected" || health == "unreachable" ||
-                        health == "dns" || health == "certificate" || health == "gateway" ||
-                        health == "timeout" || health == "udp");
+                        health == "refused" || health == "local_timeout" || health == "dns" ||
+                        health == "certificate" || health == "gateway" || health == "timeout" ||
+                        health == "udp");
                 r.status = std::clamp(number(j, "status", 0), 0, 599);
                 r.health = health;
                 r.checked = now();

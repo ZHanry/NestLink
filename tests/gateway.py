@@ -34,6 +34,8 @@ def gateway(binary, where):
     for file in (ROOT / "web").glob("*"):
         shutil.copy(file, web)
     shutil.copy(ROOT / "brand/icon.svg", web)
+    for name in ("winlogin.js", "winlogin_bg.wasm"):
+        shutil.copy(ROOT / "build/login" / name, web)
     db = where / "test.db"
     if not db.exists():
         (where / "password").write_bytes(subprocess.check_output([binary, "--init", db]))

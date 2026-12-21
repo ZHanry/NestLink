@@ -1,4 +1,5 @@
 #include "video.hpp"
+#include <deque>
 #include <iostream>
 
 using namespace nl;
@@ -93,6 +94,38 @@ int main() {
     Com apartment;
     try {
         check(!VideoFrame::parse("invalid"), "frame bounds");
+        // Reproduce 760 ms transport RTT and 822 ms frame acknowledgements
+        // under continuous motion. This measures scheduling, not real throughput.
+        FramePacing pacing;
+        std::deque<Clock::time_point> in_flight;
+        auto start = Clock::now(), due = start;
+        int delivered = 0;
+        for (auto t = start; t < start + 12s; t += 1ms) {
+            while (!in_flight.empty() && t >= in_flight.front()) {
+                in_flight.pop_front();
+                pacing.observe(760, 822, t);
+                if (t >= start + 2s)
+                    ++delivered;
+            }
+            if (t >= due && in_flight.size() < pacing.window()) {
+                in_flight.push_back(t + 822ms);
+                due = t + pacing.interval();
+            }
+            check(in_flight.size() <= 16, "unbounded frames in flight");
+        }
+        check(delivered >= 140 && delivered <= 160, "long RTT stalled frame scheduling");
+        FramePacing path;
+        const auto now = Clock::now();
+        path.observe(760, 822, now);
+        check(path.window() == 13 && path.limit == 1280 && path.interval() == 66ms, "long RTT budget");
+        for (int i = 1; i <= 10; ++i)
+            path.observe(760, 1350, now + std::chrono::seconds(i));
+        check(path.window() == 13 && path.bitrate == 400000 && path.limit == 800, "queue pressure");
+        for (int i = 0; i < 500; ++i)
+            path.observe(40, 60, now + 11s + i * 40ms);
+        check(path.window() == 4 && path.limit == 1920 && path.bitrate > 1600000, "rate recovery");
+        path.observe(12000, 15000, now + 45s);
+        check(path.window() <= 16, "window limit");
         run(true, 1280, 720);
         run(true, 1920, 1080);
         run(false, 1920, 1080);

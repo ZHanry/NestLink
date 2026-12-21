@@ -151,7 +151,7 @@ struct ScreenTest {
                                            {"revision", "1234567890abcd34"},
                                            {"access", string(32, 'b')}});
         app.reset_edits();
-        runtime.profile.trusted["pc2"] = {{"control", true}};
+        runtime.temporary = true;
         runtime.peer = "Office-PC";
         runtime.peer_user = "alex";
         runtime.peer_key = "04" + string(128, '1');
@@ -159,14 +159,15 @@ struct ScreenTest {
         runtime.sid = string(16, 'a');
         app.visitor_deadline = Clock::now() + 32s;
         render("visitor", 772, 536);
+        runtime.temporary = false;
         runtime.sid.clear();
         runtime.peer.clear();
         runtime.peer_user.clear();
         runtime.peer_key.clear();
         render("remote-small", 772, 536);
         check(std::any_of(app.hits.begin(), app.hits.end(),
-                          [](auto& hit) { return hit.key == "untrust:pc2"; }),
-              "revoke action");
+                          [](auto& hit) { return hit.key == "forget:pc2"; }),
+              "remove device action");
         render("remote", 1060, 664);
         check(app.max_scroll == 0, "three rows should fit");
         app.command("assist");
@@ -240,14 +241,14 @@ struct ScreenTest {
         app.command("connection");
         app.cards = {{"w", "192.168.10.2", "wifi", "", L"WLAN", 24},
                      {"v", "198.18.0.1", "tun", "", L"TUN", 30}};
-        check(app.modal == Modal::connection && app.ice_policy == "system", "system route by default");
+        check(app.modal == Modal::connection && app.ice_policy == "auto", "automatic route by default");
         app.command("ice:auto");
         render("connection", 772, 536);
         app.set_edit(0, L"stun:wrong.test");
         app.primary();
         check(!app.validation.empty() && app.modal == Modal::connection, "reject invalid STUN address");
         app.cancel();
-        check(app.modal == Modal::settings && runtime.profile.ice_policy == "system",
+        check(app.modal == Modal::settings && runtime.profile.ice_policy == "auto",
               "cancel routing changes");
         app.cancel();
         app.command("remote");

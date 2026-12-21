@@ -11,6 +11,7 @@
   <script defer src="/app.js"></script>
   <script defer src="/remote.js"></script>
   <script defer src="/exchange.js"></script>
+  <script defer src="/logon.js"></script>
 </head>
 <body>
   <main id="login">
@@ -68,11 +69,22 @@
       <span id="frame-status" role="status"></span>
       <button id="quality" aria-controls="quality-panel" aria-expanded="false">连接质量</button>
       <button id="monitor" data-action="monitor" hidden>切换屏幕</button>
+      <button id="windows-stop" hidden>退出 Windows 连接</button>
       <button id="transfer" disabled>传递</button>
       <button data-action="full">全屏</button><button data-action="end" class="danger">结束远控</button>
     </div>
     <div class="stage">
       <span id="cover" role="status" hidden></span>
+      <button id="windows-open" class="primary" hidden>登录 Windows</button>
+      <form id="windows" class="panel" autocomplete="off" hidden>
+        <h2>登录 Windows</h2>
+        <p id="windows-host"></p>
+        <label>Windows 用户名<input id="windows-user" maxlength="256" required autocomplete="off" spellcheck="false" placeholder="用户名或 域\用户名"></label>
+        <label>Windows 密码<input id="windows-password" type="password" required maxlength="256" autocomplete="off" placeholder="请输入密码，不能使用 PIN"></label>
+        <small>由对方电脑验证，NestLink 不保存 Windows 密码。本机屏幕可能保持锁定。</small>
+        <div id="windows-status" role="status"></div>
+        <div class="actions"><button id="windows-cancel" type="button">取消</button><button id="windows-submit" type="submit" class="primary" disabled>登录</button></div>
+      </form>
       <canvas id="screen" width="1280" height="720" tabindex="0" aria-label="远程桌面"></canvas>
       <section id="quality-panel" aria-label="连接质量" hidden>
         <div class="quality-title">
@@ -81,8 +93,10 @@
         </div>
         <div id="quality-path"></div>
         <div id="quality-metrics"></div>
-        <dl id="quality-details"></dl>
+        <details id="technical"><summary>详细诊断</summary>
+          <dl id="quality-details"></dl>
         <p>帧延时从采集算到画面回执。丢失率按最近 30 次心跳超时统计，抖动按往返时间变化估算。</p>
+        </details>
         <div class="quality-actions">
           <button id="quality-retry">重试直连</button>
           <button id="quality-copy">复制脱敏诊断</button>

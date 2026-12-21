@@ -37,6 +37,8 @@ def service(binary, home, port, prepare=None):
         prepare(db)
     web = home / "web"
     shutil.copytree(ROOT / "web", web)
+    for name in ("winlogin.js", "winlogin_bg.wasm"):
+        shutil.copy(ROOT / "build/login" / name, web)
     shutil.copy(ROOT / "brand/icon.svg", web / "icon.svg")
     config = home / "server.json"
     config.write_text(json.dumps(dict(database=str(db), web=str(web), gateway=KEY, port=port, domain=HOST, stunPort=28748)))
@@ -82,7 +84,7 @@ def request(path, obj=None, host=None, key=True, more=None):
 
 def login(password, name, web=False, user="admin"):
     public = "04" + secrets.token_hex(64)
-    device = {} if web else dict(deviceKey=secrets.token_hex(32), publicKey=public)
+    device = dict(publicKey=public) if web else dict(deviceKey=secrets.token_hex(32), publicKey=public)
     code, body = request("/api/login", dict(user=user, name=name, password=password, version=VERSION, web=web, **device))
     assert code == 200, (code, body)
     return {**json.loads(body), "publicKey": public}

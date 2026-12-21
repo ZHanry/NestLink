@@ -1,8 +1,8 @@
 enable_language(RC)
 include(datachannel.cmake)
-add_library(desktop_core STATIC channel.cpp ice.cpp secure.cpp windows_logon.cpp transfer.cpp exchange.cpp connection.cpp account.cpp network.cpp mesh.cpp policy.cpp tunnel.cpp tls.cpp shares.cpp media.cpp video.cpp input.cpp runtime.cpp events.cpp remote.cpp quality.cpp)
+add_library(desktop_core STATIC channel.cpp ice.cpp secure.cpp windows_logon.cpp rdp_settings.cpp transfer.cpp exchange.cpp connection.cpp account.cpp network.cpp mesh.cpp policy.cpp tunnel.cpp tls.cpp shares.cpp media.cpp video.cpp input.cpp runtime.cpp events.cpp remote.cpp quality.cpp)
 target_link_libraries(desktop_core PUBLIC protocol secur32 comdlg32 LibDataChannel::LibDataChannel winhttp crypt32 bcrypt ws2_32 iphlpapi ole32
-    shell32 user32 advapi32 gdi32 wtsapi32 shlwapi d3d11 dxgi mfplat mf mfuuid wmcodecdspuuid oleaut32)
+    shell32 user32 advapi32 gdi32 wtsapi32 shlwapi d3d11 dxgi mfplat mf mfuuid wmcodecdspuuid oleaut32 wbemuuid)
 add_dependencies(desktop_core channel_runtime)
 target_include_directories(desktop_core PUBLIC .)
 target_precompile_headers(desktop_core PRIVATE "platform.hpp")

@@ -1,6 +1,14 @@
 #include "hub.hpp"
 
 namespace nl {
+void Hub::update_stun(string address) {
+    if (address == stun_address || (!address.empty() && !public_stun_ip(address)))
+        return;
+    stun_address = std::move(address);
+    for (const auto& [id, peer] : peers)
+        peer->tell({{"op", "stun"}, {"stunAddress", stun_address}});
+}
+
 Peer* Hub::online(const string& id) const {
     auto it = peers.find(id);
     return it == peers.end() ? nullptr : it->second.get();
@@ -156,6 +164,7 @@ Json Hub::state(const Peer& peer) {
         device["allow"] = p && p->allow;
         device["busy"] = p && p->call;
         device["locked"] = p && p->locked;
+        device["desktop"] = p ? p->desktop : "";
         device["lockAccess"] = p && p->lock_access;
         if (p && p->ready) {
             device["network"] = p->network;

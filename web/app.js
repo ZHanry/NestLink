@@ -45,7 +45,7 @@ function button(label, action, cls = "", icon = "") {
 const errors = {
   identity: "无法建立端到端加密，请检查浏览器或更新客户端。",
   assist: "协助码已过期、已使用或输入有误。",
-  revoked: "设备授权已撤销。", locked: "请在已授权的 Windows 电脑上连接锁屏设备。",
+  revoked: "设备授权已撤销。", locked: "这台电脑尚未开启锁屏连接，请先在本机解锁。",
   unauthorized: "账号或密码不正确，请重新输入。",
   limit: "操作频繁，请稍后再试。",
   password: "新密码至少 12 个字符，并且需要与原密码不同。",
@@ -94,7 +94,7 @@ $("credentials").addEventListener("submit", async (event) => {
     version = (await health.json()).version;
     identity = await webIdentity();
     const result = await api("login", { user: form.elements.user.value.trim().toLowerCase(),
-      password: form.elements.password.value, name: "网页控制台", web: true, version });
+      password: form.elements.password.value, name: "网页控制台", web: true, version, publicKey: identity.publicKey });
     form.elements.password.value = "";
     token = result.token;
     retry = 0;
@@ -148,6 +148,7 @@ function connect() {
         ready = true;
         stun = typeof j.stunServer === "string" && /^[a-z0-9.-]{1,253}:[1-9]\d{0,4}$/.test(j.stunServer)
           && Number(j.stunServer.split(":")[1]) <= 65535 ? "stun:" + j.stunServer : "";
+        stunHint = stunAddress(j.stunAddress, stun);
         if (session && recovering && session !== j.resume) {
           closeViewer();
           toast("上一次远控已经结束。如需继续，请重新连接。");
@@ -158,6 +159,13 @@ function connect() {
           if (Date.now() - last > 21000) ws.close();
           else send("ping");
         }, 7000);
+        break;
+      case "stun":
+        stunHint = stunAddress(j.stunAddress, stun);
+        if (channel && !channel.relayOnly) {
+          channel.stunHint = stunHint;
+          if (stunHint && channel.stage === "retry") channel.retry();
+        }
         break;
       case "state":
         state = j;
@@ -199,7 +207,7 @@ function connect() {
 }
 
 const headings = {
-  devices: ["远程控制", "选择在线电脑，等待对方确认后开始远控。", "monitor", "还没有其他设备", "请在 Windows 上安装 NestLink，并用同一账号登录。"],
+  devices: ["远程控制", "同账号设备可直接连接。临时协助需要对方确认。", "monitor", "还没有其他设备", "请在 Windows 上安装 NestLink，并用同一账号登录。"],
   tunnels: ["内网穿透", "检查公网响应、暂停或恢复分享。请在原 Windows 设备上编辑目标和复制访问码。", "globe", "还没有隧道", "在 Windows 客户端选择“新建隧道”，填写服务地址和网址前缀。"],
   networks: ["虚拟组网", "查看网卡状态与授权。请在 Windows 客户端加入网络、检查互通和邀请成员。", "network", "还没有网络", "在 Windows 客户端创建网络，然后让另一台电脑加入。"],
 };
@@ -223,10 +231,10 @@ function renderShare(d) {
   const scope = !d.protected ? "完全公开" : site ? "访问码保护" : "指定 IP";
   const active = ready && d.active;
   const last = {checking: "正在检查…", http: (d.status >= 200 && d.status < 400 ? "公网可达" : "网站响应") + " · HTTP " + d.status,
-    connected: "内网 TCP 可连接", unreachable: "请检查内网服务和防火墙", dns: "公网域名解析失败",
+    refused: "内网端口未监听", local_timeout: "内网连接超时", connected: "内网 TCP 可连接", unreachable: "请检查内网服务和防火墙", dns: "公网域名解析失败",
     certificate: "请检查 HTTPS 证书", gateway: "网关或公网入口未响应", timeout: "公网请求超时",
     udp: "请使用 UDP 应用确认应答"};
-  const status = !ready ? "重连后刷新" : d.paused ? "已暂停" : !active ? "未连接" : "转发中 · " + (last[d.health] || "尚未检查");
+  const status = !ready ? "重连后刷新" : d.paused ? "已暂停" : !active ? (owner?.online ? "等待内网服务就绪" : "等待设备上线") : "转发中 · " + (last[d.health] || "尚未检查");
   const {item, actions} = row("globe", host, status, active);
   item.classList.add("tunnel");
   const title = item.querySelector(".detail b");
@@ -273,10 +281,10 @@ function render() {
     if (page === "devices") {
       const online = ready && d.online;
       const status = !ready ? "状态未知" : !online ? "离线" : !d.allow ? "已暂停远控" : d.busy ? "正在使用" :
-        !d.locked ? "在线" : d.lockAccess ? "已锁屏 · 请用已授权的 Windows 设备连接" : "等待对方解锁";
+        !d.locked ? "在线" : d.desktop === "secure" ? "等待本机确认" : d.desktop === "display" ? "正在恢复显示" : d.lockAccess ? "已锁屏 · 可登录 Windows" : "等待对方解锁";
       const { item, actions } = row(icon, d.name, status, online);
       const start = button("连接", () => ask(d), "primary");
-      start.disabled = !online || !d.allow || d.busy || d.locked;
+      start.disabled = !online || !d.allow || d.busy || (d.locked && !d.lockAccess);
       actions.append(start, remove("移除设备", d.name + " 将退出登录，远控授权、分享配置和虚拟地址也会移除。", "revoke", { id: d.id }));
       result.append(item);
     } else if (page === "tunnels") {
@@ -407,11 +415,72 @@ document.addEventListener("click", (event) => {
     case "monitor": channel?.tell({kind: "select", screen: (monitor + 1) % screens}); break;
     case "full":
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      else if ($("viewer").requestFullscreen) $("viewer").requestFullscreen().catch(() => toast("无法进入全屏"));
+      else if ($("viewer").classList.contains("immersive")) toast("按 F11 退出浏览器全屏");
+      else if ($("viewer").requestFullscreen) $("viewer").requestFullscreen({navigationUI: "hide"})
+        .catch(() => toast("无法进入全屏，请尝试 F11"));
+      else toast("此浏览器不支持页面全屏");
       break;
     case "end": end(); break;
   }
 });
-document.addEventListener("fullscreenchange", () => {
-  document.querySelector('[data-action="full"]').textContent = document.fullscreenElement ? "退出全屏" : "全屏";
+// Browser fullscreen (F11) does not always fire the Fullscreen API event.
+const viewer = $("viewer"), viewerBar = viewer.querySelector(".viewer-bar");
+const fullscreenMode = matchMedia("(display-mode: fullscreen)");
+let barTimer, edgeTimer, f11 = false;
+window.addEventListener("keydown", event => {
+  if (event.key === "F11" && !event.repeat) f11 = !f11;
+}, true);
+function showViewerTools(show) {
+  clearTimeout(barTimer);
+  clearTimeout(edgeTimer);
+  edgeTimer = 0;
+  if (!viewer.classList.contains("immersive")) return;
+  viewer.classList.toggle("show-tools", show);
+  if (show) barTimer = setTimeout(() => {
+    if (!viewerBar.matches(":hover") || matchMedia("(pointer: coarse)").matches) showViewerTools(false);
+  }, 3000);
+}
+function syncFullscreen() {
+  const full = !viewer.hidden && (document.fullscreenElement === viewer || fullscreenMode.matches ||
+    window.fullScreen === true || (f11 && Math.abs(innerHeight - screen.height) <= 1 &&
+      Math.abs(innerWidth - screen.width) <= 1));
+  viewer.classList.toggle("immersive", full);
+  viewer.classList.remove("show-tools");
+  clearTimeout(barTimer);
+  clearTimeout(edgeTimer);
+  edgeTimer = 0;
+  viewerBar.querySelector('[data-action="full"]').textContent = full ? "退出全屏" : "全屏";
+  if (!viewer.hidden && viewerBar.contains(document.activeElement)) $("screen").focus({preventScroll:true});
+}
+document.addEventListener("fullscreenchange", syncFullscreen);
+fullscreenMode.addEventListener("change", syncFullscreen);
+window.addEventListener("resize", syncFullscreen);
+viewer.addEventListener("pointermove", e => {
+  if (!viewer.classList.contains("immersive") || e.pointerType === "touch" || e.buttons) return;
+  if (e.clientY <= 5) showViewerTools(true);
+  else if (!viewerBar.contains(e.target) && viewer.classList.contains("show-tools") && !edgeTimer)
+    edgeTimer = setTimeout(() => { edgeTimer = 0; showViewerTools(false); }, 420);
 });
+viewerBar.addEventListener("pointerenter", () => { clearTimeout(edgeTimer); edgeTimer = 0; });
+viewerBar.addEventListener("pointerleave", () => {
+  if (!viewer.classList.contains("immersive")) return;
+  clearTimeout(edgeTimer);
+  edgeTimer = setTimeout(() => { edgeTimer = 0; showViewerTools(false); }, 420);
+});
+// Keep every event in the toolbar gesture local, including the release.
+let toolbarTouch = -1;
+for (const type of ["pointermove", "pointerup", "pointercancel"]) viewer.addEventListener(type, e => {
+  if (e.pointerId !== toolbarTouch) return;
+  if (type !== "pointermove") toolbarTouch = -1;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+viewer.addEventListener("pointerdown", e => {
+  if (!viewer.classList.contains("immersive") || e.pointerType !== "touch" ||
+      e.clientY > 18 || viewerBar.contains(e.target) || viewer.classList.contains("show-tools")) return;
+  toolbarTouch = e.pointerId;
+  viewer.setPointerCapture(e.pointerId);
+  e.preventDefault();
+  e.stopPropagation();
+  showViewerTools(true);
+}, true);

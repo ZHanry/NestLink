@@ -136,10 +136,10 @@ void Runtime::clear_call() {
     peer.clear();
     peer_id.clear();
     peer_key.clear();
+    desktop.clear();
     peer_user.clear();
     local_nonce.clear();
-    web_peer = as_host = temporary = controlling = trusted_peer = save_grant = resumed = locked =
-        lock_access = false;
+    web_peer = as_host = temporary = controlling = resumed = locked = lock_access = false;
     screen = 0;
     screen_count = 1;
 }
@@ -163,23 +163,34 @@ void Runtime::suspend() {
         disconnected("disconnect");
 }
 
+string Runtime::desktop_status() const {
+    if (workstation_locked())
+        return "locked";
+    if (!accessible_desktop())
+        return "secure";
+    if (host && host->unavailable())
+        return "display";
+    return {};
+}
+
 void Runtime::announce() {
     tell({{"op", "allow"},
           {"enabled", profile.allow},
-          {"locked", local_locked},
-          {"lockAccess", profile.lock_access && rdp_enabled() && (!local_locked || workstation_locked())}});
+          {"locked", blocked()},
+          {"desktop", local_desktop},
+          {"lockAccess", profile.lock_access && rdp_enabled() && local_desktop == "locked"}});
 }
 
 void Runtime::desktop_changed() {
-    local_locked = !accessible_desktop();
+    local_desktop = desktop_status();
     announce();
-    if (local_locked && transfer)
+    if (blocked() && transfer)
         finish_transfer("cancel", true);
-    if (local_locked && call == CallState::invited)
+    if (blocked() && call == CallState::invited)
         answer(false);
     if (host) {
         control.reset();
-        host->pause(local_locked || authenticating());
+        host->pause((blocked() && local_desktop != "display") || authenticating());
         rights();
     }
 }
@@ -202,7 +213,7 @@ void Runtime::tick_call() {
         assist_code.clear();
         notify({{"op", "assist"}});
     }
-    if (online() && local_locked == accessible_desktop())
+    if (online() && local_desktop != desktop_status())
         desktop_changed();
     if (auto channel = remote.load()) {
         if (!verified && Clock::now() >= proof_deadline) {
@@ -265,15 +276,14 @@ string Runtime::fingerprint() const {
     return fp.substr(0, 4) + " " + fp.substr(4, 4) + " " + fp.substr(8, 4);
 }
 
-void Runtime::answer(bool allow_call, bool operate, bool remember) {
+void Runtime::answer(bool allow_call, bool operate) {
     if (call != CallState::invited)
         return;
-    bool ok = allow_call && profile.allow &&
-              (accessible_desktop() ||
-               (trusted_peer && operate && profile.lock_access && rdp_enabled() && workstation_locked()));
+    bool ok = allow_call && profile.allow && !preparing_logon &&
+              (desktop_status().empty() ||
+               (same_account() && operate && profile.lock_access && rdp_enabled() && workstation_locked()));
     local_nonce = utf8(random_name());
     controlling = operate;
-    save_grant = ok && remember && can_trust();
     if (tell({{"op", "answer"},
               {"sid", sid},
               {"accept", ok},
@@ -291,26 +301,13 @@ void Runtime::end() {
     clear_call();
 }
 
-void Runtime::untrust(const string& id) {
-    if (!profile.trusted.erase(id))
-        return;
-    if (hosting() && peer_id == id)
-        end();
-    persist();
-    notify({{"op", "revoked"}});
-}
-
 void Runtime::permission(bool enabled) {
-    if (!hosting() || !verified || local_locked)
+    if (!hosting() || !verified || blocked())
         return;
     control.reset();
     controlling = enabled;
     if (!enabled && authenticating())
         stop_login();
-    if (trusted_peer && !enabled) {
-        profile.trusted[peer_id]["control"] = false;
-        persist();
-    }
     tell({{"op", "permission"}, {"sid", sid}, {"control", enabled}});
     rights();
 }
@@ -323,12 +320,14 @@ void Runtime::rights() {
     // be applied after re-enabling control. Do not reuse the grant across suspension.
     control.reset();
     input_sequence = 0;
-    input_grant =
-        controlling && !local_locked && !authenticating() ? utf8(random_name()).substr(0, 16) : "";
+    input_grant = controlling && !blocked() && !authenticating() ? utf8(random_name()).substr(0, 16) : "";
+    if (host)
+        host->draw_client_cursor(web_peer && !input_grant.empty());
     channel->tell({{"kind", "rights"},
                    {"grant", input_grant},
                    {"control", controlling},
-                   {"locked", local_locked || authenticating()},
+                   {"locked", blocked() || authenticating()},
+                   {"desktop", authenticating() ? "login" : local_desktop},
                    {"unlock", may_unlock()}},
                   true);
     notify({{"op", "rights"}});
@@ -385,12 +384,11 @@ void Runtime::remote_event(const Json& j) {
         call = invitation ? CallState::invited : CallState::waiting;
         call_timeout = Clock::now() + (invitation ? 32s : 38s);
         if (invitation) {
-            if (can_trust()) {
-                if (auto grant = profile.saved_control(peer_id, peer_key, administrator)) {
-                    trusted_peer = true;
-                    answer(true, *grant);
-                    return;
-                }
+            // The hub authenticated this account and bound the public key at login.
+            // Never auto-accept an assistance code, even from the same account.
+            if (same_account()) {
+                answer(true);
+                return;
             }
             if (!accessible_desktop()) {
                 answer(false);
@@ -495,19 +493,10 @@ void Runtime::begin_host() {
     if (!channel)
         return;
     verified = true;
-    if (save_grant && can_trust()) {
-        save_grant = false;
-        profile.trusted[peer_id] = {{"key", peer_key},
-                                    {"control", controlling},
-                                    {"name", peer},
-                                    {"administrator", administrator && controlling}};
-        trusted_peer = true;
-        persist();
-    }
-    local_locked = !accessible_desktop();
+    local_desktop = desktop_status();
     channel->begin(true, ice);
     host = std::make_shared<Host>(sid);
-    host->pause(local_locked);
+    host->pause(blocked());
     notify({{"op", "start"}, {"resumed", resumed}});
     rights();
     tasks.start([this, active = host, channel] {
@@ -538,7 +527,8 @@ void Runtime::remote_command(const Json& j) {
         verified = true;
         controlling = flag(j, "control");
         locked = flag(j, "locked");
-        lock_access = flag(j, "unlock");
+        desktop = str(j, "desktop");
+        lock_access = desktop == "locked" && flag(j, "unlock") && same_account() && controlling;
         input_sequence = 0;
         input_grant = str(j, "grant");
         if (!locked && controlling && !hex_id(input_grant)) {
@@ -575,12 +565,12 @@ void Runtime::remote_command(const Json& j) {
     } else if (host && call == CallState::hosting) {
         if (kind == "seen")
             host->ack(number(j, "frame"));
-        else if (kind == "keyframe" && !local_locked)
+        else if (kind == "keyframe" && !blocked())
             host->keyframe();
-        else if (kind == "select" && !local_locked) {
+        else if (kind == "select" && !blocked()) {
             control.reset();
             host->select(number(j, "screen"));
-        } else if (controlling && !choosing && !local_locked && !authenticating() && input_event(j) &&
+        } else if (controlling && !choosing && !blocked() && !authenticating() && input_event(j) &&
                    number(j, "screen") == host->monitor() && !input_grant.empty() &&
                    str(j, "grant") == input_grant && number(j, "sequence") > input_sequence) {
             // Direct and relayed packets may cross. Release held keys if any event was skipped.
@@ -601,23 +591,23 @@ void Runtime::remote_command(const Json& j) {
 }
 
 bool Runtime::may_unlock() const {
-    // Temporary permission to operate in this call cannot widen a saved view-only grant.
-    auto grant = profile.trusted.find(peer_id);
-    return call == CallState::hosting && verified && profile.allow && profile.lock_access && local_locked &&
-           trusted_peer && controlling && can_trust() && grant != profile.trusted.end() &&
-           flag(*grant, "control") && str(*grant, "key") == peer_key && !authenticating() &&
+    return call == CallState::hosting && verified && profile.allow && profile.lock_access &&
+           local_desktop == "locked" && same_account() && controlling && !authenticating() &&
            workstation_locked() && rdp_enabled();
 }
 
 void Runtime::set_lock_access(bool enabled) {
-    if (enabled && !rdp_enabled()) {
+    if (enabled && (!rdp_enabled() || call != CallState::idle)) {
         error("rdp");
         return;
     }
     profile.lock_access = enabled;
     if (!enabled && authenticating())
         end();
-    persist();
+    if (!profile.save()) {
+        profile.lock_access = false;
+        error("save");
+    }
     announce();
     rights();
 }
@@ -625,7 +615,7 @@ void Runtime::set_lock_access(bool enabled) {
 void Runtime::unlock() {
     auto channel = remote.load();
     if (call != CallState::viewing || !verified || !locked || !lock_access || !controlling ||
-        !can_trust() || authenticating() || !channel)
+        !same_account() || authenticating() || !channel)
         return;
     login_request = utf8(random_name()).substr(0, 16);
     login_timeout = Clock::now() + 12s;
@@ -641,12 +631,14 @@ void Runtime::stop_login() {
 
 void Runtime::bridge_login(const string& id) {
     auto channel = remote.load();
-    auto active = std::make_shared<WindowsLogon>(channel, id);
+    auto active = std::make_shared<WindowsLogon>(channel, id, web_peer);
     logon.store(active);
     login_request.clear();
     control.reset();
-    if (host)
+    if (host) {
         host->pause(true);
+        rights();
+    }
     notify({{"op", "rights"}});
     tasks.start([this, active, viewer = !as_host] {
         bool opened = active->run(viewer);
@@ -678,7 +670,7 @@ void Runtime::windows_event(const Json& j) {
         else if (channel)
             channel->tell({{"kind", "windows"}, {"action", "failed"}, {"id", id}}, true);
     } else if (action == "ready" && !as_host && login_request == id && locked && controlling &&
-               can_trust()) {
+               same_account()) {
         bridge_login(id);
     } else if (action == "close" || action == "failed") {
         auto active = logon.load();

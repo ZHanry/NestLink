@@ -53,18 +53,11 @@ void Runtime::publish(string name, Target target, const string& protocol, bool o
     settings["op"] = "publish";
     settings["guard"] = web && !open ? sha256(access) : access;
     publishing = true;
-    tasks.start([this, ticket = generation.load(), target, protocol, settings = std::move(settings)] {
-        auto result = local_status(target, protocol);
-        post([this, ticket, result, settings = std::move(settings)] {
-            if (ticket != generation || !publication)
-                return;
-            if ((result == "connected" || result == "udp") && tell(settings))
-                return;
-            publication.reset();
-            publishing = false;
-            error(result == "connected" || result == "udp" ? "offline" : result);
-        });
-    });
+    if (!tell(settings)) {
+        publication.reset();
+        publishing = false;
+        error("offline");
+    }
 }
 
 void Runtime::published(const Json& result) {
@@ -81,6 +74,7 @@ void Runtime::published(const Json& result) {
         error("server");
         return;
     }
+    const bool created = str(saved, "id").empty();
     saved["id"] = id;
     saved["revision"] = str(result, "revision");
     stop_tunnels(id);
@@ -89,7 +83,18 @@ void Runtime::published(const Json& result) {
         std::remove_if(list.begin(), list.end(), [&](const auto& row) { return str(row, "id") == id; }),
         list.end());
     list.push_back(std::move(saved));
-    persist();
+    if (!profile.save()) {
+        list.erase(list.end() - 1);
+        if (created)
+            tell({{"op", "unpublish"}, {"id", id}});
+        else
+            tell({{"op", "pause_route"},
+                  {"id", id},
+                  {"revision", str(result, "revision")},
+                  {"paused", true}});
+        error("save");
+        return;
+    }
     notify(result);
 }
 
@@ -109,6 +114,10 @@ void Runtime::unpublish(const string& id) {
 }
 
 void Runtime::stop_tunnels(const string& id) {
+    if (id.empty())
+        pending_routes.clear();
+    else
+        pending_routes.erase(id);
     for (auto& weak : streams)
         if (auto t = weak.lock(); t && (id.empty() || t->id == id))
             t->stop();
@@ -133,17 +142,70 @@ void Runtime::resume_tunnels(const Json& routes) {
         kept.push_back(local);
         if (flag(*match, "paused"))
             stop_tunnels(id);
-        else if (!flag(*match, "active"))
-            tell({{"op", "enable"},
-                  {"id", id},
-                  {"label", str(local, "label")},
-                  {"protocol", str(local, "protocol")},
-                  {"revision", str(local, "revision")},
-                  {"port", number(local, "port")}});
+        else if (flag(*match, "active"))
+            pending_routes.erase(id);
+        else {
+            auto& probe = pending_routes[id];
+            auto revision = str(local, "revision");
+            if (probe.revision != revision) {
+                probe = {};
+                probe.revision = revision;
+            }
+        }
     }
     if (kept != profile.tunnels) {
         profile.tunnels = std::move(kept);
         persist();
+    }
+}
+
+string Runtime::route_health(const string& id) const {
+    auto it = pending_routes.find(id);
+    return it == pending_routes.end() ? "" : it->second.health;
+}
+
+// A snapshot authorizes one exact local revision. Only activate it after it
+// has been saved and its target is ready. Pausing or editing retires the ticket.
+void Runtime::probe_routes() {
+    if (!online() || pending_routes.empty())
+        return;
+    const auto now = Clock::now();
+    for (auto& [key, probe] : pending_routes) {
+        if (route_workers >= 2)
+            break;
+        if (now < probe.due)
+            continue;
+        auto local = profile.target(key);
+        if (local.empty() || str(local, "revision") != probe.revision)
+            continue;
+        probe.due = Clock::time_point::max();
+        probe.ticket = ++probe_ticket;
+        ++route_workers;
+        tasks.start([this, ticket = probe.ticket, local = std::move(local)] {
+            auto health = local_status({str(local, "host"), number(local, "port")}, str(local, "protocol"));
+            post([this, ticket, health, local] {
+                --route_workers;
+                auto id = str(local, "id");
+                auto it = pending_routes.find(id);
+                if (!online() || it == pending_routes.end() || it->second.ticket != ticket)
+                    return;
+                auto& current = it->second;
+                if ((health == "connected" || health == "udp") &&
+                    tell({{"op", "enable"},
+                          {"id", id},
+                          {"label", str(local, "label")},
+                          {"protocol", str(local, "protocol")},
+                          {"revision", current.revision},
+                          {"port", number(local, "port")}}))
+                    return;
+                current.due = Clock::now() +
+                              std::chrono::seconds(std::min(30u, 1u << std::min(5u, current.attempt++)));
+                if (current.health != health) {
+                    current.health = health;
+                    notify({{"op", "state"}});
+                }
+            });
+        });
     }
 }
 

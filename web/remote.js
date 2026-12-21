@@ -2,7 +2,7 @@
 "use strict";
 
 let identity, channel, host, challenge, stun = "", recovering = false, resumeDeadline, proofDeadline;
-let relayOnly = false;
+let relayOnly = false, stunHint = "";
 try { relayOnly = localStorage.getItem("nestlink.relayOnly") === "1"; } catch {}
 let inputGrant = "", inputSequence = 0;
 let firstFrame = false, moveHandle = 0, nextMove, control = false, locked = false, screens = 1, monitor = 0, lastFrame = 0;
@@ -55,21 +55,23 @@ function ask(d) {
   if (!send("ask", {id: d.id, code: d.code, nonce: challenge})) return;
   waiting = true;
   host = d;
-  const note = element("p", "已向 " + d.name + " 发送远控请求。");
-  const code = element("b");
-  code.id = "safety";
-  note.append(code);
-  modal("等待对方确认", note, [button("取消请求", end)], end);
+  const note = element("p", d.code ? "请与对方核对安全码。" : "正在与 " + d.name + " 建立安全连接…");
+  if (d.code) {
+    const code = element("b");
+    code.id = "safety";
+    note.append(code);
+  }
+  modal(d.code ? "等待对方确认" : "正在连接", note, [button("取消请求", end)], end);
 }
 
 function waitingFor(j) {
-  if (!waiting || (host.id && host.id !== j.id) || Boolean(host.code) !== j.temporary) {
+  if (!waiting || (!j.temporary && j.user !== state.user) || (host.id && host.id !== j.id) || Boolean(host.code) !== j.temporary) {
     send("end", {sid: j.sid});
     return;
   }
   session = j.sid;
   host = j;
-  safetyCode(identity.publicKey, j.publicKey, session).then(code => {
+  if (j.temporary) safetyCode(identity.publicKey, j.publicKey, session).then(code => {
     if (session === j.sid && $("safety")) $("safety").textContent = "请核对安全码  " + code;
   });
 }
@@ -86,7 +88,8 @@ function access() {
   const state = channel?.direct ? (channel.info.lan === true ? "直连 · 局域网" : "直连 · UDP P2P")
     : "中继 · " + (channel?.stage === "disabled" ? "未启用直连" :
       channel?.stage === "retry" ? "等待重试" : "尝试直连中");
-  $("access").textContent = recovering ? "正在重连" : locked ? "等待解锁" :
+  $("access").textContent = recovering ? "正在重连" : windowsLogin?.active ? "Windows 远程桌面" :
+    locked ? (desktopState === "secure" ? "等待系统确认" : desktopState === "display" ? "恢复显示" : "等待解锁") :
     (control ? "可操作" : "仅查看") + " · " + state;
   $("access").classList.toggle("direct", Boolean(channel?.direct));
   $("quality").disabled = !channel || recovering;
@@ -97,6 +100,8 @@ function access() {
 
 function suspendViewer(id) {
   if (session !== id || waiting) { send("end", {sid: id}); return; }
+  canLogon = false;
+  stopWindows(null, false);
   recovering = true;
   toggleQuality(false);
   clearTransfer();
@@ -116,17 +121,19 @@ function suspendViewer(id) {
 
 function startViewer(j) {
   if (j.role !== "viewer" || (!waiting && !recovering) || session !== j.sid || j.id !== host?.id ||
-      host.publicKey !== j.publicKey || j.viewerNonce !== challenge) {
+      host.publicKey !== j.publicKey || j.user !== host.user || j.temporary !== host.temporary || j.viewerNonce !== challenge) {
     send("end", {sid: j.sid});
     closeViewer();
     return;
   }
   clearTimeout(resumeDeadline);
-  recovering = waiting = locked = control = false;
+  recovering = waiting = locked = control = canLogon = false;
+  desktopState = "";
   monitor = lastFrame = 0;
   screens = 1;
   hideModal();
   $("viewer").hidden = false;
+  syncFullscreen();
   $("workspace").inert = true;
   $("peer").textContent = j.name;
   cover("正在验证设备密钥…");
@@ -140,7 +147,7 @@ function startViewer(j) {
     if (ready && channel === current && socket?.readyState === WebSocket.OPEN) socket.send(data);
   }, data => remoteData(current, data), fail, access);
   proofDeadline = setTimeout(fail, 12000);
-  current.start(identity, state.me, j, stun, relayOnly).catch(fail);
+  current.start(identity, state.me, j, stun, relayOnly, stunHint).catch(fail);
   access();
 }
 
@@ -152,10 +159,12 @@ function receiveRemote(buffer) {
 
 async function remoteData(current, data) {
   if (current !== channel || recovering || $("viewer").hidden) return;
+  if (data[0] === 68) { windowsData(data); return; }
   if (data[0] === 66) { receiveBlock(data); return; }
   if (data[0] === 74) {
     const j = JSON.parse(decode.decode(data.subarray(1)));
     if (["offer","accept","cancel","receipt"].includes(j.kind)) return transferEvent(j);
+    if (j.kind === "windows") { windowsEvent(j); return; }
     if (j.kind === "rights") {
       clearTimeout(proofDeadline);
       control = j.control === true;
@@ -166,7 +175,7 @@ async function remoteData(current, data) {
       if (!locked && control && !/^[a-f0-9]{16}$/.test(inputGrant)) throw new Error("identity");
       if (locked) { current.video?.reset(); clearTransfer(); }
       else updateTransfer();
-      if (locked || !firstFrame) cover(locked ? "对方已锁屏或处于安全桌面，解锁后自动继续" : "等待画面…");
+      windowsRights(j);
       access();
     }
     if (j.kind === "display" && Number.isInteger(j.count) && j.count > 0 && j.count <= 16 &&
@@ -295,6 +304,8 @@ function end() {
   closeViewer();
 }
 function closeViewer() {
+  canLogon = false;
+  stopWindows(null, false);
   toggleQuality(false);
   clearTransfer();
   clearTimeout(proofDeadline);
@@ -304,6 +315,7 @@ function closeViewer() {
   if (waiting) hideModal();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $("viewer").hidden = true;
+  syncFullscreen();
   $("workspace").inert = false;
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
   firstFrame = waiting = recovering = control = false;
@@ -312,6 +324,7 @@ function closeViewer() {
   moveHandle = 0;
 }
 function input(kind, args = {}) {
+  if (windowsLogin?.active) return windowsInput(kind, args);
   if (control && !locked && session && !waiting && firstFrame && inputGrant)
     channel?.tell({kind, screen: monitor, grant: inputGrant, sequence: ++inputSequence, ...args});
 }
@@ -355,8 +368,9 @@ screenCanvas.addEventListener("wheel", (event) => {
   if (event.deltaY) input("wheel", { delta: event.deltaY < 0 ? 120 : -120 });
 }, { passive: false });
 for (const type of ["keydown", "keyup"]) screenCanvas.addEventListener(type, (event) => {
-  if (event.key === "F11") return;
+  if (event.key === "F11" || (event.key === "Escape" && document.fullscreenElement)) return;
   event.preventDefault();
+  if (windowsLogin?.active) return windowsInput("key", { code: event.code, down: type === "keydown" });
   if (event.keyCode >= 8 && event.keyCode <= 254)
     input("key", { key: event.keyCode, down: type === "keydown", extended: event.location === 2 });
 });
@@ -430,6 +444,10 @@ function connectionQuality(link) {
     ["STUN 探测", browserStun + " / " + hostStun],
     ["被控端 DNS", label(dnsResults, info.dns)],
     ["被控端映射耗时", mapping],
+    ["被控端候选添加", (Array.isArray(info.paths) ? info.paths.slice(0,3) : []).map(p =>
+      label(networkTypes, p?.interface) + " " + number(p?.added, "", 48) + "/" +
+      number(p?.received, "", 48)).join(" · ") || "—"],
+    ["控制端候选添加", route ? number(route.added, "", 48) + "/" + number(route.received, "", 48) : "—"],
     ["控制端候选", types(local)], ["被控端候选", types(host)],
     ["选中候选对", pair], ["最近回退", failure],
     ["视频编码", link.video ? (link.video.hardware ? "H.264 · 硬件" : "H.264 · 软件") : "—"],

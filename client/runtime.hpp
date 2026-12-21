@@ -42,7 +42,12 @@ class Runtime {
     std::atomic<std::shared_ptr<Playback>> playback;
     void play_video(const std::shared_ptr<Playback>& video, uint64_t epoch);
     std::atomic<uint64_t> media_epoch{};
-    bool as_host{}, verified{}, save_grant{}, resumed{}, local_locked{}, direct_path{};
+    bool as_host{}, verified{}, resumed{}, direct_path{};
+    string local_desktop;
+
+    bool blocked() const { return !local_desktop.empty(); }
+
+    string desktop_status() const;
     string local_nonce, input_grant;
     IceOptions ice;
     string server_stun, stun_hint;
@@ -76,6 +81,16 @@ class Runtime {
     bool restoring{};
 
     Clock::time_point retry_at{}, drop_at{}, call_timeout{};
+
+    struct RouteProbe {
+        string revision, health;
+        Clock::time_point due{};
+        unsigned attempt{}, ticket{};
+    };
+
+    std::map<string, RouteProbe> pending_routes;
+    unsigned probe_ticket{}, route_workers{};
+    void probe_routes();
     std::optional<Json> publication;
     void published(const Json& result);
     void check_share(const Json& request);
@@ -101,8 +116,8 @@ public:
     CallState call = CallState::idle;
     Json state;
     string sid, peer, problem;
-    bool web_peer{}, temporary{}, controlling{}, locked{}, lock_access{}, trusted_peer{};
-    string peer_id, peer_key, peer_user, assist_code;
+    bool web_peer{}, temporary{}, controlling{}, locked{}, lock_access{};
+    string peer_id, peer_key, peer_user, assist_code, desktop;
     int screen{}, screen_count{1};
 
     bool direct() const { return direct_path; }
@@ -115,12 +130,13 @@ public:
 
     bool hosting() const { return as_host && call != CallState::idle; }
 
-    bool can_trust() const { return !web_peer && !temporary && peer_user == profile.user; }
+    bool same_account() const { return !temporary && !peer_user.empty() && peer_user == profile.user; }
 
     string fingerprint() const;
     void permission(bool enabled);
-    void untrust(const string& id);
     void desktop_changed();
+    bool preparing_logon{};
+    void prepare_logon();
     void set_lock_access(bool enabled);
     bool set_ice(const string& policy, const string& server);
 
@@ -152,7 +168,7 @@ public:
     void sign_out();
     void reconnect();
     void ask(const string& id, const string& code = {});
-    void answer(bool allow, bool operate = true, bool remember = false);
+    void answer(bool allow, bool operate = true);
     void end();
     void allow(bool enabled);
     void input(Json event);
@@ -163,6 +179,7 @@ public:
     void check_application(const string& id, int port, bool udp = false);
     void publish(string name, Target target, const string& protocol, bool open, const string& source,
                  const string& id = {}, bool rotate = false);
+    string route_health(const string& id) const;
     void pause_route(const Json& route);
     void unpublish(const string& id);
     bool tell(const Json& j);

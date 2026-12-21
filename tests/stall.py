@@ -65,6 +65,7 @@ with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Proxy) as server:
         auth = proc.stdout.readline().strip()
         print(auth, flush=True)
         assert auth.startswith("PASS: silent handshake")
+        assert proc.stdout.readline().startswith("PASS: save before startup")
         assert proc.stdout.readline().strip() == "HOLD"
         started = time.monotonic()
         stall.set()

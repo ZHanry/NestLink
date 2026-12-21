@@ -5,37 +5,52 @@ namespace nl::win {
 namespace {
 // Dial only the exact address selected locally. Neither the service nor the
 // visitor supplies the host, and there is no second DNS lookup.
-SOCKET open_local(const Target& local, bool udp = false) {
-    if (!Target::from(local.display()))
-        return INVALID_SOCKET;
-    // The response reader and request writer must be able to make progress
-    // concurrently. A synchronous Winsock handle serializes both directions.
-    SOCKET s = WSASocketW(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, udp ? IPPROTO_UDP : IPPROTO_TCP, nullptr,
+SOCKET dial_local(const Target& target, int family, bool udp, int& error) {
+    sockaddr_storage storage{};
+    auto endpoint = reinterpret_cast<sockaddr*>(&storage);
+    int length;
+    if (family == AF_INET6) {
+        auto& addr = reinterpret_cast<sockaddr_in6&>(storage);
+        addr.sin6_family = AF_INET6;
+        addr.sin6_port = htons(static_cast<u_short>(target.port));
+        addr.sin6_addr = in6addr_loopback;
+        length = sizeof(addr);
+    } else {
+        auto& addr = reinterpret_cast<sockaddr_in&>(storage);
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<u_short>(target.port));
+        if (InetPtonA(AF_INET, target.host == "localhost" ? "127.0.0.1" : target.host.c_str(),
+                      &addr.sin_addr) != 1)
+            return INVALID_SOCKET;
+        length = sizeof(addr);
+    }
+    SOCKET s = WSASocketW(family, udp ? SOCK_DGRAM : SOCK_STREAM, udp ? IPPROTO_UDP : IPPROTO_TCP, nullptr,
                           0, WSA_FLAG_NO_HANDLE_INHERIT | WSA_FLAG_OVERLAPPED);
-    if (s == INVALID_SOCKET)
+    if (s == INVALID_SOCKET) {
+        error = WSAGetLastError();
         return s;
-    sockaddr_in endpoint{};
-    endpoint.sin_family = AF_INET;
-    endpoint.sin_port = htons(static_cast<u_short>(local.port));
-    InetPtonA(AF_INET, local.host.c_str(), &endpoint.sin_addr);
+    }
     u_long mode = 1;
-    bool ok = ioctlsocket(s, FIONBIO, &mode) == 0;
-    if (ok && connect(s, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint)) != 0) {
-        ok = false;
-        if (WSAGetLastError() == WSAEWOULDBLOCK) {
-            fd_set writable, failed;
-            FD_ZERO(&writable);
-            FD_ZERO(&failed);
+    error = ioctlsocket(s, FIONBIO, &mode) == 0 ? 0 : WSAGetLastError();
+    if (!error && connect(s, endpoint, length) != 0) {
+        error = WSAGetLastError();
+        if (error == WSAEWOULDBLOCK) {
+            fd_set writable{}, failed{};
             FD_SET(s, &writable);
             FD_SET(s, &failed);
             timeval timeout{3, 0};
-            int code = 0, n = sizeof(code);
-            ok = select(0, nullptr, &writable, &failed, &timeout) > 0 && FD_ISSET(s, &writable) &&
-                 getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&code), &n) == 0 && code == 0;
+            int n = sizeof(error);
+            const auto count = select(0, nullptr, &writable, &failed, &timeout);
+            if (count == 0)
+                error = WSAETIMEDOUT;
+            else if (count < 0 || getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &n))
+                error = WSAGetLastError();
+            else if (!error && !FD_ISSET(s, &writable))
+                error = WSAECONNREFUSED;
         }
     }
     mode = 0;
-    if (!ok || ioctlsocket(s, FIONBIO, &mode) != 0) {
+    if (error || ioctlsocket(s, FIONBIO, &mode) != 0) {
         closesocket(s);
         return INVALID_SOCKET;
     }
@@ -44,6 +59,27 @@ SOCKET open_local(const Target& local, bool udp = false) {
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>(&on), sizeof(on));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout));
     return s;
+}
+
+SOCKET open_local(const Target& target, bool udp = false, string* status = nullptr) {
+    // The string "localhost" never goes through DNS. Never substitute a
+    // different endpoint for an explicitly selected address.
+    auto parsed = Target::from(target.display());
+    if (!parsed || parsed->host != target.host || parsed->port != target.port)
+        return INVALID_SOCKET;
+    int error{};
+    auto socket = dial_local(target, target.host == "::1" ? AF_INET6 : AF_INET, udp, error);
+    if (socket == INVALID_SOCKET && target.host == "localhost" && !udp) {
+        int other{};
+        socket = dial_local(target, AF_INET6, false, other);
+        if (!error || other == WSAECONNREFUSED)
+            error = other;
+    }
+    if (socket == INVALID_SOCKET && status)
+        *status = error == WSAECONNREFUSED ? "refused"
+                  : error == WSAETIMEDOUT  ? "local_timeout"
+                                           : "unreachable";
+    return socket;
 }
 } // namespace
 
@@ -58,9 +94,10 @@ bool reachable(const Target& destination) {
 string local_status(const Target& target, const string& protocol) {
     if (protocol == "udp")
         return "udp";
-    auto s = open_local(target);
+    string status = "unreachable";
+    auto s = open_local(target, false, &status);
     if (s == INVALID_SOCKET)
-        return "unreachable";
+        return status;
     string result = "connected";
     if (protocol == "https") {
         try {

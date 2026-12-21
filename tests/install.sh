@@ -15,6 +15,9 @@ cd "$root"
 tar -xzf "$archive"
 cd NestLink-*-server
 version=$(cat VERSION)
+test -s web/winlogin_bg.wasm
+test -s web/winlogin.js
+test -s licenses/browser-login.txt
 [[ $(bin/"$(dpkg --print-architecture)" --version) == "$version" ]]
 # Reject an unrecognized data directory before changing any files or starting services.
 mkdir /var/lib/nestlink
@@ -87,7 +90,7 @@ def post(path, body, token=None):
     data = json.load(res)
     client.close()
     return res.status, data
-payload = dict(user="admin", password=password, web=True, name="browser", version=version)
+payload = dict(user="admin", password=password, web=True, publicKey="04" + "a"*128, name="browser", version=version)
 code, result = post("login", payload)
 assert code == 200
 new = secrets.token_hex(16)

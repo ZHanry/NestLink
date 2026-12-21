@@ -12,9 +12,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
     std::unique_ptr<LPWSTR, decltype(&LocalFree)> command(args, LocalFree);
     if (count == 5 && wstring_view(args[1]) == L"--adapter")
         return installed() ? adapter_main(args[2], args[3], args[4]) : 1;
+    if (count == 2 && wstring_view(args[1]) == L"--enable-logon")
+        return installed() && elevated() && enable_rdp() ? 0 : 1;
     bool startup = count == 2 && wstring_view(args[1]) == L"--tray";
-    if (count != 1 && !startup)
+    const bool relaunched = count == 2 && wstring_view(args[1]) == L"--elevated";
+    if (count != 1 && !startup && !relaunched)
         return 1;
+    // Ask Windows once, only on interactive launch from the protected installation.
+    // A cancelled prompt keeps this process and its own per-user DPAPI profile.
+    if (count == 1 && installed() && !elevated() && !FindWindowW(window_class, nullptr)) {
+        auto path = executable();
+        SHELLEXECUTEINFOW launch{sizeof(launch)};
+        launch.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        launch.lpVerb = L"runas";
+        launch.lpFile = path.c_str();
+        launch.lpParameters = L"--elevated";
+        launch.nShow = SW_SHOWNORMAL;
+        if (ShellExecuteExW(&launch))
+            return 0;
+    }
     Handle single(CreateMutexW(nullptr, FALSE, LR"(Local\NestLink.Native.Desktop)"));
     if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (auto window = FindWindowW(window_class, nullptr); window && !startup)

@@ -23,6 +23,8 @@ int main() {
         check(stun_resolution("198.19.1.7:3478") == "fake" &&
                   stun_resolution("127.0.0.1:3478") == "literal",
               "numeric STUN diagnosis");
+        automatic.interfaces.insert(automatic.interfaces.begin() + 1,
+                                    {"same", "192.168.10.2", "wifi", "", L"duplicate", 24});
         auto paths = automatic.paths();
         check(paths.size() == 3 && paths[0].stun == "stun:8.8.8.8:28748" && paths[1].bind == "10.10.0.2" &&
                   paths[2].bind.empty() && paths[2].stun == "stun:" + automatic.server &&

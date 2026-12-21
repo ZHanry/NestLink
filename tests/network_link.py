@@ -30,7 +30,7 @@ if __name__ == "__main__":
     password = os.environ["NESTLINK_TEST_PASSWORD"]
     guest = "guest-" + secrets.token_hex(6)
     credential = secrets.token_hex(24)
-    session = request("/api/login", dict(user="admin", password=password, name="Fixture", version=version, web=True))
+    session = request("/api/login", dict(user="admin", password=password, name="Fixture", version=version, web=True, publicKey="04" + secrets.token_hex(64)))
     request("/api/users", dict(password=password, user=guest, newPassword=credential), session["token"])
     subprocess.run([sys.argv[1]], env={**os.environ, "NESTLINK_GUEST": guest,
                    "NESTLINK_GUEST_PASSWORD": credential}, timeout=55, check=True)

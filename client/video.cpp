@@ -338,11 +338,41 @@ std::optional<VideoFrame> VideoFrame::parse(string_view packet) {
     return VideoFrame{int(serial), p[5], w, h, key, bool(p[6] & 2), data};
 }
 
-struct VideoEncoder::Impl : Transform {
-    unsigned samples{}, fast{}, slow{};
+void FramePacing::observe(int network_ms, int ack_ms, Clock::time_point now) {
+    if (network_ms <= 0 || ack_ms <= 0)
+        return;
+    const int sample = std::clamp(std::min(network_ms, ack_ms), 1, 2500);
+    baseline = !baseline || sample < baseline ? sample : (baseline * 15 + sample + 8) / 16;
+    // A sustained increase above the path RTT is queuing, not propagation.
+    const int extra = ack_ms - baseline;
+    pressure = extra > 180 ? std::min(pressure + 1, 5) : std::max(0, pressure - 1);
+    stable = extra < 80 ? std::min(90, stable + 1) : 0;
+    if (now < next_change)
+        return;
+    const int ceiling = baseline > 400 ? 1280 : baseline > 150 ? 1600 : 1920;
+    const unsigned max_rate = baseline > 400 ? 1600000 : baseline > 150 ? 3500000 : 9000000;
+    if (pressure >= 4) {
+        bitrate = std::max(400000u, std::min(max_rate, bitrate) / 2);
+        limit = std::max(800, std::min(ceiling, limit) - 240);
+    } else if (limit > ceiling || bitrate > max_rate) {
+        limit = std::min(ceiling, limit);
+        bitrate = std::min(max_rate, bitrate);
+    } else if (stable >= 90 && (limit < ceiling || bitrate < max_rate)) {
+        limit = std::min(ceiling, limit + 240);
+        bitrate = std::min(max_rate, bitrate * 3 / 2);
+    } else {
+        return;
+    }
+    next_change = now + 3s;
+    pressure = stable = 0;
+}
 
-    Impl(unsigned w, unsigned h, IMFActivate* hardware)
-        : Transform(w, h) {
+struct VideoEncoder::Impl : Transform {
+    unsigned samples{}, fast{}, slow{}, target{};
+
+    Impl(unsigned w, unsigned h, IMFActivate* hardware, unsigned bitrate)
+        : Transform(w, h)
+        , target(bitrate) {
         if (hardware) {
             activation = hardware;
             media(hardware->ActivateObject(IID_PPV_ARGS(&codec)), "hardware encoder");
@@ -354,7 +384,6 @@ struct VideoEncoder::Impl : Transform {
         low_delay();
         auto compressed = format(MFVideoFormat_H264, width, height);
         auto raw = format(MFVideoFormat_NV12, width, height);
-        const auto bitrate = std::clamp(width * height * 4, 650000u, 9000000u);
         media(compressed->SetUINT32(MF_MT_AVG_BITRATE, bitrate), "bitrate");
         media(compressed->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base), "profile");
         if (!set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_LowDelayVBR))
@@ -410,19 +439,21 @@ VideoEncoder::VideoEncoder(bool software_only)
 
 VideoEncoder::~VideoEncoder() = default;
 
-string VideoEncoder::encode(const Picture& picture, int serial, int monitor, bool force) {
+string VideoEncoder::encode(const Picture& picture, int serial, int monitor, bool force, unsigned cap) {
     check(serial > 0 && monitor >= 0 && monitor < 16 && dimensions(picture.width, picture.height) &&
               picture.bgra.size() == size_t(picture.width) * picture.height * 4,
           "frame");
     auto w = picture.width, h = picture.height;
-    if (impl && (impl->width != w || impl->height != h || (software && impl->activation)))
+    const auto rate = std::min(std::clamp(w * h * 4, 650000u, 9000000u), std::max(cap, 400000u));
+    if (impl &&
+        (impl->width != w || impl->height != h || impl->target != rate || (software && impl->activation)))
         impl.reset();
     // GPU drivers can take seconds to activate on a cold machine. Prepare the
     // transform in the MTA without copying any pixels or holding up the first
     // software frame. Only one encoder ever processes a given frame.
     if (!software && impl && !impl->activation && !warming.valid()) {
         try {
-            warming = std::async(std::launch::async, [w, h]() -> std::unique_ptr<Impl> {
+            warming = std::async(std::launch::async, [w, h, rate]() -> std::unique_ptr<Impl> {
                 Com apartment;
                 if (FAILED(apartment.result))
                     return {};
@@ -430,7 +461,7 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
                 Encoders hardware;
                 for (UINT i = 0; i < hardware.count; ++i) {
                     try {
-                        return std::make_unique<Impl>(w, h, hardware.list[i]);
+                        return std::make_unique<Impl>(w, h, hardware.list[i], rate);
                     } catch (const Failure&) {
                     }
                 }
@@ -449,7 +480,7 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
             auto ready = warming.get();
             if (!ready)
                 software = true;
-            else if (ready->width == w && ready->height == h) {
+            else if (ready->width == w && ready->height == h && ready->target == rate) {
                 ready->fast = impl->fast;
                 impl = std::move(ready);
                 force = true;
@@ -485,7 +516,7 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
             impl.reset();
         }
     }
-    impl = std::make_unique<Impl>(w, h, nullptr);
+    impl = std::make_unique<Impl>(w, h, nullptr, rate);
     return impl->encode(picture, serial, monitor, true);
 }
 

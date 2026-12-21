@@ -19,6 +19,7 @@ parser.add_argument("--heartbeat", action="store_true", help="drop direct heartb
 parser.add_argument("--slow", action="store_true", help="delay direct heartbeat echoes by 1.3 s")
 parser.add_argument("--restore", action="store_true", help="allow UDP after the first failed ICE round")
 parser.add_argument("--multipath", action="store_true", help="race local hardware with the system path")
+parser.add_argument("--late-offer", action="store_true", help="fail the first path before accepting the next")
 parser.add_argument("--pinned", action="store_true", help="use only one explicitly allowed physical interface")
 parser.add_argument("--relay", action="store_true", help="disable WebRTC by local browser policy")
 parser.add_argument("--blocked", action="store_true", help="force an empty browser UDP candidate set")
@@ -32,6 +33,7 @@ full = args.full_size
 no_direct = args.relay or args.blocked
 assert not (no_direct and args.fallback)
 assert not (args.motion and (no_direct or args.heartbeat or args.slow))
+assert not args.late_offer or args.multipath
 assert not (args.multipath and args.pinned)
 assert not (args.restore and (no_direct or args.late))
 assert not (args.mapped and (no_direct or args.multipath or args.pinned))
@@ -105,6 +107,25 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             send.call(this, event);
           };
         }""", mapped.port)
+    if args.late_offer:
+        page.evaluate("""() => {
+          const receive = SecureChannel.prototype.negotiate;
+          SecureChannel.prototype.negotiate = function(event) {
+            if (event.g === 1 && ["offer", "candidate"].includes(event.op)) {
+              if (event.k !== 0) {
+                setTimeout(() => receive.call(this, event), 1100);
+                return;
+              }
+              if (event.op === "offer") {
+                receive.call(this, event);
+                this.routes.get(0).failed("ice");
+                window.firstFailed = !this.routes.size;
+              }
+              return;
+            }
+            receive.call(this, event);
+          };
+        }""")
     if args.late:
         page.evaluate("""() => {
           const add = DirectRoute.prototype.candidate;
@@ -150,6 +171,9 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 assert page.evaluate("'srflx' === channel.info.pairRemote && channel.info.stun === 'mapped' && !channel.info.lan")
                 assert mapped.forwarded > 0 and mapped.blocked > 0
                 print("PASS: bidirectional ICE checks through translated loopback UDP ports", flush=True)
+            if args.late_offer:
+                assert page.evaluate("window.firstFailed && channel.generation === 1 && channel.active.k !== 0")
+                print("PASS: later offer won after failure of the first path in the same round", flush=True)
             if args.pinned:
                 assert page.evaluate("""channel.info.paths.length === 1 && channel.info.paths[0].bound
                   && ['wifi','ethernet'].includes(channel.info.interface) && channel.info.paths[0].selected""")
@@ -161,9 +185,11 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
         page.locator("#quality").click()
         panel = page.locator("#quality-panel")
         panel.wait_for()
+        panel.locator("summary").click()
         assert "心跳丢失率" in panel.inner_text() and "STUN 探测" in panel.inner_text()
         assert ("服务器中继" if no_direct else "直连") in panel.locator("#quality-path").inner_text()
         assert "被控端映射耗时" in panel.inner_text()
+        assert "候选" in panel.inner_text()
         page.locator("#quality-copy").click()
         summary = page.evaluate("window.copied")
         assert "NestLink " in summary and "H.264" in summary and "WebCodecs" in summary

@@ -17,6 +17,7 @@ AppSupportURL=https://github.com/ZHanry/NestLink/issues
 DefaultDirName={autopf}\NestLink
 UsePreviousAppDir=no
 DisableDirPage=yes
+DisableWelcomePage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
@@ -67,6 +68,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\NestLink.exe"; Description: "{cm:LaunchProgram,NestLink}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[Messages]
+chinesesimp.WelcomeLabel2=同账号设备默认可以直接远控。启动时将请求管理员权限，取消后可继续使用当前权限。%n%n自动直连会同时尝试系统路由和物理网卡，可能绕过代理并向对端及 STUN 服务显示真实 IP。可在连接设置中选择跟随系统或仅中继。%n%n锁屏连接默认关闭，启用后仍须通过 Windows 身份验证。
+english.WelcomeLabel2=Devices signed in to your account can connect automatically. Cancel the administrator prompt at launch to keep your current privileges.%n%nAutomatic direct connections try both system and physical routes. This may bypass a proxy and reveal your IP to the peer and STUN service. Select system routing or relay only in settings.%n%nLock screen access is off by default and requires Windows authentication.
 
 [CustomMessages]
 chinesesimp.Unsafe=安装位置不受系统保护。请先移除重定向或为本机使用默认安装目录。

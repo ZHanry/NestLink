@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import struct
 import secrets
 from secure import Channel, Identity
+from browser_logon import check_login
 import json
 import os
 from pathlib import Path
@@ -129,6 +130,13 @@ def browser(ws):
         assert tab.goto("https://" + HOST + "/").status == 200
         if os.getenv("NESTLINK_PREVIEW"):
             tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-login.png")
+        assert tab.evaluate("""() => {
+          const endpoint = 'stun:example.test:28748';
+          return stunAddress('8.8.8.8', endpoint) === 'stun:8.8.8.8:28748' &&
+            !stunAddress('8.8.8.8', 'stun:127.0.0.1:3478') &&
+            ['198.18.0.2','192.168.0.1','127.1.1.1','100.64.0.1','1.2.3.256','1.2.3.04','example.test']
+              .every(s => !stunAddress(s, endpoint));
+        }""")
         tab.locator("[name=user]").fill("admin")
         tab.locator("[name=password]").fill(PASSWORD)
         tab.get_by_role("button", name="登录", exact=True).click()
@@ -199,6 +207,18 @@ def browser(ws):
         ws.send(channel.seal(video(1, 0)))
         tab.get_by_text("640 × 360").wait_for()
         assert channel.event(ws,"seen")["frame"] == 1
+        assert tab.locator("#screen").evaluate("c => getComputedStyle(c).cursor") == "default"
+        tab.locator('[data-action="full"]').click()
+        tab.wait_for_function("document.fullscreenElement === document.getElementById('viewer')")
+        tab.locator(".viewer-bar").wait_for(state="hidden")
+        assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
+        tab.mouse.move(80, 2)
+        tab.locator(".viewer-bar").wait_for()
+        assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
+        tab.mouse.move(80, 300)
+        tab.locator(".viewer-bar").wait_for(state="hidden")
+        tab.evaluate("document.exitFullscreen()")
+        tab.locator(".viewer-bar").wait_for()
         tab.get_by_role("button", name="屏幕 1/2").click()
         assert channel.event(ws,"select")["screen"] == 1
         ws.send(channel.seal(dict(kind="display", count=2, screen=1)))
@@ -258,6 +278,7 @@ def browser(ws):
                 break
         assert event["kind"] == "button" and event["down"]
         assert abs(event["x"] - 32768) < 400 and abs(event["y"] - 32768) < 400
+        check_login(tab, ws, channel)
         ws.send(channel.seal(dict(kind="rights",control=False,locked=False)))
         tab.get_by_text("仅查看 · 中继").wait_for()
         tab.keyboard.press("q")

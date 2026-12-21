@@ -61,7 +61,7 @@ Store::Store(const string& path, bool initialize) {
         if (initialize) {
             if (app != 0 || format != 0 || !one("SELECT 1 FROM sqlite_schema LIMIT 1").empty())
                 throw std::runtime_error("Initialization requires an empty database");
-        } else if (app != 0x4e4c4e4b || format != 2) {
+        } else if (app != 0x4e4c4e4b || format != 3) {
             throw std::runtime_error("Unrecognized NestLink database. Use a fresh installation.");
         }
         rows("PRAGMA foreign_keys=ON");
@@ -73,8 +73,8 @@ Store::Store(const string& path, bool initialize) {
         CREATE TABLE devices(
           id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE,
           name TEXT NOT NULL, token TEXT UNIQUE, expires INTEGER NOT NULL,
-          proof TEXT, public_key TEXT, web INTEGER GENERATED ALWAYS AS (proof IS NULL),
-          UNIQUE(user,proof), CHECK((proof IS NULL) = (public_key IS NULL)));
+          proof TEXT, public_key TEXT NOT NULL, web INTEGER GENERATED ALWAYS AS (proof IS NULL),
+          UNIQUE(user,proof), CHECK(length(public_key)=130));
         CREATE TABLE networks(
           id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE,
           name TEXT NOT NULL, UNIQUE(user,name));
@@ -107,7 +107,7 @@ Store::Store(const string& path, bool initialize) {
           port INTEGER NOT NULL, protocol TEXT NOT NULL, guard TEXT NOT NULL,
           revision TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
         PRAGMA application_id=0x4e4c4e4b;
-        PRAGMA user_version=2;
+        PRAGMA user_version=3;
         COMMIT;
     )sql",
                                        nullptr, nullptr, nullptr) != SQLITE_OK)
@@ -209,8 +209,8 @@ void Store::logout(const string& id) {
 Json Store::login(const Account& a, const string& name, bool web, const string& proof,
                   const string& public_key) {
     require(display_name(name));
-    require(web ? proof.empty() && public_key.empty()
-                : hex_id(proof, 64) && hex_id(public_key, 130) && public_key.starts_with("04"),
+    require((web ? proof.empty() : hex_id(proof, 64)) && hex_id(public_key, 130) &&
+                public_key.starts_with("04"),
             "identity");
     remove_expired();
     auto token = random_hex(32);

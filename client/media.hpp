@@ -28,7 +28,7 @@ class Host {
     Clock::time_point request_after{}, received_at{};
     RECT active{};
     std::atomic<int> selected{};
-    std::atomic<bool> paused{};
+    std::atomic<bool> paused{}, client_cursor{}, capture_lost{};
 
 public:
     const string sid;
@@ -36,10 +36,17 @@ public:
     explicit Host(string sid)
         : sid(std::move(sid)) {}
 
+    void draw_client_cursor(bool value) {
+        if (client_cursor.exchange(value) != value)
+            keyframe();
+    }
+
     void ack(int frame);
     void keyframe();
     void pause(bool value);
     void select(int index);
+
+    bool unavailable() const { return capture_lost; }
 
     int monitor() const { return selected; }
 

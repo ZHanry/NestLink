@@ -30,8 +30,7 @@ void Runtime::update_ice(bool restart) {
         if (auto active = mesh.load())
             active->configure(ice, reset);
     };
-    if (restart)
-        apply(true);
+    apply(restart);
     auto id = ++dns_ticket;
     if (ice.dns != "pending")
         return;
@@ -68,9 +67,16 @@ void Runtime::receive(Json j) {
         stun_hint = str(j, "stunAddress");
         ice.interfaces = network_interfaces();
         update_ice(false);
-        local_locked = !accessible_desktop();
+        local_desktop = desktop_status();
         announce();
         notify(j);
+    } else if (op == "stun") {
+        auto hint = str(j, "stunAddress");
+        if ((hint.empty() || public_stun_ip(hint)) && hint != stun_hint) {
+            stun_hint = std::move(hint);
+            if (profile.stun_server.empty() && ice.policy != "relay")
+                update_ice(false);
+        }
     } else if (op == "state") {
         if (!j["tunnels"].is_array() || !j["networks"].is_array() || !j["devices"].is_array() ||
             str(j, "me") != profile.id || str(j, "user") != profile.user) {
@@ -78,17 +84,6 @@ void Runtime::receive(Json j) {
             return;
         }
         state = std::move(j);
-        auto before = profile.trusted.size();
-        for (auto it = profile.trusted.begin(); it != profile.trusted.end();) {
-            const auto& devices = state["devices"];
-            if (std::none_of(devices.begin(), devices.end(),
-                             [&](const auto& row) { return str(row, "id") == it.key(); }))
-                it = profile.trusted.erase(it);
-            else
-                ++it;
-        }
-        if (before != profile.trusted.size())
-            persist();
         resume_tunnels(state["tunnels"]);
         if (restoring && profile.network > 0) {
             bool present = false;

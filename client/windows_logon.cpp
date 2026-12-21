@@ -5,14 +5,6 @@
 
 namespace nl::win {
 namespace {
-DWORD policy(const wchar_t* path, const wchar_t* name) {
-    DWORD result{}, size = sizeof(result);
-    return RegGetValueW(HKEY_LOCAL_MACHINE, path, name, RRF_RT_REG_DWORD, nullptr, &result, &size) ==
-                   ERROR_SUCCESS
-               ? result
-               : MAXDWORD;
-}
-
 struct SocketOwner {
     SOCKET value = INVALID_SOCKET;
 
@@ -56,17 +48,29 @@ bool belongs_to(DWORD pid, const sockaddr_in& client, const sockaddr_in& server)
     return false;
 }
 
+// The loopback listener must belong to the Windows Remote Desktop service.
+bool terminal_service(SOCKET socket, const sockaddr_in& server) {
+    auto manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!manager)
+        return false;
+    auto service = OpenServiceW(manager, L"TermService", SERVICE_QUERY_STATUS);
+    CloseServiceHandle(manager);
+    if (!service)
+        return false;
+    SERVICE_STATUS_PROCESS info{};
+    DWORD size{};
+    bool running = QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, reinterpret_cast<BYTE*>(&info),
+                                        sizeof(info), &size) &&
+                   info.dwCurrentState == SERVICE_RUNNING && info.dwProcessId;
+    CloseServiceHandle(service);
+    sockaddr_in address{};
+    int len = sizeof(address);
+    return running && !getsockname(socket, reinterpret_cast<sockaddr*>(&address), &len) &&
+           belongs_to(info.dwProcessId, server, address);
+}
+
 constexpr size_t window = 16 * chunk;
 } // namespace
-
-bool rdp_enabled() {
-    constexpr auto settings = LR"(SYSTEM\CurrentControlSet\Control\Terminal Server)";
-    constexpr auto tcp = LR"(SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp)";
-    constexpr auto policies = LR"(SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services)";
-    return policy(settings, L"fDenyTSConnections") == 0 && policy(policies, L"fDenyTSConnections") != 1 &&
-           policy(tcp, L"PortNumber") == 3389 && policy(tcp, L"UserAuthentication") == 1 &&
-           policy(policies, L"UserAuthentication") != 0;
-}
 
 bool workstation_locked() {
     LPWSTR data{};
@@ -218,7 +222,9 @@ bool WindowsLogon::run(bool controller) {
         if (!controller) {
             auto local = loopback(3389);
             check(rdp_enabled() && workstation_locked() && !stopped &&
-                      connect(socket.value, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0,
+                      connect(socket.value, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) ==
+                          0 &&
+                      terminal_service(socket.value, local),
                   "rdp");
         }
         {
@@ -231,8 +237,18 @@ bool WindowsLogon::run(bool controller) {
         setsockopt(socket.value, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>(&on), sizeof(on));
         setsockopt(socket.value, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&timeout),
                    sizeof(timeout));
-        if (!controller)
-            channel->tell({{"kind", "windows"}, {"action", "ready"}, {"id", id}}, true);
+        if (!controller) {
+            Json ready = {{"kind", "windows"}, {"action", "ready"}, {"id", id}};
+            if (browser) {
+                auto fingerprint = rdp_certificate();
+                wchar_t name[MAX_COMPUTERNAME_LENGTH + 1]{};
+                DWORD size = std::size(name);
+                check(hex_id(fingerprint, 64) && GetComputerNameW(name, &size), "rdp");
+                ready["certificate"] = fingerprint;
+                ready["computer"] = utf8(name);
+            }
+            check(!stopped && workstation_locked() && channel->tell(ready, true), "rdp");
+        }
         opened = true;
         pump(socket.value);
         std::lock_guard lock(mutex);

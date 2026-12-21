@@ -234,7 +234,7 @@ void Window::draw_page() {
     float x = sidebar + margin, w = width - x - margin, y = height < 610 ? 21.f : 32.f;
     float action_width = page == Page::remote ? 0.f : 136.f;
     auto name = page == Page::remote ? L"远程控制" : page == Page::tunnels ? L"内网穿透" : L"虚拟组网";
-    auto description = page == Page::remote    ? L"首次连接需确认，已授权设备可直接接入。"
+    auto description = page == Page::remote    ? L"同账号直接连接，临时协助需对方确认。"
                        : page == Page::tunnels ? L"分享内网服务，随时调整访问范围或暂停转发。"
                                                : L"加入同一网络的电脑可以通过虚拟 IP 互访。";
     canvas.text({x, y, w - action_width, 40}, name, 26, ink, true);

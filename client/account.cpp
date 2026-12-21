@@ -36,15 +36,41 @@ Endpoint Endpoint::from(string text) {
     return {string(tls ? "https://" : "http://") + text, wide(host), static_cast<INTERNET_PORT>(p), tls};
 }
 
-std::optional<Target> Target::from(string_view input) {
-    auto colon = input.find(':');
-    int p = decimal(colon == string_view::npos ? input : input.substr(colon + 1));
+std::optional<Target> Target::from(string_view input, string* protocol) {
+    auto first = input.find_first_not_of(" \r\n\t");
+    if (first == string_view::npos || input.size() > 256 || input.find('\0') != string_view::npos)
+        return {};
+    auto value = string(input.substr(first, input.find_last_not_of(" \r\n\t") - first + 1));
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    input = value;
+    auto scheme = input.find("://");
+    int default_port = 0;
+    if (scheme != string_view::npos) {
+        string site(input.substr(0, scheme));
+        if (!website(site) || (protocol && !website(*protocol)))
+            return {};
+        if (protocol)
+            *protocol = site;
+        default_port = site == "https" ? 443 : 80;
+        input.remove_prefix(scheme + 3);
+        if (input.ends_with('/'))
+            input.remove_suffix(1);
+    }
+    if (input.empty() || input.find_first_of("/?#@\\") != string_view::npos)
+        return {};
+    if (!default_port && nl::port(decimal(input)))
+        return Target{"localhost", decimal(input)};
+    auto colon = input.rfind(':');
+    if (input == "[::1]")
+        colon = string_view::npos;
+    int p = colon == string_view::npos ? default_port : decimal(input.substr(colon + 1));
     if (!nl::port(p))
         return {};
-    if (colon == string_view::npos)
-        return Target{"127.0.0.1", p};
     auto host = string(input.substr(0, colon));
-    if (host.empty() || host.size() > 15 || host.find('\0') != string::npos)
+    if (host == "localhost" || host == "[::1]")
+        return Target{host == "localhost" ? host : "::1", p};
+    if (host.empty() || host.size() > 15)
         return {};
     IN_ADDR addr{};
     if (InetPtonA(AF_INET, host.c_str(), &addr) != 1)
@@ -93,7 +119,7 @@ bool set_start_at_login(bool enabled) {
 }
 
 namespace {
-constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\2)";
+constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\2.5)";
 constexpr wchar_t value[] = L"Profile";
 
 struct Blob {
@@ -161,8 +187,6 @@ Profile Profile::device(const string& url, const string& account) {
     if (record.contains("icePolicy"))
         profile.ice_policy = str(record, "icePolicy");
     profile.stun_server = str(record, "stunServer");
-    if (record["trusted"].is_object())
-        profile.trusted = record["trusted"];
     if (record["tunnels"].is_array())
         profile.tunnels = record["tunnels"];
     return profile;
@@ -170,28 +194,14 @@ Profile Profile::device(const string& url, const string& account) {
 
 void Profile::bind(const string& new_id) {
     if (new_id != id) {
-        // A removed/re-enrolled device can never inherit an unattended access grant.
-        trusted = Json::object();
+        // Never inherit another device’s lock access or published services.
         lock_access = false;
         tunnels = Json::array();
         network = 0;
-        ice_policy = "system";
+        ice_policy = "auto";
         stun_server.clear();
     }
     id = new_id;
-}
-
-std::optional<bool> Profile::saved_control(const string& peer, const string& peer_key,
-                                           bool administrator) const {
-    auto grant = trusted.find(peer);
-    if (grant == trusted.end() || peer_key.empty() || str(*grant, "key") != peer_key ||
-        !grant->contains("control") || !grant->at("control").is_boolean())
-        return {};
-    bool control = flag(*grant, "control");
-    // A remembered ordinary grant must never expand to administrator control.
-    if (administrator && control && !flag(*grant, "administrator"))
-        return {};
-    return control;
 }
 
 Profile Profile::load() {
@@ -227,7 +237,6 @@ bool Profile::save() const {
                                                                    {"lockAccess", lock_access},
                                                                    {"icePolicy", ice_policy},
                                                                    {"stunServer", stun_server},
-                                                                   {"trusted", trusted},
                                                                    {"tunnels", tunnels}}))
             return false;
         if (remember)
@@ -255,7 +264,7 @@ Json Profile::target(const string& route) const {
                      ? label(str(j, "label"))
                      : ((str(j, "protocol") == "tcp" || str(j, "protocol") == "udp") &&
                         mapping_port(number(j, "outside")))) &&
-                Target::from(str(j, "host") + ":" + std::to_string(number(j, "port"))))
+                Target::from(Target{str(j, "host"), number(j, "port")}.display()))
                 return j;
     return nullptr;
 }

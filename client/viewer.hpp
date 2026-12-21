@@ -15,6 +15,7 @@ class Viewer {
     int header{}, last_x{-1}, last_y{-1};
     std::function<void()> end;
     std::function<void(Json)> input;
+    string desktop;
     wstring name, route, share = L"传递";
     Canvas canvas;
     void toggle();
@@ -28,7 +29,7 @@ public:
     void open(const wstring& peer, std::function<void(Json)> input, std::function<void()> end);
     void show(Picture p);
     void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
-              bool can_unlock, bool active, const wstring& transfer);
+              bool can_unlock, bool active, const wstring& transfer, const string& state = {});
 
     const wstring& path() const { return route; }
 

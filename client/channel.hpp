@@ -35,6 +35,8 @@ public:
 
     const string& phase() const { return stage; }
 
+    int transport_rtt() const { return measured_rtt.load(); }
+
     void frame_time(int ms, bool dxgi);
 
 private:
@@ -43,7 +45,7 @@ private:
     std::mutex writer;
     std::atomic<int> selected{-1};
     std::atomic<bool> stopped{}, stalled{};
-    std::atomic<int> frame_ms{-1};
+    std::atomic<int> frame_ms{-1}, measured_rtt{-1};
     std::atomic<bool> desktop_changes{};
     IceOptions options;
     std::array<std::shared_ptr<Route>, 3> routes;
@@ -53,7 +55,7 @@ private:
     Json previous, peer_report, probed;
     int viewer_fps{}, viewer_kbps{};
     bool hardware_video{}, viewer_video{};
-    Clock::time_point began{}, next{}, choose{}, announce{}, last_request{}, healthy{};
+    Clock::time_point began{}, last_candidate{}, next{}, choose{}, announce{}, last_request{}, healthy{};
     void retire(int keep = -1);
     void retry(const string& why, bool immediate = false);
     void start_round();

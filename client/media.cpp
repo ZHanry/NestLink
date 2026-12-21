@@ -118,7 +118,7 @@ struct Surface {
             DeleteObject(icon.hbmColor);
     }
 
-    bool capture(Picture& picture, int limit, bool force, const RECT& area) {
+    bool capture(Picture& picture, int limit, bool force, const RECT& area, bool with_cursor) {
         struct Screen {
             HDC dc{GetDC(nullptr)};
 
@@ -139,7 +139,8 @@ struct Surface {
                       : StretchBlt(memory, 0, 0, width, height, screen.dc, area.left, area.top, w, h,
                                    SRCCOPY | CAPTUREBLT);
         check(ok != FALSE, "capture");
-        cursor(w, h, area);
+        if (with_cursor)
+            cursor(w, h, area);
         GdiFlush();
         size_t size = size_t(width) * height * 4;
         if (!force && picture.width == width && picture.height == height &&
@@ -251,10 +252,10 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         std::deque<Flight> pending;
         auto unresponsive = Clock::time_point{};
         bool previous_direct = false;
-        bool starting = true;
+        FramePacing pacing;
         auto sent = Clock::now() - 10s;
-        int limit = 1920, fast = 0, previous_screen = -1;
-        Clock::time_point resize_after{};
+        int previous_screen = -1;
+        int& limit = pacing.limit;
         size_t previous_count = 0;
         auto monitors = screens();
         auto checked = Clock::now();
@@ -263,6 +264,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         for (;;) {
             auto start = Clock::now();
             bool direct = channel->direct(), key = direct != previous_direct;
+            if (key)
+                pacing = {};
             previous_direct = direct;
             {
                 std::unique_lock lock(mutex);
@@ -281,25 +284,11 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                                                   .count());
                         channel->frame_time(last_delay,
                                             previous_screen == 0 && desktop && desktop->available());
-                        auto delay = received_at - pending.front().transmitted;
-                        // A cold decoder can hold several initial frames. Do
-                        // not infer network congestion from this startup cost.
-                        if (starting) {
-                            starting = false;
-                            resize_after = start + 1s;
+                        if (!key && acknowledged > 1) {
+                            const auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                received_at - pending.front().transmitted);
+                            pacing.observe(channel->transport_rtt(), int(delay.count()), start);
                         }
-                        if (start < resize_after)
-                            fast = 0;
-                        else if (delay > 250ms && limit > 960) {
-                            limit = std::max(960, limit - 320);
-                            fast = 0;
-                            resize_after = start + 2s;
-                        } else if (delay < 110ms && limit < 1920 && ++fast >= 60) {
-                            limit = std::min(1920, limit + 320);
-                            fast = 0;
-                            resize_after = start + 2s;
-                        } else if (delay >= 110ms)
-                            fast = 0;
                     }
                     pending.pop_front();
                 }
@@ -323,7 +312,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     bytes += sent_frame.bytes;
                 // Reserve room for a maximum-size IDR and control traffic on
                 // the existing link. Acknowledgements release both budgets.
-                if (pending.size() >= 4 || bytes >= link_queue_bytes / 4) {
+                if (pending.size() >= pacing.window() || bytes >= link_queue_bytes / 4) {
                     changed.wait_for(lock, 33ms, [&] {
                         return stopped || refresh || acknowledged >= pending.front().serial;
                     });
@@ -349,6 +338,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 checked = start;
             }
             if (monitors.empty()) {
+                capture_lost = true;
                 std::unique_lock lock(mutex);
                 active = {};
                 previous_screen = -1;
@@ -380,7 +370,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             bool captured = false;
             try {
                 if (!tracked || desktop->dirty() || force) {
-                    captured = surface.capture(previous, limit, force, area);
+                    captured = surface.capture(previous, limit, force, area, !client_cursor);
                     errors = 0;
                 }
             } catch (const Failure&) {
@@ -390,9 +380,14 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 previous_screen = -1;
                 std::unique_lock lock(mutex);
                 active = {};
-                if (!paused && accessible_desktop() && ++errors >= 5)
-                    throw;
-                changed.wait_for(lock, 350ms, [&] { return stopped || refresh; });
+                if (!paused && accessible_desktop() && ++errors >= 5) {
+                    capture_lost = true;
+                    desktop.reset();
+                    encoder.reset();
+                    previous = {};
+                    pending.clear();
+                }
+                changed.wait_for(lock, capture_lost ? 1000ms : 350ms, [&] { return stopped || refresh; });
                 continue;
             }
             if (captured) {
@@ -401,7 +396,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 check(serial < INT_MAX, "frame");
                 string payload;
                 try {
-                    payload = encoder->encode(previous, serial + 1, monitor, key);
+                    payload = encoder->encode(previous, serial + 1, monitor, key, pacing.bitrate);
                 } catch (const Failure&) {
                     if (limit <= 960)
                         throw Failure("codec");
@@ -417,17 +412,18 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                         previous_screen = -1;
                         continue;
                     }
+                    capture_lost = false;
                     active = area;
                     ++serial;
                 }
                 check(channel->send(payload), "disconnect");
                 pending.push_back({serial, start, Clock::now(), payload.size()});
                 sent = start;
-                interval = 33ms;
+                interval = pacing.interval();
             } else
                 interval = std::min(160ms, interval + 16ms);
             if (captured) {
-                video_wait_until(start + 33ms);
+                video_wait_until(start + pacing.interval());
             } else {
                 std::unique_lock lock(mutex);
                 changed.wait_until(lock, start + delay, [&] { return stopped || refresh; });

@@ -24,7 +24,7 @@ def boundaries(binary, home):
     reject(binary, "--reset-admin", path, b"Cannot open database")
     reject(binary, "--config", config, b"Cannot open database")
     assert not path.exists()
-    for app, version in ((0, 0), (1, 2), (0x4E4C4E4B, 1), (0x4E4C4E4B, 3)):
+    for app, version in ((0, 0), (1, 2), (0x4E4C4E4B, 1), (0x4E4C4E4B, 2), (0x4E4C4E4B, 4)):
         with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE sample(name TEXT)")
             db.execute("INSERT INTO sample VALUES('unchanged')")
@@ -53,6 +53,10 @@ async def enroll(password):
     code, body = t.request("/api/login", device)
     assert code == 200
     session = {**json.loads(body), "publicKey": public}
+    browser = t.login(password, "Browser", web=True)
+    async with t.link() as ws:
+        await t.send(ws, "auth", token=browser["token"], version=t.VERSION, publicKey=public)
+        assert (await t.get(ws, "error"))["code"] == "identity"
     for key in ("", "04" + secrets.token_hex(64)):
         async with t.link() as ws:
             await t.send(ws, "auth", token=session["token"], version=t.VERSION, publicKey=key)
@@ -105,7 +109,7 @@ def test(binary, home):
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute("PRAGMA application_id").fetchone() == (0x4E4C4E4B,)
-        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("PRAGMA user_version").fetchone() == (3,)
     with t.running(binary, home / "server.json", t.PORT):
         asyncio.run(verify(*data))
 

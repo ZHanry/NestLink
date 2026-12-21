@@ -142,6 +142,17 @@ std::vector<IcePath> IceOptions::paths(unsigned rotation) const {
             result.push_back({card.address, card.kind, card.physical() ? numeric : stun});
         }
     }
+    if (policy == "auto") {
+        // Multiple physical adapters can share an address. Don't spend a slot
+        // probing the same source twice, or include the product's virtual NIC.
+        std::vector<string> used;
+        std::erase_if(result, [&](const auto& path) {
+            if (std::find(used.begin(), used.end(), path.bind) != used.end())
+                return true;
+            used.push_back(path.bind);
+            return false;
+        });
+    }
     if (policy == "auto" && result.size() > 2) {
         std::rotate(result.begin(), result.begin() + rotation % result.size(), result.end());
         result.resize(2);

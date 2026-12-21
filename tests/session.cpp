@@ -6,14 +6,14 @@
 #include <psapi.h>
 
 namespace nl::win {
-bool unlocked = true;
+bool unlocked = true, secure = false;
 unsigned applied{};
 string last_grant;
 std::atomic<bool> send_video{};
 std::atomic<int> seen_video{};
 
 bool accessible_desktop() {
-    return unlocked;
+    return unlocked && !secure;
 }
 
 bool workstation_locked() {
@@ -224,19 +224,13 @@ void run(const string& url, const string& password, bool measure_idle) {
     });
     if (measure_idle)
         idle_sample(host, viewer);
-    v.ask(a.id);
-    wait("first consent", [&] { return h.call == CallState::invited && v.call == CallState::waiting; });
-    check(!h.fingerprint().empty() && h.fingerprint() == v.fingerprint(), "safety number");
-    h.answer(false);
-    wait("declined", idle);
-    check(viewer.error == "denied" && h.profile.trusted.empty(), "denial");
-    viewer.error.clear();
-    v.ask(a.id);
-    wait("new request", [&] { return h.call == CallState::invited; });
     send_video = true;
-    h.answer(true, false, true);
-    wait("view only", [&] { return host.starts == 1 && viewer.starts == 1; });
-    check(!v.controlling && h.trusted_peer && !flag(h.profile.trusted[b.id], "control"), "view grant");
+    v.ask(a.id);
+    wait("first same-account connection", [&] { return host.starts == 1 && viewer.starts == 1; });
+    check(v.controlling && h.same_account() && !host.invites, "same-account connection prompted");
+    check(!h.fingerprint().empty() && h.fingerprint() == v.fingerprint(), "safety number");
+    h.permission(false);
+    wait("view only", [&] { return !v.controlling; });
     wait("native H.264 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
     wait("native direct", [&] { return h.direct() && v.direct(); });
     auto unchanged = v.sid;
@@ -244,7 +238,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("live opt-out", [&] { return !h.direct() && !v.direct() && !h.can_retry_direct(); });
     check(v.set_ice("system", ""), "enable direct");
     wait("live opt-in", [&] { return h.direct() && v.direct(); });
-    check(unchanged == v.sid && host.invites == 2 && !v.controlling, "route change widened access");
+    check(unchanged == v.sid && host.invites == 0 && !v.controlling, "route change widened access");
     std::cout << "PASS: native H.264 playback, missing frame repair and live route changes\n";
     auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
     v.input(key);
@@ -252,11 +246,16 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("control granted", [&] { return v.controlling; });
     v.input(key);
     wait("one input", [&] { return applied == 1; });
-    h.set_lock_access(true);
+    h.profile.lock_access = true;
+    secure = true;
+    h.desktop_changed();
+    wait("secure desktop", [&] { return v.locked && v.desktop == "secure"; });
+    check(!v.lock_access, "secure desktop granted logon access");
+    secure = false;
     unlocked = false;
     h.desktop_changed();
-    wait("lock after a one-time permission", [&] { return v.locked; });
-    check(!v.lock_access, "one-time control widened a saved view-only permission");
+    wait("lock during same-account session", [&] { return v.locked && v.desktop == "locked"; });
+    check(v.lock_access, "same account unable to sign in");
     unlocked = true;
     h.desktop_changed();
     h.set_lock_access(false);
@@ -270,21 +269,27 @@ void run(const string& url, const string& password, bool measure_idle) {
 
     v.ask(a.id);
     wait("auto connect", [&] { return host.starts == 2 && viewer.starts == 2; });
-    check(!v.controlling && host.invites == 2, "view grant widened or prompted");
+    check(v.controlling && !host.invites, "new same-account connection");
+    h.permission(false);
+    wait("restrict before reconnect", [&] { return !v.controlling; });
     auto id = v.sid;
     v.suspend();
     wait("same authorized session", [&] { return host.resumes == 1 && viewer.resumes == 1; });
-    check(v.sid == id && !v.controlling && host.invites == 2, "recover without widening");
-    h.untrust(b.id);
-    wait("revoke closes the session", idle);
-    check(h.profile.trusted.empty() && Profile::load().trusted.empty(), "durable revocation");
-
+    check(v.sid == id && !v.controlling && host.invites == 0, "recover without widening");
+    h.allow(false);
+    wait("pause closes the session", idle);
+    check(!Profile::load().allow, "pause not persisted");
+    h.allow(true);
+    wait("enabled again", [&] {
+        for (auto& row : v.state["devices"])
+            if (str(row, "id") == a.id)
+                return flag(row, "allow");
+        return false;
+    });
     v.ask(a.id);
-    wait("consent required again", [&] { return h.call == CallState::invited; });
-    h.answer(true, true, true);
     wait("new full grant", [&] { return viewer.starts == 4 && v.controlling; });
     v.input(key);
-    wait("first input with saved permission", [&] { return applied == 2; });
+    wait("first input in fresh call", [&] { return applied == 2; });
     const string old_grant = last_grant;
     check(hex_id(old_grant), "missing input grant");
     unlocked = false;
@@ -302,7 +307,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     const string unlocked_grant = last_grant, active_call = v.sid;
     h.suspend();
     wait("resume with control", [&] { return host.resumes == 2 && viewer.resumes == 2; });
-    check(v.sid == active_call && v.controlling && host.invites == 3, "resume with existing permission");
+    check(v.sid == active_call && v.controlling && host.invites == 0, "resume with existing permission");
     v.input(key);
     wait("input after resume", [&] { return applied == 4; });
     check(hex_id(last_grant) && last_grant != unlocked_grant, "reused input grant after interruption");
@@ -323,7 +328,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     });
     v.ask(a.id);
     wait("trusted locked connection", [&] { return viewer.starts == 6 && v.locked && v.lock_access; });
-    check(host.invites == 3 && v.controlling, "no unattended grant");
+    check(host.invites == 0 && v.controlling, "no unattended grant");
     h.allow(false);
     wait("pause all", idle);
     unlocked = true;
@@ -334,10 +339,10 @@ void run(const string& url, const string& password, bool measure_idle) {
     auto code = h.assist_code;
     v.ask("", code);
     wait("temporary consent", [&] { return h.call == CallState::invited; });
-    check(!h.can_trust() && h.temporary && h.assist_code.empty(), "one time consent");
-    h.answer(true, false, true);
+    check(!h.same_account() && h.temporary && h.assist_code.empty(), "one time consent");
+    h.answer(true, false);
     wait("temporary view", [&] { return viewer.starts == 7; });
-    check(!v.controlling && !h.trusted_peer, "temporary trust");
+    check(!v.controlling && !h.same_account() && host.invites == 1, "temporary trust");
     v.suspend();
     v.end();
     wait("cancel while offline", [&] { return v.online() && idle(); });
@@ -345,11 +350,18 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.ask("", code);
     wait("spent code", idle);
     check(viewer.error == "assist", "spent code reused");
+    h.tell({{"op", "assist"}, {"enabled", true}});
+    wait("fresh assistance code", [&] { return !h.assist_code.empty(); });
+    v.ask("", h.assist_code);
+    wait("assistance requires consent", [&] { return h.call == CallState::invited; });
+    h.answer(false);
+    wait("declined", idle);
+    check(viewer.error == "denied", "declined assistance");
     h.tell({{"op", "history"}});
-    wait("history", [&] { return host.history.size() >= 6; });
+    wait("history", [&] { return host.history.size() >= 5; });
     check(number(host.history[0], "temporary") == 1 && !host.history[0]["ended"].is_null(), "audit");
     h.tell({{"op", "revoke"}, {"id", b.id}});
-    wait("removed", [&] { return !v.signed_in() && h.profile.trusted.empty(); });
+    wait("removed", [&] { return !v.signed_in(); });
     h.tell({{"op", "revoke"}, {"id", a.id}});
     wait("cleanup", [&] { return !h.signed_in(); });
     std::cout << "PASS: two Windows runtimes, consent, input grants, recovery, simulated lock, opt-in, "

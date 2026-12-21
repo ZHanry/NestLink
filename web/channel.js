@@ -28,6 +28,22 @@ async function safetyCode(a, b, sid) {
   return digest.slice(0, 12).match(/..../g).join(" ");
 }
 
+// Only a public IPv4 resolved by this installation can replace the STUN
+// hostname. A numeric endpoint selected by the operator stays unchanged.
+function stunAddress(value, endpoint) {
+  if (typeof value !== "string" || !/^stun:[a-z0-9.-]+:[0-9]+$/.test(endpoint) ||
+      /^stun:[0-9.]+:/.test(endpoint)) return "";
+  const parts = value.split(".");
+  if (parts.length !== 4 || parts.some(x => !/^(0|[1-9][0-9]{0,2})$/.test(x) || +x > 255)) return "";
+  const [a,b,c] = parts.map(Number);
+  if ([0,10,127].includes(a) || a >= 224 || (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || (b === 0 && [0,2].includes(c)))) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113)) return "";
+  return "stun:" + value + endpoint.slice(endpoint.lastIndexOf(":"));
+}
+
 // The current page holds its own private key. No private key or content key is sent
 // to the server. The transcript includes fresh challenges on every reconnection.
 class SecureChannel {
@@ -50,7 +66,7 @@ class SecureChannel {
     this.direct = this.closed = false;
   }
 
-  async start(identity, me, j, stun, relayOnly = false) {
+  async start(identity, me, j, stun, relayOnly = false, hint = "") {
     if (!/^04[a-f0-9]{128}$/.test(j.publicKey) || !/^[a-f0-9]{32}$/.test(j.hostNonce))
       throw new Error("identity");
     const raw = Uint8Array.from(j.publicKey.match(/../g), value => parseInt(value, 16));
@@ -64,6 +80,8 @@ class SecureChannel {
     [this.tx, this.rx] = await Promise.all([key(me, j.id, "encrypt"), key(j.id, me, "decrypt")]);
     if (this.closed) return;
     this.stun = stun;
+    this.stunHint = hint;
+    this.retired = 0;
     this.relayOnly = relayOnly || !window.RTCPeerConnection;
     if (this.relayOnly) {
       this.reason = relayOnly ? "policy" : "unsupported";
@@ -177,7 +195,7 @@ class SecureChannel {
       this.onPath();
       return;
     }
-    if (this.relayOnly) return;
+    if (this.relayOnly || (g > 0 && g <= this.retired && op !== "paths")) return;
     if (op === "paths" && event.count === 0) {
       this.closeDirect();
       this.reason = event.reason === "interface" ? "interface" : "policy";
@@ -196,10 +214,10 @@ class SecureChannel {
         this.closeDirect();
         this.generation = g;
         this.attempt = event.try;
-        this.started = performance.now();
+        this.started = this.lastCandidate = performance.now();
         this.update("signaling");
       }
-      if (this.direct || this.routes.has(k) || this.stage === "retry") return;
+      if (this.direct || this.routes.has(k)) return;
       let route;
       try {
         route = new DirectRoute(this, k);
@@ -236,6 +254,7 @@ class SecureChannel {
 
   fallback(reason, request = true) {
     if (this.closed) return;
+    this.retired = this.generation;
     this.closeDirect();
     this.reason = reason;
     this.update("retry");
@@ -248,7 +267,9 @@ class SecureChannel {
     if (this.direct) {
       if (now - this.active.last > 4000) this.fallback("heartbeat");
       else this.active.stats();
-    } else if (this.routes.size && now - this.started > 15000) {
+    } else if (this.routes.size && now - this.started > Math.max(15000,
+        Math.min(25000, 15000 + (Number(this.info.rtt) || 0) * 4)) &&
+        (now - this.lastCandidate > 5000 || now - this.started > 26000)) {
       this.fallback(this.stage === "heartbeat" ? "heartbeat" : "ice");
     }
     const elapsed = now - this.sampleStart;
@@ -305,8 +326,9 @@ class DirectRoute {
     this.outgoing = [];
     this.local = new Set();
     this.remote = new Set();
-    this.received = this.generated = this.last = 0;
-    const iceServers = owner.stun ? [{urls: owner.stun}] : [];
+    this.received = this.generated = this.last = this.added = 0;
+    const urls = [owner.stunHint, owner.stun].filter(Boolean);
+    const iceServers = urls.length ? [{urls: urls.length === 1 ? urls[0] : urls}] : [];
     const pc = this.pc = new RTCPeerConnection({iceServers});
     const dc = this.dc = pc.createDataChannel("nestlink", {negotiated: true, id: 0});
     dc.binaryType = "arraybuffer";
@@ -375,7 +397,11 @@ class DirectRoute {
   }
 
   add(item) {
-    this.pc.addIceCandidate(item).catch(() => { this.candidateError = true; });
+    this.pc.addIceCandidate(item).then(() => {
+      if (!this.current()) return;
+      this.added++;
+      this.owner.lastCandidate = performance.now();
+    }).catch(() => { this.candidateError = true; });
   }
 
   async stats() {
@@ -405,9 +431,11 @@ class DirectRoute {
     }
     this.owner.signal({op: "failed", k: this.k, reason});
     this.close();
+    // An independent offer from the same round may still be in transit.
+    // Only the host's fallback (or our timeout) retires the entire generation.
     if (!this.owner.routes.size) {
       this.owner.reason = reason;
-      this.owner.update("retry");
+      this.owner.update("checking");
     }
   }
 

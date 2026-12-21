@@ -64,9 +64,7 @@ public:
             require(str(auth, "version") == version, "version");
             auto d = server.db.authenticate(str(auth, "token"));
             auto key = str(auth, "publicKey");
-            require(hex_id(key, 130) && key.starts_with("04") && (d.web || d.public_key == key),
-                    "identity");
-            d.public_key = std::move(key);
+            require(hex_id(key, 130) && key.starts_with("04") && d.public_key == key, "identity");
             server.hub.attach(shared_from_this(), std::move(d));
         } catch (const Rejected& e) {
             error = e.what();

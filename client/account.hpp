@@ -14,9 +14,9 @@ struct Target {
     string host;
     int port{};
 
-    string display() const { return host + ":" + std::to_string(port); }
+    string display() const { return (host == "::1" ? "[::1]" : host) + ":" + std::to_string(port); }
 
-    static std::optional<Target> from(string_view input);
+    static std::optional<Target> from(string_view input, string* protocol = nullptr);
 };
 
 string machine_name();
@@ -27,12 +27,10 @@ struct Profile {
     string address, user, token, id;
     Identity identity;
     string device_key;
-    Json trusted = Json::object();
     bool remember{}, allow{true}, lock_access{};
-    string ice_policy{"system"}, stun_server;
+    string ice_policy{"auto"}, stun_server;
     static Profile device(const string& url, const string& user);
     void bind(const string& new_id);
-    std::optional<bool> saved_control(const string& peer, const string& peer_key, bool administrator) const;
     int network{};
     Json tunnels = Json::array();
     static Profile load();

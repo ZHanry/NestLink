@@ -76,11 +76,16 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     static const Labels dns{{"fake", L"疑似 Fake-IP"},   {"resolved", L"未发现常见 Fake-IP"},
                             {"failed", L"域名解析失败"}, {"literal", L"指定 IPv4"},
                             {"pending", L"解析中"},      {"off", L"未探测"}};
-    wstring mapping;
+    wstring mapping, accepted;
     if (auto paths = host.find("paths"); paths != host.end() && paths->is_array() && paths->size() <= 3) {
         for (const auto& path : *paths) {
             if (!mapping.empty())
                 mapping += L" / ";
+            if (!accepted.empty())
+                accepted += L" / ";
+            accepted += label(networks, str(path, "interface")) + L" " +
+                        metric(number(path, "added"), L"", 48) + L"/" +
+                        metric(number(path, "received"), L"", 48);
             auto ms = number(path, "mapping");
             mapping += label(networks, str(path, "interface")) + L" ";
             mapping += !flag(path, "stun")          ? L"未探测"
@@ -105,6 +110,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
             {L"STUN 探测", endpoints(stun, "stun")},
             {L"被控端 DNS", label(dns, str(host, "dns"))},
             {L"被控端映射耗时", mapping.empty() ? L"—" : mapping},
+            {L"候选添加成功 / 收到", accepted.empty() ? L"—" : accepted},
             {L"控制端候选", candidates(viewer.contains("local") ? viewer : host,
                                        viewer.contains("local") ? "local" : "remote")},
             {L"被控端候选", candidates(host, "local")},

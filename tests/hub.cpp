@@ -62,7 +62,7 @@ int main() {
     }
     auto pc = std::make_shared<Fake>();
     hub.attach(pc, db.authenticate(str(again, "token")));
-    auto web_session = db.login(db.account("one"), "Console", true, {}, {});
+    auto web_session = db.login(db.account("one"), "Console", true, {}, key);
     db.rows("INSERT INTO routes(id,label,device,port,protocol,guard,revision) "
             "VALUES('0123456789abcdef','site',?,8000,'http','',?)",
             {stable.id, random_hex()});
@@ -84,10 +84,9 @@ int main() {
     db.rows("DELETE FROM networks");
     auto connect = [&](const string& user, bool web = false) {
         auto p = std::make_shared<Fake>();
-        auto r = db.login(db.account(user), "Windows", web, web ? "" : random_hex(32), web ? "" : key);
+        auto r = db.login(db.account(user), "Windows", web, web ? "" : random_hex(32),
+                          web ? "04" + string(128, '3') : key);
         auto d = db.authenticate(str(r, "token"));
-        if (web)
-            d.public_key = "04" + string(128, '3');
         hub.attach(p, d);
         return p;
     };

@@ -20,6 +20,7 @@ struct Edge {
 struct Peer {
     Device device;
     bool allow{}, ready{}, locked{}, lock_access{};
+    string desktop;
     string assistance;
     int64_t assist_until{};
     int network{};
@@ -79,6 +80,8 @@ public:
 
     int stun_port{};
     string stun_server, stun_address;
+
+    void update_stun(string address);
 
     string stun_endpoint_name() const {
         if (!stun_server.empty())

@@ -12,19 +12,21 @@ class LocalPort {
 public:
     int port{};
 
-    LocalPort() {
+    explicit LocalPort(bool start = true) {
         sockaddr_in endpoint{};
         endpoint.sin_family = AF_INET;
         endpoint.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(s != INVALID_SOCKET &&
                   bind(s, reinterpret_cast<sockaddr*>(&endpoint), sizeof(endpoint)) == 0 &&
-                  listen(s, 8) == 0,
+                  (!start || listen(s, 8) == 0),
               "test service");
         int n = sizeof(endpoint);
         check(getsockname(s, reinterpret_cast<sockaddr*>(&endpoint), &n) == 0, "test service port");
         port = ntohs(endpoint.sin_port);
     }
+
+    void open() { check(listen(s, 8) == 0, "late service"); }
 
     ~LocalPort() { closesocket(s); }
 };
@@ -111,25 +113,16 @@ void user_profile() {
               restored.token.empty() && !restored.allow,
           "stable identity without remembered login");
     check(Profile::device("https://other.example", p.user).device_key != p.device_key, "origin isolation");
-    restored.trusted["peer"] = {{"key", "test"}, {"control", true}};
-    check(restored.saved_control("peer", "test", false) == true &&
-              !restored.saved_control("peer", "test", true).has_value(),
-          "normal grant cannot expand to elevated control");
-    restored.trusted["peer"]["administrator"] = true;
-    check(restored.saved_control("peer", "test", true) == true &&
-              !restored.saved_control("peer", "changed", true).has_value(),
-          "admin grants remain bound to peer identity");
-    restored.trusted["peer"]["control"] = false;
-    check(restored.saved_control("peer", "test", true) == false, "view-only grant");
+    restored.lock_access = true;
     restored.bind("0123456789abcdef");
-    check(restored.trusted.empty() && restored.tunnels.empty(), "removed device inherited permissions");
-    check(restored.ice_policy == "system" && restored.stun_server.empty(), "new identity inherited routes");
+    check(!restored.lock_access && restored.tunnels.empty(), "removed device inherited permissions");
+    check(restored.ice_policy == "auto" && restored.stun_server.empty(), "new identity inherited routes");
 }
 
 void recovery(const string& url, const string& password) {
     auto endpoint = Endpoint::from(url);
     check(!endpoint.tls && endpoint.host == L"127.0.0.1", "Loopback test only");
-    LocalPort local;
+    LocalPort local(false);
     auto label = "site-" + utf8(random_name()).substr(0, 8);
     string token, public_key;
     {
@@ -145,14 +138,22 @@ void recovery(const string& url, const string& password) {
         token = rt.profile.token;
         public_key = rt.profile.identity.public_key;
         rt.publish(label, Target{"127.0.0.1", local.port}, "http", false, "");
-        app.wait([&] { return app.published(label); });
+        app.wait([&] { return !rt.publishing; });
         check(Profile::load().tunnels.size() == 1, "route not saved");
         auto saved = Profile::load().tunnels.front();
         auto code = str(saved, "access");
         auto id = str(saved, "id");
         check(hex_id(code, 32), "protected defaults");
+        app.wait([&] { return rt.route_health(id) == "refused"; });
+        check(!app.published(label), "premature activation");
         rt.pause_route(saved);
-        app.wait([&] { return !app.published(label); });
+        app.wait([&] {
+            for (const auto& route : rt.state.at("tunnels"))
+                if (str(route, "id") == id)
+                    return flag(route, "paused");
+            return false;
+        });
+        check(rt.route_health(id).empty(), "paused retry still scheduled");
         check(!Profile::load().target(id).empty(), "paused configuration retained");
         rt.publish(label, Target{"127.0.0.1", local.port}, "http", false, "", id, true);
         app.wait([&] { return !rt.publishing; });
@@ -160,7 +161,11 @@ void recovery(const string& url, const string& password) {
         check(!updated.empty() && str(updated, "access") != code, "rotation");
         updated["paused"] = true;
         rt.pause_route(updated);
+        app.wait([&] { return rt.route_health(id) == "refused"; });
+        local.open();
         app.wait([&] { return app.published(label); });
+        check(rt.route_health(id).empty(), "stale probe result");
+        std::cout << "PASS: save before startup, pause, edit and automatic activation" << std::endl;
         {
             // Simulate a broken link by replacing the server-side connection.
             Wire duplicate(endpoint, false);

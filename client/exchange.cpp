@@ -89,14 +89,14 @@ void Runtime::offer(std::shared_ptr<Transfer> pending) {
 }
 
 void Runtime::share_menu(HWND owner) {
-    if (choosing || !verified || locked || local_locked || authenticating() || !accessible_desktop())
+    if (choosing || !verified || locked || blocked() || authenticating() || !accessible_desktop())
         return;
     auto current = transfer;
     auto channel = remote.load();
     if (!channel)
         return;
     auto valid = [&] {
-        return remote.load() == channel && current == transfer && verified && !locked && !local_locked &&
+        return remote.load() == channel && current == transfer && verified && !locked && !blocked() &&
                !authenticating() && accessible_desktop();
     };
     choosing = true;
@@ -163,7 +163,7 @@ void Runtime::exchange_event(const Json& j) {
     if (!channel || !hex_id(id))
         return;
     if (kind == "offer") {
-        if (transfer || choosing || locked || local_locked || authenticating() ||
+        if (transfer || choosing || locked || blocked() || authenticating() ||
             !(transfer = Transfer::offer(j))) {
             channel->tell({{"kind", "cancel"}, {"id", id}}, true);
             return;

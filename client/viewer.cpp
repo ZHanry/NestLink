@@ -32,7 +32,8 @@ void Viewer::open(const wstring& peer, std::function<void(Json)> send, std::func
 }
 
 void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
-                  bool can_unlock, bool active, const wstring& transfer) {
+                  bool can_unlock, bool active, const wstring& transfer, const string& state) {
+    desktop = state;
     share = transfer;
     unlock = can_unlock;
     authenticating = active;
@@ -141,11 +142,13 @@ void Viewer::paint(HDC dc) {
     if (!picture.width) {
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
         canvas.text({0, 0, width, bounds.bottom / scale},
-                    recovering         ? L"网络暂时中断，正在恢复会话…"
-                    : authenticating   ? L"请在 Windows 远程桌面窗口中完成身份验证"
-                    : locked && unlock ? L"对方已锁屏，请使用对方电脑的 Windows 凭据登录"
-                    : locked           ? L"对方已锁屏或处于安全桌面，解锁后自动继续"
-                                       : L"正在等待对方的画面…",
+                    recovering             ? L"网络暂时中断，正在恢复会话…"
+                    : authenticating       ? L"请在 Windows 远程桌面窗口中完成身份验证"
+                    : locked && unlock     ? L"对方已锁屏，请使用对方电脑的 Windows 凭据登录"
+                    : desktop == "secure"  ? L"请在对方电脑完成系统确认，随后自动继续"
+                    : desktop == "display" ? L"暂时无法获取显示画面，正在重试"
+                    : locked               ? L"对方电脑已锁屏，解锁后自动继续"
+                                           : L"正在等待对方的画面…",
                     16, white, false, Align::center);
     }
     if (locked && unlock && !authenticating && !recovering) {

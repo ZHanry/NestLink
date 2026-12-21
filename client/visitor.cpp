@@ -4,7 +4,6 @@
 
 namespace nl::win {
 namespace {
-constexpr Box remember_box{22, 136, 342, 31};
 constexpr Box reject_box{22, 184, 88, 38};
 constexpr Box view_box{120, 184, 108, 38};
 constexpr Box allow_box{238, 184, 124, 38};
@@ -13,7 +12,7 @@ int action_at(HWND window, LPARAM pos) {
     auto scale = GetDpiForWindow(window) / 96.f;
     auto x = GET_X_LPARAM(pos) / scale, y = GET_Y_LPARAM(pos) / scale;
     int index = 0;
-    for (auto& area : {remember_box, reject_box, view_box, allow_box}) {
+    for (auto& area : {reject_box, view_box, allow_box}) {
         ++index;
         if (area.contains(x, y))
             return index;
@@ -27,7 +26,6 @@ void Window::show_visitor(bool on) {
         DestroyWindow(std::exchange(visitor, nullptr));
     if (!on || testing)
         return;
-    remember_visitor = false;
     visitor_down = 0;
     visitor_deadline = Clock::now() + 32s;
     RECT work{};
@@ -61,14 +59,7 @@ void Window::paint_visitor(Canvas& c) {
                                  : L"允许操作后，对方可以看到屏幕并使用键盘和鼠标。",
            12.5f, runtime.administrator ? amber : mid);
     c.text({22, 105, 341, 24}, L"请与对方核对安全码   " + wide(runtime.fingerprint()), 12.5f, purple, true);
-    if (runtime.can_trust()) {
-        c.rect({22, 143, 17, 17}, remember_visitor ? purple : white, 4);
-        c.stroke({22, 143, 17, 17}, remember_visitor ? purple : muted, 4);
-        if (remember_visitor)
-            c.icon(Icon::check, 23, 144, 15, white);
-        c.text({48, 136, 318, 31}, L"记住这台设备，以后按本次权限自动接入", 12.5f, ink);
-    } else
-        c.text(remember_box, L"本次授权仅适用于当前会话", 13, amber);
+    c.text({22, 136, 342, 31}, L"本次授权仅适用于当前会话", 13, amber);
     for (auto& box : {reject_box, view_box})
         c.stroke(box, line, 8, 1.2f);
     c.text(reject_box, L"拒绝", 14, red, true, Align::center);
@@ -105,14 +96,8 @@ LRESULT CALLBACK Window::visitor_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) 
             if (item == 0 || item != action_at(wnd, lp) || !local ||
                 self->runtime.call != CallState::invited || Clock::now() >= self->visitor_deadline)
                 return 0;
-            if (item == 1) {
-                if (self->runtime.can_trust())
-                    self->remember_visitor = !self->remember_visitor;
-                InvalidateRect(wnd, nullptr, FALSE);
-            } else {
-                self->show_visitor(false);
-                self->runtime.answer(item != 2, item == 4, self->remember_visitor);
-            }
+            self->show_visitor(false);
+            self->runtime.answer(item != 1, item == 3);
             return 0;
         }
         if (msg == WM_PAINT) {

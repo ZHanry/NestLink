@@ -706,16 +706,53 @@ int main() {
         }
         CHECK(utf8(wide("中文")) == "中文");
         CHECK(!reachable(Target{"127.0.0.1", 0}));
-        CHECK(Target::from("3000")->display() == "127.0.0.1:3000");
+        auto v6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        if (v6 != INVALID_SOCKET) {
+            sockaddr_in6 loopback6{};
+            loopback6.sin6_family = AF_INET6;
+            loopback6.sin6_addr = in6addr_loopback;
+            int n = sizeof(loopback6);
+            CHECK(bind(v6, reinterpret_cast<sockaddr*>(&loopback6), n) == 0);
+            CHECK(getsockname(v6, reinterpret_cast<sockaddr*>(&loopback6), &n) == 0);
+            CHECK(listen(v6, 4) == 0);
+            auto port = ntohs(loopback6.sin6_port);
+            CHECK(reachable({"::1", port}));
+            CHECK(reachable({"localhost", port}));
+            CHECK(!reachable({"127.0.0.1", port}));
+            closesocket(v6);
+        }
+        CHECK(Target::from("3000")->display() == "localhost:3000");
+        string protocol = "http";
+        CHECK(Target::from(" HTTPS://LOCALHOST:8443/ ", &protocol)->display() == "localhost:8443");
+        CHECK(protocol == "https" && Target::from("http://192.168.1.1/")->port == 80);
+        CHECK(Target::from("https://[::1]")->display() == "[::1]:443");
+        protocol = "udp";
+        CHECK(!Target::from("http://localhost", &protocol));
         for (auto valid :
              {"10.10.1.13:80", "172.16.0.1:1", "172.31.0.1:65535", "192.168.1.25:3000", "127.0.0.1:4000"}) {
             auto target = Target::from(valid);
             CHECK(target && target->display() == valid);
         }
-        for (auto invalid :
-             {"", ":80", "0", "65536", "example.test:80", "127.1:80", "0.0.0.0:80", "127.0.0.2:80",
-              "1.1.1.1:80", "172.32.0.1:80", "172.15.0.1:80", "192.169.0.1:80", "169.254.169.254:80",
-              "192.168.01.1:80", "192.168.1.1:80/", "http://192.168.1.1:80", "::1:80"})
+        for (auto invalid : {"",
+                             ":80",
+                             "0",
+                             "65536",
+                             "example.test:80",
+                             "127.1:80",
+                             "0.0.0.0:80",
+                             "127.0.0.2:80",
+                             "1.1.1.1:80",
+                             "172.32.0.1:80",
+                             "172.15.0.1:80",
+                             "192.169.0.1:80",
+                             "169.254.169.254:80",
+                             "192.168.01.1:80",
+                             "192.168.1.1:80/",
+                             "http://192.168.1.1:80/a",
+                             "http://user@localhost",
+                             "http://127.0.0.1?x",
+                             "[::2]:80",
+                             "::1:80"})
             CHECK(!Target::from(invalid));
         auto url = setting(L"NESTLINK_TEST_URL");
         auto fixture = setting(L"NESTLINK_TLS_FIXTURE");

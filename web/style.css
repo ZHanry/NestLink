@@ -115,7 +115,14 @@ dialog button.wide { justify-content: space-between; margin-top: 12px }
 .viewer-bar button { min-height: 32px; padding: 6px 13px }
 #frame-status { color: #dedfee; font-size: 13px }
 .stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; grid-template: minmax(0,1fr) / minmax(0,1fr) }
-canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; outline: none; cursor: crosshair }
+#viewer.immersive { background: black }
+#viewer.immersive .viewer-bar {
+  position: absolute; inset: 0 0 auto; z-index: 3; visibility: hidden; pointer-events: none;
+  transform: translateY(-100%); box-shadow: 0 6px 20px #0004;
+}
+#viewer.immersive.show-tools .viewer-bar { visibility: visible; pointer-events: auto; transform: translateY(0) }
+#viewer.immersive .stage { width: 100%; height: 100% }
+canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; outline: none; cursor: default }
 #toast { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); z-index: 10; padding: 13px 20px; color: white; background: #25263b; box-shadow: 0 12px 40px #25263b24; border-radius: 12px; max-width: 92vw; width: max-content }
 @media (max-width: 800px) {
   .intro { display: none }
@@ -159,6 +166,15 @@ canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; out
 }
 
 #remote-actions { margin: -7px 0 20px; justify-content: flex-end }
+#windows-open { position: absolute; top: calc(50% + 36px) }
+#windows {
+  position: absolute; z-index: 1; width: min(390px, calc(100% - 32px)); max-height: calc(100% - 24px);
+  padding: 24px; background: white; color: #202136; display: grid; gap: 14px; overflow: auto;
+}
+#windows h2 { margin: 0; font-size: 21px }
+#windows p, #windows small, #windows-status { color: var(--muted); line-height: 1.5; overflow-wrap: anywhere }
+#windows .actions { justify-content: flex-end }
+#windows-status { font-size: 13px }
 #cover { position: absolute; padding: 15px; color: #eee9ff; text-align: center; pointer-events: none }
 #access { color: #e4defc; font-size: 13px }
 #access.direct { color: #a7ecd4 }
@@ -179,6 +195,8 @@ canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; out
 #quality-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 6px; padding: 12px 6px; background: #191a2d; border-radius: 10px; text-align: center }
 #quality-metrics small { display: block; font-size: 12px; color: #c1bfd7 }
 #quality-metrics b { font-size: 15px }
+#technical { margin: 12px 0 }
+#technical summary { cursor: pointer; font-size: 13px; color: #e5e1ff }
 #quality-details { margin: 13px 0 10px; font-size: 12.5px }
 #quality-details div { align-items: baseline; padding: 3px 0 }
 #quality-details dt { flex-shrink: 0; color: #c1bfd7 }

@@ -210,6 +210,7 @@ void Runtime::tick() {
         }
     }
     tick_call();
+    probe_routes();
     if (auto active = mesh.load(); active && active->tick())
         notify({{"op", "connectivity"}});
     std::erase_if(streams, [](auto& p) { return p.expired(); });

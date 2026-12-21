@@ -34,7 +34,7 @@ void Window::draw_remote(Box b) {
     auto allow = runtime.profile.allow;
     canvas.rect({tx - 18, mid_y - 26, 1, 52}, 0xd2ceef);
     canvas.text({tx + 2, mid_y - 27, 150, 25}, L"允许远程控制本机", 13.5f, ink, true);
-    canvas.text({tx + 2, mid_y + 3, 156, 22}, allow ? L"新设备需要确认" : L"已暂停接收连接", 12, mid);
+    canvas.text({tx + 2, mid_y + 3, 156, 22}, allow ? L"同账号可直接操作" : L"已暂停接收连接", 12, mid);
     Box toggle{b.right() - 65, mid_y - 12, 42, 24};
     canvas.rect(toggle, allow ? purple : 0xaaaec2, 12);
     canvas.circle(toggle.x + (allow ? 30 : 12), mid_y, 9, white);
@@ -71,26 +71,23 @@ void Window::draw_remote(Box b) {
         auto id = str(row, "id");
         bool online = runtime.online() && flag(row, "online");
         bool locked = flag(row, "locked"), unlock = flag(row, "lockAccess");
-        bool trusted = runtime.profile.trusted.contains(id);
         bool enabled = online && flag(row, "allow") && !flag(row, "busy") && (!locked || unlock) &&
                        runtime.call == CallState::idle;
-        wstring label = !runtime.online()     ? L"状态未知"
-                        : !online             ? L"离线"
-                        : !flag(row, "allow") ? L"已暂停远控"
-                        : flag(row, "busy")   ? L"正在使用"
-                        : locked              ? (unlock ? L"已锁屏 · 需授权" : L"等待对方解锁")
-                                              : L"在线";
-        if (trusted && !locked)
-            label += flag(runtime.profile.trusted[id], "control") ? L" · 可控制本机" : L" · 可查看本机";
-        auto space = trusted ? 277.f : 163.f;
+        wstring label = !runtime.online()                  ? L"状态未知"
+                        : !online                          ? L"离线"
+                        : !flag(row, "allow")              ? L"已暂停远控"
+                        : flag(row, "busy")                ? L"正在使用"
+                        : str(row, "desktop") == "secure"  ? L"等待本机确认"
+                        : str(row, "desktop") == "display" ? L"正在恢复显示"
+                        : locked                           ? (unlock ? L"已锁屏 · 可登录" : L"等待对方解锁")
+                                                           : L"在线";
+        constexpr auto space = 163.f;
         card({x, y, w, 76}, 12);
         canvas.rect({x + 18, y + 17, 42, 42}, online ? 0xf0edff : backdrop, 11);
         canvas.icon(Icon::monitor, x + 28, y + 27, 22, online ? purple : muted);
         canvas.text({x + 76, y + 13, w - space - 76, 24}, wide(str(row, "name")), 15, ink, true);
         canvas.circle(x + 80, y + 51, 3.3f, online ? 0x18ae7e : 0xb1b4c8);
         canvas.text({x + 91, y + 39, w - space - 91, 23}, label, 12.5f, online ? green : muted);
-        if (trusted)
-            button({b.right() - 264, y + 20, 106, 36}, "untrust:" + id, L"撤销授权", Style::quiet);
         button({b.right() - 148, y + 20, 86, 36}, "ask:" + id, L"连接", Style::primary, {}, enabled);
         if (runtime.online())
             action_icon({b.right() - 48, y + 21, 34, 34}, "forget:" + id, Icon::trash, muted);
@@ -99,9 +96,7 @@ void Window::draw_remote(Box b) {
     end_list(body);
 }
 
-static wstring share_status(const Json& route) {
-    auto health = str(route, "health");
-    int status = number(route, "status");
+static wstring share_status(const string& health, int status = 0) {
     if (health == "checking")
         return L"正在检查…";
     if (health == "http")
@@ -109,6 +104,10 @@ static wstring share_status(const Json& route) {
                std::to_wstring(status);
     if (health == "connected")
         return L"内网 TCP 可连接";
+    if (health == "refused")
+        return L"端口未监听，自动重试";
+    if (health == "local_timeout")
+        return L"内网连接超时";
     if (health == "unreachable")
         return L"请检查内网服务或防火墙";
     if (health == "udp")
@@ -145,16 +144,19 @@ void Window::draw_tunnels(Box b) {
         bool active = runtime.online() && flag(route, "active"), paused = flag(route, "paused");
         bool local = device == runtime.profile.id, web = website(protocol),
              guarded = flag(route, "protected");
+        bool online = local;
         wstring owner = local ? L"本机" : L"其他设备";
         if (!local)
             for (auto& d : list(runtime.state, "devices"))
-                if (str(d, "id") == device)
+                if (str(d, "id") == device) {
                     owner = wide(str(d, "name"));
+                    online = flag(d, "online");
+                }
         auto url = public_address(route, str(runtime.state, "domain"));
         auto target = runtime.profile.target(id);
         auto endpoint = target.empty()
                             ? L"端口 " + std::to_wstring(number(route, "port"))
-                            : wide(str(target, "host")) + L":" + std::to_wstring(number(target, "port"));
+                            : wide(Target{str(target, "host"), number(target, "port")}.display());
         auto scope = guarded ? (web ? L"访问码保护" : L"指定 IP") : L"完全公开";
         auto r = b.right();
         card({x, y, w, 143}, 13);
@@ -168,7 +170,8 @@ void Window::draw_tunnels(Box b) {
              !runtime.online() ? L"状态未知"
              : paused          ? L"已暂停"
              : active          ? L"转发中"
-                               : L"未连接",
+             : online          ? L"等待服务"
+                               : L"设备离线",
              active ? green : muted, active ? mint : backdrop);
         if (runtime.online())
             action_icon({r - 52, y + 14, 32, 32}, "stop_route:" + id, Icon::trash, red);
@@ -189,10 +192,12 @@ void Window::draw_tunnels(Box b) {
                 control("check_route", L"检查", 58);
         }
         auto text = !runtime.online()         ? L"重连后刷新"
-                    : active                  ? share_status(route)
+                    : active                  ? share_status(str(route, "health"), number(route, "status"))
                     : paused                  ? L"恢复后沿用原地址"
                     : local && target.empty() ? L"请编辑并确认目标"
-                                              : L"等待设备上线";
+                    : !online                 ? L"等待设备上线"
+                    : runtime.route_health(id).empty() ? L"服务就绪后自动转发"
+                                                       : share_status(runtime.route_health(id));
         canvas.text({at, y + 94, r - 16 - at, 34}, text, 12.5f, mid, false, Align::right);
         y += 157;
     }
@@ -258,7 +263,7 @@ void Window::draw_modal() {
               : modal == Modal::history    ? 442.f
               : modal == Modal::publish    ? 462.f
               : modal == Modal::create     ? 300.f
-              : modal == Modal::quality    ? 490.f
+              : modal == Modal::quality    ? (show_diagnostics ? 500.f : 288.f)
               : modal == Modal::connection ? 436.f
               : modal == Modal::settings   ? 474.f
                                            : 254.f;
@@ -282,16 +287,18 @@ void Window::draw_modal() {
     switch (modal) {
         case Modal::quality: {
             title = L"连接质量";
+            button({x + w - 208, y + 23, 134, 30}, "details", show_diagnostics ? L"收起诊断" : L"详细诊断",
+                   Style::quiet);
             auto rows = runtime.quality();
             canvas.rect({x + 30, y + 68, w - 60, 108}, backdrop, 10);
-            for (size_t i = 0; i < rows.size(); ++i) {
+            for (size_t i = 0; i < rows.size() && (show_diagnostics || i < 7); ++i) {
                 const auto& [name, value] = rows[i];
                 if (i < 6) {
                     float left = x + 30 + (i % 3) * 162.f, top = y + 73 + (i / 3) * 50.f;
                     canvas.text({left, top, 162, 20}, name, 12, mid, false, Align::center);
                     canvas.text({left, top + 20, 162, 25}, value, 16, ink, true, Align::center);
                 } else {
-                    float top = y + 184 + (i - 6) * 20.5f;
+                    float top = y + 184 + (i - 6) * 19.5f;
                     canvas.text({x + 32, top, 136, 22}, name, 13, mid);
                     canvas.text({x + 166, top, w - 198, 22}, value, 13, i == 6 ? purple_dark : ink, i == 6,
                                 Align::right);
@@ -382,9 +389,12 @@ void Window::draw_modal() {
                    startup ? L"随 Windows 登录启动　·　已开启" : L"随 Windows 登录启动　·　已关闭",
                    startup ? Style::quiet : Style::normal);
             button({x + 30, y + 279, w - 60, 40}, "lock_access",
-                   runtime.profile.lock_access ? L"锁屏连接　·　已开启" : L"锁屏连接　·　已关闭",
+                   runtime.preparing_logon       ? L"正在启用 Windows 身份验证…"
+                   : runtime.profile.lock_access ? L"锁屏连接　·　已开启"
+                                                 : L"锁屏连接　·　已关闭",
                    runtime.profile.lock_access ? Style::quiet : Style::normal, Icon::lock,
-                   runtime.call == CallState::idle || runtime.profile.lock_access);
+                   !runtime.preparing_logon &&
+                       (runtime.call == CallState::idle || runtime.profile.lock_access));
             const auto& policy = runtime.profile.ice_policy;
             auto mode = policy == "system"  ? L"跟随系统"
                         : policy == "auto"  ? L"多网卡择优"
@@ -474,9 +484,9 @@ void Window::draw_modal() {
             accept = L"发起协助";
             break;
         case Modal::waiting:
-            title = L"正在等待对方确认";
-            body = L"已向 " + wide(runtime.peer) + L" 发送请求。请与对方核对安全码。\n\n" +
-                   wide(runtime.fingerprint());
+            title = runtime.temporary ? L"正在等待对方确认" : L"正在连接";
+            body = runtime.temporary ? L"请与对方核对安全码。\\n\\n" + wide(runtime.fingerprint())
+                                     : L"正在与 " + wide(runtime.peer) + L" 建立安全连接…";
             break;
         case Modal::none:
             return;
