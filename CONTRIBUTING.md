@@ -14,6 +14,8 @@
 
 尽量沿用现有连接和状态机。断线后只有双方仍允许的状态才可恢复。会话权限、设备身份、账号令牌分别检查。新增流量类型时为消息长度、队列、并发、取消和空闲时间设置边界。提交前检查 `git diff --check`，C++ 使用根目录的 `.clang-format`。请勿提交本地令牌、密钥、数据库、安装包、用户截图或日志。
 
+浏览器的 Windows 登录功能位于 [browser-login](browser-login)。构建阶段使用 Rust 和 wasm-bindgen 生成一份静态模块，由两种服务器架构共用。生产环境不运行 Rust 工具链或独立 RDP 网关。
+
 ## Windows x64
 
 使用 Visual Studio 2022 C++ 生成工具、Windows SDK、CMake 和 PowerShell 7。首次构建联网获取固定版本的 JSON 头文件、libdatachannel、Wintun 和 Inno Setup。脚本核对下载摘要，验证 Wintun 与默认编译器安装程序签名。
@@ -40,7 +42,12 @@ $bin = "build/win/client/Release"
 
 ~~~sh
 sudo apt-get update
-sudo apt-get install -y g++ cmake ninja-build libboost-dev libssl-dev libsqlite3-dev nlohmann-json3-dev python3-websockets caddy
+sudo apt-get install -y g++ cmake ninja-build libboost-dev libssl-dev libsqlite3-dev nlohmann-json3-dev python3-websockets caddy clang llvm
+# 预先安装 rustup
+rustup toolchain install 1.96.0 --profile minimal --target wasm32-unknown-unknown
+export RUSTUP_TOOLCHAIN=1.96.0
+cargo install --locked --version 0.2.129 wasm-bindgen-cli --bin wasm-bindgen
+bash browser-login/build.sh
 cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/linux --parallel 2
 ctest --test-dir build/linux --output-on-failure
@@ -103,6 +110,7 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 | --- | --- |
 | `--multipath --fallback --full-size` | 允许在测试机的物理接口和系统路径竞选，主动关闭选中通道，确认回退并重新直连，核对完整文件。 |
 | `--pinned --fallback` | 仅使用本机第一张可用物理网卡，检查选中的是该接口、断开后仍能中继并重试。 |
+| `--multipath --late-offer` | 第一条路径失败后延迟送达第二份连接描述，验证同一轮内仍能直连。 |
 | `--motion` | 连续 H.264 视频中漏发参考帧，验证 WebCodecs 请求关键帧、继续绘制且不出现遮屏。可与 `--fallback` 合用，在运动中关闭数据通道并统计中继与重连后的绘制帧数。 |
 | `--mapped --late --motion` | 仅交换端口转换后的反射候选，双方发包后才允许 UDP 通过，候选延迟 4.7 秒后验证连接和连续画面。 |
 | `--mapped --fallback` | 让既有 UDP 映射静默失效，验证中继回退和双方新端口上的再次直连。 |
@@ -125,6 +133,8 @@ python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 ~~~
 
 长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.264 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
+
+浏览器验收会验证证书不匹配、拒绝降级和 CredSSP 初始交换。仅在一次性 Linux 测试机上安装 `freerdp3-shadow-x11 winpr3-utils xvfb x11-utils x11-xserver-utils` 并设置 `NESTLINK_TEST_RDP=1` 可测试完整的 NLA、画面、输入和退出。测试固定创建独立的虚拟显示器和临时账户，用随机回环端口，结束后清理。见 [rdp_fixture.py](tests/rdp_fixture.py)。
 
 ## 安装验证
 
