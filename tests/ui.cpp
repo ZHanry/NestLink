@@ -282,6 +282,13 @@ struct ScreenTest {
                                                           {"received", 3},
                                                           {"global6", 1},
                                                           {"checks", 9},
+                                                          {"sent", 8},
+                                                          {"toMapped", 4},
+                                                          {"socketMatch", 1},
+                                                          {"firstMs", 120},
+                                                          {"lastMs", 6153},
+                                                          {"otherPort", "secret"},
+                                                          {"sameExit", 1},
                                                           {"requests", 0},
                                                           {"responses", 0},
                                                           {"interface", "secret"},
@@ -311,7 +318,10 @@ struct ScreenTest {
                   stats.find(L"被控端 3/4") != wstring::npos && stats.find(L"1.4%") != wstring::npos &&
                   stats.find(L"WLAN") != wstring::npos && stats.find(L"host / srflx") != wstring::npos &&
                   stats.find(L"H.264") != wstring::npos && stats.find(L"公网 IPv6") != wstring::npos &&
-                  stats.find(L"9/0/0") != wstring::npos && stats.find(L"65535") == wstring::npos,
+                  stats.find(L"本地端口一致") != wstring::npos && stats.find(L"8/4") != wstring::npos &&
+                  stats.find(L"120–6153 ms") != wstring::npos &&
+                  stats.find(L"映射地址相同") != wstring::npos && stats.find(L"9/0/0") != wstring::npos &&
+                  stats.find(L"65535") == wstring::npos,
               "whitelisted quality export");
         app.event({{"op", "call_closed"}});
         check(app.modal == Modal::none, "close quality panel with session");

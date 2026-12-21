@@ -115,6 +115,8 @@ std::vector<Interface> network_interfaces() {
             continue;
         Interface card;
         card.id = a->AdapterName;
+        card.index = a->IfIndex;
+        card.index6 = a->Ipv6IfIndex;
         card.name = a->FriendlyName;
         card.kind = interface_type(*a);
         if (a->FirstGatewayAddress)
@@ -181,7 +183,41 @@ unsigned IceOptions::route_index() const {
     return GetBestInterface(address.s_addr, &index) == NO_ERROR ? index : 0;
 }
 
-std::vector<IcePath> IceOptions::paths(unsigned rotation) const {
+bool IceOptions::refresh(std::vector<Interface> current, unsigned old_route, unsigned new_route) {
+    // Friendly names, metric changes and unrelated virtual adapters must not
+    // cancel working ICE checks or refill the retry budget every five seconds.
+    const bool system = policy == "auto" || policy == "system";
+    auto sources = [&](const auto& cards, unsigned route) {
+        std::set<std::tuple<string, string, string, unsigned, unsigned>> result;
+        for (const auto& card : cards) {
+            bool relevant =
+                system ? (route && card.index == route) || ((policy == "auto" || !route) && card.physical())
+                       : card.id == policy;
+            if (relevant)
+                result.emplace(card.id, card.address, card.ipv6, card.index, card.index6);
+        }
+        return result;
+    };
+    bool changed =
+        (system && old_route != new_route) || sources(interfaces, old_route) != sources(current, new_route);
+    interfaces = std::move(current);
+    return changed;
+}
+
+int IceOptions::single_family() const {
+    // A system socket is unbound, but it cannot produce a usable global
+    // IPv6 candidate on a machine with only IPv4 addresses (or vice versa).
+    bool v4 = false, v6 = false;
+    for (const auto& card : interfaces) {
+        if (policy != "auto" && policy != "system" && policy != card.id)
+            continue;
+        v4 |= !card.address.empty();
+        v6 |= !card.ipv6.empty();
+    }
+    return v4 == v6 ? 0 : v4 ? 4 : 6;
+}
+
+std::vector<IcePath> IceOptions::paths(unsigned rotation, int peer_family) const {
     std::vector<IcePath> result;
     string stun = stun_endpoint(server) ? "stun:" + server : "";
     string numeric = stun;
@@ -201,12 +237,12 @@ std::vector<IcePath> IceOptions::paths(unsigned rotation) const {
         for (auto& card : interfaces) {
             if (policy == "auto" ? !card.physical() : policy != card.id)
                 continue;
-            if (!card.address.empty())
-                result.push_back({card.address, card.kind, card.physical() ? numeric : stun});
+            if (peer_family != 6 && !card.address.empty())
+                result.push_back({card.address, card.kind, card.physical() ? numeric : stun, card.index});
             // The configured STUN endpoint is IPv4. A global IPv6 host candidate
             // can be checked directly and must not query it through a v6-only bind.
-            if (!card.ipv6.empty())
-                result.push_back({card.ipv6, card.kind, ""});
+            if (peer_family != 4 && !card.ipv6.empty())
+                result.push_back({card.ipv6, card.kind, "", card.index6});
         }
     }
     if (policy == "auto") {
@@ -225,7 +261,7 @@ std::vector<IcePath> IceOptions::paths(unsigned rotation) const {
         result.resize(2);
     }
     if (policy == "system" || policy == "auto")
-        result.push_back({"", "system", stun});
+        result.push_back({"", "system", stun, 0, single_family()});
     // A missing pinned adapter must never silently switch to a different one.
     return result;
 }

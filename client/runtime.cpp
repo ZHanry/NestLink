@@ -203,11 +203,8 @@ void Runtime::tick() {
     auto now = Clock::now();
     if ((remote.load() || mesh.load()) && now >= check_interfaces) {
         check_interfaces = now + 5s;
-        auto current = network_interfaces();
-        if (ice.interfaces != current || route_index != ice.route_index()) {
-            ice.interfaces = std::move(current);
-            update_ice(true);
-        }
+        if (ice.refresh(network_interfaces(), route_index, ice.route_index()))
+            update_ice(IceChange::network);
     }
     tick_call();
     probe_routes();

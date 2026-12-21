@@ -108,6 +108,7 @@ void Runtime::unpublish(const string& id) {
 }
 
 void Runtime::stop_tunnels(const string& id) {
+    standby.cancel();
     if (id.empty())
         pending_routes.clear();
     else
@@ -247,15 +248,21 @@ void Runtime::open_stream(const Json& j) {
         return;
     auto& routes = state["tunnels"];
     if (std::none_of(routes.begin(), routes.end(), [&](const Json& row) {
-            return str(row, "id") == id && flag(row, "active") && !flag(row, "paused");
+            return str(row, "id") == id && str(row, "device") == profile.id &&
+                   str(row, "revision") == str(local, "revision") &&
+                   str(row, "protocol") == str(local, "protocol") && flag(row, "active") &&
+                   !flag(row, "paused");
         }))
         return;
     auto stream = std::make_shared<Tunnel>(id);
     streams.push_back(stream);
     Target target{str(local, "host"), number(local, "port"), flag(local, "originTls")};
-    tasks.start([this, ticket, stream, target, protocol = str(local, "protocol"), url = profile.address,
-                 g = generation.load()] {
-        if (!stream->run(Endpoint::from(url), ticket, target, protocol))
+    auto ep = Endpoint::from(profile.address);
+    auto protocol = str(local, "protocol");
+    auto pending = standby.take(tasks, ep, protocol);
+    tasks.start([this, ticket, stream, target, protocol, ep, pending = std::move(pending),
+                 g = generation.load()]() mutable {
+        if (!stream->run(ep, ticket, target, protocol, std::move(pending)))
             post([this, g] {
                 if (generation == g)
                     error("unreachable");

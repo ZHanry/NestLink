@@ -150,6 +150,9 @@ struct DirectCall {
         if (int port = decimal(setting(L"NESTLINK_TEST_MAPPING_PORT")); nl::port(port)) {
             options.server = "127.0.0.1:" + std::to_string(port);
             options.dns = "literal";
+            options.policy = "loop";
+            options.interfaces = {{"loop", "127.0.0.1", "ethernet", "", L"Fixture", 8}};
+            options.interfaces.front().index = 1;
             host_signals.emplace(a.identity, b.identity.public_key, context, a.id, b.id);
             viewer_signals.emplace(b.identity, a.identity.public_key, context, b.id, a.id);
         }
@@ -171,7 +174,11 @@ struct DirectCall {
             for (auto info : {host.diagnostics(), viewer.diagnostics()}) {
                 auto path = info.at("paths").at(0);
                 CHECK(number(info, "round") == 3 && str(info, "stun") == "mapped" &&
-                      number(path, "added") > 0 && number(path, "checks") > 0 &&
+                      number(path, "added") > 0 && number(path, "checks") > 0 && flag(path, "pinned") &&
+                      number(path, "socketMatch") == 1 && number(path, "sent") == number(path, "checks") &&
+                      number(path, "toMapped") > 0 && number(path, "sameExit") == 1 &&
+                      number(path, "datagrams") == 0 && number(path, "afterPeer") == 1 &&
+                      number(path, "firstMs") >= 0 && number(path, "lastMs") > number(path, "firstMs") &&
                       number(path, "requests") == 0 && number(path, "responses") == 0 &&
                       !flag(path, "nominated") && !flag(path, "open"));
             }
@@ -180,7 +187,7 @@ struct DirectCall {
         }
         CHECK(host.direct() && viewer.direct());
         if (host_signals) {
-            bool changed = false;
+            bool changed = false, other_port = false;
             for (auto info : {host.diagnostics(), viewer.diagnostics()}) {
                 auto remote = str(info, "pairRemote");
                 CHECK(str(info, "stun") == "mapped" && (remote == "srflx" || remote == "prflx") &&
@@ -188,10 +195,17 @@ struct DirectCall {
                 auto path = info.at("paths").at(0);
                 CHECK(flag(path, "selected") && number(path, "checks") > 0 &&
                       number(path, "requests") > 0 && number(path, "responses") > 0 &&
-                      number(path, "succeeded") > 0);
+                      number(path, "succeeded") > 0 && number(path, "datagrams") > 0 &&
+                      number(path, "sent") > 0 && number(path, "sameExit") == 1 && flag(path, "pinned") &&
+                      number(path, "socketMatch") == 1);
+                if (nat == "noise")
+                    CHECK(number(path, "unknown") > 0 && number(path, "rejected") == 0);
+                if (nat == "delayed")
+                    CHECK(number(path, "mapping") >= 150);
                 changed |= remote == "prflx";
+                other_port |= number(path, "otherPort") > 0;
             }
-            CHECK(changed == (nat == "remap"));
+            CHECK(changed == (nat == "remap") && other_port == changed);
         }
     }
 
@@ -786,14 +800,18 @@ void integration(const string& url) {
         a.wait("pong");
         std::cout << "PUBLISHED" << std::endl;
         auto count = std::clamp(decimal(setting(L"NESTLINK_TEST_VISITORS")), 1, 12);
+        Tasks jobs;
+        WebStandby standby;
         std::vector<std::future<bool>> visitors;
         for (int i = 0; i < count; ++i) {
             auto s = a.wait("stream");
             CHECK(str(s, "id") == str(route, "id"));
-            visitors.push_back(std::async(std::launch::async, [ep, s, target, protocol] {
-                Tunnel tunnel(str(s, "id"));
-                return tunnel.run(ep, str(s, "ticket"), target, protocol);
-            }));
+            auto pending = standby.take(jobs, ep, protocol);
+            visitors.push_back(std::async(
+                std::launch::async, [ep, s, target, protocol, pending = std::move(pending)]() mutable {
+                    Tunnel tunnel(str(s, "id"));
+                    return tunnel.run(ep, str(s, "ticket"), target, protocol, std::move(pending));
+                }));
         }
         if (protocol == "udp") {
             string line;

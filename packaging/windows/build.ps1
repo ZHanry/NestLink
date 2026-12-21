@@ -57,11 +57,22 @@ if ((Get-Item -LiteralPath $binary).VersionInfo.ProductVersion -ne $version) { t
 Copy-Item -LiteralPath $binary -Destination "$payload\NestLink.exe"
 Copy-Item -LiteralPath "$root\LICENSE" -Destination "$payload\licenses\NestLink.txt"
 Copy-Item -LiteralPath "$Build\deps\nlohmann\LICENSE.txt" -Destination "$payload\licenses\json.txt"
-$rtc = (Get-Content -LiteralPath "$Build\deps\rtc-path.txt" -Raw).Trim()
+$rtc = "$Build\deps\rtc"
 Copy-Item -LiteralPath "$rtc\LICENSE" -Destination "$payload\licenses\libdatachannel.txt"
-Copy-Item -Path "$rtc\share\licenses\*.txt" -Destination "$payload\licenses"
-foreach ($name in @('datachannel.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
-    Copy-Item -LiteralPath "$Build\client\Release\$name" -Destination $payload
+Copy-Item -LiteralPath "$rtc\deps\libjuice\LICENSE" -Destination "$payload\licenses\libjuice.txt"
+Copy-Item -LiteralPath "$rtc\deps\plog\LICENSE" -Destination "$payload\licenses\plog.txt"
+Copy-Item -LiteralPath "$rtc\deps\usrsctp\LICENSE.md" -Destination "$payload\licenses\usrsctp.txt"
+Copy-Item -LiteralPath "$Build\deps\mbedtls\LICENSE" -Destination "$payload\licenses\MbedTLS.txt"
+Copy-Item -LiteralPath "$Build\client\Release\datachannel.dll" -Destination $payload
+@"
+NestLink $version uses modified libdatachannel and libjuice (MPL-2.0).
+The build recipe below lists upstream source archives and SHA-256 digests.
+Our MPL-2.0 modifications follow. Apply ice.patch to the pinned source tree
+as described by the recipe. The project is at https://github.com/ZHanry/NestLink.
+"@ | Set-Content -Encoding utf8NoBOM -LiteralPath "$payload\licenses\Sources.txt"
+foreach ($part in @('CMakeLists.txt','ice.patch','nl_ice.h','probe.c')) {
+    Add-Content -Encoding utf8NoBOM -LiteralPath "$payload\licenses\Sources.txt" -Value "---- client/rtc/$part ----"
+    Get-Content -Raw -LiteralPath "$root\client\rtc\$part" | Add-Content -Encoding utf8NoBOM -LiteralPath "$payload\licenses\Sources.txt"
 }
 $archive = "$Build\wintun.zip"
 Get-NestLinkDependency 'https://www.wintun.net/builds/wintun-0.14.1.zip' $archive '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'

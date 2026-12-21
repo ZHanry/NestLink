@@ -1,0 +1,194 @@
+--- a/include/rtc/rtc.h
++++ b/include/rtc/rtc.h
+@@ -11,4 +11,5 @@
+ 
+ #include "version.h"
++#include "nl_ice.h"
+ 
+ #ifdef __cplusplus
+@@ -213,4 +214,5 @@
+ 	int maxMessageSize;      // <= 0 means default
+ 	bool disableFingerprintVerification;
++	unsigned int bindInterface;
+ } rtcConfiguration;
+ 
+@@ -222,4 +224,5 @@
+ RTC_C_EXPORT int rtcCreatePeerConnection(const rtcConfiguration *config); // returns pc id
+ RTC_C_EXPORT int rtcClosePeerConnection(int pc);
++RTC_C_EXPORT int rtcGetIceReport(int pc, nl_ice_report *report);
+ RTC_C_EXPORT int rtcDeletePeerConnection(int pc);
+ 
+--- a/include/rtc/configuration.hpp
++++ b/include/rtc/configuration.hpp
+@@ -69,4 +69,5 @@
+ 	optional<ProxyServer> proxyServer; // libnice only
+ 	optional<string> bindAddress;      // libjuice only, default any
++	unsigned int bindInterface = 0;
+ 
+ 	// Options
+--- a/include/rtc/peerconnection.hpp
++++ b/include/rtc/peerconnection.hpp
+@@ -11,4 +11,5 @@
+ 
+ #include "candidate.hpp"
++#include "nl_ice.h"
+ #include "common.hpp"
+ #include "configuration.hpp"
+@@ -95,4 +96,5 @@
+ 	optional<string> remoteAddress() const;
+ 	uint16_t maxDataChannelId() const;
++	bool getIceReport(nl_ice_report *report);
+ 	bool getSelectedCandidatePair(Candidate *local, Candidate *remote);
+ 
+--- a/src/impl/icetransport.hpp
++++ b/src/impl/icetransport.hpp
+@@ -58,4 +58,5 @@
+ 	bool send(message_ptr message) override; // false if dropped
+ 
++	bool getIceReport(nl_ice_report *report);
+ 	bool getSelectedCandidatePair(Candidate *local, Candidate *remote);
+ 
+--- a/src/impl/icetransport.cpp
++++ b/src/impl/icetransport.cpp
+@@ -118,4 +118,5 @@
+ 	if (config.bindAddress) {
+ 		jconfig.bind_address = config.bindAddress->c_str();
++		jconfig.bind_interface = config.bindInterface;
+ 	}
+ 
+@@ -140,4 +141,8 @@
+ 		if (!server.hostname.empty() && server.type != IceServer::Type::Stun)
+ 			addIceServer(server);
++}
++
++bool IceTransport::getIceReport(nl_ice_report *report) {
++	return juice_get_ice_report(mAgent.get(), report) == 0;
+ }
+ 
+--- a/src/peerconnection.cpp
++++ b/src/peerconnection.cpp
+@@ -390,4 +390,9 @@
+ void PeerConnection::resetCallbacks() { impl()->resetCallbacks(); }
+ 
++bool PeerConnection::getIceReport(nl_ice_report *report) {
++	auto iceTransport = impl()->getIceTransport();
++	return iceTransport && iceTransport->getIceReport(report);
++}
++
+ bool PeerConnection::getSelectedCandidatePair(Candidate *local, Candidate *remote) {
+ 	auto iceTransport = impl()->getIceTransport();
+--- a/src/capi.cpp
++++ b/src/capi.cpp
+@@ -422,4 +422,5 @@
+ 		if (config->bindAddress)
+ 			c.bindAddress = string(config->bindAddress);
++		c.bindInterface = config->bindInterface;
+ 
+ 		if (config->portRangeBegin > 0 || config->portRangeEnd > 0) {
+@@ -715,4 +716,10 @@
+ 		else
+ 			return RTC_ERR_NOT_AVAIL;
++	});
++}
++
++int rtcGetIceReport(int pc, nl_ice_report *report) {
++	return wrap([&] {
++		return report && getPeerConnection(pc)->getIceReport(report) ? 0 : RTC_ERR_NOT_AVAIL;
+ 	});
+ }
+--- a/deps/libjuice/include/juice/juice.h
++++ b/deps/libjuice/include/juice/juice.h
+@@ -17,4 +17,5 @@
+ #include <stddef.h>
+ #include <stdint.h>
++#include "nl_ice.h"
+ 
+ #ifndef JUICE_STATIC // dynamic library
+@@ -117,5 +118,8 @@
+ 	void *user_ptr;
+ 
++	unsigned int bind_interface;
+ } juice_config_t;
++
++JUICE_EXPORT int juice_get_ice_report(juice_agent_t *agent, nl_ice_report *report);
+ 
+ JUICE_EXPORT juice_agent_t *juice_create(const juice_config_t *config);
+--- a/deps/libjuice/src/agent.h
++++ b/deps/libjuice/src/agent.h
+@@ -129,4 +129,6 @@
+ 
+ struct juice_agent {
++	nl_ice_report report;
++	uint64_t created_ms;
+ 	juice_config_t config;
+ 	juice_state_t state;
+@@ -158,4 +160,8 @@
+ 	bool resolver_thread_started;
+ };
++
++void nl_ice_datagram(juice_agent_t *agent, const addr_record_t *src);
++void nl_ice_check(juice_agent_t *agent, const agent_stun_entry_t *entry, int result);
++int nl_ice_pin(juice_agent_t *agent, socket_t sock, int family);
+ 
+ juice_agent_t *agent_create(const juice_config_t *config);
+--- a/deps/libjuice/src/conn_poll.c
++++ b/deps/libjuice/src/conn_poll.c
+@@ -550,4 +550,9 @@
+ 
+ 	conn_impl->udp_family = udp_get_family(conn_impl->udp_sock);
++	if (nl_ice_pin(agent, conn_impl->udp_sock, conn_impl->udp_family)) {
++		closesocket(conn_impl->udp_sock);
++		free(conn_impl);
++		return -1;
++	}
+ 	mutex_init(&conn_impl->send_mutex, 0);
+ 	conn_impl->registry = registry;
+--- a/deps/libjuice/src/agent.c
++++ b/deps/libjuice/src/agent.c
+@@ -102,4 +102,6 @@
+ 	agent->config.stun_server_port = config->stun_server_port;
+ 	agent->config.bind_address = alloc_string_copy(config->bind_address, &alloc_failed);
++	agent->config.bind_interface = config->bind_interface;
++	agent->created_ms = GetTickCount64();
+ 	agent->config.local_port_range_begin = config->local_port_range_begin;
+ 	agent->config.local_port_range_end = config->local_port_range_end;
+@@ -789,4 +791,6 @@
+ 
+ int agent_conn_recv(juice_agent_t *agent, char *buf, size_t len, const addr_record_t *src) {
++	if (!agent->report.complete)
++		nl_ice_datagram(agent, src);
+ 	agent_input(agent, buf, len, src, NULL);
+ 	return 0; // ignore errors
+@@ -1365,4 +1369,6 @@
+ 		// Verify the message now
+ 		if (agent_verify_stun_binding(agent, buf, size, msg)) {
++			if (!agent->report.complete && agent->report.rejected < 4096)
++				++agent->report.rejected;
+ 			JLOG_WARN("STUN message verification failed");
+ 			return -1;
+@@ -1402,4 +1408,10 @@
+ 			JLOG_WARN("Missing integrity in STUN Binding message from remote peer, ignoring");
+ 			return -1;
++		}
++		if (entry->type == AGENT_STUN_ENTRY_TYPE_CHECK && !agent->report.complete) {
++			if (msg->msg_class == STUN_CLASS_REQUEST && agent->report.requests < 4096)
++				++agent->report.requests;
++			if (msg->msg_class == STUN_CLASS_RESP_SUCCESS && agent->report.responses < 4096)
++				++agent->report.responses;
+ 		}
+ 		return agent_process_stun_binding(agent, msg, entry, src, relayed);
+@@ -1590,4 +1602,6 @@
+ 
+ 				JLOG_DEBUG("Candidate pair check succeeded");
++				if (!agent->report.complete && agent->report.succeeded < 4096)
++					++agent->report.succeeded;
+ 				pair->state = ICE_CANDIDATE_PAIR_STATE_SUCCEEDED;
+ 			}
+@@ -1800,4 +1814,7 @@
+ 	// Direct send
+ 	int ret = agent_direct_send(agent, &entry->record, buffer, size, 0);
++	if (entry->type == AGENT_STUN_ENTRY_TYPE_CHECK && msg_class == STUN_CLASS_REQUEST &&
++	    !agent->report.complete)
++		nl_ice_check(agent, entry, ret);
+ 	if (ret < 0) {
+ 		if (ret == -SENETUNREACH)

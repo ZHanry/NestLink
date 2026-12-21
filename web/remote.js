@@ -522,11 +522,21 @@ function connectionQuality(link) {
       if (!Number.isInteger(p?.slot) || p.slot < 0 || p.slot > 2) continue;
       const bind = p.family === 4 ? "IPv4" : p.family === 6 ? "IPv6" : "自动";
       const n = (key, max = 48) => Number.isInteger(p[key]) ? number(p[key], "", max) : "—";
+      const socket = Number.isInteger(p.sent) && p.sent >= 0 ?
+        (p.pinned === true ? " · 已指定出口" : "") +
+        (p.socketMatch === 1 ? " · 本地端口一致" : p.socketMatch === 0 ? " · 本地端口不符" : "") +
+        " · 系统接受/发往映射 " + n("sent",4096) + "/" + n("toMapped",4096) +
+        " · 不可达/拒绝 " + n("unreachable",4096) + "/" + n("denied",4096) +
+        " · 收包/异端口/未知来源/校验失败 " + n("datagrams",4096) + "/" + n("otherPort",4096) + "/" +
+        n("unknown",4096) + "/" + n("rejected",4096) +
+        (Number.isInteger(p.checks) && p.checks > 0 ? " · 首末检查 " + n("firstMs",60000) + "–" + n("lastMs",60000) + " ms" : "") +
+        (p.afterPeer === 1 ? " · 收到对端检查进度后仍有发包" : "") +
+        (p.sameExit === 1 ? " · 映射地址相同" : "") + (p.nearby === true ? " · 存在同网段候选" : "") : "";
       extra.push([side + "路径 " + (p.slot + 1),
         bind + " · 本端 IPv4/IPv6 " + n("local4") + "/" + n("local6") + " · 公网 IPv6 " + n("global6") +
         " · 对端 " + n("remote4") + "/" + n("remote6") + " · 跳过 " + n("skipped") +
         " · 检查尝试/收到请求/收到响应 " + n("checks", 4096) + "/" + n("requests", 4096) + "/" +
-        n("responses", 4096) + " · 通过 " + n("succeeded", 4096) +
+        n("responses", 4096) + " · 通过 " + n("succeeded", 4096) + socket +
         (p.nominated === true ? " · 已提名" : " · 未提名") + (p.open === true ? " · 已打开" : " · 未打开") + (p.selected === true ? " · 已选用" : "")]);
     }
   };

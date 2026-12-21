@@ -201,7 +201,7 @@ bool Mesh::begin(const Json& event) {
     return true;
 }
 
-void Mesh::configure(const IceOptions& options, bool reset) {
+void Mesh::configure(const IceOptions& options, IceChange change) {
     ice = options;
     std::vector<std::shared_ptr<Channel>> active;
     {
@@ -211,7 +211,7 @@ void Mesh::configure(const IceOptions& options, bool reset) {
                 active.push_back(member->channel);
     }
     for (auto& channel : active)
-        channel->configure(ice, reset);
+        channel->configure(ice, change);
 }
 
 void Mesh::remove(const string& sid) {
@@ -292,7 +292,7 @@ bool Mesh::tick() {
 void Mesh::probe(const string& id) {
     if (auto m = peer(id)) {
         if (m->channel && m->channel->phase() == "failed")
-            m->channel->configure(ice, true);
+            m->channel->configure(ice, IceChange::restart);
         std::lock_guard guard(m->lock);
         m->next = {};
         m->challenge.clear();

@@ -1,3 +1,12 @@
+# NestLink 2.5.0 RC 4 · 本地验证，尚未发布
+
+[最新公开候选版为 RC 3](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.3)。本地构建使用 `2.5.0-rc.4`，测试时两端与服务端需使用同一版本。
+
+- Windows 的物理直连路径同时绑定源地址和出口网卡。无关网卡变化不会打断仍然可用的物理路径，单栈设备提前排除不匹配的候选。远控、组网仍仅直连。
+- 双端诊断增加每条路径的系统发送结果、收包、来源变化、检查时间和提名状态。地址、端口和设备标识不进入诊断。
+- 同一发布端收到 HTTPS 访问后，最多提前打开一条未使用的连接，四秒内没有新请求就释放。每次仍单独验票、连接内网应用，TCP 和 UDP 的权限保持不变。
+- Windows 安装包精简数据通道库并移除三个独立运行库文件。见[本地验证与未测范围](docs/acceptance.md#25-rc-4-本地验证)。
+
 # NestLink 2.5.0 RC 3
 
 [下载候选版](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.3) · [全新部署](docs/guide.md#首次部署) · [安全说明](SECURITY.md)

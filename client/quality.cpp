@@ -178,6 +178,28 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
             line += L" · 检查尝试/收到请求/收到响应 " + count("checks", 4096) + L"/" +
                     count("requests", 4096) + L"/" + count("responses", 4096);
             line += L" · 通过 " + count("succeeded", 4096);
+            if (number(path, "sent") >= 0) {
+                if (flag(path, "pinned"))
+                    line += L" · 已指定出口";
+                if (number(path, "socketMatch") == 1)
+                    line += L" · 本地端口一致";
+                else if (number(path, "socketMatch") == 0)
+                    line += L" · 本地端口不符";
+                line += L" · 系统接受/发往映射 " + count("sent", 4096) + L"/" + count("toMapped", 4096);
+                line += L" · 不可达/拒绝 " + count("unreachable", 4096) + L"/" + count("denied", 4096);
+                line += L" · 收包/异端口/未知来源/校验失败 " + count("datagrams", 4096) + L"/" +
+                        count("otherPort", 4096) + L"/" + count("unknown", 4096) + L"/" +
+                        count("rejected", 4096);
+                if (number(path, "checks") > 0)
+                    line +=
+                        L" · 首末检查 " + count("firstMs", 60000) + L"–" + count("lastMs", 60000) + L" ms";
+                if (number(path, "afterPeer") == 1)
+                    line += L" · 收到对端检查进度后仍有发包";
+                if (number(path, "sameExit") == 1)
+                    line += L" · 映射地址相同";
+                if (flag(path, "nearby"))
+                    line += L" · 存在同网段候选";
+            }
             line += flag(path, "nominated") ? L" · 已提名" : L" · 未提名";
             line += flag(path, "open") ? L" · 已打开" : L" · 未打开";
             if (flag(path, "selected"))
@@ -229,8 +251,8 @@ void Runtime::retry_direct() {
     if (can_retry_direct()) {
         // A system proxy or DNS change may leave adapter addresses unchanged.
         ice.interfaces = network_interfaces();
-        update_ice(false);
-        remote.load()->configure(ice, true);
+        update_ice(IceChange::discovery);
+        remote.load()->configure(ice, IceChange::restart);
     }
 }
 } // namespace nl::win

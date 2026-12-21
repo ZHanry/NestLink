@@ -18,7 +18,9 @@ Windows 的远控、控制台服务和会话辅助进程共用一份受保护的
 
 ## Windows x64
 
-使用 Visual Studio 2022 C++ 生成工具、Windows SDK、CMake 和 PowerShell 7。首次构建联网获取固定版本的 JSON 头文件、libdatachannel、Wintun 和 Inno Setup。脚本核对下载摘要，验证 Wintun 与默认编译器安装程序签名。
+使用 Visual Studio 2022 C++ 生成工具、Windows SDK、Git、CMake 和 PowerShell 7。首次构建联网获取固定版本的 JSON 头文件、数据通道源码、Wintun 和 Inno Setup。脚本核对下载摘要，验证 Wintun 与默认编译器安装程序签名。
+
+[数据通道构建](client/rtc/CMakeLists.txt) 固定 libdatachannel 0.25.0、libjuice、usrsctp、plog 和 Mbed TLS。Git 在构建目录应用[网卡绑定及计数接口](client/rtc/ice.patch)。本地改动和上游来源随安装包提供于 `licenses/Sources.txt`。更新依赖时，先从全新目录编译，再复验原生、网页和组网。
 
 ~~~powershell
 ./packaging/windows/build.ps1
@@ -97,6 +99,8 @@ python -B tests/browser.py
 python -B tests/network_link.py "$bin/desktop_tests.exe"
 python -B tests/mapped.py "$bin/desktop_tests.exe"
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode remap
+python -B tests/mapped.py "$bin/desktop_tests.exe" --mode delayed
+python -B tests/mapped.py "$bin/desktop_tests.exe" --mode noise
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode symmetric
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode blocked
 python -B tests/native_browser.py "$bin/desktop_tests.exe"
@@ -123,17 +127,20 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 
 用 `NESTLINK_TEST_SOFTWARE=1` 强制合成视频源使用软件编码。仅在允许物理直出的测试环境使用多网卡选项。测试页将 `console.localhost` 映射到临时网关，保留浏览器代理设置。[端口转换测试](tests/mapped.py) 只绑定并转发回环地址。默认模式测试双方端口映射不变、互相发包后允许返回。`remap` 模拟一端对 STUN 与对端使用不同的源端口，另一端允许从同地址的新端口返回，预期选中对端反射候选。`symmetric` 模拟两端均按目的端改变映射，拒绝来自其他目的端的流量。`blocked` 仅允许 STUN。后两种模式均需三轮停止，信令中没有业务负载。本机模拟无法覆盖两个独立的公网 NAT。
 
-`tests/channel.cpp` 使用 IPv4、IPv6 回环分别核对双向检查计数、绑定、提名及收发。更新 libdatachannel 时，须核对 [网络库事件过滤](client/ice_checks.cpp) 和双向计数，未知格式不得输出原文。`tests/gateway.py` 在临时网络环境中先复现内部代理 Host 错误，验证只修改授权请求的 Host 后平滑加载，核对有效网站、未启用网站和公网入口。
+`tests/channel.cpp` 使用 IPv4、IPv6 回环分别核对双向检查计数、绑定、提名及收发。用 `& "$bin/channel_tests.exe" --self` 在本机物理 IPv4 地址上跑双端自测，只向本机地址发包。它不能证明两台机器之间的可达性。[计数代码](client/rtc/probe.c) 按套接字区分映射服务器、其他来源、不同端口和有效检查。`delayed` 模拟往返约 210 毫秒的数据路径，`noise` 验证无关来包不会计为检查响应。`tests/gateway.py` 在临时网络环境中先复现内部代理 Host 错误，验证只修改授权请求的 Host 后平滑加载，核对有效网站、未启用网站和公网入口。
 
 认证接口每来源每分钟限制 12 次。连续执行多个测试时，分批使用新的临时网关并更新密码和 CA 副本，或等待限速窗口结束。用 Windows 客户端保存端口，验证内网 HTTP 服务晚启动后 Caddy 首次签发、本机转发、暂停、恢复和删除。另测端口映射、握手超时、无响应后的恢复，以及 Windows 拒绝不可信证书。
 
 ~~~powershell
 python -B tests/windows_loopback.py "$bin/desktop_tests.exe" "$bin/recovery_tests.exe"
 python -B tests/mapping.py "$bin/desktop_tests.exe"
+python -B tests/tunnel_latency.py "$bin/desktop_tests.exe" .05 --faults
 python -B tests/stall.py "$bin/recovery_tests.exe"
 & "$bin/desktop_tests.exe"
 python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 ~~~
+
+延迟测试只在发布端到测试网关的回环路径上加延迟。省略 `--faults` 时，记录首个请求及后续六次 POST 的中位数。用同一网关对照两份相同协议版本的构建。`--faults` 另测空连接被关闭、四秒过期、不同 Cookie 隔离以及一次提交。请单独安排静默断网用例，避免前面多次设备登录触发测试服限流。
 
 长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.264 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
 

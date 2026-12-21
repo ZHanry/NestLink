@@ -142,27 +142,23 @@ int main() {
     {
         std::ostringstream log;
         auto old = std::clog.rdbuf(log.rdbuf());
-        auto report = Json{{"op", "path"},
-                           {"sid", sid},
-                           {"round", 3},
-                           {"stage", "failed"},
-                           {"reason", "unsafe\ntext"},
-                           {"sdp", "unsafe"},
-                           {"paths", Json::array({{{"slot", 0},
-                                                   {"family", 6},
-                                                   {"local6", 1},
-                                                   {"remote6", 1},
-                                                   {"added", 1},
-                                                   {"bound", true},
-                                                   {"mapped", "unsafe"},
-                                                   {"checks", 8},
-                                                   {"requests", 0},
-                                                   {"responses", 0},
-                                                   {"address", "unsafe"},
-                                                   {"candidate", "unsafe"}},
-                                                  {{"slot", 1}, {"checks", 9000}, {"requests", "unsafe"}},
-                                                  {{"slot", 88}, {"remote4", 999}}})},
-                           {"added", 9999}};
+        auto report = Json{
+            {"op", "path"},
+            {"sid", sid},
+            {"round", 3},
+            {"stage", "failed"},
+            {"reason", "unsafe\ntext"},
+            {"sdp", "unsafe"},
+            {"paths", Json::array({{{"slot", 0},          {"family", 6},         {"local6", 1},
+                                    {"remote6", 1},       {"added", 1},          {"bound", true},
+                                    {"mapped", "unsafe"}, {"checks", 8},         {"sent", 7},
+                                    {"toMapped", 3},      {"firstMs", 54},       {"lastMs", 70000},
+                                    {"socketMatch", 1},   {"pinned", true},      {"unknown", "unsafe"},
+                                    {"sameExit", 2},      {"port", "unsafe"},    {"requests", 0},
+                                    {"responses", 0},     {"address", "unsafe"}, {"candidate", "unsafe"}},
+                                   {{"slot", 1}, {"checks", 9000}, {"requests", "unsafe"}},
+                                   {{"slot", 88}, {"remote4", 999}}})},
+            {"added", 9999}};
         act(other, report);
         act(b, report);
         act(b, report);
@@ -180,6 +176,9 @@ int main() {
               summary.find("[path=0 bind=6 local4=-1 local6=1") != string::npos &&
               summary.find("added=1 bound=1 mapped=0 checks=8 requests=0 responses=0") != string::npos &&
               summary.find("checks=-1 requests=-1") != string::npos &&
+              summary.find("sent=7 toMapped=3 datagrams=-1 otherPort=-1 unknown=-1") != string::npos &&
+              summary.find("firstMs=54 lastMs=-1 sameExit=-1 nearby=0 pinned=1 socketMatch=1") !=
+                  string::npos &&
               summary.find("[path=88") == string::npos &&
               summary.find("paired=1 open=1 family=6") != string::npos &&
               summary.find("selected=1") != string::npos && summary.find("unsafe") == string::npos &&

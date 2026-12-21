@@ -186,13 +186,15 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                     && channel.info.paths[0].added && channel.lastPath.added && channel.lastPath.checks > 0
                     && channel.lastPath.responses === 0""")
                 assert page.evaluate("""channel.info.paths.every(p => p.checks > 0 && p.responses === 0 &&
-                    p.requests === 0 && !p.nominated && !p.open && p.local4 && p.remote4)""")
+                    p.requests === 0 && !p.nominated && !p.open && p.local4 && p.remote4 &&
+                    p.toMapped > 0 && p.sent === p.checks && p.datagrams === 0 && p.socketMatch === 1)""")
                 assert mapped.count >= 6 and mapped.blocked > 0 and not mapped.forwarded
                 assert "已获映射 / 已获映射" in page.locator("#quality-details").text_content()
                 assert "未收到 UDP 回应" in page.locator("#cover").text_content()
                 page.locator("#quality-copy").click()
                 summary = page.evaluate("window.copied")
                 assert "检查尝试/收到请求/收到响应" in summary and "被控端路径 1" in summary
+                assert "系统接受/发往映射" in summary and "本地端口一致" in summary
                 assert "127.0.0.1" not in summary and "candidate:" not in summary
                 print("PASS: STUN worked on both sides, native checks and browser checks had no peer replies", flush=True)
             page.locator("#quality-close").click()

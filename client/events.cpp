@@ -12,11 +12,11 @@ bool Runtime::set_ice(const string& policy, const string& server) {
         return false;
     }
     ice.interfaces = network_interfaces();
-    update_ice(true);
+    update_ice(IceChange::restart);
     return true;
 }
 
-void Runtime::update_ice(bool restart) {
+void Runtime::update_ice(IceChange change) {
     ice.policy = profile.ice_policy;
     ice.server = profile.stun_server.empty() ? server_stun : profile.stun_server;
     ice.hint = profile.stun_server.empty() ? stun_hint : "";
@@ -24,13 +24,13 @@ void Runtime::update_ice(bool restart) {
     ice.dns = ice.server.empty() ? "off" : "pending";
     if (ice.dns == "pending" && source_address(ice.server.substr(0, ice.server.find(':'))))
         ice.dns = stun_resolution(ice.server);
-    auto apply = [this](bool reset) {
+    auto apply = [this](IceChange update) {
         if (auto call = remote.load())
-            call->configure(ice, reset);
+            call->configure(ice, update);
         if (auto active = mesh.load())
-            active->configure(ice, reset);
+            active->configure(ice, update);
     };
-    apply(restart);
+    apply(change);
     auto id = ++dns_ticket;
     if (ice.dns != "pending")
         return;
@@ -41,7 +41,7 @@ void Runtime::update_ice(bool restart) {
             if (id != dns_ticket)
                 return;
             ice.dns = dns;
-            apply(false);
+            apply(IceChange::discovery);
             notify({{"op", "ice"}});
         });
     });
@@ -66,7 +66,7 @@ void Runtime::receive(Json j) {
         server_stun = str(j, "stunServer");
         stun_hint = str(j, "stunAddress");
         ice.interfaces = network_interfaces();
-        update_ice(false);
+        update_ice(IceChange::discovery);
         desktop_changed();
         notify(j);
     } else if (op == "stun") {
@@ -74,7 +74,7 @@ void Runtime::receive(Json j) {
         if ((hint.empty() || public_stun_ip(hint)) && hint != stun_hint) {
             stun_hint = std::move(hint);
             if (profile.stun_server.empty())
-                update_ice(false);
+                update_ice(IceChange::discovery);
         }
     } else if (op == "state") {
         if (!j["tunnels"].is_array() || !j["networks"].is_array() || !j["devices"].is_array() ||

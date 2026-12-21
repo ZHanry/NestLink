@@ -47,7 +47,7 @@ public:
     ~Mesh();
     Json invitation(const Json& event);
     bool begin(const Json& event);
-    void configure(const IceOptions& options, bool reset);
+    void configure(const IceOptions& options, IceChange change);
     void remove(const string& sid);
     void stop();
     bool receive(string_view data);

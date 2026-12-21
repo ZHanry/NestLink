@@ -73,8 +73,9 @@ try {
     [void](Test-NestLinkService)
     Write-Output 'PASS: installed local service, reinstall, restart, session 0 isolation, unrelated client denied'
     if ((Get-Item "$root\NestLink.exe").VersionInfo.ProductVersion -ne $version) { throw 'Installed version mismatch' }
-    $files = @('NestLink.exe','wintun.dll','datachannel.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll',
-        'licenses\Wintun.txt','licenses\json.txt','licenses\NestLink.txt','licenses\libdatachannel.txt')
+    $files = @('NestLink.exe','wintun.dll','datachannel.dll',
+        'licenses\Wintun.txt','licenses\json.txt','licenses\NestLink.txt','licenses\libdatachannel.txt',
+        'licenses\libjuice.txt','licenses\plog.txt','licenses\usrsctp.txt','licenses\MbedTLS.txt','licenses\Sources.txt')
     foreach ($name in $files) {
         if ((Get-FileHash -LiteralPath "$root\$name").Hash -ne (Get-FileHash -LiteralPath "$Build\payload\$name").Hash) { throw "Installed file mismatch: $name" }
     }
@@ -140,7 +141,7 @@ if ($env:NESTLINK_RUNNER -eq 'github-hosted' -and $env:GITHUB_EVENT_NAME -eq 'wo
         throw 'Expected a clean console test VM'
     }
     New-Item -ItemType Directory -Path $probe | Out-Null
-    foreach ($name in @('console_tests.exe','datachannel.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
+    foreach ($name in @('console_tests.exe','datachannel.dll')) {
         Copy-Item -LiteralPath "$tests\$name" -Destination $probe
     }
     & "$probe\console_tests.exe" --hosted-console

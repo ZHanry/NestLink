@@ -150,15 +150,15 @@ struct Channel::Inbox {
 struct Channel::Route {
     std::shared_ptr<Inbox> inbox;
     IcePath path;
-    IceChecks checks;
     int pc{-1}, dc{-1};
     bool initiator{}, local_set{}, remote_set{}, gathered{}, confirmed{}, retired{}, failure_sent{};
     rtcIceState ice{RTC_ICE_NEW};
     string description, failure, partial;
     Probe probe;
     Clock::time_point created = Clock::now();
-    int mapped_ms{-1};
-    bool binding_seen{}, nominated{}, opened{};
+    int mapped_ms{-1}, sent_at_peer_check{-1};
+    bool binding_seen{}, nominated{}, opened{}, nearby{};
+    unsigned local_port{};
     string pair_local, pair_remote;
     std::deque<std::pair<string, string>> outgoing, incoming;
     std::set<string> local, remote;
@@ -233,7 +233,6 @@ void Channel::retire(int keep) {
     for (auto& r : routes) {
         if (!r)
             continue;
-        r->checks.finish();
         if (r->dc == keep && keep >= 0)
             continue;
         {
@@ -288,11 +287,32 @@ void Channel::begin(bool initiator, const IceOptions& settings) {
     // The answerer proves it has the session keys before any offers are sent.
     // This also keeps offers from racing asynchronous Web Crypto setup.
     if (reporting && !offer)
-        signal({{"op", "ready"}});
-    configure(settings, true);
+        signal({{"op", "ready"}, {"family", settings.single_family()}});
+    configure(settings, IceChange::restart);
 }
 
-void Channel::configure(const IceOptions& settings, bool restart) {
+void Channel::configure(const IceOptions& settings, IceChange change) {
+    bool restart = change != IceChange::discovery;
+    if (change == IceChange::network && !stopped && began != Clock::time_point{}) {
+        // A VPN route or temporary IPv6 address can change during a good
+        // physical IPv4 attempt. Keep that socket until this round ends.
+        std::lock_guard lock(inbox->lock);
+        for (const auto& route : routes) {
+            if (!route || !route->path.index || !route->failure.empty() ||
+                (direct() && selected != route->dc))
+                continue;
+            const auto& path = route->path;
+            for (const auto& card : settings.interfaces) {
+                bool allowed = settings.policy == "auto" ? card.physical() : card.id == settings.policy;
+                bool v6 = path.family() == 6;
+                if (allowed && path.index == (v6 ? card.index6 : card.index) &&
+                    same_address(path.bind, v6 ? card.ipv6 : card.address)) {
+                    options = settings;
+                    return;
+                }
+            }
+        }
+    }
     // DNS may complete after the initial probes have started. Replace
     // stale physical probes only if their destination actually changed.
     if (!restart && started && !stopped && !direct() && generation) {
@@ -309,7 +329,10 @@ void Channel::configure(const IceOptions& settings, bool restart) {
     auto why = "interface";
     if ((!reporting || peer_ready || !offer) &&
         (generation || !count || stage == "disabled" || (!offer && count > 1)))
-        signal({{"op", "paths"}, {"count", count}, {"reason", count ? "" : why}});
+        signal({{"op", "paths"},
+                {"count", count},
+                {"family", options.single_family()},
+                {"reason", count ? "" : why}});
     if (!count) {
         retire();
         began = healthy = choose = {};
@@ -332,8 +355,6 @@ void Channel::create(int slot, const IcePath& path) {
     r->inbox = inbox;
     r->path = path;
     r->initiator = offer;
-    if (reporting)
-        r->checks.watch();
     rtcConfiguration config{};
     config.disableAutoNegotiation = true;
     config.maxMessageSize = static_cast<int>(piece + 1);
@@ -343,6 +364,7 @@ void Channel::create(int slot, const IcePath& path) {
         config.iceServersCount = 1;
     }
     config.bindAddress = path.bind.empty() ? nullptr : path.bind.c_str();
+    config.bindInterface = path.index;
     r->pc = rtcCreatePeerConnection(&config);
     if (r->pc < 0) {
         r->failure = "ice";
@@ -387,6 +409,8 @@ void Channel::create(int slot, const IcePath& path) {
                     return;
                 r->binding_seen = true;
             }
+            if (kind == "host")
+                r->local_port = decimal(candidate_field(candidate, 5));
             ++r->generated;
             r->local4 += family == 4;
             r->local6 += family == 6;
@@ -428,12 +452,14 @@ void Channel::create(int slot, const IcePath& path) {
     });
     if (offer && rtcSetLocalDescription(r->pc, "offer") < 0) {
         std::lock_guard lock(inbox->lock);
-        r->failure = "sdp";
+        r->failure = path.index && !r->binding_seen ? "interface" : "sdp";
     }
 }
 
 void Channel::start_round() {
-    auto paths = options.paths(2 * tries);
+    auto paths = options.paths(2 * tries, peer_family);
+    if (paths.empty() && peer_family)
+        paths = options.paths(2 * tries); // report an incompatible peer explicitly
     if (peer_disabled || paths.empty())
         return;
     retire();
@@ -476,8 +502,12 @@ void Channel::accept(const Json& event) {
     auto op = str(event, "op");
     auto id = number(event, "g"), slot = number(event, "k");
     auto now = Clock::now();
+    auto offered_family = number(event, "family", 0);
+    if (offered_family != 4 && offered_family != 6)
+        offered_family = 0;
     if (op == "ready" && reporting && !peer_ready && id == 0) {
         peer_ready = true;
+        peer_family = offered_family;
         if (offer) {
             signal({{"op", "ready"}});
             if (options.paths().empty())
@@ -490,6 +520,7 @@ void Channel::accept(const Json& event) {
         if (count < 0 || count > 3 || id < 0 || id > int64_t(generation) + 1)
             return;
         peer_count = std::max(1, count);
+        peer_family = offered_family;
         if (!count) {
             peer_disabled = true;
             retire();
@@ -509,7 +540,7 @@ void Channel::accept(const Json& event) {
                 tries = 0;
             }
         } else if (offer && count > 1 && began != Clock::time_point{} && !direct()) {
-            auto paths = options.paths();
+            auto paths = options.paths(2 * std::max(0, tries - 1), peer_family);
             for (int i = 1; i < count && !paths.empty(); ++i)
                 if (!routes[i])
                     create(i, paths[i % paths.size()]);
@@ -519,6 +550,20 @@ void Channel::accept(const Json& event) {
     if (op == "status" && reporting && (id == generation || stage == "disabled") &&
         event.contains("info") && event.at("info").is_object()) {
         peer_report = event.at("info");
+        // A remote status sent after a check, followed by a local send,
+        // establishes ordering without comparing the machines' clocks.
+        if (auto paths = peer_report.find("paths"); !direct() && paths != peer_report.end() &&
+                                                    paths->is_array() && paths->size() <= routes.size()) {
+            for (const auto& peer : *paths) {
+                int k = number(peer, "slot");
+                if (k < 0 || k >= int(routes.size()) || number(peer, "sent") <= 0)
+                    continue;
+                auto& r = routes[k];
+                nl_ice_report snapshot{};
+                if (r && r->pc >= 0 && r->sent_at_peer_check < 0 && rtcGetIceReport(r->pc, &snapshot) == 0)
+                    r->sent_at_peer_check = snapshot.sent;
+            }
+        }
         return;
     }
     if (peer_disabled || stage == "disabled")
@@ -590,10 +635,10 @@ void Channel::accept(const Json& event) {
         std::lock_guard lock(inbox->lock);
         r->failure = known_reason(str(event, "reason"));
     } else if (op == (offer ? "answer" : "offer") && valid_sdp(sdp) && !r->remote_set) {
-        if (rtcSetRemoteDescription(r->pc, sdp.c_str(), offer ? "answer" : "offer") < 0 ||
-            (!offer && rtcSetLocalDescription(r->pc, "answer") < 0)) {
+        bool accepted = rtcSetRemoteDescription(r->pc, sdp.c_str(), offer ? "answer" : "offer") >= 0;
+        if (!accepted || (!offer && rtcSetLocalDescription(r->pc, "answer") < 0)) {
             std::lock_guard lock(inbox->lock);
-            r->failure = "sdp";
+            r->failure = accepted && r->path.index && !r->binding_seen ? "interface" : "sdp";
             return;
         }
         r->remote_set = true;
@@ -603,11 +648,18 @@ void Channel::accept(const Json& event) {
             const auto& [line, mid] = r->incoming.front();
             // A browser may hide an address behind mDNS. Do not discard all other
             // routes if one candidate is unsupported by the local ICE library.
-            if (reporting)
-                r->checks.peer(candidate_address(line), candidate_field(line, 5));
             if (rtcAddRemoteCandidate(r->pc, line.c_str(), mid.c_str()) >= 0) {
                 ++r->added;
                 r->remote.insert(candidate_type(line));
+                if (candidate_type(line) == "host") {
+                    auto remote_address = candidate_address(line);
+                    if (!r->path.bind.empty())
+                        r->nearby |= options.on_lan(r->path.bind, remote_address);
+                    else
+                        for (const auto& card : options.interfaces)
+                            r->nearby |= options.on_lan(
+                                ip_family(remote_address) == 6 ? card.ipv6 : card.address, remote_address);
+                }
                 last_candidate = now;
             }
             r->incoming.pop_front();
@@ -626,14 +678,15 @@ void Channel::poll_routes(Clock::time_point now) {
         string sdp, heartbeat;
         std::deque<std::pair<string, string>> outgoing;
         bool open = r->dc >= 0 && rtcIsOpen(r->dc);
-        bool connected;
+        bool connected, completed;
         {
             std::lock_guard lock(inbox->lock);
-            connected = r->ice == RTC_ICE_CONNECTED || r->ice == RTC_ICE_COMPLETED;
+            completed = r->ice == RTC_ICE_COMPLETED;
+            connected = r->ice == RTC_ICE_CONNECTED || completed;
         }
-        // Check ICE separately from SCTP so a data channel failure after
-        // nomination isn't reported as missing candidates.
-        if ((connected || open) && !r->nominated) {
+        // libjuice can expose a provisional pair in CONNECTED. Only COMPLETED
+        // confirms nomination. SCTP opening alone does not establish a route.
+        if (completed && !r->nominated) {
             char from[2048]{}, to[2048]{};
             if (rtcGetSelectedCandidatePair(r->pc, from, sizeof(from), to, sizeof(to)) >= 0) {
                 r->pair_local = candidate_type(from);
@@ -641,8 +694,6 @@ void Channel::poll_routes(Clock::time_point now) {
                 const auto address = candidate_address(from);
                 r->nominated = !r->pair_local.empty() && !r->pair_remote.empty() && !fake_ip(address) &&
                                !fake_ip(candidate_address(to));
-                if (reporting && r->nominated)
-                    r->checks.peer(candidate_address(to), candidate_field(to, 5));
                 std::lock_guard lock(inbox->lock);
                 if (!r->path.bind.empty() && (!r->binding_seen || (r->pair_local == "host" &&
                                                                    !same_address(address, r->path.bind)))) {
@@ -715,7 +766,7 @@ void Channel::poll_routes(Clock::time_point now) {
             signal({{"op", offer ? "offer" : "answer"},
                     {"k", i},
                     {"try", tries},
-                    {"family", r->path.family()},
+                    {"family", r->path.available()},
                     {"sdp", sdp}});
         for (auto& [line, mid] : outgoing)
             signal({{"op", "candidate"}, {"k", i}, {"candidate", line}, {"mid", mid}});
@@ -848,6 +899,10 @@ Json Channel::diagnostics() const {
         if (!r)
             continue;
         bool chosen = direct() && selected == r->dc;
+        // The library's poll thread can be in a callback taking inbox->lock.
+        // Snapshot its counters first, never under that lock.
+        nl_ice_report report{};
+        const bool observed = reporting && r->pc >= 0 && rtcGetIceReport(r->pc, &report) == 0;
         {
             std::lock_guard lock(inbox->lock);
             local.insert(r->local.begin(), r->local.end());
@@ -880,8 +935,32 @@ Json Channel::diagnostics() const {
                  {"local", r->local},
                  {"gathered", r->gathered},
                  {"rtt", r->probe.rtt}});
-            if (reporting)
-                r->checks.describe(paths.back());
+            if (observed) {
+                auto& path = paths.back();
+                path.update({{"checks", report.checks},
+                             {"sent", report.sent},
+                             {"toMapped", report.to_mapped},
+                             {"denied", report.denied},
+                             {"unreachable", report.unreachable},
+                             {"datagrams", report.datagrams},
+                             {"unknown", report.unknown},
+                             {"otherPort", report.other_port},
+                             {"rejected", report.rejected},
+                             {"requests", report.requests},
+                             {"responses", report.responses},
+                             {"succeeded", report.succeeded},
+                             {"sameExit", report.same_exit},
+                             {"nearby", r->nearby},
+                             {"pinned", report.pinned != 0}});
+                if (r->sent_at_peer_check >= 0)
+                    path["afterPeer"] = int(report.sent > r->sent_at_peer_check);
+                if (r->local_port)
+                    path["socketMatch"] = int(r->local_port == unsigned(report.port));
+                if (report.checks) {
+                    path["firstMs"] = report.first_ms;
+                    path["lastMs"] = report.last_ms;
+                }
+            }
             if (chosen)
                 r->probe.report(stats);
         }

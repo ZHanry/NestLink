@@ -53,7 +53,18 @@ void report_path(Call& call, const Device& device, const Json& message) {
                       << " requests=" << value("requests", 4096)
                       << " responses=" << value("responses", 4096)
                       << " succeeded=" << value("succeeded", 4096) << " paired=" << flag(path, "paired")
-                      << " open=" << flag(path, "open") << " selected=" << flag(path, "selected") << "]";
+                      << " open=" << flag(path, "open") << " selected=" << flag(path, "selected");
+            if (!device.web) {
+                for (auto key : {"sent", "toMapped", "datagrams", "otherPort", "unknown", "rejected",
+                                 "denied", "unreachable"})
+                    std::clog << " " << key << "=" << value(key, 4096);
+                std::clog << " firstMs=" << value("firstMs", 60000) << " lastMs=" << value("lastMs", 60000)
+                          << " sameExit=" << value("sameExit", 1) << " nearby=" << flag(path, "nearby")
+                          << " pinned=" << flag(path, "pinned")
+                          << " socketMatch=" << value("socketMatch", 1)
+                          << " afterPeer=" << value("afterPeer", 1);
+            }
+            std::clog << "]";
         }
     }
     std::clog << std::endl;

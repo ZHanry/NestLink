@@ -54,7 +54,7 @@ class Runtime {
     string server_stun, stun_hint;
     unsigned dns_ticket{}, route_index{};
     Clock::time_point check_interfaces{};
-    void update_ice(bool restart);
+    void update_ice(IceChange change);
     int input_sequence{};
     int last_frame{};
     int received_frames{}, frame_rate{}, kbps{};
@@ -77,6 +77,7 @@ class Runtime {
     std::atomic<std::shared_ptr<Mesh>> mesh;
     void stop_mesh();
     unsigned check_number{};
+    WebStandby standby;
     std::vector<std::weak_ptr<Tunnel>> streams;
     std::atomic<uint64_t> generation{};
     int retries{};

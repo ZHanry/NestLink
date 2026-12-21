@@ -4,6 +4,8 @@ Only the loopback interface is used. The fixture learns endpoints exclusively
 from Binding requests and never forwards to an address from a packet body.
 """
 import contextlib
+from collections import deque
+import time
 import select
 import socket
 import struct
@@ -12,7 +14,7 @@ from types import SimpleNamespace
 
 
 @contextlib.contextmanager
-def translated_ports(changed=0):
+def translated_ports(changed=0, delay=0, noise=False):
     with contextlib.ExitStack() as stack:
         def listen():
             sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
@@ -20,6 +22,9 @@ def translated_ports(changed=0):
             return sock
 
         stun = listen()
+        if noise:
+            other = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+            other.bind(("127.0.0.2", 0))
         result = SimpleNamespace(port=stun.getsockname()[1], count=0, forwarded=0, blocked=0,
                                  expire=threading.Event(), block_peers=threading.Event())
         inside, outside, attempted, expired = {}, {}, set(), set()
@@ -29,8 +34,19 @@ def translated_ports(changed=0):
         stop = threading.Event()
 
         def translate():
+            due = deque()
+
+            def deliver(sock, packet, peer):
+                if delay:
+                    # A STUN request and reply both traverse the simulated path.
+                    # A peer datagram crosses it once each way.
+                    due.append((time.monotonic() + (2 * delay if sock is stun else delay), sock, packet, peer))
+                else:
+                    sock.sendto(packet, peer)
+
             while not stop.is_set():
                 if result.expire.is_set():
+                    due.clear()
                     # Keep old sockets open and silently drop packets to them.
                     expired.update(outside)
                     inside.clear()
@@ -38,7 +54,11 @@ def translated_ports(changed=0):
                     server_only.clear()
                     attempted.clear()
                     result.expire.clear()
-                for incoming in select.select([stun, *outside], [], [], .1)[0]:
+                while due and due[0][0] <= time.monotonic():
+                    _, sock, data, peer = due.popleft()
+                    sock.sendto(data, peer)
+                timeout = max(0, due[0][0] - time.monotonic()) if due else .1
+                for incoming in select.select([stun, *outside], [], [], timeout)[0]:
                     try:
                         packet, sender = incoming.recvfrom(4096)
                     except ConnectionResetError:
@@ -57,9 +77,13 @@ def translated_ports(changed=0):
                             if len(server_only) < changed:
                                 server_only.add(mapped)
                             result.count += 1
+                            if noise:
+                                # This must appear as an unknown source only. It is
+                                # neither an ICE response nor a signal of reachability.
+                                other.sendto(b"unrelated datagram", sender)
                         port = inside[sender].getsockname()[1]
                         address = struct.pack("!HHHHI", 0x20, 8, 1, port ^ 0x2112, 0x7f000001 ^ 0x2112a442)
-                        stun.sendto(struct.pack("!HH", 0x101, 12) + packet[4:20] + address, sender)
+                        deliver(stun, struct.pack("!HH", 0x101, 12) + packet[4:20] + address, sender)
                     elif sender in inside and outside[incoming] != sender:
                         peer = outside[incoming]
                         if sender not in outgoing and inside[sender] in server_only:
@@ -70,7 +94,7 @@ def translated_ports(changed=0):
                                 (peer, sender) not in attempted):
                             result.blocked += 1
                             continue
-                        outgoing.get(sender, inside[sender]).sendto(packet, peer)
+                        deliver(outgoing.get(sender, inside[sender]), packet, peer)
                         result.forwarded += 1
 
         worker = threading.Thread(target=translate, daemon=True)
@@ -91,9 +115,11 @@ if __name__ == "__main__":
     assert target.scheme == "http" and target.hostname == "127.0.0.1"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
-    parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked"), default="normal")
+    parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise"), default="normal")
     args = parser.parse_args()
-    with translated_ports({"remap": 1, "symmetric": 16}.get(args.mode, 0)) as mapped:
+    with translated_ports({"remap": 1, "symmetric": 16}.get(args.mode, 0),
+                          delay=.105 if args.mode == "delayed" else 0,
+                          noise=args.mode == "noise") as mapped:
         if args.mode == "blocked":
             mapped.block_peers.set()
         fixture = {**os.environ, "NESTLINK_TEST_MAPPING_PORT": str(mapped.port), "NESTLINK_TEST_NAT": args.mode}

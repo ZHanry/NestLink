@@ -6,37 +6,25 @@
 using namespace nl;
 using namespace nl::win;
 
-int main() {
+int main(int argc, char** argv) {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa))
         return 1;
     try {
         {
-            // A new source port can first become known through the selected
-            // peer-reflexive candidate, after the successful check.
-            IceChecks late, duplicate;
-            late.watch();
-            late.peer("127.0.0.1", "31900");
-            IceChecks::observe("Received STUN datagram from 127.0.0.1:31901");
-            IceChecks::observe("Received STUN Binding request");
-            IceChecks::observe("STUN entry 1: Sending request to 127.0.0.1:31901 (no retransmission)");
-            IceChecks::observe("Received STUN datagram from 127.0.0.1:31901");
-            IceChecks::observe("Received STUN Binding success response from peer");
-            IceChecks::observe("Candidate pair check succeeded");
-            Json before, after;
-            late.describe(before);
-            check(before.is_null(), "do not guess where unassociated events belong");
-            late.peer("127.0.0.1", "31901");
-            late.describe(after);
-            check(number(after, "checks") == 1 && number(after, "requests") == 1 &&
-                      number(after, "responses") == 1 && number(after, "succeeded") == 1,
-                  "late peer-reflexive endpoint");
-            duplicate.watch();
-            duplicate.peer("127.0.0.1", "31901");
-            Json unknown;
-            duplicate.describe(unknown);
-            late.describe(unknown);
-            check(unknown.is_null(), "ambiguous counters remain unknown");
+            // The OS must reject a vanished interface. A bound socket may not
+            // silently use the default route when IP_UNICAST_IF fails.
+            rtcConfiguration config{};
+            config.disableAutoNegotiation = true;
+            config.bindAddress = "127.0.0.1";
+            config.bindInterface = 0xffffffffu;
+            int pc = rtcCreatePeerConnection(&config);
+            int dc = pc < 0 ? -1 : rtcCreateDataChannel(pc, "unavailable");
+            check(dc >= 0, "create path for invalid interface");
+            auto error = rtcSetLocalDescription(pc, "offer");
+            rtcDeleteDataChannel(dc);
+            rtcDeletePeerConnection(pc);
+            check(error < 0, "unavailable egress index must fail closed");
         }
         IceOptions automatic;
         automatic.policy = "auto";
@@ -91,6 +79,39 @@ int main() {
                   global_ipv6("2001:db8:1::5") && !global_ipv6("fe80::2") && !global_ipv6("fd00::2") &&
                   !global_ipv6("::ffff:192.168.1.1") && !global_ipv6("::1"),
               "IPv6 canonical binding and prefix");
+        auto refreshed = dual;
+        auto saved = refreshed.interfaces;
+        saved.front().index = 12;
+        refreshed.interfaces = saved;
+        auto churn = saved;
+        churn[0].metric++;
+        churn[0].name = L"renamed";
+        churn.push_back({"tun", "198.18.0.1", "tun", "", L"TUN", 30});
+        churn.push_back({"vm", "172.22.0.1", "virtual", "", L"Virtual", 16});
+        std::reverse(churn.begin(), churn.end());
+        check(!refreshed.refresh(churn, 12, 12) && !refreshed.refresh(saved, 12, 12),
+              "irrelevant changes do not reset checks");
+        check(refreshed.refresh(saved, 12, 14), "system route change is relevant");
+        refreshed.policy = "eth";
+        check(!refreshed.refresh(churn, 14, 12), "a pinned path ignores other routes");
+        saved[0].address = "10.0.0.8";
+        check(refreshed.refresh(saved, 12, 12) && refreshed.refresh({}, 12, 12) &&
+                  refreshed.refresh(saved, 12, 12),
+              "pinned address changed, removed and restored");
+        check(dual.single_family() == 0, "dual-stack default");
+        auto v4only = dual;
+        v4only.interfaces.front().ipv6.clear();
+        check(v4only.single_family() == 4, "IPv4-only system route");
+        auto v6only = dual;
+        v6only.interfaces.front().address.clear();
+        check(v6only.single_family() == 6, "IPv6-only system route");
+        for (unsigned round = 0; round < 3; ++round) {
+            auto route = answer_path(both, 1, round, v4only.single_family());
+            check(route && route->family() != 6, "unbound IPv4-only offer skips IPv6-only answer");
+        }
+        check(!answer_path(v4only.paths(), 1, 0, 6) && !answer_path(v6only.paths(), 0, 0, 4) &&
+                  dual.paths(0, 4).size() == 2 && dual.paths(0, 6).size() == 2,
+              "skip incompatible single-stack offers and answers");
         dual.policy = "eth";
         check(dual.paths().size() == 2 && !answer_path({both[0]}, 0, 0, 6) &&
                   !answer_path({both[1]}, 0, 0, 4) && !answer_path(both, 0, 0, 5),
@@ -197,12 +218,14 @@ int main() {
         test4.policy = test6.policy = "loopback";
         test4.interfaces = {{"loopback", "127.0.0.1", "ethernet", "", L"Fixture", 8}};
         test6.interfaces = {{"loopback", "", "ethernet", "", L"Fixture", 0, 0, "::1", 128}};
+        test4.interfaces[0].index = test4.interfaces[0].index6 = test6.interfaces[0].index6 =
+            1; // Windows loopback
         for (int family : {4, 6}) {
             auto host = test4;
             if (family == 6)
                 host.interfaces[0].ipv6 = "::1";
-            one.configure(host, true);
-            two.configure(family == 4 ? test4 : test6, true);
+            one.configure(host, IceChange::restart);
+            two.configure(family == 4 ? test4 : test6, IceChange::restart);
             wait_paths(true);
             for (auto stats : {one.diagnostics(), two.diagnostics()}) {
                 check(number(stats, "family") == family && stats.dump().find("127.0.0.1") == string::npos &&
@@ -213,7 +236,12 @@ int main() {
                     if (!flag(route, "selected"))
                         continue;
                     selected = true;
-                    check(flag(route, "bound") && number(route, "family") == family &&
+                    check(number(route, "ice") == RTC_ICE_COMPLETED && flag(route, "bound") &&
+                              flag(route, "pinned") && number(route, "socketMatch") == 1 &&
+                              number(route, "sent") == number(route, "checks") &&
+                              number(route, "datagrams") > 0 && number(route, "firstMs") >= 0 &&
+                              number(route, "lastMs") >= number(route, "firstMs") &&
+                              number(route, "family") == family &&
                               number(route, family == 4 ? "local4" : "local6") > 0 &&
                               number(route, family == 4 ? "remote4" : "remote6") > 0 &&
                               number(route, "checks") > 0 && number(route, "requests") > 0 &&
@@ -222,6 +250,17 @@ int main() {
                 }
                 check(selected, "selected bound route");
             }
+            auto round_before_change = number(one.diagnostics(), "round");
+            auto updated = host;
+            updated.interfaces[0].name = L"Other";
+            if (family == 4)
+                updated.interfaces[0].ipv6 = "2001:db8::3";
+            else
+                updated.interfaces[0].address.clear();
+            one.configure(updated, IceChange::network);
+            pump();
+            check(one.direct() && two.direct() && number(one.diagnostics(), "round") == round_before_change,
+                  "changing the other family does not interrupt a selected socket");
             check(one.send(payload) && two.send(reply), "bound traffic");
             auto before = Clock::now() + 4s;
             while (received < 2 && Clock::now() < before)
@@ -230,28 +269,64 @@ int main() {
             received = 0;
             std::cout << "PASS: bound IPv" << family
                       << " selected on both peers, authenticated checks and data\n";
-            one.configure(missing, true);
-            two.configure(disabled, true);
+            one.configure(missing, IceChange::restart);
+            two.configure(disabled, IceChange::restart);
+            wait_paths(false);
+        }
+        if (argc == 2 && string_view(argv[1]) == "--self") {
+            // Both endpoints use this machine's own local IPv4 address. No
+            // remote STUN, default route, DNS or firewall changes required.
+            auto cards = network_interfaces();
+            auto it = std::find_if(cards.begin(), cards.end(), [](const auto& card) {
+                return card.physical() && card.index && !card.address.empty();
+            });
+            check(it != cards.end(), "local hardware IPv4 required");
+            IceOptions hardware;
+            hardware.policy = it->id;
+            hardware.interfaces.push_back(*it);
+            hardware.interfaces[0].ipv6.clear();
+            one.configure(hardware, IceChange::restart);
+            two.configure(hardware, IceChange::restart);
+            wait_paths(true);
+            for (auto info : {one.diagnostics(), two.diagnostics()}) {
+                const auto& path = info.at("paths").at(0);
+                check(flag(path, "pinned") && flag(path, "bound") && flag(path, "nearby") &&
+                          flag(path, "nominated") && flag(path, "selected") && flag(path, "open") &&
+                          number(path, "socketMatch") == 1 && number(path, "sent") > 0 &&
+                          number(path, "datagrams") > 0 && number(path, "succeeded") > 0 &&
+                          info.dump().find(it->address) == string::npos,
+                      "adapter / port / authenticated checks on a local hardware address");
+            }
+            check(one.send(payload) && two.send(reply), "local adapter data");
+            auto until = Clock::now() + 5s;
+            while (received < 2 && Clock::now() < until)
+                pump();
+            check(received == 2, "local adapter data received");
+            received = 0;
+            std::cout << "PASS: both peers on the same local " << it->kind
+                      << " IPv4 address, verified egress index, nominated, data both ways\n";
+            one.configure(missing, IceChange::restart);
+            two.configure(disabled, IceChange::restart);
             wait_paths(false);
         }
         auto paused_round = number(one.diagnostics(), "round");
-        one.configure({}, true);
+        one.configure({}, IceChange::restart);
         for (int i = 0; i < 5; ++i)
             pump();
         check(!one.direct() && !two.direct() && number(one.diagnostics(), "round") == paused_round,
               "unavailable pinned interface fails closed");
-        two.configure({}, true);
+        two.configure({}, IceChange::restart);
         wait_paths(true);
         int round = number(one.diagnostics(), "round");
-        two.configure(disabled, true);
+        two.configure(disabled, IceChange::restart);
         wait_paths(false);
-        two.configure({}, true);
+        two.configure({}, IceChange::restart);
         wait_paths(true);
         check(number(one.diagnostics(), "round") > round, "new credentials on restart");
-        one.configure(missing, true);
+        one.configure(missing, IceChange::restart);
         wait_paths(false);
         check(str(one.diagnostics(), "reason") == "interface", "pinned adapter lost");
-        one.configure({}, true);
+        one.configure({}, IceChange::restart);
         auto until = Clock::now() + 12s;
         while (Clock::now() < until && (!one.direct() || !two.direct()))
             pump();

@@ -112,6 +112,61 @@ string local_status(const Target& target, const string& protocol) {
     return result;
 }
 
+struct WebStandby::Slot {
+    std::mutex mutex;
+    std::condition_variable changed;
+    PendingWebStream pending;
+    string url;
+    bool done{};
+};
+
+void WebStandby::cancel() {
+    if (auto old = std::exchange(slot, {})) {
+        std::lock_guard lock(old->mutex);
+        old->done = true;
+        old->changed.notify_one();
+    }
+}
+
+PendingWebStream WebStandby::take(Tasks& tasks, const Endpoint& ep, const string& protocol) {
+    PendingWebStream result;
+    if (!website(protocol))
+        return result;
+    if (slot) {
+        std::lock_guard lock(slot->mutex);
+        if (slot->url == ep.url && !slot->done) {
+            // Concurrent requests never queue behind a speculative connection.
+            if (!slot->pending.wire)
+                return result;
+            if (Clock::now() < slot->pending.expires)
+                result = std::move(slot->pending);
+        }
+        slot->done = true;
+        slot->changed.notify_one();
+    }
+    slot = std::make_shared<Slot>();
+    slot->url = ep.url;
+    tasks.start([next = slot, ep] {
+        // Start the deadline before DNS/TLS. The server expects a ticket
+        // within ten seconds of upgrade. Never refresh an idle connection.
+        PendingWebStream next_stream{nullptr, Clock::now() + 4s};
+        try {
+            next_stream.wire = std::make_unique<Wire>(ep, true);
+        } catch (const std::exception&) {
+            // A failed preconnect has no effect on the actual request.
+        }
+        std::unique_lock lock(next->mutex);
+        if (next_stream.wire && !next->done && Clock::now() < next_stream.expires) {
+            next->pending = std::move(next_stream);
+            next->changed.wait_until(lock, next->pending.expires, [&] { return next->done; });
+            next_stream = std::move(next->pending);
+        }
+        next->done = true;
+        // Close an unused connection here, off the UI thread and outside the lock.
+    });
+    return result;
+}
+
 Tunnel::~Tunnel() {
     if (local != INVALID_SOCKET)
         closesocket(local);
@@ -129,7 +184,7 @@ void Tunnel::stop() {
 }
 
 bool Tunnel::run(const Endpoint& endpoint, const string& ticket, const Target& destination,
-                 const string& protocol) {
+                 const string& protocol, PendingWebStream pending) {
     if (!hex_id(ticket, 64) || !Target::from(destination.display(), protocol))
         return false;
     const bool udp = protocol == "udp";
@@ -141,7 +196,6 @@ bool Tunnel::run(const Endpoint& endpoint, const string& ticket, const Target& d
             return true;
     }
     try {
-        Wire wire(endpoint, true);
         std::unique_ptr<LocalTls> tls;
         if (target != INVALID_SOCKET && destination.tls) {
             try {
@@ -150,7 +204,23 @@ bool Tunnel::run(const Endpoint& endpoint, const string& ticket, const Target& d
             }
         }
         const bool failed = target == INVALID_SOCKET || (destination.tls && !tls);
-        wire.send(Json{{"op", "stream"}, {"ticket", ticket}, {"failed", failed}}.dump());
+        if (stopped)
+            return true;
+        auto auth = Json{{"op", "stream"}, {"ticket", ticket}, {"failed", failed}}.dump();
+        std::unique_ptr<Wire> connection;
+        if (website(protocol) && pending.wire && Clock::now() < pending.expires) {
+            try {
+                pending.wire->send(auth);
+                connection = std::move(pending.wire);
+            } catch (const std::exception&) {
+                // Only retry the one-use ticket, never an HTTP request or body.
+            }
+        }
+        if (!connection) {
+            connection = std::make_unique<Wire>(endpoint, true);
+            connection->send(auth);
+        }
+        Wire& wire = *connection;
         if (failed)
             return false;
         std::jthread response([&] {

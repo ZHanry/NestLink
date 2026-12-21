@@ -18,7 +18,7 @@ public:
     Channel(const Channel&) = delete;
     Channel& operator=(const Channel&) = delete;
     void begin(bool offerer, const IceOptions& options);
-    void configure(const IceOptions& options, bool restart);
+    void configure(const IceOptions& options, IceChange change);
     void tick();
     bool send(string_view data);
 
@@ -53,7 +53,7 @@ private:
     IceOptions options;
     std::array<std::shared_ptr<Route>, 3> routes;
     bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{};
-    int generation{}, tries{}, peer_count{1};
+    int generation{}, tries{}, peer_count{1}, peer_family{};
     string stage{"waiting"}, reason, last_stage;
     Json previous, peer_report, probed;
     int viewer_fps{}, viewer_kbps{};

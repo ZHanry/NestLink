@@ -49,9 +49,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "{#Payload}\NestLink.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\datachannel.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "languages\LICENSE.Inno-Setup.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "languages\README.md"; DestDir: "{app}\licenses"; DestName: "ChineseSimplified-translation.md"; Flags: ignoreversion
@@ -116,8 +113,7 @@ begin
   if (CompareText(Root, ExpandConstant('{autopf}\NestLink')) <> 0) or
      Redirected(Root) or Redirected(Root + '\NestLink.exe') or
      Redirected(Root + '\wintun.dll') or Redirected(Root + '\datachannel.dll') or
-     Redirected(Root + '\msvcp140.dll') or Redirected(Root + '\vcruntime140.dll') or
-     Redirected(Root + '\vcruntime140_1.dll') or Redirected(Root + '\licenses') then
+     Redirected(Root + '\licenses') then
     Result := CustomMessage('Unsafe')
   else if FileExists(Root + '\NestLink.exe') and
           (not GetVersionNumbersString(Root + '\NestLink.exe', InstalledVersion) or

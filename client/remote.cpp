@@ -275,11 +275,17 @@ void Runtime::tick_call() {
                 Json paths = Json::array();
                 for (auto& path : info["paths"]) {
                     Json item = Json::object();
-                    for (auto key : {"slot", "family", "local4", "local6", "global6", "remote4", "remote6",
-                                     "skipped", "added", "checks", "requests", "responses", "succeeded"})
+                    for (auto key :
+                         {"slot",        "family",   "local4",      "local6",    "global6",   "remote4",
+                          "remote6",     "skipped",  "added",       "checks",    "requests",  "responses",
+                          "succeeded",   "sent",     "toMapped",    "datagrams", "otherPort", "unknown",
+                          "rejected",    "denied",   "unreachable", "firstMs",   "lastMs",    "sameExit",
+                          "socketMatch", "afterPeer"})
                         if (int value = number(path, key); value >= 0)
                             item[key] = value;
                     item["bound"] = flag(path, "bound");
+                    item["pinned"] = flag(path, "pinned");
+                    item["nearby"] = flag(path, "nearby");
                     item["mapped"] = number(path, "mapping") >= 0;
                     mapped |= flag(item, "mapped");
                     item["paired"] = flag(path, "nominated");
