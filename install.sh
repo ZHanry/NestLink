@@ -12,15 +12,19 @@ dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
 cd "$dir"
 fetch() { curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 --connect-timeout 15 "$@"; }
-fetch "https://api.github.com/repos/ZHanry/NestLink/releases/tags/$tag" -o meta.json
-expected=$(python3 -I -c '
+api=https://api.github.com/repos/ZHanry/NestLink/releases
+fetch "$api/tags/$tag" -o meta.json
+metadata=$(python3 -I -c '
 import json,re,sys
 meta=json.load(open("meta.json"))
-asset=next(a for a in meta["assets"] if a["name"]==sys.argv[1])
+if meta.get("tag_name") != sys.argv[2]: sys.exit("发布版本不匹配")
+asset=next((a for a in meta["assets"] if a["name"] == sys.argv[1]), None)
+if not asset or type(asset.get("id")) is not int or asset["id"] < 1: sys.exit("未找到服务端安装包")
 digest=asset.get("digest") or ""
 if not re.fullmatch("sha256:[0-9a-f]{64}",digest): sys.exit("缺少安装包 SHA-256")
-print(digest[7:])' "$file")
-fetch "https://github.com/ZHanry/NestLink/releases/download/$tag/$file" -o "$file"
+print(asset["id"],digest[7:])' "$file" "$tag")
+read -r asset expected <<<"$metadata"
+fetch -H 'Accept: application/octet-stream' "$api/assets/$asset" -o "$file"
 printf '%s  %s\n' "$expected" "$file" | sha256sum --check --strict -
 tar --no-same-owner -xzf "$file"
 bash "NestLink-$version-server/install.sh" "$@"

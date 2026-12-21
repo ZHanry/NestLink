@@ -117,9 +117,9 @@ public:
             auto data = beast::buffers_to_string(buffer.data());
             buffer.consume(buffer.size());
             if (binary) {
-                if (!signal_packet(data))
-                    continue;
-                auto& budget = data.front() == 'R' ? call_signals : mesh_signals;
+                // Charge invalid and obsolete frames too. The hub validates
+                // the signal marker and its destination before forwarding.
+                auto& budget = data.starts_with('P') ? mesh_signals : call_signals;
                 if (!budget.accept(data.size()))
                     break;
             } else {

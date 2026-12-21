@@ -183,7 +183,8 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             if args.mapped:
                 wait_until(page, "channel.info.stage === 'failed'")
                 assert page.evaluate("""channel.info.stun === 'mapped' && channel.lastPath.local.has('srflx')
-                    && channel.info.paths[0].added && channel.lastPath.added && !channel.lastPath.responses""")
+                    && channel.info.paths[0].added && channel.lastPath.added && channel.lastPath.checks > 0
+                    && channel.lastPath.responses === 0""")
                 assert mapped.count >= 6 and mapped.blocked > 0 and not mapped.forwarded
                 assert "已获映射 / 已获映射" in page.locator("#quality-details").text_content()
                 assert "未收到 UDP 回应" in page.locator("#cover").text_content()
@@ -326,6 +327,8 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             if os.getenv("NESTLINK_PREVIEW"):
                 wait_until(page, "lastFrame >= 54 && channel?.fps > 2")
                 page.locator("#quality").click()
+                page.set_viewport_size(dict(width=1340, height=1024))
+                assert panel.evaluate("(p) => p.scrollHeight <= p.clientHeight")
                 panel.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/quality-motion.png")
                 page.locator("#quality-close").click()
             last_picture = 210 if args.interrupt else 96

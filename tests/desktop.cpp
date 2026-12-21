@@ -515,7 +515,13 @@ void synthetic_host(const Endpoint& ep, const string& password) {
                 skipped = video_index;
                 continue;
             }
-            CHECK(channel.send(data));
+            // The intentional close can race an in-flight encode. As in
+            // Host::stream, discard this frame and require a fresh keyframe
+            // on the re-negotiated channel. All other send failures are fatal.
+            if (!channel.send(data)) {
+                CHECK(switching && !lost && video_index >= 40 && !channel.direct());
+                channel.interrupt();
+            }
         }
         std::deque<string> commands;
         {

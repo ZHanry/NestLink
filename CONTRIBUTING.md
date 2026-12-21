@@ -6,7 +6,7 @@
 
 | 目录 | 责任 |
 | --- | --- |
-| [client](client) | Win32、Direct2D、WinHTTP、Media Foundation H.264 及 Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 复用加密中继和 WebRTC，`Mesh` 负责网内设备互通。 |
+| [client](client) | Win32、Direct2D、WinHTTP、Media Foundation H.264 及 Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 处理加密信令与 WebRTC 直连，`Mesh` 负责网内设备互通。 |
 | [server](server) | Boost.Asio / Beast / SQLite / OpenSSL。`Store` 管理持久数据，`Hub` 管理在线状态、会话、授权和路由，密码派生使用独立执行线程。 |
 | [web](web) | 原生浏览器界面，Web Crypto、WebCodecs、WebRTC 和 WebSocket。安装包直接包含这些静态资源。 |
 | [packaging](packaging) | Windows 单安装程序、双架构 Ubuntu 归档及 systemd 和 Caddy 接入脚本。 |
@@ -95,32 +95,35 @@ $bin = "build/win/client/Release"
 & "$bin/session_tests.exe"
 python -B tests/browser.py
 python -B tests/network_link.py "$bin/desktop_tests.exe"
+python -B tests/mapped.py "$bin/desktop_tests.exe"
 python -B tests/native_browser.py "$bin/desktop_tests.exe"
 & "$bin/recovery_tests.exe"
 ~~~
 
-可在 `tests/native_browser.py` 的可执行文件参数后加 `--full-size` 测试 128 MiB 上限。测试使用临时文件，模拟两个方向各丢失一个块并比对收发的每个字节。加 `--fallback` 可在直连画面到达后关闭浏览器数据通道，验证同一会话的输入和文件传递自动回到中继。这两个选项可以合用。另可选下列场景，每组单独运行。
+在 `tests/native_browser.py` 的可执行文件参数后加 `--full-size` 测试 128 MiB 上限。测试使用临时文件，模拟两个方向各丢失一个块后逐字节比对。在受控环境按需选用下列参数，每组单独运行。直连前及断线期间须无画面、输入授权和文件传输。测试端分别核对 WSS 信令和业务负载。
 
 | 参数 | 检查 |
 | --- | --- |
-| `--multipath --fallback --full-size` | 允许在测试机的物理接口和系统路径竞选，主动关闭选中通道，确认回退并重新直连，核对完整文件。 |
-| `--pinned --fallback` | 仅使用本机第一张可用物理网卡，检查选中的是该接口、断开后仍能中继并重试。 |
+| `--multipath --interrupt --full-size` | 允许本机物理接口与系统路由同时协商，断开选中的通道，检查新一轮直连、输入授权换新和完整文件。 |
+| `--pinned --interrupt` | 固定本机第一张可用物理网卡，检查实际选中地址以及中断后的恢复。 |
 | `--multipath --late-offer` | 第一条路径失败后延迟送达第二份连接描述，验证同一轮内仍能直连。 |
-| `--motion` | 连续 H.264 视频中漏发参考帧，验证 WebCodecs 请求关键帧、继续绘制且不出现遮屏。可与 `--fallback` 合用，在运动中关闭数据通道并统计中继与重连后的绘制帧数。 |
+| `--motion --interrupt` | 连续 H.264 视频漏发参考帧，验证 WebCodecs 请求关键帧。关闭数据通道，检查恢复前后绘制帧数和过期画面。 |
 | `--mapped --late --motion` | 仅交换端口转换后的反射候选，双方发包后才允许 UDP 通过，候选延迟 4.7 秒后验证连接和连续画面。 |
-| `--mapped --fallback` | 让既有 UDP 映射静默失效，验证中继回退和双方新端口上的再次直连。 |
+| `--mapped --interrupt` | 令既有 UDP 映射静默失效，验证新端口上的再次直连和授权更新。 |
 | `--late` | 两端增量候选延迟 4.7 秒，仍能建立直连。 |
-| `--blocked` | 限制浏览器的 UDP 候选，检查回退原因与中继可用性。 |
+| `--blocked` | 限制浏览器的 UDP 候选，检查三轮后停止自动重试，WSS 远控业务数据为零。 |
+| `--mapped --blocked` | 允许双方 STUN，阻断对等 UDP。核对双端已映射、候选已添加、检查无响应、未选中候选对及失败提示。 |
+| `--mapped --restore` | 首轮双方均已映射但对等 UDP 被阻断。恢复放行，验证下一轮自动直连和双向收发。 |
 | `--restore` | 首轮限制浏览器的 UDP 候选，恢复后点击重试，在同一会话内直连。 |
-| `--heartbeat` 或 `--slow` | 分别丢弃或持续延迟已建立通道的心跳回包，核对回退原因和重新直连。 |
-| `--relay` | 浏览器只允许中继，检查未创建直连通道。 |
+| `--heartbeat` 或 `--slow` | 分别丢弃或延迟心跳回包。丢失后暂停并重试，单纯高延迟保留可用通道。 |
+| `--legacy-cache --interrupt` | 带有旧浏览器设置时仍能直连，断开后停止业务，验证重新协商。 |
 
 用 `NESTLINK_TEST_SOFTWARE=1` 强制合成视频源使用软件编码。仅在允许物理直出的测试环境使用多网卡选项。测试页将 `console.localhost` 映射到临时网关，保留浏览器代理设置。[端口转换测试](tests/mapped.py) 只绑定并转发回环地址。本机模拟无法覆盖两个独立的公网 NAT。
 
-认证接口每来源每分钟限制 12 次。第二轮请使用新的临时网关并更新密码和 CA 副本，或等待限速窗口结束。测试普通转发、端口映射、握手超时、无响应后的恢复，以及 Windows 拒绝不可信证书。
+认证接口每来源每分钟限制 12 次。第二轮请使用新的临时网关并更新密码和 CA 副本，或等待限速窗口结束。用 Windows 客户端保存端口，验证内网 HTTP 服务晚启动后 Caddy 首次签发、本机转发、暂停、恢复和删除。另测端口映射、握手超时、无响应后的恢复，以及 Windows 拒绝不可信证书。
 
 ~~~powershell
-python -B tests/windows_loopback.py "$bin/desktop_tests.exe"
+python -B tests/windows_loopback.py "$bin/desktop_tests.exe" "$bin/recovery_tests.exe"
 python -B tests/mapping.py "$bin/desktop_tests.exe"
 python -B tests/stall.py "$bin/recovery_tests.exe"
 & "$bin/desktop_tests.exe"
@@ -129,7 +132,7 @@ python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 
 长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.264 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
 
-浏览器验收通过加密测试端切换普通桌面、安全桌面和已授权的 Windows 登录画面，核验不同输入授权和传递限制。`console_tests.exe` 验证本机消息管道、像素上限、授权矩阵和取消。一次性 Windows 运行器还会验证服务安装、重装、重启、隔离和卸载。仅手动触发工作流且使用 GitHub 托管的一次性 Windows 测试机时，才会在所有交互测试结束后运行额外的锁屏测试。测试调用真实 Windows 锁屏，在本机内存核验画面，随后释放测试机。无交互控制台时会注明跳过。不会操作登录界面，也不保存图像。真实 Windows 身份验证、UAC、开机和注销请按[实机验收](docs/acceptance.md#实机验收)在专用测试电脑完成。
+浏览器验收使用加密测试端模拟普通桌面、安全桌面和已授权的 Windows 登录画面，核验不同输入授权和传递限制。`console_tests.exe` 验证本机消息管道、像素上限、授权矩阵和取消。一次性 Windows 运行器还会验证安装、重装、服务隔离和卸载。手动触发工作流并使用 GitHub 托管的一次性 Windows 测试机时，在所有交互测试结束后运行额外的真实锁屏测试。在内存核验登录帧、服务重启后原进程恢复、拒绝伪造及全新授权。无交互控制台时记录跳过。测试不向登录界面发送输入或保存图像。真实 Windows 身份验证、UAC、开机和注销请按[实机验收](docs/acceptance.md#实机验收)在专用测试电脑完成。
 
 ## 安装验证
 

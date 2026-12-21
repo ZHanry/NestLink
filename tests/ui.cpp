@@ -212,9 +212,9 @@ struct ScreenTest {
         app.set_edit(1, L"studio");
         app.primary();
         check(!app.validation.empty() && !runtime.publishing, "invalid target");
-        app.set_edit(0, L"192.168.1.25:3000");
+        app.set_edit(0, L"23062");
         render("publish", 1060, 664);
-        check(app.edit(0) == L"192.168.1.25:3000" && app.edit(1) == L"studio", "route fields");
+        check(app.edit(0) == L"23062" && app.edit(1) == L"studio", "route fields");
         check(!app.visible[2] && app.visible[0] && app.visible[1], "field visibility");
         check(std::none_of(app.hits.begin(), app.hits.end(),
                            [](auto& hit) {
@@ -275,28 +275,33 @@ struct ScreenTest {
                   std::any_of(app.hits.begin(), app.hits.end(),
                               [](auto& hit) { return hit.key == "copy_quality"; }),
               "quality controls");
-        auto rows = quality_rows({{"interface", "wifi"},
-                                  {"rtt", 46},
-                                  {"loss", 14},
-                                  {"local", {"host", "srflx", "secret"}},
-                                  {"reason", "secret"},
-                                  {"pairRemote", "secret"},
-                                  {"dns", "fake"},
-                                  {"stun", "mapped"}},
-                                 {{"interface", "secret"},
-                                  {"fps", 1000000},
-                                  {"kbps", 2147483647},
-                                  {"hardware", true},
-                                  {"software", false},
-                                  {"local", {"secret"}}},
-                                 true, true, "direct");
+        auto rows = quality_rows(
+            {{"interface", "wifi"},
+             {"rtt", 46},
+             {"paths", Json::array({{{"added", 2}, {"received", 3}}, {{"added", 1}, {"received", 1}}})},
+             {"loss", 14},
+             {"local", {"host", "srflx", "secret"}},
+             {"reason", "secret"},
+             {"pairRemote", "secret"},
+             {"dns", "fake"},
+             {"stun", "mapped"}},
+            {{"interface", "secret"},
+             {"fps", 1000000},
+             {"paths", Json::array({{{"added", 1}, {"received", 2}}})},
+             {"kbps", 2147483647},
+             {"hardware", true},
+             {"software", false},
+             {"local", {"secret"}}},
+            true, true, "direct");
         wstring stats;
         for (auto& [name, value] : rows)
             stats += name + value;
         check(stats.find(L"secret") == wstring::npos && stats.find(L"1000000") == wstring::npos &&
                   stats.find(L"214748") == wstring::npos && stats.find(L"46 ms") != wstring::npos &&
-                  stats.find(L"1.4%") != wstring::npos && stats.find(L"WLAN") != wstring::npos &&
-                  stats.find(L"host / srflx") != wstring::npos && stats.find(L"H.264") != wstring::npos,
+                  stats.find(L"控制端 1/2") != wstring::npos &&
+                  stats.find(L"被控端 3/4") != wstring::npos && stats.find(L"1.4%") != wstring::npos &&
+                  stats.find(L"WLAN") != wstring::npos && stats.find(L"host / srflx") != wstring::npos &&
+                  stats.find(L"H.264") != wstring::npos,
               "whitelisted quality export");
         app.event({{"op", "call_closed"}});
         check(app.modal == Modal::none, "close quality panel with session");

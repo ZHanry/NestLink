@@ -1,3 +1,15 @@
+# NestLink 2.5.0 RC 2
+
+[候选版下载](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.2) · [安装与使用](docs/guide.md) · [测试范围](docs/acceptance.md) · [安全说明](SECURITY.md)
+
+请使用独立测试环境并备份原部署。Windows 和 Ubuntu 均使用 `2.5.0-rc.2`，与 RC 1 及旧版本不互通。原有账号、设备、授权、隧道和组网数据不会导入。
+
+- 远控和组网仅支持直连。双方选中候选对并确认双向收发后才传输业务数据。直连中断会暂停画面、清除输入授权并有限重试，恢复后申请新关键帧。网络不允许 UDP 互访时会提示直连失败。
+- 改进物理网卡绑定、Fake-IP 环境下的 STUN 地址选择和迟到候选处理。连接质量面板增加候选添加及路径检查结果。服务端限制信令大小和速率，记录有限的脱敏协商摘要。
+- Windows 首次登录后引导本机授权锁屏连接，区分未开启、未授权、服务未就绪和等待本机确认。服务重启后，原进程可恢复同一次 Windows 登录中的有效授权。Windows 自行验证身份。开机未登录和注销后离线。
+- 新建隧道只提供 HTTPS、TCP 和 UDP。内网 HTTP 网站只需填写端口，内网使用 TLS 时填写完整的 `https://` 地址。Caddy 为在线有效网站按需申请公网证书。
+- 网站须明确确认公开，取消访问码和中间登录页。请保留应用自己的登录验证。旧受保护网站不会自动公开。TCP 和 UDP 仍默认限制来源 IPv4。
+
 # NestLink 2.5.0 RC 1
 
 [候选版下载](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.1) · [安装与使用](docs/guide.md) · [测试范围](docs/acceptance.md) · [安全说明](SECURITY.md)

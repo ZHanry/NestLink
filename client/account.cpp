@@ -264,7 +264,8 @@ Json Profile::target(const string& route) const {
     if (hex_id(route))
         for (const auto& j : tunnels)
             if (str(j, "id") == route && port(number(j, "port")) && hex_id(str(j, "revision")) &&
-                !j.contains("access") && j.contains("originTls") && j["originTls"].is_boolean() &&
+                !j.contains("access") && !j.contains("guard") && !j.contains("protected") &&
+                j.contains("originTls") && j["originTls"].is_boolean() &&
                 (website(str(j, "protocol"))
                      ? label(str(j, "label")) && flag(j, "public") && str(j, "source").empty()
                      : ((str(j, "protocol") == "tcp" || str(j, "protocol") == "udp") &&

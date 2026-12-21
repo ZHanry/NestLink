@@ -247,7 +247,7 @@ function renderShare(d) {
     if (i) title.append(".", element("wbr"));
     title.append(segment);
   }
-  const label = (owner?.name || "原设备") + " · " + d.protocol.toUpperCase() + " " + d.port + " · " + scope;
+  const label = (owner?.name || "原设备") + " · " + d.protocol.toUpperCase() + " → 内网端口 " + d.port + " · " + scope;
   item.querySelector(".detail").append(element("small", label));
   const pause = button(d.paused ? "恢复" : "暂停", () =>
     send("pause_route", {id:d.id, revision:d.revision, paused:!d.paused}));

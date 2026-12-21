@@ -498,7 +498,7 @@ function connectionQuality(link) {
       label(networkTypes, p?.interface) + " " + number(p?.added, "", 48) + "/" +
       number(p?.received, "", 48)).join(" · ") || "—"],
     ["控制端候选添加", route ? number(route.added, "", 48) + "/" + number(route.received, "", 48) : "—"],
-    ["控制端检查 / 有响应", number(route?.checks, "", 4096) + " / " + number(route?.responses, "", 4096)],
+    ["控制端 ICE 请求 / 响应", number(route?.checks, "", 4096) + " / " + number(route?.responses, "", 4096)],
     ["被控端路径", (Array.isArray(info.paths) ? info.paths.slice(0, 3) : []).map(p =>
       label(networkTypes, p?.interface) + (p?.bound === true ? " 已绑定" : "") +
       (p?.numeric === true ? " 数字 STUN" : "") + " " +

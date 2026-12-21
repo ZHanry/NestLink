@@ -108,9 +108,11 @@ void user_profile() {
     auto loaded = Profile::load();
     check(loaded.token == p.token && !loaded.allow && !loaded.target(p.id).empty(), "DPAPI read");
     check(loaded.ice_policy == p.ice_policy && loaded.stun_server == p.stun_server, "DPAPI route policy");
-    loaded.tunnels.front()["access"] = string(32, 'a');
-    check(loaded.target(p.id).empty(), "legacy website must not be made public");
-    loaded.tunnels.front().erase("access");
+    for (auto field : {"access", "protected", "guard"}) {
+        loaded.tunnels.front()[field] = string(32, 'a');
+        check(loaded.target(p.id).empty(), "legacy website must not be made public");
+        loaded.tunnels.front().erase(field);
+    }
     loaded.tunnels.front().erase("public");
     check(loaded.target(p.id).empty(), "website missing an explicit publication");
     loaded.forget();
@@ -143,6 +145,26 @@ void recovery(const string& url, const string& password) {
             std::cout << "PASS: silent handshake timed out" << std::endl;
         }
         app.wait([&] { return rt.online() && !rt.state.empty(); });
+        // Let the isolated Caddy test start the HTTP service only after the
+        // real publishing client has saved the port and observed a refusal.
+        wchar_t value[8]{};
+        if (auto n = GetEnvironmentVariableW(L"NESTLINK_TEST_WEBSITE_PORT", value, 8)) {
+            check(n < 8, "test port");
+            auto target = Target::from(utf8(value), "https");
+            check(target && target->host == "localhost" && !target->tls, "plain local website");
+            rt.publish(label, *target, "https", true, "");
+            app.wait([&] { return !rt.publishing; });
+            check(rt.profile.tunnels.size() == 1, "published site");
+            auto id = str(rt.profile.tunnels.front(), "id");
+            app.wait([&] { return rt.route_health(id) == "refused"; });
+            check(!app.published(label), "premature activation");
+            std::cout << label << std::endl;
+            app.wait([&] { return app.published(label); }, 35s);
+            app.wait([&] { return rt.profile.target(id).empty(); }, 45s);
+            check(!app.published(label) && Profile::load().target(id).empty(), "stale site after removal");
+            rt.sign_out();
+            return;
+        }
         token = rt.profile.token;
         public_key = rt.profile.identity.public_key;
         rt.publish(label, Target{"127.0.0.1", local.port}, "https", true, "");

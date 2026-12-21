@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import connect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -286,6 +287,30 @@ def binding():
         assert port^0x2112==udp.getsockname()[1] and ip^0x2112a442==0x7f000001
 
 
+async def check_control_limits(session):
+    # No live peer is involved. Each socket has an independent byte budget.
+    marker = b"R" + b"0" * 16 + b"S2"
+    limit = len(marker) + 24 + 32768
+    for header, size, allowed in ((marker, limit + 1, 0), (marker, limit, 3),
+                                  (b"R", limit, 3), (b"P", limit, 15)):
+        async with link() as ws:
+            await attach(ws, session)
+            record = header + bytes(size - len(header))
+            for _ in range(allowed):
+                await ws.send(record)
+            await send(ws, "ping")
+            await get(ws, "pong")
+            with contextlib.suppress(ConnectionClosed):
+                for _ in range(2):
+                    await ws.send(record)
+            await asyncio.wait_for(ws.wait_closed(), 4)
+    async with link() as ws:
+        await attach(ws, session)
+        await send(ws, "ping")
+        await get(ws, "pong")
+    print("PASS: bounded desktop and mesh signaling, obsolete frame limits and reconnect")
+
+
 async def test(password):
     binding()
     assert request("/health", key="bad")[0] == 403
@@ -364,8 +389,9 @@ async def test(password):
             await send(stale, "auth", token=one["token"], version=VERSION, publicKey=one["publicKey"])
             assert (await get(stale, "error"))["code"] == "unauthorized"
         assert request("/api/login", dict(user="admin", password=password, version=VERSION, name="pc"))[0] == 401
-        login(change["newPassword"], "desktop")
-    print("PASS: authentication, web consent, opaque data, access history, IPv4, HTTPS website streaming, revocation")
+        session = login(change["newPassword"], "desktop")
+    await check_control_limits(session)
+    print("PASS: authentication, web consent, encrypted signaling, access history, IPv4, HTTPS website streaming, revocation")
 
 
 if __name__ == "__main__":

@@ -193,6 +193,7 @@ class SecureChannel {
         interface: network, hardware: this.video?.hardware, software: this.video?.software,
         fps: Math.round(this.fps || 0),
         kbps: this.kbps || 0, local: [...(route?.local || [])].filter(Boolean),
+        paths: route ? [{added: route.added, received: route.received}] : [],
         stun: !this.stun || this.unsupported || this.stage === "disabled" ? "off"
           : route?.local.has("srflx") ? "mapped" : route?.stunError ? "error"
           : route?.pc?.iceGatheringState === "complete" || !route?.pc ? "none" : "pending"
@@ -451,8 +452,14 @@ class DirectRoute {
         this.pairRemote = remote;
       }
       this.protocol = from?.protocol;
-      this.checks = rows.filter(s => s.type === "candidate-pair").length;
-      this.responses = rows.filter(s => s.type === "candidate-pair" && s.responsesReceived > 0).length;
+      // A candidate pair can be frozen or waiting without any UDP checks.
+      // Only report a missing reply when the browser exposes both counters.
+      const pairs = rows.filter(s => s.type === "candidate-pair");
+      if (pairs.length && pairs.every(s => Number.isSafeInteger(s.requestsSent) &&
+                                          Number.isSafeInteger(s.responsesReceived))) {
+        this.checks = pairs.reduce((sum, s) => sum + s.requestsSent, 0);
+        this.responses = pairs.reduce((sum, s) => sum + s.responsesReceived, 0);
+      }
     } catch { /* A path without a verifiable pair cannot be selected. */ }
     finally { this.reading = null; }
   }
@@ -475,10 +482,16 @@ class DirectRoute {
 
   close() {
     // Keep only counters and coarse candidate types after the final attempt.
-    this.owner.lastPath = {received: this.received, added: this.added, generated: this.generated,
+    const snapshot = {received: this.received, added: this.added, generated: this.generated,
       local: this.local, remote: this.remote, checks: this.checks, network: this.network,
       paired: !!this.pairLocal && !!this.pairRemote, open: this.dc.readyState === "open",
       responses: this.responses, stunError: this.stunError};
+    // A late, unused offer must not overwrite evidence of a working path.
+    const progress = path => path.paired ? 4 : path.responses > 0 ? 3 :
+      path.checks > 0 ? 2 : path.local.has("srflx") ? 1 : 0;
+    const previous = this.owner.lastPath;
+    if (!previous || this.owner.active === this || progress(snapshot) > progress(previous))
+      this.owner.lastPath = snapshot;
     this.owner.routes.delete(this.k);
     this.dc.close();
     this.pc.close();

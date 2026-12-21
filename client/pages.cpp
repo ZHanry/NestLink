@@ -165,6 +165,9 @@ void Window::draw_tunnels(Box b) {
                 ? L"端口 " + std::to_wstring(number(route, "port"))
                 : wide(Target{str(target, "host"), number(target, "port"), flag(target, "originTls")}
                            .display());
+        if (web && !target.empty() && !flag(target, "originTls"))
+            endpoint.insert(0, L"http://");
+        auto type = web ? L"HTTPS" : protocol == "tcp" ? L"TCP" : L"UDP";
         auto scope = restricted ? L"指定 IP" : L"完全公开";
         auto r = b.right();
         card({x, y, w, 143}, 13);
@@ -172,7 +175,7 @@ void Window::draw_tunnels(Box b) {
         canvas.icon(Icon::globe, x + 28, y + 29, 23, purple);
         canvas.text({x + 75, y + 12, w - 244, 30}, wide(web ? url.substr(8) : url), 15, ink, true);
         canvas.text({x + 75, y + 44, w - 98, 24},
-                    owner + L"   ·   " + wide(protocol) + L"   " + endpoint + L"   ·   " + scope, 13,
+                    owner + L"   ·   " + type + L" → " + endpoint + L"   ·   " + scope, 13,
                     restricted ? muted : amber);
         chip(r - 155, y + 16, 87,
              !runtime.online() ? L"状态未知"
