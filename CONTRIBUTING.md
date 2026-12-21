@@ -96,6 +96,9 @@ $bin = "build/win/client/Release"
 python -B tests/browser.py
 python -B tests/network_link.py "$bin/desktop_tests.exe"
 python -B tests/mapped.py "$bin/desktop_tests.exe"
+python -B tests/mapped.py "$bin/desktop_tests.exe" --mode remap
+python -B tests/mapped.py "$bin/desktop_tests.exe" --mode symmetric
+python -B tests/mapped.py "$bin/desktop_tests.exe" --mode blocked
 python -B tests/native_browser.py "$bin/desktop_tests.exe"
 & "$bin/recovery_tests.exe"
 ~~~
@@ -118,9 +121,11 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 | `--heartbeat` 或 `--slow` | 分别丢弃或延迟心跳回包。丢失后暂停并重试，单纯高延迟保留可用通道。 |
 | `--legacy-cache --interrupt` | 带有旧浏览器设置时仍能直连，断开后停止业务，验证重新协商。 |
 
-用 `NESTLINK_TEST_SOFTWARE=1` 强制合成视频源使用软件编码。仅在允许物理直出的测试环境使用多网卡选项。测试页将 `console.localhost` 映射到临时网关，保留浏览器代理设置。[端口转换测试](tests/mapped.py) 只绑定并转发回环地址。本机模拟无法覆盖两个独立的公网 NAT。
+用 `NESTLINK_TEST_SOFTWARE=1` 强制合成视频源使用软件编码。仅在允许物理直出的测试环境使用多网卡选项。测试页将 `console.localhost` 映射到临时网关，保留浏览器代理设置。[端口转换测试](tests/mapped.py) 只绑定并转发回环地址。默认模式测试双方端口映射不变、互相发包后允许返回。`remap` 模拟一端对 STUN 与对端使用不同的源端口，另一端允许从同地址的新端口返回，预期选中对端反射候选。`symmetric` 模拟两端均按目的端改变映射，拒绝来自其他目的端的流量。`blocked` 仅允许 STUN。后两种模式均需三轮停止，信令中没有业务负载。本机模拟无法覆盖两个独立的公网 NAT。
 
-认证接口每来源每分钟限制 12 次。第二轮请使用新的临时网关并更新密码和 CA 副本，或等待限速窗口结束。用 Windows 客户端保存端口，验证内网 HTTP 服务晚启动后 Caddy 首次签发、本机转发、暂停、恢复和删除。另测端口映射、握手超时、无响应后的恢复，以及 Windows 拒绝不可信证书。
+`tests/channel.cpp` 使用 IPv4、IPv6 回环分别核对双向检查计数、绑定、提名及收发。更新 libdatachannel 时，须核对 [网络库事件过滤](client/ice_checks.cpp) 和双向计数，未知格式不得输出原文。`tests/gateway.py` 在临时网络环境中先复现内部代理 Host 错误，验证只修改授权请求的 Host 后平滑加载，核对有效网站、未启用网站和公网入口。
+
+认证接口每来源每分钟限制 12 次。连续执行多个测试时，分批使用新的临时网关并更新密码和 CA 副本，或等待限速窗口结束。用 Windows 客户端保存端口，验证内网 HTTP 服务晚启动后 Caddy 首次签发、本机转发、暂停、恢复和删除。另测端口映射、握手超时、无响应后的恢复，以及 Windows 拒绝不可信证书。
 
 ~~~powershell
 python -B tests/windows_loopback.py "$bin/desktop_tests.exe" "$bin/recovery_tests.exe"

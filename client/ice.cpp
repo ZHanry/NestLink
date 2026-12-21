@@ -5,12 +5,16 @@
 
 namespace nl::win {
 namespace {
-string ipv4(const SOCKET_ADDRESS& address) {
-    if (!address.lpSockaddr || address.lpSockaddr->sa_family != AF_INET)
+string address_text(const SOCKET_ADDRESS& address) {
+    auto sa = address.lpSockaddr;
+    if (!sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6))
         return {};
-    char ip[INET_ADDRSTRLEN]{};
-    auto addr = &reinterpret_cast<const sockaddr_in*>(address.lpSockaddr)->sin_addr;
-    return InetNtopA(AF_INET, addr, ip, sizeof(ip)) ? ip : "";
+    char ip[INET6_ADDRSTRLEN]{};
+    const void* bytes =
+        sa->sa_family == AF_INET
+            ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(sa)->sin_addr)
+            : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(sa)->sin6_addr);
+    return InetNtopA(sa->sa_family, bytes, ip, sizeof(ip)) ? ip : "";
 }
 
 string interface_type(const IP_ADAPTER_ADDRESSES& adapter) {
@@ -33,6 +37,44 @@ string interface_type(const IP_ADAPTER_ADDRESSES& adapter) {
     return "virtual";
 }
 } // namespace
+
+int ip_family(const string& address) {
+    IN_ADDR v4{};
+    IN6_ADDR v6{};
+    if (InetPtonA(AF_INET, address.c_str(), &v4) == 1)
+        return 4;
+    return InetPtonA(AF_INET6, address.c_str(), &v6) == 1 ? 6 : 0;
+}
+
+bool global_ipv6(const string& address) {
+    IN6_ADDR ip{};
+    return InetPtonA(AF_INET6, address.c_str(), &ip) == 1 && (ip.s6_addr[0] & 0xe0) == 0x20;
+}
+
+bool same_address(const string& left, const string& right) {
+    if (left == right)
+        return true;
+    IN6_ADDR a{}, b{};
+    return InetPtonA(AF_INET6, left.c_str(), &a) == 1 && InetPtonA(AF_INET6, right.c_str(), &b) == 1 &&
+           IN6_ARE_ADDR_EQUAL(&a, &b);
+}
+
+std::optional<IcePath> answer_path(const std::vector<IcePath>& paths, unsigned slot, unsigned round,
+                                   int family) {
+    if (paths.empty() || (family != 0 && family != 4 && family != 6))
+        return {};
+    // Keep the first round aligned. Rotate through compatible combinations,
+    // never spending a whole round pairing an IPv4-only socket with IPv6-only.
+    std::vector<const IcePath*> compatible;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        auto& path = paths[(slot + i) % paths.size()];
+        if (path.accepts(family))
+            compatible.push_back(&path);
+    }
+    if (compatible.empty())
+        return {};
+    return *compatible[round % compatible.size()];
+}
 
 wstring interface_label(string_view kind) {
     if (kind == "wifi")
@@ -59,7 +101,7 @@ std::vector<Interface> network_interfaces() {
             return {};
         storage.resize(bytes);
         adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
-        auto result = GetAdaptersAddresses(AF_INET, flags, nullptr, adapters, &bytes);
+        auto result = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, adapters, &bytes);
         if (result == NO_ERROR)
             break;
         if (result != ERROR_BUFFER_OVERFLOW || i == 2)
@@ -67,20 +109,40 @@ std::vector<Interface> network_interfaces() {
     }
     std::vector<Interface> cards;
     for (auto a = adapters; a && cards.size() < 64; a = a->Next) {
-        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || !a->Ipv4Enabled ||
-            !a->AdapterName || !a->FriendlyName || !a->Description ||
-            _wcsicmp(a->FriendlyName, L"NestLink") == 0)
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
+            (!a->Ipv4Enabled && !a->Ipv6Enabled) || !a->AdapterName || !a->FriendlyName ||
+            !a->Description || _wcsicmp(a->FriendlyName, L"NestLink") == 0)
             continue;
-        string gateway = a->FirstGatewayAddress ? ipv4(a->FirstGatewayAddress->Address) : "";
+        Interface card;
+        card.id = a->AdapterName;
+        card.name = a->FriendlyName;
+        card.kind = interface_type(*a);
+        if (a->FirstGatewayAddress)
+            card.gateway = address_text(a->FirstGatewayAddress->Address);
+        bool temporary = false;
         for (auto p = a->FirstUnicastAddress; p; p = p->Next) {
-            auto address = ipv4(p->Address);
-            if (p->DadState != IpDadStatePreferred || !source_address(address) ||
-                address.starts_with("169.254.") || address.starts_with("127."))
+            if (p->DadState != IpDadStatePreferred || !p->Address.lpSockaddr)
                 continue;
-            cards.push_back({a->AdapterName, address, interface_type(*a), gateway, a->FriendlyName,
-                             p->OnLinkPrefixLength, a->Ipv4Metric});
-            break;
+            auto address = address_text(p->Address);
+            if (p->Address.lpSockaddr->sa_family == AF_INET6) {
+                // Prefer the temporary address over a stable interface identifier.
+                bool transient = p->SuffixOrigin == IpSuffixOriginRandom ||
+                                 (p->Flags & IP_ADAPTER_ADDRESS_TRANSIENT) != 0;
+                if (global_ipv6(address) && (card.ipv6.empty() || (!temporary && transient))) {
+                    card.ipv6 = address;
+                    card.prefix6 = p->OnLinkPrefixLength;
+                    temporary = transient;
+                }
+            } else if (card.address.empty() && source_address(address) &&
+                       !address.starts_with("169.254.") && !address.starts_with("127.")) {
+                card.address = address;
+                card.prefix = p->OnLinkPrefixLength;
+            }
         }
+        if (card.address.empty() && card.ipv6.empty())
+            continue;
+        card.metric = card.address.empty() ? a->Ipv6Metric : a->Ipv4Metric;
+        cards.push_back(std::move(card));
     }
     std::sort(cards.begin(), cards.end(), [](const auto& a, const auto& b) {
         if (a.gateway.empty() != b.gateway.empty())
@@ -103,7 +165,7 @@ string stun_resolution(const string& endpoint) {
         return "failed";
     std::unique_ptr<ADDRINFOA, decltype(&freeaddrinfo)> owner(result, freeaddrinfo);
     for (auto p = result; p; p = p->ai_next)
-        if (fake_ip(ipv4({p->ai_addr, static_cast<int>(p->ai_addrlen)})))
+        if (fake_ip(address_text({p->ai_addr, static_cast<int>(p->ai_addrlen)})))
             return "fake";
     return "resolved";
 }
@@ -139,7 +201,12 @@ std::vector<IcePath> IceOptions::paths(unsigned rotation) const {
         for (auto& card : interfaces) {
             if (policy == "auto" ? !card.physical() : policy != card.id)
                 continue;
-            result.push_back({card.address, card.kind, card.physical() ? numeric : stun});
+            if (!card.address.empty())
+                result.push_back({card.address, card.kind, card.physical() ? numeric : stun});
+            // The configured STUN endpoint is IPv4. A global IPv6 host candidate
+            // can be checked directly and must not query it through a v6-only bind.
+            if (!card.ipv6.empty())
+                result.push_back({card.ipv6, card.kind, ""});
         }
     }
     if (policy == "auto") {
@@ -165,12 +232,24 @@ std::vector<IcePath> IceOptions::paths(unsigned rotation) const {
 
 string IceOptions::interface_kind(const string& address) const {
     for (auto& card : interfaces)
-        if (card.address == address)
+        if (!address.empty() && (same_address(card.address, address) || same_address(card.ipv6, address)))
             return card.kind;
     return "system";
 }
 
 bool IceOptions::on_lan(const string& local, const string& remote) const {
+    IN6_ADDR a6{}, b6{};
+    if (InetPtonA(AF_INET6, local.c_str(), &a6) == 1 && InetPtonA(AF_INET6, remote.c_str(), &b6) == 1) {
+        for (const auto& card : interfaces) {
+            if (!card.physical() || !card.prefix6 || card.prefix6 > 128 || !same_address(card.ipv6, local))
+                continue;
+            for (unsigned bit = 0; bit < card.prefix6; ++bit)
+                if ((a6.s6_addr[bit / 8] ^ b6.s6_addr[bit / 8]) & (0x80u >> (bit % 8)))
+                    return false;
+            return true;
+        }
+        return false;
+    }
     IN_ADDR a{}, b{};
     if (InetPtonA(AF_INET, local.c_str(), &a) != 1 || InetPtonA(AF_INET, remote.c_str(), &b) != 1)
         return false;

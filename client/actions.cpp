@@ -465,7 +465,7 @@ void Window::command(const string& key) {
         show_diagnostics = !show_diagnostics;
     } else if (action == "copy_quality" && modal == Modal::quality) {
         wstring summary = L"NestLink " + wide(version) + L" · 连接质量";
-        for (const auto& [name, value] : runtime.quality())
+        for (const auto& [name, value] : runtime.quality(true))
             summary += L"\r\n" + name + L"　" + value;
         copy(summary);
     } else if (action == "retry_direct" && modal == Modal::quality && Clock::now() >= retry_after) {

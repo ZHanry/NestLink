@@ -155,14 +155,43 @@ struct DirectCall {
         }
         host.begin(true, options);
         viewer.begin(false, options);
-        auto deadline = Clock::now() + 18s;
-        while (Clock::now() < deadline && (!host.direct() || !viewer.direct()))
+        auto nat = setting(L"NESTLINK_TEST_NAT");
+        bool blocked = host_signals && (nat == "blocked" || nat == "symmetric");
+        auto deadline = Clock::now() + (blocked ? 78s : 18s);
+        while (Clock::now() < deadline && (!host.direct() || !viewer.direct())) {
             pump();
+            if (blocked) {
+                CHECK(!host.direct() && !viewer.direct() && !host.send("Vframe") && !viewer.send("Jinput"));
+                if (host.phase() == "failed" && viewer.phase() == "failed")
+                    break;
+            }
+        }
+        if (blocked) {
+            CHECK(host.phase() == "failed" && viewer.phase() == "failed");
+            for (auto info : {host.diagnostics(), viewer.diagnostics()}) {
+                auto path = info.at("paths").at(0);
+                CHECK(number(info, "round") == 3 && str(info, "stun") == "mapped" &&
+                      number(path, "added") > 0 && number(path, "checks") > 0 &&
+                      number(path, "requests") == 0 && number(path, "responses") == 0 &&
+                      !flag(path, "nominated") && !flag(path, "open"));
+            }
+            std::cout << "PASS: native peers mapped, no peer replies, no WSS application bytes\n";
+            return;
+        }
         CHECK(host.direct() && viewer.direct());
         if (host_signals) {
-            for (auto info : {host.diagnostics(), viewer.diagnostics()})
-                CHECK(str(info, "stun") == "mapped" && str(info, "pairRemote") == "srflx" &&
+            bool changed = false;
+            for (auto info : {host.diagnostics(), viewer.diagnostics()}) {
+                auto remote = str(info, "pairRemote");
+                CHECK(str(info, "stun") == "mapped" && (remote == "srflx" || remote == "prflx") &&
                       !flag(info, "lan") && !str(info, "pairLocal").empty());
+                auto path = info.at("paths").at(0);
+                CHECK(flag(path, "selected") && number(path, "checks") > 0 &&
+                      number(path, "requests") > 0 && number(path, "responses") > 0 &&
+                      number(path, "succeeded") > 0);
+                changed |= remote == "prflx";
+            }
+            CHECK(changed == (nat == "remap"));
         }
     }
 
@@ -717,6 +746,13 @@ void integration(const string& url) {
     auto context = "call/" + sid + "/" + first + "/" + second;
     {
         DirectCall call(a, b, sid, context);
+        if (!call.host.direct()) {
+            CHECK(setting(L"NESTLINK_TEST_NAT") == "blocked" ||
+                  setting(L"NESTLINK_TEST_NAT") == "symmetric");
+            b.link.tell({{"op", "end"}, {"sid", sid}});
+            a.wait("ended");
+            return;
+        }
         auto frame = string(240000, 'p');
         CHECK(call.host.send(frame));
         CHECK(call.record(true) == frame);

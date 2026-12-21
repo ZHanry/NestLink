@@ -11,6 +11,33 @@ int main() {
     if (WSAStartup(MAKEWORD(2, 2), &wsa))
         return 1;
     try {
+        {
+            // A new source port can first become known through the selected
+            // peer-reflexive candidate, after the successful check.
+            IceChecks late, duplicate;
+            late.watch();
+            late.peer("127.0.0.1", "31900");
+            IceChecks::observe("Received STUN datagram from 127.0.0.1:31901");
+            IceChecks::observe("Received STUN Binding request");
+            IceChecks::observe("STUN entry 1: Sending request to 127.0.0.1:31901 (no retransmission)");
+            IceChecks::observe("Received STUN datagram from 127.0.0.1:31901");
+            IceChecks::observe("Received STUN Binding success response from peer");
+            IceChecks::observe("Candidate pair check succeeded");
+            Json before, after;
+            late.describe(before);
+            check(before.is_null(), "do not guess where unassociated events belong");
+            late.peer("127.0.0.1", "31901");
+            late.describe(after);
+            check(number(after, "checks") == 1 && number(after, "requests") == 1 &&
+                      number(after, "responses") == 1 && number(after, "succeeded") == 1,
+                  "late peer-reflexive endpoint");
+            duplicate.watch();
+            duplicate.peer("127.0.0.1", "31901");
+            Json unknown;
+            duplicate.describe(unknown);
+            late.describe(unknown);
+            check(unknown.is_null(), "ambiguous counters remain unknown");
+        }
         IceOptions automatic;
         automatic.policy = "auto";
         automatic.interfaces = {{"w", "192.168.10.2", "wifi", "", L"WLAN", 24},
@@ -49,6 +76,41 @@ int main() {
         disabled.policy = "missing";
         missing.policy = "unavailable";
         check(disabled.paths().empty() && missing.paths().empty(), "no implicit alternatives");
+        IceOptions dual;
+        dual.policy = "auto";
+        dual.server = automatic.server;
+        dual.hint = "8.8.8.8";
+        dual.interfaces = {{"eth", "10.0.0.4", "ethernet", "", L"Test", 24, 0, "2001:db8:1::5", 64}};
+        auto both = dual.paths();
+        check(both.size() == 3 && both[0].family() == 4 && both[1].family() == 6 && both[1].stun.empty() &&
+                  both[2].family() == 0 && !both[2].stun.empty(),
+              "bounded IPv4, IPv6 and system routes");
+        check(dual.on_lan("2001:db8:1::5", "2001:db8:1::7") &&
+                  !dual.on_lan("2001:db8:1::5", "2001:db8:2::7") &&
+                  dual.interface_kind("2001:db8:1:0:0:0:0:5") == "ethernet" &&
+                  global_ipv6("2001:db8:1::5") && !global_ipv6("fe80::2") && !global_ipv6("fd00::2") &&
+                  !global_ipv6("::ffff:192.168.1.1") && !global_ipv6("::1"),
+              "IPv6 canonical binding and prefix");
+        dual.policy = "eth";
+        check(dual.paths().size() == 2 && !answer_path({both[0]}, 0, 0, 6) &&
+                  !answer_path({both[1]}, 0, 0, 4) && !answer_path(both, 0, 0, 5),
+              "no cross-family pinned path");
+        for (auto offers : {std::vector<IcePath>{both[0]}, std::vector<IcePath>{both[1], both[0]}, both,
+                            std::vector<IcePath>{both[2], both[0], both[1]}}) {
+            for (auto answers : {std::vector<IcePath>{both[0]}, std::vector<IcePath>{both[1]},
+                                 std::vector<IcePath>{both[0], both[1]}, both}) {
+                for (unsigned i = 0; i < offers.size(); ++i) {
+                    std::set<string> possible, covered;
+                    for (auto& answer : answers)
+                        if (answer.accepts(offers[i].family()))
+                            possible.insert(answer.bind);
+                    for (int attempt = 0; attempt < 3; ++attempt)
+                        if (auto found = answer_path(answers, i, attempt, offers[i].family()))
+                            covered.insert(found->bind);
+                    check(covered == possible, "each compatible bind pair within three rounds");
+                }
+            }
+        }
         // Test-only P-256 fixture generated using Python cryptography. AES-GCM IV is
         // uint96be(1), context "test", ids b... -> a... as documented in secure.cpp.
         auto fixture =
@@ -129,10 +191,54 @@ int main() {
             throw Failure("dynamic route policy");
         };
         wait_paths(false);
+        check(number(one.diagnostics(), "round") == 0 && number(two.diagnostics(), "round") == 0,
+              "no attempts before a permitted adapter is available");
+        IceOptions test4, test6;
+        test4.policy = test6.policy = "loopback";
+        test4.interfaces = {{"loopback", "127.0.0.1", "ethernet", "", L"Fixture", 8}};
+        test6.interfaces = {{"loopback", "", "ethernet", "", L"Fixture", 0, 0, "::1", 128}};
+        for (int family : {4, 6}) {
+            auto host = test4;
+            if (family == 6)
+                host.interfaces[0].ipv6 = "::1";
+            one.configure(host, true);
+            two.configure(family == 4 ? test4 : test6, true);
+            wait_paths(true);
+            for (auto stats : {one.diagnostics(), two.diagnostics()}) {
+                check(number(stats, "family") == family && stats.dump().find("127.0.0.1") == string::npos &&
+                          stats.dump().find("::1") == string::npos,
+                      "selected family, redacted diagnostics");
+                bool selected = false;
+                for (const auto& route : stats.at("paths")) {
+                    if (!flag(route, "selected"))
+                        continue;
+                    selected = true;
+                    check(flag(route, "bound") && number(route, "family") == family &&
+                              number(route, family == 4 ? "local4" : "local6") > 0 &&
+                              number(route, family == 4 ? "remote4" : "remote6") > 0 &&
+                              number(route, "checks") > 0 && number(route, "requests") > 0 &&
+                              number(route, "responses") > 0 && number(route, "succeeded") > 0,
+                          "verified bidirectional native checks");
+                }
+                check(selected, "selected bound route");
+            }
+            check(one.send(payload) && two.send(reply), "bound traffic");
+            auto before = Clock::now() + 4s;
+            while (received < 2 && Clock::now() < before)
+                pump();
+            check(received == 2, "both bound endpoints received data");
+            received = 0;
+            std::cout << "PASS: bound IPv" << family
+                      << " selected on both peers, authenticated checks and data\n";
+            one.configure(missing, true);
+            two.configure(disabled, true);
+            wait_paths(false);
+        }
+        auto paused_round = number(one.diagnostics(), "round");
         one.configure({}, true);
         for (int i = 0; i < 5; ++i)
             pump();
-        check(!one.direct() && !two.direct() && number(one.diagnostics(), "round") == 0,
+        check(!one.direct() && !two.direct() && number(one.diagnostics(), "round") == paused_round,
               "unavailable pinned interface fails closed");
         two.configure({}, true);
         wait_paths(true);

@@ -1,4 +1,4 @@
-# NestLink 2.5.0 RC 2
+# NestLink 2.5.0 RC 3
 
 NestLink connects Windows PCs through a self-hosted Ubuntu server. Use the Windows app to share a desktop, publish a local service or join a virtual IPv4 network. The included web console can control a PC, manage shares and accounts, and review network access. Both interfaces use Simplified Chinese.
 
@@ -6,21 +6,23 @@ NestLink connects Windows PCs through a self-hosted Ubuntu server. Use the Windo
 
 ## Install
 
-**Use a fresh test installation with `2.5.0-rc.2` at both ends.** Back up any existing deployment first. RC 2 uses separate credentials and storage. Accounts, devices, grants, shares and networks from previous builds, including RC 1, stay with the old installation.
+**Use a fresh test installation with `2.5.0-rc.3` at both ends.** Back up any existing deployment first. RC 3 uses separate credentials and storage. Accounts, devices, grants, shares and networks from previous builds, including RC 2, stay with the old installation.
 
-| Platform | Download |
+This build is a local release candidate. Check [GitHub Releases](https://github.com/ZHanry/NestLink/releases) for published versions.
+
+| Platform | Package |
 | --- | --- |
-| Windows 10 22H2 or Windows 11 x64 | [NestLink-2.5.0-rc.2-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.2/NestLink-2.5.0-rc.2-windows-x64-setup.exe) |
-| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | [NestLink-2.5.0-rc.2-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.2/NestLink-2.5.0-rc.2-server.tar.gz) |
+| Windows 10 22H2 or Windows 11 x64 | `NestLink-2.5.0-rc.3-windows-x64-setup.exe` |
+| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | `NestLink-2.5.0-rc.3-server.tar.gz` |
 
-Verify your download against [NestLink-2.5.0-rc.2-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.2/NestLink-2.5.0-rc.2-SHA256SUMS.txt). The Windows installer has no publisher signature. See [CONTRIBUTING.md](CONTRIBUTING.md) to build from source.
+Verify your download against `NestLink-2.5.0-rc.3-SHA256SUMS.txt`. The Windows installer has no publisher signature. See [CONTRIBUTING.md](CONTRIBUTING.md) to build from source.
 
 Point your console domain at the Ubuntu server using DNS-only records. Allow inbound TCP 80 and 443. To share web apps, point `*.tunnel.console.example.com` at the server too. Optional UDP 28748 helps peers discover their public addresses. Open only the specific TCP or UDP ports you intend to map within 30000–30099.
 
-From an empty directory on the server, replace the example domain and run the command below. It uses the GitHub API and verifies the archive against the published SHA-256 digest. See the [installation guide](docs/guide.md#核对文件并安装) to use a downloaded archive.
+Copy the [verified archive](docs/guide.md#核对文件并安装) into an empty directory on the server. Replace the example domain and run this command from that directory.
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v2.5.0-rc.2' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+tar -xzf NestLink-2.5.0-rc.3-server.tar.gz && sudo bash NestLink-2.5.0-rc.3-server/install.sh console.example.com
 ~~~
 
 The installer selects the correct binary and integrates with system Caddy. For a custom gateway, read the [gateway instructions](docs/guide.md#自有网关) before using `--external`. Keep the local NestLink listener on 28747 and the Caddy admin API private.

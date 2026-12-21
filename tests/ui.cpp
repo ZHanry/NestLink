@@ -275,24 +275,33 @@ struct ScreenTest {
                   std::any_of(app.hits.begin(), app.hits.end(),
                               [](auto& hit) { return hit.key == "copy_quality"; }),
               "quality controls");
-        auto rows = quality_rows(
-            {{"interface", "wifi"},
-             {"rtt", 46},
-             {"paths", Json::array({{{"added", 2}, {"received", 3}}, {{"added", 1}, {"received", 1}}})},
-             {"loss", 14},
-             {"local", {"host", "srflx", "secret"}},
-             {"reason", "secret"},
-             {"pairRemote", "secret"},
-             {"dns", "fake"},
-             {"stun", "mapped"}},
-            {{"interface", "secret"},
-             {"fps", 1000000},
-             {"paths", Json::array({{{"added", 1}, {"received", 2}}})},
-             {"kbps", 2147483647},
-             {"hardware", true},
-             {"software", false},
-             {"local", {"secret"}}},
-            true, true, "direct");
+        auto rows = quality_rows({{"interface", "wifi"},
+                                  {"rtt", 46},
+                                  {"paths", Json::array({{{"slot", 0},
+                                                          {"added", 2},
+                                                          {"received", 3},
+                                                          {"global6", 1},
+                                                          {"checks", 9},
+                                                          {"requests", 0},
+                                                          {"responses", 0},
+                                                          {"interface", "secret"},
+                                                          {"candidate", "secret"},
+                                                          {"succeeded", 65535}},
+                                                         {{"added", 1}, {"received", 1}}})},
+                                  {"loss", 14},
+                                  {"local", {"host", "srflx", "secret"}},
+                                  {"reason", "secret"},
+                                  {"pairRemote", "secret"},
+                                  {"dns", "fake"},
+                                  {"stun", "mapped"}},
+                                 {{"interface", "secret"},
+                                  {"fps", 1000000},
+                                  {"paths", Json::array({{{"added", 1}, {"received", 2}}})},
+                                  {"kbps", 2147483647},
+                                  {"hardware", true},
+                                  {"software", false},
+                                  {"local", {"secret"}}},
+                                 true, true, "direct", true);
         wstring stats;
         for (auto& [name, value] : rows)
             stats += name + value;
@@ -301,7 +310,8 @@ struct ScreenTest {
                   stats.find(L"控制端 1/2") != wstring::npos &&
                   stats.find(L"被控端 3/4") != wstring::npos && stats.find(L"1.4%") != wstring::npos &&
                   stats.find(L"WLAN") != wstring::npos && stats.find(L"host / srflx") != wstring::npos &&
-                  stats.find(L"H.264") != wstring::npos,
+                  stats.find(L"H.264") != wstring::npos && stats.find(L"公网 IPv6") != wstring::npos &&
+                  stats.find(L"9/0/0") != wstring::npos && stats.find(L"65535") == wstring::npos,
               "whitelisted quality export");
         app.event({{"op", "call_closed"}});
         check(app.modal == Modal::none, "close quality panel with session");

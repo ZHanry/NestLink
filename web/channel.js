@@ -60,6 +60,7 @@ class SecureChannel {
     this.generation = 0;
     this.lastRetry = -Infinity;
     this.routes = new Map();
+    this.completedPaths = new Map();
     this.stage = "waiting";
     this.reason = "";
     this.info = {};
@@ -177,6 +178,12 @@ class SecureChannel {
     if (!this.closed) this.onPath();
   }
 
+  pathStats() {
+    const reports = new Map(this.completedPaths);
+    for (const [k, route] of this.routes) reports.set(k, route.counters());
+    return [...reports.values()].sort((a, b) => a.slot - b.slot);
+  }
+
   negotiate(event) {
     if (!event || !Number.isSafeInteger(event.g) || event.g < this.generation || event.g > 2147483647) return;
     const {op, k, g} = event;
@@ -193,7 +200,7 @@ class SecureChannel {
         interface: network, hardware: this.video?.hardware, software: this.video?.software,
         fps: Math.round(this.fps || 0),
         kbps: this.kbps || 0, local: [...(route?.local || [])].filter(Boolean),
-        paths: route ? [{added: route.added, received: route.received}] : [],
+        paths: this.pathStats(),
         stun: !this.stun || this.unsupported || this.stage === "disabled" ? "off"
           : route?.local.has("srflx") ? "mapped" : route?.stunError ? "error"
           : route?.pc?.iceGatheringState === "complete" || !route?.pc ? "none" : "pending"
@@ -224,6 +231,7 @@ class SecureChannel {
         this.closeDirect();
         this.generation = g;
         this.lastPath = null;
+        this.completedPaths.clear();
         this.attempt = event.try;
         this.started = this.lastCandidate = performance.now();
         this.update("signaling");
@@ -341,6 +349,7 @@ class DirectRoute {
     this.local = new Set();
     this.remote = new Set();
     this.received = this.generated = this.last = this.added = 0;
+    this.local4 = this.local6 = this.remote4 = this.remote6 = this.global6 = 0;
     const urls = owner.stunHint || owner.stun;
     const iceServers = urls ? [{urls}] : [];
     const pc = this.pc = new RTCPeerConnection({iceServers});
@@ -384,11 +393,34 @@ class DirectRoute {
       if (!candidate || !this.current() || this.generated >= 48 || candidate.candidate.length > 1024) return;
       if (candidate.type === "relay" || /^198\.(18|19)\./.test(candidate.address)) return;
       this.generated++;
+      this.countFamily(candidate.address || candidate.candidate.split(" ")[4], true);
       this.local.add(candidate.type);
       const event = {op: "candidate", k, candidate: candidate.candidate, mid: candidate.sdpMid || "0"};
       if (this.sent) owner.signal(event);
       else this.outgoing.push(event);
     };
+  }
+
+  countFamily(address, local) {
+    // A browser can replace numeric addresses with mDNS names.
+    if (typeof address !== "string") return;
+    if (address.includes(":")) {
+      if (local && /^[23][0-9a-f]{3}:/i.test(address)) this.global6++;
+      if (local) this.local6++;
+      else this.remote6++;
+    } else if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) {
+      if (local) this.local4++;
+      else this.remote4++;
+    }
+  }
+
+  counters() {
+    const paired = !!this.pairLocal && !!this.pairRemote;
+    return {slot: this.k, family: 0, mapped: this.local.has("srflx"), generated: this.generated, received: this.received, added: this.added,
+      local4: this.local4, local6: this.local6, global6: this.global6, remote4: this.remote4,
+      remote6: this.remote6, skipped: 0, checks: this.checks, requests: this.requests,
+      responses: this.responses, succeeded: this.succeeded, paired, nominated: paired,
+      selected: this.owner.active === this && this.owner.direct, open: this.dc.readyState === "open"};
   }
 
   current() {
@@ -416,6 +448,7 @@ class DirectRoute {
     const type = candidate.match(/ typ (host|srflx|prflx)\b/)?.[1];
     if (!type || /^198\.(18|19)\./.test(candidate.split(" ")[4])) return;
     this.received++;
+    this.countFamily(candidate.split(" ")[4], false);
     this.remote.add(type);
     const item = {candidate, sdpMid: mid || null, sdpMLineIndex: 0};
     if (this.remoteSet) this.add(item);
@@ -450,6 +483,11 @@ class DirectRoute {
       if (["host", "prflx", "srflx"].includes(local) && ["host", "prflx", "srflx"].includes(remote)) {
         this.pairLocal = local;
         this.pairRemote = remote;
+        const address = to?.address || selected?.remote?.address;
+        if (typeof address === "string") {
+          if (address.includes(":")) this.family = 6;
+          else if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) this.family = 4;
+        }
       }
       this.protocol = from?.protocol;
       // A candidate pair can be frozen or waiting without any UDP checks.
@@ -459,6 +497,9 @@ class DirectRoute {
                                           Number.isSafeInteger(s.responsesReceived))) {
         this.checks = pairs.reduce((sum, s) => sum + s.requestsSent, 0);
         this.responses = pairs.reduce((sum, s) => sum + s.responsesReceived, 0);
+        if (pairs.every(s => Number.isSafeInteger(s.requestsReceived)))
+          this.requests = pairs.reduce((sum, s) => sum + s.requestsReceived, 0);
+        this.succeeded = pairs.filter(s => s.state === "succeeded").length;
       }
     } catch { /* A path without a verifiable pair cannot be selected. */ }
     finally { this.reading = null; }
@@ -482,10 +523,10 @@ class DirectRoute {
 
   close() {
     // Keep only counters and coarse candidate types after the final attempt.
-    const snapshot = {received: this.received, added: this.added, generated: this.generated,
-      local: this.local, remote: this.remote, checks: this.checks, network: this.network,
-      paired: !!this.pairLocal && !!this.pairRemote, open: this.dc.readyState === "open",
-      responses: this.responses, stunError: this.stunError};
+    const counters = this.counters();
+    this.owner.completedPaths.set(this.k, counters);
+    const snapshot = {...counters, local: this.local, remote: this.remote, network: this.network,
+      stunError: this.stunError};
     // A late, unused offer must not overwrite evidence of a working path.
     const progress = path => path.paired ? 4 : path.responses > 0 ? 3 :
       path.checks > 0 ? 2 : path.local.has("srflx") ? 1 : 0;

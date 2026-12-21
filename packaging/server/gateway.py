@@ -42,6 +42,21 @@ def fragments(name, key):
     return global_options, sites
 
 
+def certificate_bridge(socket_path):
+    """An optional loopback-only Caddy JSON server for a separate network namespace."""
+    if (not re.fullmatch(r"/[a-zA-Z0-9_./-]{1,100}", socket_path)
+            or set(socket_path.split("/")[1:]) & {"", ".", ".."}):
+        raise ValueError("Use an absolute Unix socket path.")
+    # Caddy otherwise preserves the original 28992 Host. The Unix socket
+    # forwards bytes unchanged to NestLink's private listener on 28747.
+    upstream = {"handler": "reverse_proxy", "upstreams": [{"dial": "unix/" + socket_path}],
+                "headers": {"request": {"set": {"Host": ["127.0.0.1:28747"]}}}}
+    return {"listen": ["127.0.0.1:28992"], "routes": [
+        {"match": [{"method": ["GET"], "path": ["/allow"]}], "handle": [upstream], "terminal": True},
+        {"handle": [{"handler": "static_response", "status_code": 403}]},
+    ]}
+
+
 def generate(where, name):
     key = secrets.token_hex(32)
     config = dict(database="/var/lib/nestlink/nestlink.db", web="/usr/lib/nestlink/web",
@@ -109,6 +124,8 @@ def main():
     op, *args = sys.argv[1:]
     if op == "generate":
         generate(Path(args[0]), args[1])
+    elif op == "permit" and len(args) == 1:
+        print(json.dumps(certificate_bridge(args[0]), indent=2))
     elif op == "check-live":
         verify_caddy(Path(args[0]), args[1] if len(args) > 1 else "")
     elif op == "merge":

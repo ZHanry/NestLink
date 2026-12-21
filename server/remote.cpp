@@ -19,7 +19,7 @@ void report_path(Call& call, const Device& device, const Json& message) {
     const auto reason = str(message, "reason");
     const char* failure = "none";
     for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "stalled", "network",
-                      "unsupported", "pair", "interface", "timeout", "signaling"})
+                      "unsupported", "pair", "interface", "family", "timeout", "signaling"})
         if (stage != "direct" && reason == name)
             failure = name;
     auto count = [&](const char* key) { return std::clamp(number(message, key, 0), 0, 144); };
@@ -30,7 +30,33 @@ void report_path(Call& call, const Device& device, const Json& message) {
               << " round=" << round << " stage=" << stage << " reason=" << failure
               << " mapped=" << flag(message, "mapped") << " generated=" << count("generated")
               << " received=" << count("received") << " added=" << count("added")
-              << " paired=" << flag(message, "paired") << " open=" << flag(message, "open") << std::endl;
+              << " paired=" << flag(message, "paired") << " open=" << flag(message, "open");
+    if (int family = number(message, "family"); stage == "direct" && (family == 4 || family == 6))
+        std::clog << " family=" << family;
+    if (auto paths = message.find("paths");
+        paths != message.end() && paths->is_array() && paths->size() <= 3) {
+        for (const auto& path : *paths) {
+            int slot = number(path, "slot");
+            if (slot < 0 || slot > 2)
+                continue;
+            auto value = [&](const char* key, int limit = 48) {
+                int n = number(path, key);
+                return n >= 0 && n <= limit ? n : -1;
+            };
+            int family = value("family", 6);
+            std::clog << " [path=" << slot << " bind=" << (family == 4 || family == 6 ? family : 0)
+                      << " local4=" << value("local4") << " local6=" << value("local6")
+                      << " global6=" << value("global6") << " remote4=" << value("remote4")
+                      << " remote6=" << value("remote6") << " skipped=" << value("skipped")
+                      << " added=" << value("added") << " bound=" << flag(path, "bound")
+                      << " mapped=" << flag(path, "mapped") << " checks=" << value("checks", 4096)
+                      << " requests=" << value("requests", 4096)
+                      << " responses=" << value("responses", 4096)
+                      << " succeeded=" << value("succeeded", 4096) << " paired=" << flag(path, "paired")
+                      << " open=" << flag(path, "open") << " selected=" << flag(path, "selected") << "]";
+        }
+    }
+    std::clog << std::endl;
 }
 } // namespace
 

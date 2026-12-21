@@ -148,13 +148,28 @@ int main() {
                            {"stage", "failed"},
                            {"reason", "unsafe\ntext"},
                            {"sdp", "unsafe"},
+                           {"paths", Json::array({{{"slot", 0},
+                                                   {"family", 6},
+                                                   {"local6", 1},
+                                                   {"remote6", 1},
+                                                   {"added", 1},
+                                                   {"bound", true},
+                                                   {"mapped", "unsafe"},
+                                                   {"checks", 8},
+                                                   {"requests", 0},
+                                                   {"responses", 0},
+                                                   {"address", "unsafe"},
+                                                   {"candidate", "unsafe"}},
+                                                  {{"slot", 1}, {"checks", 9000}, {"requests", "unsafe"}},
+                                                  {{"slot", 88}, {"remote4", 999}}})},
                            {"added", 9999}};
         act(other, report);
         act(b, report);
         act(b, report);
         report["stage"] = "unsafe";
         act(a, report);
-        report.update({{"stage", "direct"}, {"paired", true}, {"open", true}});
+        report.update({{"stage", "direct"}, {"paired", true}, {"open", true}, {"family", 6}});
+        report["paths"][0]["selected"] = true;
         act(a, report);
         std::clog.rdbuf(old);
         auto summary = log.str();
@@ -162,7 +177,12 @@ int main() {
               summary.find("side=viewer round=3 stage=failed reason=none") != string::npos &&
               summary.find("side=host round=3 stage=direct") != string::npos &&
               summary.find("added=144") != string::npos &&
-              summary.find("paired=1 open=1") != string::npos && summary.find("unsafe") == string::npos &&
+              summary.find("[path=0 bind=6 local4=-1 local6=1") != string::npos &&
+              summary.find("added=1 bound=1 mapped=0 checks=8 requests=0 responses=0") != string::npos &&
+              summary.find("checks=-1 requests=-1") != string::npos &&
+              summary.find("[path=88") == string::npos &&
+              summary.find("paired=1 open=1 family=6") != string::npos &&
+              summary.find("selected=1") != string::npos && summary.find("unsafe") == string::npos &&
               summary.find(sid) == string::npos && summary.find(a->device.id) == string::npos &&
               summary.find(b->device.id) == string::npos);
     }

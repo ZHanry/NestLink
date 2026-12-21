@@ -11,7 +11,8 @@ constexpr UINT dispatch_message = WM_APP + 20;
 enum class Status { signed_out, signing_in, connecting, online, offline };
 enum class CallState { idle, requesting, waiting, invited, accepting, hosting, viewing, recovering };
 using QualityRows = std::vector<std::pair<wstring, wstring>>;
-QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase);
+QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase,
+                         bool copy = false);
 
 class Runtime {
     HWND window{};
@@ -123,7 +124,7 @@ public:
 
     bool direct() const { return direct_path; }
 
-    QualityRows quality() const;
+    QualityRows quality(bool copy = false) const;
     wstring route_label() const;
     bool can_retry_direct() const;
     bool negotiating() const;

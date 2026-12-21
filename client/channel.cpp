@@ -72,14 +72,18 @@ string candidate_type(string_view line) {
     return {};
 }
 
-string candidate_address(string_view line) {
-    for (int i = 0; i < 4; ++i) {
+string candidate_field(string_view line, int index) {
+    for (int i = 0; i < index; ++i) {
         auto space = line.find(' ');
         if (space == string_view::npos)
             return {};
         line.remove_prefix(space + 1);
     }
     return string(line.substr(0, line.find(' ')));
+}
+
+string candidate_address(string_view line) {
+    return candidate_field(line, 4);
 }
 
 bool valid_candidate(string_view candidate, string_view mid) {
@@ -96,7 +100,7 @@ bool valid_sdp(const string& sdp) {
 
 string known_reason(const string& reason) {
     for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "quality", "stalled", "network",
-                      "unsupported", "pair", "interface", "timeout", "signaling"})
+                      "unsupported", "pair", "interface", "family", "timeout", "signaling"})
         if (reason == name)
             return reason;
     return "ice";
@@ -146,6 +150,7 @@ struct Channel::Inbox {
 struct Channel::Route {
     std::shared_ptr<Inbox> inbox;
     IcePath path;
+    IceChecks checks;
     int pc{-1}, dc{-1};
     bool initiator{}, local_set{}, remote_set{}, gathered{}, confirmed{}, retired{}, failure_sent{};
     rtcIceState ice{RTC_ICE_NEW};
@@ -158,6 +163,7 @@ struct Channel::Route {
     std::deque<std::pair<string, string>> outgoing, incoming;
     std::set<string> local, remote;
     size_t received{}, generated{}, added{};
+    unsigned local4{}, local6{}, remote4{}, remote6{}, skipped{}, global6{};
 
     // Only a round-trip on this exact negotiated stream can promote a route.
     // 'u' is ordered ahead of the first application fragment on the winner.
@@ -225,7 +231,10 @@ void Channel::retire(int keep) {
         stalled = false;
     }
     for (auto& r : routes) {
-        if (!r || (r->dc == keep && keep >= 0))
+        if (!r)
+            continue;
+        r->checks.finish();
+        if (r->dc == keep && keep >= 0)
             continue;
         {
             std::lock_guard lock(registry_lock);
@@ -323,6 +332,8 @@ void Channel::create(int slot, const IcePath& path) {
     r->inbox = inbox;
     r->path = path;
     r->initiator = offer;
+    if (reporting)
+        r->checks.watch();
     rtcConfiguration config{};
     config.disableAutoNegotiation = true;
     config.maxMessageSize = static_cast<int>(piece + 1);
@@ -367,12 +378,19 @@ void Channel::create(int slot, const IcePath& path) {
             if (r->retired || r->generated >= candidate_limit || !valid_candidate(candidate, media))
                 return;
             auto kind = candidate_type(candidate);
+            auto address = candidate_address(candidate);
+            int family = ip_family(address);
+            if (!r->path.accepts(family))
+                return;
             if (kind == "host" && !r->path.bind.empty()) {
-                if (candidate_address(candidate) != r->path.bind)
+                if (!same_address(address, r->path.bind))
                     return;
                 r->binding_seen = true;
             }
             ++r->generated;
+            r->local4 += family == 4;
+            r->local6 += family == 6;
+            r->global6 += global_ipv6(address);
             if (kind == "srflx" && r->mapped_ms < 0)
                 r->mapped_ms =
                     int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - r->created)
@@ -544,7 +562,12 @@ void Channel::accept(const Json& event) {
         auto paths = options.paths(2 * (tries - 1));
         if (paths.empty())
             return;
-        create(slot, paths[(slot + tries - 1) % paths.size()]);
+        auto path = answer_path(paths, slot, tries - 1, number(event, "family", 0));
+        if (!path) {
+            signal({{"op", "failed"}, {"k", slot}, {"reason", "family"}});
+            return;
+        }
+        create(slot, *path);
     }
     auto& r = routes[slot];
     if (id != generation || !r || r->pc < 0 || r->dc < 0)
@@ -554,6 +577,14 @@ void Channel::accept(const Json& event) {
         if (r->received >= candidate_limit || !valid_candidate(line, mid))
             return;
         ++r->received;
+        auto address = candidate_address(line);
+        int family = ip_family(address);
+        r->remote4 += family == 4;
+        r->remote6 += family == 6;
+        if (!r->path.accepts(family)) {
+            ++r->skipped;
+            return;
+        }
         r->incoming.emplace_back(std::move(line), std::move(mid));
     } else if (op == "failed") {
         std::lock_guard lock(inbox->lock);
@@ -572,6 +603,8 @@ void Channel::accept(const Json& event) {
             const auto& [line, mid] = r->incoming.front();
             // A browser may hide an address behind mDNS. Do not discard all other
             // routes if one candidate is unsupported by the local ICE library.
+            if (reporting)
+                r->checks.peer(candidate_address(line), candidate_field(line, 5));
             if (rtcAddRemoteCandidate(r->pc, line.c_str(), mid.c_str()) >= 0) {
                 ++r->added;
                 r->remote.insert(candidate_type(line));
@@ -608,9 +641,11 @@ void Channel::poll_routes(Clock::time_point now) {
                 const auto address = candidate_address(from);
                 r->nominated = !r->pair_local.empty() && !r->pair_remote.empty() && !fake_ip(address) &&
                                !fake_ip(candidate_address(to));
+                if (reporting && r->nominated)
+                    r->checks.peer(candidate_address(to), candidate_field(to, 5));
                 std::lock_guard lock(inbox->lock);
-                if (!r->path.bind.empty() &&
-                    (!r->binding_seen || (r->pair_local == "host" && address != r->path.bind))) {
+                if (!r->path.bind.empty() && (!r->binding_seen || (r->pair_local == "host" &&
+                                                                   !same_address(address, r->path.bind)))) {
                     r->nominated = false;
                     if (r->gathered || open)
                         r->failure = "interface";
@@ -677,7 +712,11 @@ void Channel::poll_routes(Clock::time_point now) {
             }
         }
         if (!sdp.empty())
-            signal({{"op", offer ? "offer" : "answer"}, {"k", i}, {"try", tries}, {"sdp", sdp}});
+            signal({{"op", offer ? "offer" : "answer"},
+                    {"k", i},
+                    {"try", tries},
+                    {"family", r->path.family()},
+                    {"sdp", sdp}});
         for (auto& [line, mid] : outgoing)
             signal({{"op", "candidate"}, {"k", i}, {"candidate", line}, {"mid", mid}});
         if (!heartbeat.empty() && rtcSendMessage(r->dc, heartbeat.data(), int(heartbeat.size())) < 0) {
@@ -796,14 +835,16 @@ Json Channel::diagnostics() const {
     if (!offer && viewer_video)
         stats.update({{"fps", viewer_fps}, {"kbps", viewer_kbps}, {"hardware", hardware_video}});
     if ((stage == "retry" || stage == "failed") && previous.is_object()) {
-        for (auto key : {"local", "remote", "interface", "stun", "paths", "pairLocal", "pairRemote"})
+        for (auto key :
+             {"local", "remote", "interface", "stun", "paths", "pairLocal", "pairRemote", "family"})
             if (previous.contains(key))
                 stats[key] = previous[key];
     }
     std::set<string> local, remote;
     Json paths = Json::array();
     bool gathered = true, probing = false;
-    for (const auto& r : routes) {
+    for (size_t slot = 0; slot < routes.size(); ++slot) {
+        const auto& r = routes[slot];
         if (!r)
             continue;
         bool chosen = direct() && selected == r->dc;
@@ -814,8 +855,16 @@ Json Channel::diagnostics() const {
             gathered = gathered && r->gathered;
             probing = probing || !r->path.stun.empty();
             paths.push_back(
-                {{"interface", r->path.kind},
+                {{"slot", slot},
+                 {"interface", r->path.kind},
                  {"bound", r->binding_seen},
+                 {"family", r->path.family()},
+                 {"local4", r->local4},
+                 {"local6", r->local6},
+                 {"global6", r->global6},
+                 {"remote4", r->remote4},
+                 {"remote6", r->remote6},
+                 {"skipped", r->skipped},
                  {"numeric", r->path.stun.starts_with("stun:") &&
                                  source_address(r->path.stun.substr(5, r->path.stun.rfind(':') - 5))},
                  {"ice", int(r->ice)},
@@ -831,6 +880,8 @@ Json Channel::diagnostics() const {
                  {"local", r->local},
                  {"gathered", r->gathered},
                  {"rtt", r->probe.rtt}});
+            if (reporting)
+                r->checks.describe(paths.back());
             if (chosen)
                 r->probe.report(stats);
         }
@@ -840,6 +891,7 @@ Json Channel::diagnostics() const {
             char a[2048]{}, b[2048]{};
             if (rtcGetSelectedCandidatePair(r->pc, a, sizeof(a), b, sizeof(b)) >= 0) {
                 auto from = candidate_address(a), to = candidate_address(b);
+                stats["family"] = ip_family(to);
                 stats["pairLocal"] = candidate_type(a);
                 stats["pairRemote"] = candidate_type(b);
                 if (r->path.bind.empty())

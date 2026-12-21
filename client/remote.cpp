@@ -271,8 +271,21 @@ void Runtime::tick_call() {
                 last_phase == "disabled") {
                 auto info = channel->diagnostics();
                 int generated = 0, received = 0, added = 0;
-                bool paired = false, open = false;
+                bool mapped = false, paired = false, open = false;
+                Json paths = Json::array();
                 for (auto& path : info["paths"]) {
+                    Json item = Json::object();
+                    for (auto key : {"slot", "family", "local4", "local6", "global6", "remote4", "remote6",
+                                     "skipped", "added", "checks", "requests", "responses", "succeeded"})
+                        if (int value = number(path, key); value >= 0)
+                            item[key] = value;
+                    item["bound"] = flag(path, "bound");
+                    item["mapped"] = number(path, "mapping") >= 0;
+                    mapped |= flag(item, "mapped");
+                    item["paired"] = flag(path, "nominated");
+                    item["selected"] = flag(path, "selected");
+                    item["open"] = flag(path, "open");
+                    paths.push_back(std::move(item));
                     generated += number(path, "generated", 0);
                     received += number(path, "received", 0);
                     added += number(path, "added", 0);
@@ -284,10 +297,12 @@ void Runtime::tick_call() {
                       {"stage", last_phase},
                       {"round", number(info, "round")},
                       {"reason", str(info, "reason")},
-                      {"mapped", str(info, "stun") == "mapped"},
+                      {"mapped", mapped},
+                      {"family", last_phase == "direct" ? number(info, "family", 0) : 0},
                       {"generated", generated},
                       {"received", received},
                       {"added", added},
+                      {"paths", std::move(paths)},
                       {"paired", paired},
                       {"open", open}});
             }

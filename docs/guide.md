@@ -1,4 +1,4 @@
-# NestLink 2.5.0 RC 2 安装与使用
+# NestLink 2.5.0 RC 3 安装与使用
 
 [首次部署](#首次部署) · [远控](#远程控制) · [穿透](#内网穿透) · [组网](#虚拟组网) · [排查](#排查与卸载)
 
@@ -21,24 +21,18 @@ Windows 端需要能访问控制台的 HTTPS 和长连接。端到端直连还�
 
 ### 全新安装
 
-**RC 2 需要全新安装。** 请先备份已有部署和网关配置。Ubuntu 使用独立的空白环境，已有其他版本的程序、配置或数据目录时安装程序会停止。Windows 先从托盘退出并卸载其他版本。使用同一候选版重新建立账号、登记设备、授权、分享和组网。RC 1 的受保护网站不会自动公开。
+**RC 3 需要全新安装。** 请先备份已有部署和网关配置。Ubuntu 使用独立的空白环境，已有其他版本的程序、配置或数据目录时安装程序会停止。Windows 先从托盘退出并卸载其他版本。使用同一候选版重新建立账号、登记设备、授权、分享和组网。RC 1 的受保护网站不会自动公开。
 
-在线安装需要 curl、Python 3 和到 GitHub API 及其下载站点的 HTTPS 连接。确认域名和入站端口后，在空目录执行以下命令。使用自管代理时先看[自有网关](#自有网关)。
-
-~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v2.5.0-rc.2' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
-~~~
-
-脚本按 GitHub Release 的 SHA-256 校验服务端包后再解压。已完成在线安装可直接[登录控制台](#首次登录)。
+本地候选包按下文安装。只有在 [GitHub Releases](https://github.com/ZHanry/NestLink/releases) 已提供相同版本的安装包和 SHA-256 摘要时，才可用对应版本的仓库根目录 `install.sh` 在线安装。自管代理请先看[自有网关](#自有网关)。
 
 ### 核对文件并安装
 
-也可以从 [2.5.0 RC 2 发布页](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.2) 下载对应平台的安装包和 [NestLink-2.5.0-rc.2-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.2/NestLink-2.5.0-rc.2-SHA256SUMS.txt)。在只放有服务端安装包和清单的目录，可运行 `sha256sum --check --ignore-missing NestLink-2.5.0-rc.2-SHA256SUMS.txt` 并确认该压缩包显示 `OK`。Windows 用 `Get-FileHash .\NestLink-2.5.0-rc.2-windows-x64-setup.exe` 对照清单。摘要可用来发现文件变化，需要独立确认文件来源。Windows 安装程序未做发行者代码签名。
+使用与当前版本对应的安装包和 `NestLink-2.5.0-rc.3-SHA256SUMS.txt`。在只放有服务端安装包和清单的目录，可运行 `sha256sum --check --ignore-missing NestLink-2.5.0-rc.3-SHA256SUMS.txt` 并确认该压缩包显示 `OK`。Windows 用 `Get-FileHash .\NestLink-2.5.0-rc.3-windows-x64-setup.exe` 对照清单。摘要可用来发现文件变化，需要独立确认文件来源。Windows 安装程序未做发行者代码签名。
 
 将已校验的服务端压缩包放在空目录中，执行以下命令。使用容器网关、自定义证书策略或其他代理时请看[自有网关](#自有网关)。
 
 ~~~sh
-tar -xzf NestLink-2.5.0-rc.2-server.tar.gz && sudo bash NestLink-2.5.0-rc.2-server/install.sh console.example.com
+tar -xzf NestLink-2.5.0-rc.3-server.tar.gz && sudo bash NestLink-2.5.0-rc.3-server/install.sh console.example.com
 ~~~
 
 安装程序会检查包内文件，选用本机架构，安装所需依赖，接入系统 Caddy，并以独立的 `nestlink` 账户启动系统服务。相同版本、域名和网关模式下可重复执行。发现已有其他部署或 Caddy 文件与运行状态不一致时会停止。
@@ -98,8 +92,8 @@ tar -xzf NestLink-2.5.0-rc.2-server.tar.gz && sudo bash NestLink-2.5.0-rc.2-serv
 | 模式 | 适用情况 |
 | --- | --- |
 | 跟随系统 | 使用系统 IP 路由，不主动指定物理网卡。仅有 HTTP 代理时，UDP 仍可能直出。 |
-| 多网卡择优 | 默认选项。每轮同时探测系统路径和最多两张可用物理网卡，按实测往返耗时择优。更多网卡会在后续轮次轮换。 |
-| 指定网卡 | 只从所选 WLAN、有线、VPN 或 TUN 接口尝试直连。网卡不可用时请恢复网卡或重新选择。 |
+| 多网卡择优 | 默认选项。每轮同时探测系统路径和最多两条物理网卡路径，按实测往返耗时择优。有公网 IPv6 时可单独尝试 IPv6。更多地址会在后续轮次轮换。 |
+| 指定网卡 | 只从所选 WLAN、有线、VPN 或 TUN 接口尝试直连。网卡有 IPv4 和公网 IPv6 时可同时尝试，网卡不可用时请恢复网卡或重新选择。 |
 
 **多网卡择优和指定物理网卡可能绕过代理，向对端和 STUN 服务显示真实 IP。** 遇到 Fake-IP 时，客户端可使用服务器提供的 STUN 公网 IPv4。浏览器可能受 WebRTC 策略限制。网络禁止双方直接互访时请停用远控和组网。无须关闭防火墙。
 
@@ -109,11 +103,15 @@ tar -xzf NestLink-2.5.0-rc.2-server.tar.gz && sudo bash NestLink-2.5.0-rc.2-serv
 
 ### 连接质量
 
+新版本的原生端会优先选用临时公网 IPv6 地址。IPv6 路径直接使用地址，不需要在该路径获取 IPv4 STUN 映射。组网的虚拟地址仍为 IPv4。
+
 在网页点「连接质量」，或点 Windows 控制端顶部、被控端共享栏上的连接状态。面板区分局域网和 UDP P2P。展开「详细诊断」可查看候选交换、协商阶段和最近失败原因。浏览器提供统计时，控制端 ICE 请求和响应按实际消息计数。无法连接时先检查所选网卡以及两端 UDP 通信，再点「重试直连」。
 
 - 网络往返为心跳往返时间。帧往返包含采集、编码、传输、解码和回执。心跳丢失率按最近最多 30 次探测的应答超时计算，不能据此推算底层 UDP 丢包率。抖动为往返时间变化的平滑估计。
 - 双方 STUN 都显示「已获映射」只说明探测服务器可达。若双方已添加候选、始终未选中候选对且检查没有回应，请核对浏览器网络策略、防火墙及路由。可以将一端换到手机热点后重试。某些 NAT 组合无法建立直连。
 - 浏览器可能不提供网卡类别。需要定位问题时，双方在同一轮点「复制脱敏诊断」，同时记下时间与所用网络。内容省略原始地址、设备标识、凭据和会话描述。服务器的 `NestLink path` 日志按单次连接汇总端点上报的阶段和数量，不能据此认定画面已到达。
+- 复制的明细按路径列出双方可见的 IPv4、IPv6 候选数、因地址类型不匹配跳过的数量、检查尝试、收到的请求和成功响应。浏览器可能用本地名称隐藏地址。Windows 统计与已交换或最终选中端点匹配的网络库事件。未选中的临时端口、同一地址与端口对应多条路径等情况可能缺少统计。缺少可靠计数时，面板显示「—」，日志显示 `-1`。检查尝试不保证 UDP 包已发出或抵达对端。
+- 若多条路径都已提名，以「已选用」和实际双向收发判断所走路径。两端都没有收到响应时，先在同一局域网对照，再只换一端到手机热点，保持另一端和账号不变。记录时间、代理开关和网络环境。不要关闭防火墙。
 
 ![本机合成画面测试的连接质量示例，数值不代表实际公网性能](images/quality.png)
 
@@ -209,7 +207,7 @@ tar -xzf NestLink-2.5.0-rc.2-server.tar.gz && sudo bash NestLink-2.5.0-rc.2-serv
 默认安装会核对系统 Caddy 的配置和运行状态，备份原文件后验证并平滑加载。要保留完全自管的代理，可解压服务端安装包后运行下列命令。
 
 ~~~sh
-sudo bash NestLink-2.5.0-rc.2-server/install.sh --external console.example.com
+sudo bash NestLink-2.5.0-rc.3-server/install.sh --external console.example.com
 ~~~
 
 外部模式只安装服务端。将 `/etc/nestlink/global.caddy` 和 `/etc/nestlink/sites.caddy` 的只读权限限于运行网关的账户。使用 Caddy 时将全局片段导入已有全局选项块，站点片段放到块外。没有全局选项时可按以下结构添加。
@@ -224,6 +222,21 @@ import /etc/nestlink/sites.caddy
 如已有按需证书策略，按域名合并许可判断，保留其他站点的规则。NestLink 的 `/allow` 只允许已登记、发布设备在线且路由已激活的准确域名。请保持授权接口仅对网关可达。容器网关需能安全到达宿主回环监听。
 
 其他代理需保留原 Host 和 WebSocket 升级，按生成配置覆盖来源地址与内部密钥。HTTPS 入口必须覆盖来自访客的 `X-Forwarded-Proto`，向上游传 `https`。Caddy 的 `reverse_proxy` 默认按请求设置该字段。保留 TCP 80 用于证书验证与跳转，禁止明文请求直接进入网站。禁止向访客或应用泄露网关密钥。验证网关配置后再重载。
+
+### 容器内的证书授权
+
+系统 Caddy 直接访问 `http://127.0.0.1:28747/allow`，无需额外监听。只有网关使用独立的网络命名空间、并通过受限的 Unix 套接字连接宿主机回环服务时，才需要下面的转发设置。
+
+1. Caddy 的按需签发检查可指向容器内 `http://127.0.0.1:28992/allow`。只允许本机的 `GET /allow`，禁止映射这个端口到公网。套接字应只允许受信任的网关访问。
+2. **仅在内部签发检查的 `reverse_proxy` 上设置 `header_up Host 127.0.0.1:28747`**，不要加 `X-NestLink-Gateway`。使用 Caddy JSON 时将此项合并到该处理器的 `headers.request.set` 中，保留其他字段。控制台和分享网站仍需传递原始域名。
+
+~~~json
+{"Host": ["127.0.0.1:28747"]}
+~~~
+
+3. 如需新建此内部监听，可用安装包中的 `python3 -I gateway.py permit /run/nestlink/server.sock` 打印对应的 Caddy JSON 服务对象。用容器内实际可见的套接字路径替换示例。该命令只向终端输出配置，不会加载网关。已有监听时只需核对上一步的 Host。
+4. 对照运行中配置备份并验证变更，确认其他站点不变后平滑加载。在网关网络命名空间内请求 `/allow?domain=music.tunnel.console.example.com`。在线且已启用的网站应返回 200，未知、暂停或删除的网站应返回 403。不要为测试开放接口或忽略证书验证。
+5. 从外网使用真实域名检查首张证书、证书链、应用响应及 WebSocket。若直连后端返回 200，内部代理却返回 403，先检查 Host 和网关请求头。若内部代理也返回 200，再检查域名解析、验证端口和签发器日志。缓存的证书不代表网站仍可访问。
 
 ## 排查与卸载
 

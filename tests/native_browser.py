@@ -185,10 +185,16 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 assert page.evaluate("""channel.info.stun === 'mapped' && channel.lastPath.local.has('srflx')
                     && channel.info.paths[0].added && channel.lastPath.added && channel.lastPath.checks > 0
                     && channel.lastPath.responses === 0""")
+                assert page.evaluate("""channel.info.paths.every(p => p.checks > 0 && p.responses === 0 &&
+                    p.requests === 0 && !p.nominated && !p.open && p.local4 && p.remote4)""")
                 assert mapped.count >= 6 and mapped.blocked > 0 and not mapped.forwarded
                 assert "已获映射 / 已获映射" in page.locator("#quality-details").text_content()
                 assert "未收到 UDP 回应" in page.locator("#cover").text_content()
-                print("PASS: STUN worked on both sides, no peer UDP replies or selected path", flush=True)
+                page.locator("#quality-copy").click()
+                summary = page.evaluate("window.copied")
+                assert "检查尝试/收到请求/收到响应" in summary and "被控端路径 1" in summary
+                assert "127.0.0.1" not in summary and "candidate:" not in summary
+                print("PASS: STUN worked on both sides, native checks and browser checks had no peer replies", flush=True)
             page.locator("#quality-close").click()
             wait_until(page, "checking === 0 && signals > 0")
             assert page.evaluate("business === 0 && !firstFrame && !inputGrant")
@@ -224,14 +230,17 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 !!channel.info.pairLocal && !!channel.info.pairRemote && firstFrame && !!inputGrant""")
             if args.mapped:
                 assert page.evaluate("'srflx' === channel.info.pairRemote && channel.info.stun === 'mapped' && !channel.info.lan")
+                assert page.evaluate("""channel.info.family === 4 && channel.info.paths.some(p =>
+                    p.selected && p.checks > 0 && p.requests > 0 && p.responses > 0 && p.succeeded > 0)""")
                 assert mapped.forwarded > 0 and mapped.blocked > 0
                 print("PASS: bidirectional ICE checks through translated loopback UDP ports", flush=True)
             if args.late_offer:
                 assert page.evaluate("window.firstFailed && channel.generation === 1 && channel.active.k !== 0")
                 print("PASS: later offer won after failure of the first path in the same round", flush=True)
             if args.pinned:
-                assert page.evaluate("""channel.info.paths.length === 1 && channel.info.paths[0].bound
-                  && ['wifi','ethernet'].includes(channel.info.interface) && channel.info.paths[0].selected""")
+                assert page.evaluate("""channel.info.paths.length >= 1 && channel.info.paths.length <= 2 &&
+                  channel.info.paths.every(p => ['wifi','ethernet'].includes(p.interface) && [4,6].includes(p.family)) &&
+                  channel.info.paths.some(p => p.selected && p.bound)""")
             if args.multipath:
                 assert page.evaluate("""channel.info.paths.length >= 2 && channel.info.paths.some(p => p.bound)
                   && channel.info.paths.some(p => !p.bound) && channel.info.paths.filter(p => p.selected).length === 1""")
@@ -248,6 +257,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
         page.locator("#quality-copy").click()
         summary = page.evaluate("window.copied")
         assert "NestLink " in summary and "H.264" in summary and "WebCodecs" in summary
+        assert "检查尝试/收到请求/收到响应" in summary and "被控端路径 " in summary and "控制端路径 " in summary
         for private in [HOST, "Native-Synthetic", "127.0.0.1", "candidate:", "a=ice-", "admin",
                         page.evaluate("session"), page.evaluate("inputGrant"), page.evaluate("host.id")]:
             assert private and private not in summary

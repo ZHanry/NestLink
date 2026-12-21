@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 
 @contextlib.contextmanager
-def translated_ports():
+def translated_ports(changed=0):
     with contextlib.ExitStack() as stack:
         def listen():
             sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
@@ -23,6 +23,9 @@ def translated_ports():
         result = SimpleNamespace(port=stun.getsockname()[1], count=0, forwarded=0, blocked=0,
                                  expire=threading.Event(), block_peers=threading.Event())
         inside, outside, attempted, expired = {}, {}, set(), set()
+        # The first N mappings use a different source port when sending to
+        # another peer. Their STUN-facing sockets cannot accept peer traffic.
+        server_only, outgoing = set(), {}
         stop = threading.Event()
 
         def translate():
@@ -31,6 +34,8 @@ def translated_ports():
                     # Keep old sockets open and silently drop packets to them.
                     expired.update(outside)
                     inside.clear()
+                    outgoing.clear()
+                    server_only.clear()
                     attempted.clear()
                     result.expire.clear()
                 for incoming in select.select([stun, *outside], [], [], .1)[0]:
@@ -49,17 +54,23 @@ def translated_ports():
                             mapped = listen()
                             inside[sender] = mapped
                             outside[mapped] = sender
+                            if len(server_only) < changed:
+                                server_only.add(mapped)
                             result.count += 1
                         port = inside[sender].getsockname()[1]
                         address = struct.pack("!HHHHI", 0x20, 8, 1, port ^ 0x2112, 0x7f000001 ^ 0x2112a442)
                         stun.sendto(struct.pack("!HH", 0x101, 12) + packet[4:20] + address, sender)
                     elif sender in inside and outside[incoming] != sender:
                         peer = outside[incoming]
+                        if sender not in outgoing and inside[sender] in server_only:
+                            outgoing[sender] = listen()
+                            outside[outgoing[sender]] = sender
                         attempted.add((sender, peer))
-                        if result.block_peers.is_set() or (peer, sender) not in attempted:
+                        if (result.block_peers.is_set() or incoming in server_only or
+                                (peer, sender) not in attempted):
                             result.blocked += 1
                             continue
-                        inside[sender].sendto(packet, peer)
+                        outgoing.get(sender, inside[sender]).sendto(packet, peer)
                         result.forwarded += 1
 
         worker = threading.Thread(target=translate, daemon=True)
@@ -73,13 +84,24 @@ def translated_ports():
 if __name__ == "__main__":
     import os
     import subprocess
-    import sys
+    import argparse
     from urllib.parse import urlsplit
 
     target = urlsplit(os.environ["NESTLINK_TEST_URL"])
     assert target.scheme == "http" and target.hostname == "127.0.0.1"
-    with translated_ports() as mapped:
-        fixture = {**os.environ, "NESTLINK_TEST_MAPPING_PORT": str(mapped.port)}
-        subprocess.run([sys.argv[1]], check=True, timeout=55, env=fixture)
-        assert mapped.count >= 2 and mapped.forwarded > 0 and mapped.blocked > 0
-    print("PASS: two native WebRTC endpoints with mapped-only candidates and bidirectional UDP")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe")
+    parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked"), default="normal")
+    args = parser.parse_args()
+    with translated_ports({"remap": 1, "symmetric": 16}.get(args.mode, 0)) as mapped:
+        if args.mode == "blocked":
+            mapped.block_peers.set()
+        fixture = {**os.environ, "NESTLINK_TEST_MAPPING_PORT": str(mapped.port), "NESTLINK_TEST_NAT": args.mode}
+        subprocess.run([args.exe], check=True, timeout=90, env=fixture)
+        assert mapped.count >= 2 and mapped.blocked > 0
+        if args.mode in ("blocked", "symmetric"):
+            assert mapped.count >= 6 and not mapped.forwarded
+            print("PASS: two native peers, no UDP path, bounded rounds and no application traffic", args.mode)
+        else:
+            assert mapped.forwarded > 0
+            print("PASS: two native WebRTC endpoints with mapped-only candidates and bidirectional UDP", args.mode)

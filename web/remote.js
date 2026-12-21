@@ -93,12 +93,13 @@ function access() {
     if (channel.stage !== channel.lastPhase) {
       channel.lastPhase = channel.stage;
       if (["direct", "failed", "retry", "disabled"].includes(channel.stage)) {
-        const route = channel.active || channel.lastPath;
+        const paths = channel.pathStats();
+        const sum = key => paths.reduce((total, p) => total + p[key], 0);
         send("path", {sid: session, stage: channel.stage, round: channel.generation,
           reason: Object.hasOwn(iceReasons, channel.reason) ? channel.reason : "",
-          mapped: route?.local.has("srflx") || false, generated: route?.generated || 0,
-          received: route?.received || 0, added: route?.added || 0,
-          paired: channel.direct || !!route?.paired, open: channel.direct || !!route?.open});
+          family: channel.active?.family, mapped: paths.some(p => p.mapped), generated: sum("generated"),
+          received: sum("received"), added: sum("added"), paths,
+          paired: paths.some(p => p.paired), open: paths.some(p => p.open)});
       }
     }
   }
@@ -444,7 +445,7 @@ const iceReasons = {
   ice: "ICE 未找到可用路径", sdp: "连接描述无效", candidate: "候选不可用", channel: "数据通道中断",
   heartbeat: "心跳超时", quality: "持续高延时", stalled: "发送积压或帧回执超时",
   network: "网络或策略变更", unsupported: "浏览器不支持直连", pair: "未确认选中候选对",
-  interface: "所选网卡不可用", timeout: "协商超时", signaling: "等待应答超时"
+  interface: "所选网卡不可用", family: "两端没有共用的地址类型", timeout: "协商超时", signaling: "等待应答超时"
 };
 const networkTypes = {wifi: "WLAN", ethernet: "有线", virtual: "虚拟网卡", tun: "TUN",
   vpn: "VPN", system: "系统路由", cellular: "蜂窝网络"};
@@ -464,8 +465,10 @@ function connectionQuality(link) {
   const path = direct ? (info.lan === true ? "局域网直连" : "UDP P2P 直连") : link.stage === "failed" ? "直连失败" : "尚未直连";
   const network = label(networkTypes, route?.network, "浏览器未提供");
   const hostNetwork = label(networkTypes, info.interface);
+  const selectedFamily = route?.family || info.family;
+  const family = [4, 6].includes(selectedFamily) ? " · IPv" + selectedFamily : "";
   const pair = direct ? types([route?.pairLocal || info.pairRemote]) + " ↔ " +
-    types([route?.pairRemote || info.pairLocal]) : "未选中";
+    types([route?.pairRemote || info.pairLocal]) + family : "未选中";
   const local = route ? [...route.local] : Array.isArray(info.remote) ? info.remote : [];
   const host = info.local || (route ? [...route.remote] : []);
   const browserStun = !link.stun || link.unsupported || link.stage === "disabled" ? "未探测" : local?.includes("srflx") ? "已获映射"
@@ -473,6 +476,7 @@ function connectionQuality(link) {
   const hostStun = label(stunResults, info.stun);
   const mapping = (Array.isArray(info.paths) ? info.paths.slice(0, 3) : []).map(p => {
     const name = label(networkTypes, p?.interface);
+    if (p?.family === 6) return name + " IPv6";
     const time = p?.stun !== true ? "未探测" : Number.isInteger(p.mapping) && p.mapping >= 0
       ? number(p.mapping, " ms", 60000) : p.gathered === true ? "未映射"
       : direct || ["retry", "failed"].includes(link.stage) ? "未完成" : "探测中";
@@ -511,7 +515,24 @@ function connectionQuality(link) {
     ["视频解码", link.video ? (link.video.software ? "WebCodecs · 优先软件" : "WebCodecs · 自动") : "—"],
     ["屏幕采集", info.capture === "dxgi" ? "GDI · DXGI 变化检测" : info.capture === "gdi" ? "GDI" : "—"]
   ];
-  return {path, round: number(link.generation), metrics, details};
+  const extra = [];
+  const describe = (paths, side) => {
+    if (!Array.isArray(paths)) return;
+    for (const p of paths.slice(0, 3)) {
+      if (!Number.isInteger(p?.slot) || p.slot < 0 || p.slot > 2) continue;
+      const bind = p.family === 4 ? "IPv4" : p.family === 6 ? "IPv6" : "自动";
+      const n = (key, max = 48) => Number.isInteger(p[key]) ? number(p[key], "", max) : "—";
+      extra.push([side + "路径 " + (p.slot + 1),
+        bind + " · 本端 IPv4/IPv6 " + n("local4") + "/" + n("local6") + " · 公网 IPv6 " + n("global6") +
+        " · 对端 " + n("remote4") + "/" + n("remote6") + " · 跳过 " + n("skipped") +
+        " · 检查尝试/收到请求/收到响应 " + n("checks", 4096) + "/" + n("requests", 4096) + "/" +
+        n("responses", 4096) + " · 通过 " + n("succeeded", 4096) +
+        (p.nominated === true ? " · 已提名" : " · 未提名") + (p.open === true ? " · 已打开" : " · 未打开") + (p.selected === true ? " · 已选用" : "")]);
+    }
+  };
+  describe(link.pathStats(), "控制端");
+  describe(info.paths, "被控端");
+  return {path, round: number(link.generation), metrics, details, extra};
 }
 
 function drawQuality() {
@@ -551,7 +572,7 @@ $("quality-copy").onclick = () => {
   if (!channel) return;
   const snapshot = connectionQuality(channel);
   const release = /^\d+\.\d+\.\d+(-rc\.[1-9]\d*)?$/.test(version) ? version : "";
-  const rows = [["连接方式", snapshot.path], ["协商轮次", snapshot.round], ...snapshot.metrics, ...snapshot.details];
+  const rows = [["连接方式", snapshot.path], ["协商轮次", snapshot.round], ...snapshot.metrics, ...snapshot.details, ...snapshot.extra];
   copy(["NestLink " + release, ...rows.map(pair => pair.join("  "))].join("\n"), "脱敏诊断");
 };
 $("quality-retry").onclick = () => channel?.retry();
