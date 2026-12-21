@@ -154,6 +154,44 @@ struct Surface {
 };
 } // namespace
 
+// Runs only in the job-bound local helper. No sockets, account profile,
+// codecs, clipboard, file access or Windows credential handling in this loop.
+void console_frames(Pipe& pipe) {
+    Surface surface;
+    Picture previous;
+    Control input(true);
+    RECT primary{};
+    while (local_station() == Station::locked) {
+        auto request = parse(pipe.receive(nullptr, 10000), 384);
+        if (input_event(request)) {
+            check(previous.width && !IsRectEmpty(&primary) && input.apply(request, primary), "input");
+            continue;
+        }
+        const auto limit = number(request, "limit");
+        check(str(request, "kind") == "frame" && limit >= 320 && limit <= 1280, "capture");
+        // The transition from the lock wallpaper to LogonUI can temporarily
+        // leave Windows without a foreground window. Never show that interval.
+        for (int retry = 0; retry < 15 && !login_desktop(); ++retry) {
+            check(local_station() == Station::locked, "capture");
+            Sleep(50);
+        }
+        check(login_desktop(), "capture");
+        primary = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        const bool changed =
+            surface.capture(previous, limit, flag(request, "force"), primary, flag(request, "cursor"));
+        check(login_desktop(), "capture");
+        if (!changed) {
+            check(pipe.send("same"), "pipe");
+            continue;
+        }
+        Json header{{"width", previous.width}, {"height", previous.height}};
+        check(pipe.send(header.dump()) &&
+                  pipe.send(string_view(reinterpret_cast<const char*>(previous.bgra.data()),
+                                        previous.bgra.size())),
+              "pipe");
+    }
+}
+
 bool accessible_desktop() {
     auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     if (!desk)
@@ -219,18 +257,26 @@ RECT Host::bounds() {
     return active;
 }
 
-void Host::pause(bool value) {
+int Host::switch_source(bool pause, const std::shared_ptr<ConsoleView>& view) {
     std::lock_guard lock(mutex);
-    paused = value;
+    if (source != view) {
+        if (source)
+            source->stop();
+        source = view;
+        selected = 0;
+    }
+    active = {};
+    paused = pause;
     refresh = true;
-    if (value)
-        active = {};
     changed.notify_all();
+    return serial < INT_MAX ? serial + 1 : INT_MAX;
 }
 
 void Host::stop() {
     std::lock_guard lock(mutex);
     stopped = true;
+    if (source)
+        source->stop();
     changed.notify_all();
 }
 
@@ -261,6 +307,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         auto checked = Clock::now();
         RECT area{};
         auto interval = 33ms;
+        std::shared_ptr<ConsoleView> view;
         for (;;) {
             auto start = Clock::now();
             bool direct = channel->direct(), key = direct != previous_direct;
@@ -271,6 +318,16 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 std::unique_lock lock(mutex);
                 if (stopped)
                     return;
+                if (source != view) {
+                    view = source;
+                    desktop.reset();
+                    encoder.reset();
+                    surface.clear();
+                    previous = {};
+                    errors = 0;
+                    capture_lost = false;
+                    pacing = {};
+                }
                 if (std::exchange(refresh, false)) {
                     previous_screen = -1;
                     key = true;
@@ -319,7 +376,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     continue;
                 }
             }
-            if (paused || !accessible_desktop()) {
+            if (paused || (!view && !accessible_desktop())) {
                 // Desktop duplication handles become invalid on a secure desktop switch.
                 desktop.reset();
                 encoder.reset();
@@ -334,7 +391,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 continue;
             }
             if (start - checked > 2s || previous_screen < 0) {
-                monitors = screens();
+                monitors = view ? std::vector<RECT>{{0, 0, 1, 1}} : screens();
                 checked = start;
             }
             if (monitors.empty()) {
@@ -363,17 +420,29 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             key = key || switched;
             bool force = key || start - sent >= 4s;
             // The first GDI frame does not need a desktop duplication device.
-            if (!monitor && !desktop && previous.width)
+            if (!view && !monitor && !desktop && previous.width)
                 desktop.emplace();
             bool tracked = !monitor && desktop && desktop->available();
             auto delay = tracked ? 33ms : interval;
             bool captured = false;
             try {
-                if (!tracked || desktop->dirty() || force) {
+                if (view) {
+                    captured = view->capture(previous, limit, force, !client_cursor);
+                    delay = 100ms;
+                } else if (!tracked || desktop->dirty() || force) {
                     captured = surface.capture(previous, limit, force, area, !client_cursor);
                     errors = 0;
                 }
             } catch (const Failure&) {
+                if (view) {
+                    std::lock_guard lock(mutex);
+                    if (view == source && !stopped) {
+                        paused = true;
+                        view->stop();
+                        notify({{"op", "console_lost"}});
+                    }
+                    continue;
+                }
                 // BitBlt may lose access between the desktop check and a lock or a
                 // monitor change. Discard the surface and retry only on the user desktop.
                 surface.clear();
@@ -408,7 +477,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     std::lock_guard lock(mutex);
                     if (stopped)
                         return;
-                    if (refresh || paused || selected != monitor || !accessible_desktop()) {
+                    if (refresh || paused || source != view || selected != monitor ||
+                        (view ? local_station() != Station::locked : !accessible_desktop())) {
                         previous_screen = -1;
                         continue;
                     }
@@ -423,7 +493,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             } else
                 interval = std::min(160ms, interval + 16ms);
             if (captured) {
-                video_wait_until(start + pacing.interval());
+                video_wait_until(start + (view ? 100ms : pacing.interval()));
             } else {
                 std::unique_lock lock(mutex);
                 changed.wait_until(lock, start + delay, [&] { return stopped || refresh; });

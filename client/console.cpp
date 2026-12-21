@@ -1,0 +1,149 @@
+#include "console.hpp"
+#include "video.hpp"
+#include <wtsapi32.h>
+
+namespace nl::win {
+Station station(DWORD session) {
+    if (!session || session == MAXDWORD || session != WTSGetActiveConsoleSessionId())
+        return Station::offline;
+    LPWSTR buffer{};
+    DWORD size{};
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSSessionInfoEx, &buffer, &size))
+        return Station::offline;
+    auto info = reinterpret_cast<const WTSINFOEXW*>(buffer);
+    Station state = Station::offline;
+    if (size >= sizeof(WTSINFOEXW) && info->Level == 1) {
+        const auto& row = info->Data.WTSInfoExLevel1;
+        if (row.SessionId == session && row.SessionState == WTSActive && row.UserName[0]) {
+            if (row.SessionFlags == WTS_SESSIONSTATE_LOCK)
+                state = Station::locked;
+            else if (row.SessionFlags == WTS_SESSIONSTATE_UNLOCK)
+                state = Station::normal;
+        }
+    }
+    WTSFreeMemory(buffer);
+    return state;
+}
+
+Station local_station() {
+    DWORD id{};
+    return ProcessIdToSessionId(GetCurrentProcessId(), &id) ? station(id) : Station::offline;
+}
+
+namespace {
+bool on_logon_desktop(HDESK desk) {
+    wchar_t name[64]{};
+    DWORD size{};
+    return desk && GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), &size) &&
+           !_wcsicmp(name, L"Winlogon");
+}
+
+// UAC, secure attention and sign-in can all use the same desktop. Require the
+// real Windows sign-in UI in the foreground as well as the locked WTS state.
+bool sign_in_window(HWND window) {
+    DWORD pid{};
+    if (!window || !GetWindowThreadProcessId(window, &pid) || !pid)
+        return false;
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    wchar_t path[MAX_PATH]{}, root[MAX_PATH]{};
+    DWORD length = MAX_PATH;
+    auto size = GetSystemWindowsDirectoryW(root, MAX_PATH);
+    if (!process || !size || size >= MAX_PATH ||
+        !QueryFullProcessImageNameW(process.value, 0, path, &length))
+        return false;
+    return !_wcsicmp(path, (wstring(root) + LR"(\System32\LogonUI.exe)").c_str()) ||
+           !_wcsicmp(
+               path,
+               (wstring(root) + LR"(\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe)").c_str());
+}
+} // namespace
+
+bool login_desktop() {
+    if (local_station() != Station::locked || !on_logon_desktop(GetThreadDesktop(GetCurrentThreadId())))
+        return false;
+    auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desk)
+        return false;
+    const bool active = on_logon_desktop(desk);
+    CloseDesktop(desk);
+    auto foreground = GetForegroundWindow();
+    return active && sign_in_window(foreground) && foreground == GetForegroundWindow();
+}
+
+ConsolePermit::ConsolePermit() {
+    control.connect(console_pipe);
+    ULONG pid{};
+    check(GetNamedPipeServerProcessId(control.pipe.value, &pid) && pid && service_process(pid) &&
+              control.receive(nullptr, 2000) == "ok" && local_station() == Station::normal,
+          "service");
+}
+
+bool ConsolePermit::alive() const {
+    return !broken && PeekNamedPipe(control.pipe.value, nullptr, 0, nullptr, nullptr, nullptr);
+}
+
+DWORD ConsolePermit::open(wstring_view nonce, HANDLE stop) {
+    std::lock_guard guard(requests);
+    try {
+        check(alive() && WaitForSingleObject(stop, 0) == WAIT_TIMEOUT && control.send(utf8(nonce), stop),
+              "service");
+        // Always consume the matching reply, even if the viewer disconnects.
+        int pid = decimal(control.receive(nullptr, 3000));
+        check(pid > 0, "service");
+        return static_cast<DWORD>(pid);
+    } catch (...) {
+        broken = true;
+        throw;
+    }
+}
+
+void ConsoleView::connect() {
+    auto nonce = random_name();
+    data.create(nonce, L"D:P(A;;GA;;;SY)");
+    auto pid = permit->open(nonce, cancel.value);
+    ULONG caller{};
+    check(data.accept(cancel.value, 4000) && GetNamedPipeClientProcessId(data.pipe.value, &caller) &&
+              caller == pid,
+          "service");
+}
+
+void ConsoleView::queue(const Json& command, bool reset) {
+    if (!input_event(command) || command.dump().size() > 384)
+        return;
+    std::lock_guard guard(mutex);
+    if (reset || input.size() >= 128) {
+        input.clear();
+        input.push_back({{"kind", "reset"}});
+    }
+    if (!input.empty() && str(command, "kind") == "move" && str(input.back(), "kind") == "move")
+        input.pop_back();
+    input.push_back(command);
+}
+
+bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) {
+    check(cancel && permit->alive() && local_station() == Station::locked, "service");
+    if (!data.pipe)
+        connect();
+    std::deque<Json> pending;
+    {
+        std::lock_guard guard(mutex);
+        pending.swap(input);
+    }
+    for (const auto& event : pending)
+        check(data.send(event.dump(), cancel.value), "service");
+    Json request{{"kind", "frame"}, {"limit", std::min(limit, 1280)}, {"force", force}, {"cursor", cursor}};
+    check(data.send(request.dump(), cancel.value), "service");
+    auto reply = data.receive(cancel.value, 3500);
+    if (reply == "same")
+        return false;
+    auto header = parse(reply, 64);
+    int width = number(header, "width"), height = number(header, "height");
+    check(console_size(width, height), "service");
+    picture.bgra.resize(size_t(width) * height * 4);
+    data.receive_pixels(picture.bgra, cancel.value);
+    check(permit->alive() && local_station() == Station::locked, "service");
+    picture.width = width;
+    picture.height = height;
+    return true;
+}
+} // namespace nl::win

@@ -281,7 +281,7 @@ function render() {
     if (page === "devices") {
       const online = ready && d.online;
       const status = !ready ? "状态未知" : !online ? "离线" : !d.allow ? "已暂停远控" : d.busy ? "正在使用" :
-        !d.locked ? "在线" : d.desktop === "secure" ? "等待本机确认" : d.desktop === "display" ? "正在恢复显示" : d.lockAccess ? "已锁屏 · 可登录 Windows" : "等待对方解锁";
+        !d.locked ? "在线" : d.desktop === "offline" ? "等待用户登录" : d.desktop === "secure" ? "等待本机确认" : d.desktop === "display" ? "正在恢复显示" : d.lockAccess ? "已锁屏 · 可登录 Windows" : "等待对方解锁";
       const { item, actions } = row(icon, d.name, status, online);
       const start = button("连接", () => ask(d), "primary");
       start.disabled = !online || !d.allow || d.busy || (d.locked && !d.lockAccess);

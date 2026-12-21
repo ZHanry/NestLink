@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 import struct
 import secrets
 from secure import Channel, Identity
-from browser_logon import check_login
 import json
 import os
 from pathlib import Path
@@ -278,18 +277,34 @@ def browser(ws):
                 break
         assert event["kind"] == "button" and event["down"]
         assert abs(event["x"] - 32768) < 400 and abs(event["y"] - 32768) < 400
-        check_login(tab, ws, channel)
+        ws.send(channel.seal(dict(kind="rights", control=True, locked=True, desktop="secure")))
+        tab.get_by_text("请在对方电脑完成系统确认", exact=False).wait_for()
+        assert tab.locator("#transfer").is_disabled()
+        login_grant = secrets.token_hex(8)
+        ws.send(channel.seal(dict(kind="rights", control=True, locked=False,
+                                  desktop="console", grant=login_grant, first=3)))
+        ws.send(channel.seal(video(3, 0)))
+        tab.locator("#access").filter(has_text="Windows 登录").wait_for()
+        tab.locator("#cover").wait_for(state="hidden")
+        channel.event(ws, "seen")
+        assert tab.locator("#transfer").is_disabled()
+        assert tab.locator("#monitor").is_hidden()
+        tab.locator("#screen").press("q")
+        key = channel.event(ws, "key")
+        assert key["grant"] == login_grant and key["screen"] == 0 and key["down"] and key["key"] == 81
+        assert channel.event(ws, "key")["down"] is False
         ws.send(channel.seal(dict(kind="rights",control=False,locked=False)))
         tab.get_by_text("仅查看 · 中继").wait_for()
         tab.keyboard.press("q")
         ws.send(channel.seal(dict(kind="rights",control=False,locked=True)))
         tab.locator("#cover").wait_for()
         ws.send(channel.seal(dict(kind="rights",control=False,locked=False)))
-        ws.send(channel.seal(video(3, 1)))
+        ws.send(channel.seal(dict(kind="display",count=2,screen=1,first=4)))
+        ws.send(channel.seal(video(4, 1)))
         for _ in range(20):
             response=channel.event(ws)
             assert not (response["kind"]=="key" and response["key"]==81)
-            if response["kind"]=="seen" and response["frame"]==3:
+            if response["kind"]=="seen" and response["frame"]==4:
                 break
         else:
             raise AssertionError("unlock resume")

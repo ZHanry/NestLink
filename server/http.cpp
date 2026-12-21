@@ -1,33 +1,23 @@
 #include "server.hpp"
 
 namespace nl {
-// Keep the immutable WASM module in Server::files and avoid copying it
-// for each request. The caller owns the response data until completion.
-static awaitable<void> respond(Stream& client, http::status status, const string& data, const string& type,
-                               bool worker = false) {
-    http::response<http::span_body<const char>> res(status, 11);
+awaitable<void> reply(Stream& client, http::status status, string data, string type) {
+    http::response<http::string_body> res(status, 11);
     res.set(http::field::content_type, type);
     res.set(http::field::cache_control, "no-store");
-    res.set(
-        "Content-Security-Policy",
-        worker
-            ? "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
-            : "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src "
-              "'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.set("Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src "
+            "'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     res.set("Referrer-Policy", "no-referrer");
     res.set("X-Content-Type-Options", "nosniff");
     res.set("X-Frame-Options", "DENY");
     res.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     res.keep_alive(false);
-    res.body() = {data.data(), data.size()};
+    res.body() = std::move(data);
     res.prepare_payload();
     client.expires_after(10s);
     co_await http::async_write(client, res, use_awaitable);
     close(client);
-}
-
-awaitable<void> reply(Stream& client, http::status status, string data, string type) {
-    co_await respond(client, status, data, type);
 }
 
 bool Server::allowed(const string& source) {
@@ -135,7 +125,7 @@ awaitable<void> Server::accept(Stream client) {
     }
     if (method == http::verb::get && files.contains(path)) {
         auto& file = files.at(path);
-        co_await respond(client, http::status::ok, file.first, file.second, path == "/logon-worker.js");
+        co_await reply(client, http::status::ok, file.first, file.second);
         co_return;
     }
     if (method == http::verb::get && path == "/health") {

@@ -232,6 +232,7 @@ void Runtime::release() {
     server_stun.clear();
     stun_hint.clear();
     clear_call();
+    drop_console();
     stop_adapter();
     stop_tunnels();
     link.reset();

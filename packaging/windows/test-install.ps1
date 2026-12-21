@@ -13,10 +13,45 @@ function Invoke-NestLinkInstaller([string]$Path, [switch]$ExpectRejection) {
     $expected = if ($ExpectRejection) { 7 } else { 0 }
     if ($job.ExitCode -ne $expected) { throw "Installer exited with $($job.ExitCode), expected $expected" }
 }
+function Test-NestLinkService {
+    $service = Get-CimInstance Win32_Service -Filter "Name='NestLinkConsole'"
+    if (!$service -or $service.State -ne 'Running' -or $service.StartMode -ne 'Auto' -or
+        $service.DesktopInteract -or $service.StartName -ne 'LocalSystem' -or
+        $service.PathName -ine ('"' + $root + '\NestLink.exe" --service')) {
+        throw 'Unexpected console service configuration'
+    }
+    $process = Get-Process -Id $service.ProcessId
+    if ($process.SessionId -ne 0 -or $process.Path -ine "$root\NestLink.exe") { throw 'Unexpected console service identity' }
+    $required = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\NestLinkConsole').RequiredPrivileges
+    if ((Compare-Object $required @('SeChangeNotifyPrivilege','SeAssignPrimaryTokenPrivilege','SeIncreaseQuotaPrivilege','SeTcbPrivilege'))) {
+        throw 'Unexpected service privileges'
+    }
+    if (Get-NetTCPConnection -OwningProcess $process.Id -ErrorAction SilentlyContinue) { throw 'Unexpected service TCP socket' }
+    if (Get-NetUDPEndpoint -OwningProcess $process.Id -ErrorAction SilentlyContinue) { throw 'Unexpected service UDP socket' }
+    if (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)") { throw 'Unexpected worker before authorization' }
+    return $process.Id
+}
+if (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue) { throw 'Existing service' }
 $tests = Join-Path $Build 'client\Release'
 try {
     Invoke-NestLinkInstaller $Installer
+    $first = Test-NestLinkService
     Invoke-NestLinkInstaller $Installer
+    $second = Test-NestLinkService
+    if ($first -eq $second) { throw 'Old console service was not stopped' }
+    Restart-Service -Name NestLinkConsole
+    [void](Test-NestLinkService)
+    $unprivileged = Start-Process -FilePath "$root\NestLink.exe" -ArgumentList '--console','1','00000000000000000000000000000000' -WindowStyle Hidden -Wait -PassThru
+    if ($unprivileged.ExitCode -ne 1) { throw 'Direct console invocation was not rejected' }
+    # A different executable cannot acquire an authorization on the control pipe.
+    $client = [IO.Pipes.NamedPipeClientStream]::new('.', 'NestLink-Console-2.5', [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous, [Security.Principal.TokenImpersonationLevel]::Identification)
+    try {
+        $client.Connect(5000)
+        try { $result = $client.ReadByte() } catch [IO.IOException] { $result = -1 }
+        if ($result -ne -1) { throw 'Control pipe allowed an unrelated client' }
+    } finally { $client.Dispose() }
+    [void](Test-NestLinkService)
+    Write-Output 'PASS: installed local service, reinstall, restart, session 0 isolation, unrelated client denied'
     if ((Get-Item "$root\NestLink.exe").VersionInfo.ProductVersion -ne $version) { throw 'Installed version mismatch' }
     $files = @('NestLink.exe','wintun.dll','datachannel.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll',
         'licenses\Wintun.txt','licenses\json.txt','licenses\NestLink.txt','licenses\libdatachannel.txt')
@@ -64,6 +99,7 @@ public static class NestLinkWindowCheck {
 } finally {
     if (Test-Path -LiteralPath "$root\unins000.exe") { Invoke-NestLinkInstaller "$root\unins000.exe" }
 }
+if (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue) { throw 'Service left after uninstall' }
 foreach ($name in $files) {
     if (Test-Path -LiteralPath "$root\$name") { throw "File left after uninstall: $name" }
 }

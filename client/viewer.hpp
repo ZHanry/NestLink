@@ -10,8 +10,7 @@ class Viewer {
     RECT content{}, restore{};
     bool full{}, drag{}, pending_move{}, control{true}, locked{}, recovering{};
     int monitor{}, displays{1};
-    bool unlock{}, authenticating{};
-    Box login, quality;
+    Box quality;
     int header{}, last_x{-1}, last_y{-1};
     std::function<void()> end;
     std::function<void(Json)> input;
@@ -29,7 +28,7 @@ public:
     void open(const wstring& peer, std::function<void(Json)> input, std::function<void()> end);
     void show(Picture p);
     void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
-              bool can_unlock, bool active, const wstring& transfer, const string& state = {});
+              const wstring& transfer, const string& state = {});
 
     const wstring& path() const { return route; }
 

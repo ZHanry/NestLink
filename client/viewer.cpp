@@ -32,11 +32,12 @@ void Viewer::open(const wstring& peer, std::function<void(Json)> send, std::func
 }
 
 void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
-                  bool can_unlock, bool active, const wstring& transfer, const string& state) {
+                  const wstring& transfer, const string& state) {
+    const bool switched = desktop != state;
+    if (switched)
+        picture = {};
     desktop = state;
     share = transfer;
-    unlock = can_unlock;
-    authenticating = active;
     control = operate;
     locked = hidden;
     recovering = offline;
@@ -44,7 +45,7 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     displays = count;
     if (locked || recovering || monitor != selected)
         picture = {};
-    if (!control || locked || recovering || monitor != selected) {
+    if (switched || !control || locked || recovering || monitor != selected) {
         pending_move = drag = false;
         last_x = last_y = -1;
         if (window && GetCapture() == window)
@@ -138,23 +139,17 @@ void Viewer::paint(HDC dc) {
     RECT bar{0, 0, w, picture.width ? header : bounds.bottom};
     float width = w / scale;
     canvas.begin(dc, bar, static_cast<float>(dpi));
-    login = {};
     if (!picture.width) {
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
         canvas.text({0, 0, width, bounds.bottom / scale},
                     recovering             ? L"网络暂时中断，正在恢复会话…"
-                    : authenticating       ? L"请在 Windows 远程桌面窗口中完成身份验证"
-                    : locked && unlock     ? L"对方已锁屏，请使用对方电脑的 Windows 凭据登录"
+                    : desktop == "console" ? L"正在连接 Windows 登录界面…"
+                    : desktop == "offline" ? L"等待对方的 Windows 用户会话恢复"
                     : desktop == "secure"  ? L"请在对方电脑完成系统确认，随后自动继续"
                     : desktop == "display" ? L"暂时无法获取显示画面，正在重试"
                     : locked               ? L"对方电脑已锁屏，解锁后自动继续"
                                            : L"正在等待对方的画面…",
                     16, white, false, Align::center);
-    }
-    if (locked && unlock && !authenticating && !recovering) {
-        login = {width / 2 - 115, bounds.bottom / scale / 2 + 32, 230, 42};
-        canvas.rect(login, purple, 9);
-        canvas.text(login, L"使用 Windows 身份验证", 14, white, true, Align::center);
     }
     canvas.rect({0, 0, width, 48}, 0x25263b);
     canvas.circle(20, 24, 4, recovering ? 0xf1bf69 : 0x64dbb6);
@@ -162,12 +157,12 @@ void Viewer::paint(HDC dc) {
     canvas.rect(quality, 0x403e58, 7);
     canvas.icon(Icon::network, 42, 17, 14, 0x9be8d0);
     canvas.text({60, 8, 80, 32}, route, 13, white, true, Align::center);
-    auto state = wstring(control ? L"可操作" : L"仅查看");
+    auto state = wstring(desktop == "console" ? L"Windows 登录" : control ? L"可操作" : L"仅查看");
     float remaining = width - (displays > 1 ? 557 : 467);
     if (remaining >= 42)
         canvas.text({156, 0, remaining, 48}, remaining > 170 ? state + L"   " + name : state, 13, white,
                     true);
-    if (!locked && !recovering) {
+    if (desktop != "console" && !locked && !recovering) {
         float offset = displays > 1 ? 391.f : 301.f;
         canvas.rect({width - offset, 8, 80, 32}, share == L"待接收" ? purple : 0x403e58, 7);
         canvas.text({width - offset, 8, 80, 32}, share, 13, white, true, Align::center);
@@ -192,13 +187,6 @@ void Viewer::flush_move() {
 
 void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp) {
     auto x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-    if (unlock && locked && !authenticating && input && msg == WM_LBUTTONDOWN) {
-        auto scale = GetDpiForWindow(window) / 96.f;
-        if (login.contains(x / scale, y / scale)) {
-            input({{"kind", "unlock"}});
-            return;
-        }
-    }
     if (y < header && !drag && msg != WM_MOUSEWHEEL) {
         if (msg == WM_LBUTTONDOWN) {
             auto scale = GetDpiForWindow(window) / 96.f;
@@ -211,7 +199,8 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(window, &r);
             auto offset = MulDiv(r.right - x, 96, GetDpiForWindow(window));
             auto share_right = displays > 1 ? 311 : 221;
-            if (!locked && !recovering && offset >= share_right && offset <= share_right + 80 && input) {
+            if (desktop != "console" && !locked && !recovering && offset >= share_right &&
+                offset <= share_right + 80 && input) {
                 input({{"kind", "share"}});
                 return;
             }

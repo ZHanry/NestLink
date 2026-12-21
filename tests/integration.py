@@ -37,8 +37,6 @@ def service(binary, home, port, prepare=None):
         prepare(db)
     web = home / "web"
     shutil.copytree(ROOT / "web", web)
-    for name in ("winlogin.js", "winlogin_bg.wasm"):
-        shutil.copy(ROOT / "build/login" / name, web)
     shutil.copy(ROOT / "brand/icon.svg", web / "icon.svg")
     config = home / "server.json"
     config.write_text(json.dumps(dict(database=str(db), web=str(web), gateway=KEY, port=port, domain=HOST, stunPort=28748)))

@@ -2,6 +2,7 @@
 #include "connection.hpp"
 #include "channel.hpp"
 #include "video.hpp"
+#include "console.hpp"
 #include <bitset>
 
 namespace nl::win {
@@ -10,10 +11,15 @@ std::vector<RECT> screens();
 POINT absolute_point(const RECT& screen, const RECT& desktop, int x, int y);
 
 class Control {
+    const bool console;
+    bool allowed() const;
     std::bitset<256> keys, extended_keys;
     std::bitset<3> buttons;
 
 public:
+    explicit Control(bool login = false)
+        : console(login) {}
+
     ~Control() { reset(); }
 
     void reset();
@@ -27,6 +33,7 @@ class Host {
     int serial{}, acknowledged{};
     Clock::time_point request_after{}, received_at{};
     RECT active{};
+    std::shared_ptr<ConsoleView> source;
     std::atomic<int> selected{};
     std::atomic<bool> paused{}, client_cursor{}, capture_lost{};
 
@@ -43,7 +50,7 @@ public:
 
     void ack(int frame);
     void keyframe();
-    void pause(bool value);
+    int switch_source(bool pause, const std::shared_ptr<ConsoleView>& view);
     void select(int index);
 
     bool unavailable() const { return capture_lost; }

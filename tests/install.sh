@@ -15,9 +15,6 @@ cd "$root"
 tar -xzf "$archive"
 cd NestLink-*-server
 version=$(cat VERSION)
-test -s web/winlogin_bg.wasm
-test -s web/winlogin.js
-test -s licenses/browser-login.txt
 [[ $(bin/"$(dpkg --print-architecture)" --version) == "$version" ]]
 # Reject an unrecognized data directory before changing any files or starting services.
 mkdir /var/lib/nestlink

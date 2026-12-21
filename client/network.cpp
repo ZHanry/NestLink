@@ -2,100 +2,10 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <shlobj.h>
-#include <sddl.h>
+#include "pipe.hpp"
 
 namespace nl::win {
 namespace {
-wstring pipe_name(wstring_view nonce) {
-    return LR"(\\.\pipe\NestLink-)" + wstring(nonce);
-}
-
-bool same_program(DWORD pid) {
-    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    if (!process)
-        return false;
-    wstring path(32768, L'\0');
-    DWORD n = static_cast<DWORD>(path.size());
-    if (!QueryFullProcessImageNameW(process.value, 0, path.data(), &n))
-        return false;
-    path.resize(n);
-    return _wcsicmp(path.c_str(), executable().c_str()) == 0;
-}
-
-class IO {
-    Handle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-
-public:
-    OVERLAPPED ov{};
-
-    IO() {
-        check(bool(event), "adapter");
-        ov.hEvent = event.value;
-    }
-
-    void reset() {
-        ov = {};
-        ov.hEvent = event.value;
-        ResetEvent(event.value);
-    }
-
-    bool wait(HANDLE pipe, HANDLE stop, DWORD timeout) {
-        HANDLE waits[] = {event.value, stop};
-        if (WaitForMultipleObjects(stop ? 2 : 1, waits, FALSE, timeout) == WAIT_OBJECT_0)
-            return true;
-        CancelIoEx(pipe, &ov);
-        DWORD ignored{};
-        GetOverlappedResult(pipe, &ov, &ignored, TRUE);
-        return false;
-    }
-};
-
-class Pipe {
-    IO input, output;
-    std::array<char, mtu> buffer;
-    bool pending{};
-
-public:
-    Handle pipe;
-
-    ~Pipe() {
-        if (pending) {
-            CancelIoEx(pipe.value, &input.ov);
-            DWORD ignored;
-            GetOverlappedResult(pipe.value, &input.ov, &ignored, TRUE);
-        }
-    }
-
-    HANDLE read() {
-        if (!pending) {
-            input.reset();
-            check(ReadFile(pipe.value, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr,
-                           &input.ov) ||
-                      GetLastError() == ERROR_IO_PENDING,
-                  "adapter");
-            pending = true;
-        }
-        return input.ov.hEvent;
-    }
-
-    string take() {
-        DWORD got{};
-        pending = false;
-        check(GetOverlappedResult(pipe.value, &input.ov, &got, FALSE) && got, "adapter");
-        return string(buffer.data(), got);
-    }
-
-    bool send(string_view msg, HANDLE stop = nullptr) {
-        output.reset();
-        DWORD n = 0;
-        if (!WriteFile(pipe.value, msg.data(), static_cast<DWORD>(msg.size()), nullptr, &output.ov)) {
-            if (GetLastError() != ERROR_IO_PENDING || !output.wait(pipe.value, stop, 3000))
-                return false;
-        }
-        return GetOverlappedResult(pipe.value, &output.ov, &n, FALSE) && n == msg.size();
-    }
-};
-
 class Wintun {
     HMODULE module{};
     using Token = void*;
@@ -261,15 +171,11 @@ int adapter_main(wstring_view pid, wstring_view nonce, wstring_view address) {
         auto parent = decimal(utf8(pid));
         auto ip = parse_ip(utf8(address));
         check(elevated() && parent > 0 && ip.has_value() && hex_id(utf8(nonce), 32), "adapter");
-        pipe.pipe = Handle(
-            CreateFileW(pipe_name(nonce).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, nullptr));
+        pipe.connect(nonce);
         ULONG owner{};
         check(pipe.pipe && GetNamedPipeServerProcessId(pipe.pipe.value, &owner) &&
                   owner == static_cast<ULONG>(parent) && same_program(owner),
               "adapter");
-        DWORD mode = PIPE_READMODE_MESSAGE;
-        check(SetNamedPipeHandleState(pipe.pipe.value, &mode, nullptr, nullptr) != 0, "adapter");
         Wintun adapter;
         adapter.open(*ip);
         check(pipe.send("R"), "adapter");
@@ -323,18 +229,7 @@ void Adapter::run(const Notify& notify) {
         auto arguments = L"--adapter " + std::to_wstring(GetCurrentProcessId()) + L" " + nonce + L" " +
                          wide(format_ip(address));
         Pipe pipe;
-        PSECURITY_DESCRIPTOR sd{};
-        check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                  L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)", SDDL_REVISION_1, &sd, nullptr) != FALSE,
-              "adapter");
-        SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
-        pipe.pipe = Handle(CreateNamedPipeW(
-            pipe_name(nonce).c_str(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
-            256 * 1024, 256 * 1024, 3000, &sa));
-        LocalFree(sd);
-        check(bool(pipe.pipe), "adapter");
+        pipe.create(nonce, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)");
         SHELLEXECUTEINFOW launch{sizeof(launch)};
         launch.lpVerb = L"runas";
         launch.lpFile = path.c_str();
@@ -343,14 +238,7 @@ void Adapter::run(const Notify& notify) {
         launch.nShow = SW_HIDE;
         check(ShellExecuteExW(&launch) != FALSE, "denied");
         Handle helper(launch.hProcess);
-        IO io;
-        if (!ConnectNamedPipe(pipe.pipe.value, &io.ov)) {
-            auto err = GetLastError();
-            if (err == ERROR_IO_PENDING)
-                check(io.wait(pipe.pipe.value, stopping.value, 15000), "adapter");
-            else
-                check(err == ERROR_PIPE_CONNECTED, "adapter");
-        }
+        check(pipe.accept(stopping.value, 15000), "adapter");
         ULONG pid{};
         check(GetNamedPipeClientProcessId(pipe.pipe.value, &pid) && pid == GetProcessId(helper.value),
               "adapter");

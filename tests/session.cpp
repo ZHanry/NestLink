@@ -1,5 +1,5 @@
 // Two real Runtime instances against the disposable gateway. Resolve the OS-specific
-// functions here so this test never captures a desktop, sends input or starts mstsc.
+// functions here so this test never captures a desktop, sends input or touches the physical console.
 #include "runtime.hpp"
 #include "test_profile.hpp"
 #include <iostream>
@@ -16,21 +16,24 @@ bool accessible_desktop() {
     return unlocked && !secure;
 }
 
-bool workstation_locked() {
-    return !unlocked;
+bool attached = true, broker_ok = true;
+int console_inputs{};
+string console_grant;
+
+Station local_station() {
+    return !attached ? Station::offline : unlocked ? Station::normal : Station::locked;
 }
 
-bool rdp_enabled() {
-    return true;
+ConsolePermit::ConsolePermit() {}
+
+bool ConsolePermit::alive() const {
+    return broker_ok;
 }
 
-void WindowsLogon::receive(string_view) {}
-
-bool WindowsLogon::run(bool) {
-    return false;
+void ConsoleView::queue(const Json& event, bool) {
+    ++console_inputs;
+    console_grant = str(event, "grant");
 }
-
-void WindowsLogon::stop() {}
 
 void Control::reset() {}
 
@@ -44,8 +47,10 @@ void Host::select(int index) {
     selected = index;
 }
 
-void Host::pause(bool value) {
+int Host::switch_source(bool value, const std::shared_ptr<ConsoleView>& view) {
     paused = value;
+    source = view;
+    return 1;
 }
 
 void Host::stop() {
@@ -224,6 +229,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     });
     if (measure_idle)
         idle_sample(host, viewer);
+    h.set_lock_access(true);
+    wait("attach from unlocked session", [&] { return h.console_ready(); });
     send_video = true;
     v.ask(a.id);
     wait("first same-account connection", [&] { return host.starts == 1 && viewer.starts == 1; });
@@ -246,20 +253,27 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("control granted", [&] { return v.controlling; });
     v.input(key);
     wait("one input", [&] { return applied == 1; });
-    h.profile.lock_access = true;
     secure = true;
     h.desktop_changed();
     wait("secure desktop", [&] { return v.locked && v.desktop == "secure"; });
-    check(!v.lock_access, "secure desktop granted logon access");
+    v.input(key);
+    check(console_inputs == 0, "secure desktop granted logon access");
     secure = false;
     unlocked = false;
     h.desktop_changed();
-    wait("lock during same-account session", [&] { return v.locked && v.desktop == "locked"; });
-    check(v.lock_access, "same account unable to sign in");
+    wait("lock during same-account session", [&] { return !v.locked && v.desktop == "console"; });
+    v.input(key);
+    wait("lock screen input", [&] { return console_inputs == 1; });
+    check(hex_id(console_grant) && console_grant != last_grant && applied == 1, "lock isolation");
+    broker_ok = false;
+    wait("service loss", [&] { return v.locked && !h.console_ready(); });
+    broker_ok = true;
+    v.input(key);
+    check(console_inputs == 1, "retained permission after service loss");
     unlocked = true;
     h.desktop_changed();
     h.set_lock_access(false);
-    wait("restored control", [&] { return !v.locked; });
+    wait("restored control", [&] { return !v.locked && v.desktop.empty(); });
     h.permission(false);
     wait("control revoked", [&] { return !v.controlling; });
     v.input(key);
@@ -295,7 +309,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     unlocked = false;
     h.desktop_changed();
     wait("paused by lock", [&] { return v.locked; });
-    check(!v.lock_access, "lock access must be opt-in");
+    check(v.desktop == "locked" && !h.console_ready(), "lock access must be opt-in");
     v.input(key);
     unlocked = true;
     h.desktop_changed();
@@ -318,6 +332,13 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(host.error == "expired_call", "stale call should close on reconnect");
     host.error.clear();
     h.set_lock_access(true);
+    wait("re-attach after unlocking", [&] { return h.console_ready(); });
+    attached = false;
+    h.desktop_changed();
+    check(!h.console_ready(), "permit survived user switch");
+    attached = true;
+    h.desktop_changed();
+    wait("return to signed-in console", [&] { return h.console_ready(); });
     unlocked = false;
     h.desktop_changed();
     wait("advertised lock", [&] {
@@ -327,10 +348,12 @@ void run(const string& url, const string& password, bool measure_idle) {
         return false;
     });
     v.ask(a.id);
-    wait("trusted locked connection", [&] { return viewer.starts == 6 && v.locked && v.lock_access; });
+    wait("trusted locked connection",
+         [&] { return viewer.starts == 6 && !v.locked && v.desktop == "console"; });
     check(host.invites == 0 && v.controlling, "no unattended grant");
     h.allow(false);
     wait("pause all", idle);
+    check(!h.console_ready(), "permit survived disabling remote access");
     unlocked = true;
     h.desktop_changed();
     h.allow(true);
@@ -343,6 +366,15 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.answer(true, false);
     wait("temporary view", [&] { return viewer.starts == 7; });
     check(!v.controlling && !h.same_account() && host.invites == 1, "temporary trust");
+    wait("local permission restored", [&] { return h.console_ready(); });
+    unlocked = false;
+    h.desktop_changed();
+    wait("temporary sessions cannot operate lock", [&] { return v.locked && v.desktop == "locked"; });
+    v.input(key);
+    check(console_inputs == 1, "temporary session reached console");
+    unlocked = true;
+    h.desktop_changed();
+    wait("temporary view resumed", [&] { return !v.locked; });
     v.suspend();
     v.end();
     wait("cancel while offline", [&] { return v.online() && idle(); });
@@ -364,6 +396,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("removed", [&] { return !v.signed_in(); });
     h.tell({{"op", "revoke"}, {"id", a.id}});
     wait("cleanup", [&] { return !h.signed_in(); });
+    check(!h.console_ready(), "permit survived sign out");
     std::cout << "PASS: two Windows runtimes, consent, input grants, recovery, simulated lock, opt-in, "
                  "one-time assistance, history and removal\n";
 }

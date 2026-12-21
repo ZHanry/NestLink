@@ -383,7 +383,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_WTSSESSION_CHANGE:
             if (wp == WTS_SESSION_LOGOFF)
-                runtime.end();
+                runtime.shutdown();
             else
                 runtime.desktop_changed();
             return 0;

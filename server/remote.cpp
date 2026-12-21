@@ -94,7 +94,8 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         p.allow = flag(j, "enabled");
         p.locked = flag(j, "locked");
         p.desktop = str(j, "desktop");
-        if (!p.locked || (p.desktop != "secure" && p.desktop != "display" && p.desktop != "locked"))
+        if (!p.locked || (p.desktop != "secure" && p.desktop != "display" && p.desktop != "offline" &&
+                          p.desktop != "locked"))
             p.desktop.clear();
         p.lock_access = p.desktop == "locked" && flag(j, "lockAccess");
         if (!p.allow) {

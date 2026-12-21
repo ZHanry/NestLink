@@ -110,7 +110,11 @@ void Runtime::stop_media() {
     if (auto active = playback.exchange(nullptr))
         active->stop();
     transfer.reset();
-    stop_login();
+    if (console)
+        console->stop();
+    console.reset();
+    console_retry = {};
+    console_failures = 0;
     if (host)
         host->stop();
     host.reset();
@@ -139,7 +143,7 @@ void Runtime::clear_call() {
     desktop.clear();
     peer_user.clear();
     local_nonce.clear();
-    web_peer = as_host = temporary = controlling = resumed = locked = lock_access = false;
+    web_peer = as_host = temporary = controlling = resumed = locked = false;
     screen = 0;
     screen_count = 1;
 }
@@ -164,7 +168,10 @@ void Runtime::suspend() {
 }
 
 string Runtime::desktop_status() const {
-    if (workstation_locked())
+    auto current = local_station();
+    if (current == Station::offline)
+        return "offline";
+    if (current == Station::locked)
         return "locked";
     if (!accessible_desktop())
         return "secure";
@@ -178,29 +185,26 @@ void Runtime::announce() {
           {"enabled", profile.allow},
           {"locked", blocked()},
           {"desktop", local_desktop},
-          {"lockAccess", profile.lock_access && rdp_enabled() && local_desktop == "locked"}});
+          {"lockAccess", console_ready() && local_desktop == "locked"}});
 }
 
 void Runtime::desktop_changed() {
     local_desktop = desktop_status();
+    if (local_desktop != "locked") {
+        console_failures = 0;
+        console_retry = {};
+    }
+    refresh_console();
     announce();
     if (blocked() && transfer)
         finish_transfer("cancel", true);
     if (blocked() && call == CallState::invited)
         answer(false);
-    if (host) {
-        control.reset();
-        host->pause((blocked() && local_desktop != "display") || authenticating());
+    if (host)
         rights();
-    }
 }
 
 void Runtime::tick_call() {
-    if (!login_request.empty() && Clock::now() >= login_timeout) {
-        login_request.clear();
-        notify({{"op", "rights"}});
-        error("rdp");
-    }
     if (transfer) {
         auto channel = remote.load();
         auto now = Clock::now();
@@ -213,8 +217,17 @@ void Runtime::tick_call() {
         assist_code.clear();
         notify({{"op", "assist"}});
     }
-    if (online() && local_desktop != desktop_status())
-        desktop_changed();
+    if (online()) {
+        if (local_desktop != desktop_status() || (permit && !permit->alive()))
+            desktop_changed();
+        else if (!permit && !attaching && profile.allow && profile.lock_access && !blocked() &&
+                 Clock::now() >= permit_retry)
+            refresh_console();
+        if (host && console_retry != Clock::time_point{} && Clock::now() >= console_retry) {
+            console_retry = {};
+            rights();
+        }
+    }
     if (auto channel = remote.load()) {
         if (!verified && Clock::now() >= proof_deadline) {
             end();
@@ -252,6 +265,7 @@ void Runtime::allow(bool enabled) {
         if (hosting())
             end();
     }
+    refresh_console();
     announce();
 }
 
@@ -279,9 +293,9 @@ string Runtime::fingerprint() const {
 void Runtime::answer(bool allow_call, bool operate) {
     if (call != CallState::invited)
         return;
-    bool ok = allow_call && profile.allow && !preparing_logon &&
+    bool ok = allow_call && profile.allow &&
               (desktop_status().empty() ||
-               (same_account() && operate && profile.lock_access && rdp_enabled() && workstation_locked()));
+               can_open_console(same_account(), temporary, operate, console_ready(), local_station()));
     local_nonce = utf8(random_name());
     controlling = operate;
     if (tell({{"op", "answer"},
@@ -306,8 +320,6 @@ void Runtime::permission(bool enabled) {
         return;
     control.reset();
     controlling = enabled;
-    if (!enabled && authenticating())
-        stop_login();
     tell({{"op", "permission"}, {"sid", sid}, {"control", enabled}});
     rights();
 }
@@ -320,15 +332,25 @@ void Runtime::rights() {
     // be applied after re-enabling control. Do not reuse the grant across suspension.
     control.reset();
     input_sequence = 0;
-    input_grant = controlling && !blocked() && !authenticating() ? utf8(random_name()).substr(0, 16) : "";
-    if (host)
+    if (console)
+        console->stop();
+    console.reset();
+    if (local_desktop == "locked" && console_retry == Clock::time_point{} &&
+        can_open_console(same_account(), temporary, controlling, console_ready(), local_station()))
+        console = std::make_shared<ConsoleView>(permit);
+    const bool hidden = blocked() && !console;
+    input_grant = controlling && !hidden ? utf8(random_name()).substr(0, 16) : "";
+    int first = 0;
+    if (host) {
         host->draw_client_cursor(web_peer && !input_grant.empty());
+        first = host->switch_source(hidden && local_desktop != "display", console);
+    }
     channel->tell({{"kind", "rights"},
                    {"grant", input_grant},
                    {"control", controlling},
-                   {"locked", blocked() || authenticating()},
-                   {"desktop", authenticating() ? "login" : local_desktop},
-                   {"unlock", may_unlock()}},
+                   {"locked", hidden},
+                   {"desktop", console ? "console" : local_desktop},
+                   {"first", first}},
                   true);
     notify({{"op", "rights"}});
 }
@@ -345,7 +367,8 @@ void Runtime::input(Json command) {
 }
 
 void Runtime::select_screen(int index) {
-    if (call == CallState::viewing && verified && !locked && index >= 0 && index < screen_count)
+    if (call == CallState::viewing && verified && !locked && desktop != "console" && index >= 0 &&
+        index < screen_count)
         if (auto channel = remote.load())
             channel->tell({{"kind", "select"}, {"screen", index}});
 }
@@ -390,7 +413,7 @@ void Runtime::remote_event(const Json& j) {
                 answer(true);
                 return;
             }
-            if (!accessible_desktop()) {
+            if (!desktop_status().empty()) {
                 answer(false);
                 return;
             }
@@ -466,11 +489,6 @@ void Runtime::remote_data(uint64_t epoch, string data) {
             size);
         return;
     }
-    if (data.front() == 'D') {
-        if (auto active = logon.load())
-            active->receive(data);
-        return;
-    }
     if (data.front() == 'V') {
         if (auto video = playback.load())
             video->put(std::move(data));
@@ -496,7 +514,6 @@ void Runtime::begin_host() {
     local_desktop = desktop_status();
     channel->begin(true, ice);
     host = std::make_shared<Host>(sid);
-    host->pause(blocked());
     notify({{"op", "start"}, {"resumed", resumed}});
     rights();
     tasks.start([this, active = host, channel] {
@@ -504,6 +521,14 @@ void Runtime::begin_host() {
             post([this, active, event = std::move(event)] {
                 if (host != active)
                     return;
+                if (str(event, "op") == "console_lost") {
+                    if (console && local_desktop == "locked") {
+                        console_retry =
+                            Clock::now() + std::chrono::seconds(1 << std::min(console_failures++, 5u));
+                        desktop_changed();
+                    }
+                    return;
+                }
                 auto code = str(event, "code");
                 if (code == "disconnect") {
                     disconnected(code);
@@ -528,7 +553,18 @@ void Runtime::remote_command(const Json& j) {
         controlling = flag(j, "control");
         locked = flag(j, "locked");
         desktop = str(j, "desktop");
-        lock_access = desktop == "locked" && flag(j, "unlock") && same_account() && controlling;
+        const int first = number(j, "first");
+        if (first > last_frame)
+            last_frame = first - 1;
+        if (desktop == "console") {
+            if (locked || !controlling || !same_account()) {
+                end();
+                error("identity");
+                return;
+            }
+            screen = 0;
+            screen_count = 1;
+        }
         input_sequence = 0;
         input_grant = str(j, "grant");
         if (!locked && controlling && !hex_id(input_grant)) {
@@ -536,7 +572,7 @@ void Runtime::remote_command(const Json& j) {
             error("crypto");
             return;
         }
-        if (locked && transfer)
+        if ((locked || desktop == "console") && transfer)
             finish_transfer("cancel", true);
         if (starting)
             notify({{"op", "start"}, {"resumed", resumed}});
@@ -547,10 +583,6 @@ void Runtime::remote_command(const Json& j) {
         return;
     if (kind == "offer" || kind == "accept" || kind == "receipt" || kind == "cancel") {
         exchange_event(j);
-        return;
-    }
-    if (kind == "windows") {
-        windows_event(j);
         return;
     }
     if (call == CallState::viewing && kind == "display") {
@@ -565,18 +597,28 @@ void Runtime::remote_command(const Json& j) {
     } else if (host && call == CallState::hosting) {
         if (kind == "seen")
             host->ack(number(j, "frame"));
-        else if (kind == "keyframe" && !blocked())
+        else if (kind == "keyframe" && (!blocked() || console))
             host->keyframe();
         else if (kind == "select" && !blocked()) {
             control.reset();
             host->select(number(j, "screen"));
-        } else if (controlling && !choosing && !blocked() && !authenticating() && input_event(j) &&
+        } else if (controlling && !choosing && (!blocked() || console) && input_event(j) &&
                    number(j, "screen") == host->monitor() && !input_grant.empty() &&
                    str(j, "grant") == input_grant && number(j, "sequence") > input_sequence) {
             // Direct and relayed packets may cross. Release held keys if any event was skipped.
-            if (number(j, "sequence") != input_sequence + 1)
-                control.reset();
+            const bool gap = number(j, "sequence") != input_sequence + 1;
             input_sequence = number(j, "sequence");
+            if (desktop_status() != local_desktop) {
+                desktop_changed();
+                return;
+            }
+            if (console) {
+                if (console_ready())
+                    console->queue(j, gap);
+                return;
+            }
+            if (gap)
+                control.reset();
             if (!control.apply(j, host->bounds())) {
                 control.reset();
                 if (!accessible_desktop())
@@ -590,98 +632,58 @@ void Runtime::remote_command(const Json& j) {
     }
 }
 
-bool Runtime::may_unlock() const {
-    return call == CallState::hosting && verified && profile.allow && profile.lock_access &&
-           local_desktop == "locked" && same_account() && controlling && !authenticating() &&
-           workstation_locked() && rdp_enabled();
+bool Runtime::console_ready() const {
+    return signed_in() && profile.allow && profile.lock_access && permit && permit->alive();
 }
 
-void Runtime::set_lock_access(bool enabled) {
-    if (enabled && (!rdp_enabled() || call != CallState::idle)) {
-        error("rdp");
+void Runtime::drop_console() {
+    ++permit_ticket;
+    attaching = false;
+    permit_retry = {};
+    if (console)
+        console->stop();
+    console.reset();
+    permit.reset();
+}
+
+void Runtime::refresh_console() {
+    if (!signed_in() || !profile.allow || !profile.lock_access || local_desktop == "offline" ||
+        (permit && !permit->alive()))
+        drop_console();
+    if (!online() || !profile.allow || !profile.lock_access || blocked() || attaching || permit ||
+        Clock::now() < permit_retry)
         return;
-    }
-    profile.lock_access = enabled;
-    if (!enabled && authenticating())
-        end();
-    if (!profile.save()) {
-        profile.lock_access = false;
-        error("save");
-    }
-    announce();
-    rights();
-}
-
-void Runtime::unlock() {
-    auto channel = remote.load();
-    if (call != CallState::viewing || !verified || !locked || !lock_access || !controlling ||
-        !same_account() || authenticating() || !channel)
-        return;
-    login_request = utf8(random_name()).substr(0, 16);
-    login_timeout = Clock::now() + 12s;
-    channel->tell({{"kind", "windows"}, {"action", "open"}, {"id", login_request}}, true);
-    notify({{"op", "rights"}});
-}
-
-void Runtime::stop_login() {
-    login_request.clear();
-    if (auto active = logon.exchange(nullptr))
-        active->stop();
-}
-
-void Runtime::bridge_login(const string& id) {
-    auto channel = remote.load();
-    auto active = std::make_shared<WindowsLogon>(channel, id, web_peer);
-    logon.store(active);
-    login_request.clear();
-    control.reset();
-    if (host) {
-        host->pause(true);
-        rights();
-    }
-    notify({{"op", "rights"}});
-    tasks.start([this, active, viewer = !as_host] {
-        bool opened = active->run(viewer);
-        post([this, active, opened] {
-            if (logon.load() != active)
+    attaching = true;
+    auto ticket = ++permit_ticket;
+    tasks.start([this, ticket] {
+        std::shared_ptr<ConsolePermit> authorization;
+        try {
+            authorization = std::make_shared<ConsolePermit>();
+        } catch (const std::exception&) {
+            // The service can be restarting. Retry only from an unlocked desktop.
+        }
+        post([this, ticket, authorization] {
+            if (ticket != permit_ticket)
                 return;
-            stop_login();
-            if (auto path = remote.load())
-                path->tell(
-                    {{"kind", "windows"}, {"action", opened ? "close" : "failed"}, {"id", active->id}},
-                    true);
-            if (as_host)
-                desktop_changed();
-            notify({{"op", "rights"}});
-            if (!opened && !as_host)
-                error("rdp");
+            attaching = false;
+            permit_retry = Clock::now() + 5s;
+            if (online() && profile.allow && profile.lock_access && desktop_status().empty() &&
+                authorization) {
+                permit = authorization;
+                notify({{"op", "console_ready"}});
+            }
         });
     });
 }
 
-void Runtime::windows_event(const Json& j) {
-    auto id = str(j, "id"), action = str(j, "action");
-    if (!hex_id(id))
+void Runtime::set_lock_access(bool enabled) {
+    if (enabled && (!online() || call != CallState::idle || !profile.allow || !desktop_status().empty()))
         return;
-    auto channel = remote.load();
-    if (action == "open" && as_host) {
-        if (may_unlock())
-            bridge_login(id);
-        else if (channel)
-            channel->tell({{"kind", "windows"}, {"action", "failed"}, {"id", id}}, true);
-    } else if (action == "ready" && !as_host && login_request == id && locked && controlling &&
-               same_account()) {
-        bridge_login(id);
-    } else if (action == "close" || action == "failed") {
-        auto active = logon.load();
-        if (id != login_request && (!active || active->id != id))
-            return;
-        stop_login();
-        if (as_host)
-            desktop_changed();
-        notify({{"op", "rights"}});
-        if (action == "failed" && !as_host)
-            error("rdp");
+    profile.lock_access = enabled;
+    if (!profile.save()) {
+        profile.lock_access = false;
+        error("save");
     }
+    desktop_changed();
 }
 } // namespace nl::win

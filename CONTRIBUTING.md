@@ -14,7 +14,7 @@
 
 尽量沿用现有连接和状态机。断线后只有双方仍允许的状态才可恢复。会话权限、设备身份、账号令牌分别检查。新增流量类型时为消息长度、队列、并发、取消和空闲时间设置边界。提交前检查 `git diff --check`，C++ 使用根目录的 `.clang-format`。请勿提交本地令牌、密钥、数据库、安装包、用户截图或日志。
 
-浏览器的 Windows 登录功能位于 [browser-login](browser-login)。构建阶段使用 Rust 和 wasm-bindgen 生成一份静态模块，由两种服务器架构共用。生产环境不运行 Rust 工具链或独立 RDP 网关。
+Windows 的远控、控制台服务和会话辅助进程共用一份受保护的可执行文件。见 [service.cpp](client/service.cpp)、[console.cpp](client/console.cpp) 和 [media.cpp](client/media.cpp)。浏览器和 Windows 客户端共用 NestLink 远控协议。
 
 ## Windows x64
 
@@ -42,12 +42,7 @@ $bin = "build/win/client/Release"
 
 ~~~sh
 sudo apt-get update
-sudo apt-get install -y g++ cmake ninja-build libboost-dev libssl-dev libsqlite3-dev nlohmann-json3-dev python3-websockets caddy clang llvm
-# 预先安装 rustup
-rustup toolchain install 1.96.0 --profile minimal --target wasm32-unknown-unknown
-export RUSTUP_TOOLCHAIN=1.96.0
-cargo install --locked --version 0.2.129 wasm-bindgen-cli --bin wasm-bindgen
-bash browser-login/build.sh
+sudo apt-get install -y g++ cmake ninja-build libboost-dev libssl-dev libsqlite3-dev nlohmann-json3-dev python3-websockets caddy
 cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/linux --parallel 2
 ctest --test-dir build/linux --output-on-failure
@@ -134,7 +129,7 @@ python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 
 长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.264 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
 
-浏览器验收会验证证书不匹配、拒绝降级和 CredSSP 初始交换。仅在一次性 Linux 测试机上安装 `freerdp3-shadow-x11 winpr3-utils xvfb x11-utils x11-xserver-utils` 并设置 `NESTLINK_TEST_RDP=1` 可测试完整的 NLA、画面、输入和退出。测试固定创建独立的虚拟显示器和临时账户，用随机回环端口，结束后清理。见 [rdp_fixture.py](tests/rdp_fixture.py)。
+浏览器验收通过加密测试端切换普通桌面、安全桌面和已授权的 Windows 登录画面，核验不同输入授权和传递限制。`console_tests.exe` 验证本机消息管道、像素上限、授权矩阵和取消。一次性 Windows 运行器还会验证服务安装、重装、重启、隔离和卸载。真实 Windows 身份验证、UAC、开机和注销请按[实机验收](docs/acceptance.md#实机验收)在专用测试电脑完成。
 
 ## 安装验证
 

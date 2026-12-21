@@ -17,9 +17,7 @@ wstring explain(const string& code) {
         {"limit", L"尝试次数较多，请稍后再试。"},
         {"transfer", L"文件无法打开。请选择本地文件，最大 128 MB，并使用新文件名保存。"},
         {"clipboard", L"请先复制文字，最多 64 KB。"},
-        {"edition", L"这台电脑的 Windows 版本不支持远程桌面主机，需专业版、企业版或教育版。"},
-        {"rdp_setup", L"未能启用锁屏连接。请检查管理员授权、系统策略和远程桌面端口设置。"},
-        {"rdp", L"远程桌面未就绪，请确认已开启 Windows 远程桌面和网络级别身份验证。"},
+        {"console", L"本机的锁屏连接服务不可用，请在当前 Windows 用户桌面检查安装或稍后重试。"},
         {"identity", L"本机设备密钥不可用。请检查 Windows 用户配置。"},
         {"crypto", L"无法建立端到端加密连接，请检查两端版本。"},
         {"save", L"无法保存登录信息，下次需要重新登录。"},
@@ -201,8 +199,6 @@ void Window::event(const Json& j) {
                         command("quality");
                     else if (kind == "share")
                         runtime.share_menu(viewer.owner());
-                    else if (kind == "unlock")
-                        runtime.unlock();
                     else if (kind == "select")
                         runtime.select_screen(number(input, "screen"));
                     else
@@ -257,8 +253,8 @@ void Window::update_viewer() {
     if (strip)
         InvalidateRect(strip, nullptr, FALSE);
     viewer.sync(runtime.controlling, runtime.locked, runtime.call == CallState::recovering,
-                runtime.route_label(), runtime.screen, runtime.screen_count, runtime.lock_access,
-                runtime.authenticating(), runtime.transfer_label(), runtime.desktop);
+                runtime.route_label(), runtime.screen, runtime.screen_count, runtime.transfer_label(),
+                runtime.desktop);
 }
 
 void Window::cancel() {
@@ -465,18 +461,14 @@ void Window::command(const string& key) {
             return;
         if (runtime.profile.lock_access)
             runtime.set_lock_access(false);
-        else if (!rdp_supported())
-            runtime.error("edition");
-        else if (!runtime.preparing_logon &&
-                 MessageBoxW(
-                     window,
-                     L"仅允许同账号的浏览器和 Windows 客户端在锁屏时登录，仍需 Windows 账号和密码。"
-                     L"登录后本机屏幕可能保持锁定。\n\n"
-                     L"如有需要，将用管理员权限开启 Windows 远程桌面和网络级别身份验证。"
-                     L"不会新增防火墙放行规则，已有规则仍然有效。关闭锁屏连接不会关闭系统远程桌面。\n\n"
-                     L"启用锁屏连接？",
-                     L"锁屏连接", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
-            runtime.prepare_logon();
+        else if (local_input() &&
+                 MessageBoxW(window,
+                             L"锁屏后，允许同一账号的设备查看并操作这台电脑的 Windows 登录界面。"
+                             L"仍须使用 Windows 凭据解锁。请只在你自己的电脑上开启。\n\n"
+                             L"切换用户、注销、退出 NestLink 或暂停远控会停止授权。"
+                             L"系统提权提示仍需在本机确认。\n\n启用锁屏连接？",
+                             L"锁屏连接", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+            runtime.set_lock_access(true);
     } else if (action == "startup") {
         if (!testing && !set_start_at_login(!starts_at_login()))
             notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);

@@ -77,6 +77,7 @@ void Window::draw_remote(Box b) {
                         : !online                          ? L"离线"
                         : !flag(row, "allow")              ? L"已暂停远控"
                         : flag(row, "busy")                ? L"正在使用"
+                        : str(row, "desktop") == "offline" ? L"等待用户登录"
                         : str(row, "desktop") == "secure"  ? L"等待本机确认"
                         : str(row, "desktop") == "display" ? L"正在恢复显示"
                         : locked                           ? (unlock ? L"已锁屏 · 可登录" : L"等待对方解锁")
@@ -389,12 +390,13 @@ void Window::draw_modal() {
                    startup ? L"随 Windows 登录启动　·　已开启" : L"随 Windows 登录启动　·　已关闭",
                    startup ? Style::quiet : Style::normal);
             button({x + 30, y + 279, w - 60, 40}, "lock_access",
-                   runtime.preparing_logon       ? L"正在启用 Windows 身份验证…"
-                   : runtime.profile.lock_access ? L"锁屏连接　·　已开启"
-                                                 : L"锁屏连接　·　已关闭",
+                   runtime.profile.lock_access ? (!runtime.profile.allow    ? L"锁屏连接　·　远控已暂停"
+                                                  : runtime.console_ready() ? L"锁屏连接　·　已开启"
+                                                                            : L"锁屏连接　·　等待本机服务")
+                                               : L"锁屏连接　·　已关闭",
                    runtime.profile.lock_access ? Style::quiet : Style::normal, Icon::lock,
-                   !runtime.preparing_logon &&
-                       (runtime.call == CallState::idle || runtime.profile.lock_access));
+                   (runtime.profile.allow && runtime.online() && runtime.call == CallState::idle) ||
+                       runtime.profile.lock_access);
             const auto& policy = runtime.profile.ice_policy;
             auto mode = policy == "system"  ? L"跟随系统"
                         : policy == "auto"  ? L"多网卡择优"

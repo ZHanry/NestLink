@@ -70,14 +70,17 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Filename: "{app}\NestLink.exe"; Description: "{cm:LaunchProgram,NestLink}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Messages]
-chinesesimp.WelcomeLabel2=同账号设备默认可以直接远控。启动时将请求管理员权限，取消后可继续使用当前权限。%n%n自动直连会同时尝试系统路由和物理网卡，可能绕过代理并向对端及 STUN 服务显示真实 IP。可在连接设置中选择跟随系统或仅中继。%n%n锁屏连接默认关闭，启用后仍须通过 Windows 身份验证。
-english.WelcomeLabel2=Devices signed in to your account can connect automatically. Cancel the administrator prompt at launch to keep your current privileges.%n%nAutomatic direct connections try both system and physical routes. This may bypass a proxy and reveal your IP to the peer and STUN service. Select system routing or relay only in settings.%n%nLock screen access is off by default and requires Windows authentication.
+chinesesimp.WelcomeLabel2=同账号设备默认可以直接远控。启动时将请求管理员权限，取消后可继续使用当前权限。%n%n自动直连会同时尝试系统路由和物理网卡，可能绕过代理并向对端及 STUN 服务显示真实 IP。可在连接设置中选择跟随系统或仅中继。%n%n将安装本机控制台服务。锁屏连接默认关闭，仅在登录 NestLink 并授权后可用，仍须通过 Windows 身份验证。
+english.WelcomeLabel2=Devices signed in to your account can connect automatically. Cancel the administrator prompt at launch to keep your current privileges.%n%nAutomatic direct connections try both system and physical routes. This may bypass a proxy and reveal your IP to the peer and STUN service. Select system routing or relay only in settings.%n%nSetup installs a local console service. Lock screen access requires local opt-in, an active NestLink session and Windows authentication.
 
 [CustomMessages]
 chinesesimp.Unsafe=安装位置不受系统保护。请先移除重定向或为本机使用默认安装目录。
 english.Unsafe=The destination must be a protected, non-redirected system directory.
 chinesesimp.Existing=安装目录中已有不同版本的 NestLink。请退出并卸载原程序，再重新运行安装程序。新安装不会导入原有账号和授权。
 english.Existing=A different version of NestLink is installed. Quit and uninstall it before installing this release. Saved accounts and permissions will not be imported.
+
+chinesesimp.ServiceError=无法配置 NestLink 控制台服务。请退出 NestLink，检查系统服务权限并重试。
+english.ServiceError=Unable to configure the NestLink console service. Exit NestLink, check service permissions and try again.
 
 [Code]
 function GetFileAttributes(FileName: string): Cardinal;
@@ -89,6 +92,19 @@ var
 begin
   Attr := GetFileAttributes(Path);
   Result := (Attr <> $FFFFFFFF) and ((Attr and $400) <> 0);
+end;
+
+function ManageService(const Action: string): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{app}\NestLink.exe'), Action, ExpandConstant('{app}'),
+                 SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function ServicePresent: Boolean;
+begin
+  Result := RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\NestLinkConsole');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): string;
@@ -106,5 +122,20 @@ begin
   else if FileExists(Root + '\NestLink.exe') and
           (not GetVersionNumbersString(Root + '\NestLink.exe', InstalledVersion) or
            (InstalledVersion <> '{#Version}.0')) then
-    Result := CustomMessage('Existing');
+    Result := CustomMessage('Existing')
+  else if ServicePresent and
+          ((not FileExists(Root + '\NestLink.exe')) or (not ManageService('--stop-service'))) then
+    Result := CustomMessage('ServiceError');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and (not ManageService('--install-service')) then
+    RaiseException(CustomMessage('ServiceError'));
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usUninstall) and ServicePresent and (not ManageService('--remove-service')) then
+    RaiseException(CustomMessage('ServiceError'));
 end;

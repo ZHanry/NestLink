@@ -2,7 +2,7 @@
 "use strict";
 
 let identity, channel, host, challenge, stun = "", recovering = false, resumeDeadline, proofDeadline;
-let relayOnly = false, stunHint = "";
+let relayOnly = false, stunHint = "", desktopState = "";
 try { relayOnly = localStorage.getItem("nestlink.relayOnly") === "1"; } catch {}
 let inputGrant = "", inputSequence = 0;
 let firstFrame = false, moveHandle = 0, nextMove, control = false, locked = false, screens = 1, monitor = 0, lastFrame = 0;
@@ -88,20 +88,19 @@ function access() {
   const state = channel?.direct ? (channel.info.lan === true ? "直连 · 局域网" : "直连 · UDP P2P")
     : "中继 · " + (channel?.stage === "disabled" ? "未启用直连" :
       channel?.stage === "retry" ? "等待重试" : "尝试直连中");
-  $("access").textContent = recovering ? "正在重连" : windowsLogin?.active ? "Windows 远程桌面" :
+  $("access").textContent = recovering ? "正在重连" : desktopState === "console" ? "Windows 登录 · " + state :
     locked ? (desktopState === "secure" ? "等待系统确认" : desktopState === "display" ? "恢复显示" : "等待解锁") :
     (control ? "可操作" : "仅查看") + " · " + state;
   $("access").classList.toggle("direct", Boolean(channel?.direct));
   $("quality").disabled = !channel || recovering;
   if (!$("quality-panel").hidden) drawQuality();
-  $("monitor").hidden = screens < 2 || locked || recovering;
+  $("monitor").hidden = screens < 2 || locked || recovering || desktopState === "console";
   $("monitor").textContent = "屏幕 " + (monitor + 1) + "/" + screens;
 }
 
 function suspendViewer(id) {
   if (session !== id || waiting) { send("end", {sid: id}); return; }
-  canLogon = false;
-  stopWindows(null, false);
+  desktopState = "";
   recovering = true;
   toggleQuality(false);
   clearTransfer();
@@ -127,7 +126,7 @@ function startViewer(j) {
     return;
   }
   clearTimeout(resumeDeadline);
-  recovering = waiting = locked = control = canLogon = false;
+  recovering = waiting = locked = control = false;
   desktopState = "";
   monitor = lastFrame = 0;
   screens = 1;
@@ -159,12 +158,10 @@ function receiveRemote(buffer) {
 
 async function remoteData(current, data) {
   if (current !== channel || recovering || $("viewer").hidden) return;
-  if (data[0] === 68) { windowsData(data); return; }
   if (data[0] === 66) { receiveBlock(data); return; }
   if (data[0] === 74) {
     const j = JSON.parse(decode.decode(data.subarray(1)));
     if (["offer","accept","cancel","receipt"].includes(j.kind)) return transferEvent(j);
-    if (j.kind === "windows") { windowsEvent(j); return; }
     if (j.kind === "rights") {
       clearTimeout(proofDeadline);
       control = j.control === true;
@@ -173,9 +170,27 @@ async function remoteData(current, data) {
       moveHandle = inputSequence = 0;
       inputGrant = j.grant || "";
       if (!locked && control && !/^[a-f0-9]{16}$/.test(inputGrant)) throw new Error("identity");
-      if (locked) { current.video?.reset(); clearTransfer(); }
+      const next = typeof j.desktop === "string" ? j.desktop : "";
+      if (next === "console" && (!control || locked || host?.temporary !== false || host.user !== state.user))
+        throw new Error("identity");
+      if (locked || desktopState !== next) {
+        current.video?.reset();
+        firstFrame = false;
+      }
+      desktopState = next;
+      if (desktopState === "console") {
+        screens = 1;
+        monitor = 0;
+      }
+      if (Number.isSafeInteger(j.first) && j.first > lastFrame && j.first <= 2147483647)
+        lastFrame = j.first - 1;
+      if (locked || desktopState === "console") clearTransfer();
       else updateTransfer();
-      windowsRights(j);
+      if (locked || !firstFrame) cover(!locked ? (desktopState === "console" ? "正在连接 Windows 登录界面…" : "等待画面…") :
+        desktopState === "secure" ? "请在对方电脑完成系统确认，随后自动继续" :
+        desktopState === "display" ? "暂时无法获取显示画面，正在重试" :
+        desktopState === "offline" ? "对方已切换用户，等待原会话恢复" :
+        "对方电脑已锁屏，解锁后自动继续");
       access();
     }
     if (j.kind === "display" && Number.isInteger(j.count) && j.count > 0 && j.count <= 16 &&
@@ -304,8 +319,7 @@ function end() {
   closeViewer();
 }
 function closeViewer() {
-  canLogon = false;
-  stopWindows(null, false);
+  desktopState = "";
   toggleQuality(false);
   clearTransfer();
   clearTimeout(proofDeadline);
@@ -324,7 +338,6 @@ function closeViewer() {
   moveHandle = 0;
 }
 function input(kind, args = {}) {
-  if (windowsLogin?.active) return windowsInput(kind, args);
   if (control && !locked && session && !waiting && firstFrame && inputGrant)
     channel?.tell({kind, screen: monitor, grant: inputGrant, sequence: ++inputSequence, ...args});
 }
@@ -370,7 +383,6 @@ screenCanvas.addEventListener("wheel", (event) => {
 for (const type of ["keydown", "keyup"]) screenCanvas.addEventListener(type, (event) => {
   if (event.key === "F11" || (event.key === "Escape" && document.fullscreenElement)) return;
   event.preventDefault();
-  if (windowsLogin?.active) return windowsInput("key", { code: event.code, down: type === "keydown" });
   if (event.keyCode >= 8 && event.keyCode <= 254)
     input("key", { key: event.keyCode, down: type === "keydown", extended: event.location === 2 });
 });

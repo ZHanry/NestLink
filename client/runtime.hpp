@@ -3,7 +3,6 @@
 #include "network.hpp"
 #include "mesh.hpp"
 #include "tunnel.hpp"
-#include "windows_logon.hpp"
 #include "transfer.hpp"
 
 namespace nl::win {
@@ -30,13 +29,13 @@ class Runtime {
     void exchange_data(string_view packet);
     void finish_transfer(const string& reason, bool cancel = false);
     void offer(std::shared_ptr<Transfer> pending);
-    std::atomic<std::shared_ptr<WindowsLogon>> logon;
-    string login_request;
-    Clock::time_point login_timeout{};
-    bool may_unlock() const;
-    void windows_event(const Json& j);
-    void stop_login();
-    void bridge_login(const string& id);
+    std::shared_ptr<ConsolePermit> permit;
+    std::shared_ptr<ConsoleView> console;
+    Clock::time_point permit_retry{}, console_retry{};
+    unsigned permit_ticket{}, console_failures{};
+    bool attaching{};
+    void refresh_console();
+    void drop_console();
     std::atomic<std::shared_ptr<Channel>> remote;
     struct Playback;
     std::atomic<std::shared_ptr<Playback>> playback;
@@ -116,7 +115,7 @@ public:
     CallState call = CallState::idle;
     Json state;
     string sid, peer, problem;
-    bool web_peer{}, temporary{}, controlling{}, locked{}, lock_access{};
+    bool web_peer{}, temporary{}, controlling{}, locked{};
     string peer_id, peer_key, peer_user, assist_code, desktop;
     int screen{}, screen_count{1};
 
@@ -135,18 +134,14 @@ public:
     string fingerprint() const;
     void permission(bool enabled);
     void desktop_changed();
-    bool preparing_logon{};
-    void prepare_logon();
+    bool console_ready() const;
     void set_lock_access(bool enabled);
     bool set_ice(const string& policy, const string& server);
 
     bool fake_stun() const { return ice.dns == "fake"; }
 
-    void unlock();
     void share_menu(HWND owner);
     wstring transfer_label() const;
-
-    bool authenticating() const { return logon.load() != nullptr || !login_request.empty(); }
 
     void suspend();
     void select_screen(int index);

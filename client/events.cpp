@@ -67,8 +67,7 @@ void Runtime::receive(Json j) {
         stun_hint = str(j, "stunAddress");
         ice.interfaces = network_interfaces();
         update_ice(false);
-        local_desktop = desktop_status();
-        announce();
+        desktop_changed();
         notify(j);
     } else if (op == "stun") {
         auto hint = str(j, "stunAddress");

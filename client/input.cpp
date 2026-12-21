@@ -18,7 +18,18 @@ INPUT key_input(WORD key, bool down, bool extended = false) {
 }
 } // namespace
 
+bool Control::allowed() const {
+    return console ? login_desktop() : accessible_desktop();
+}
+
 void Control::reset() {
+    // Never deliver releases to a different desktop after the session changes.
+    if ((keys.any() || buttons.any()) && !allowed()) {
+        keys.reset();
+        extended_keys.reset();
+        buttons.reset();
+        return;
+    }
     for (size_t i = 0; i < keys.size(); ++i)
         if (keys.test(i)) {
             auto key = key_input(static_cast<WORD>(i), false, extended_keys.test(i));
@@ -45,7 +56,7 @@ POINT absolute_point(const RECT& screen, const RECT& desktop, int x, int y) {
 }
 
 bool Control::apply(const Json& j, const RECT& screen) {
-    if (!input_event(j) || !accessible_desktop())
+    if (!input_event(j) || !allowed())
         return false;
     const auto kind = str(j, "kind");
     bool down = flag(j, "down");

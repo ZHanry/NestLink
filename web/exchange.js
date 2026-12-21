@@ -8,7 +8,7 @@ function updateTransfer() {
   clearTimeout(transferTimeout);
   const t = exchange;
   const b = $("transfer");
-  b.disabled = !channel || locked || recovering;
+  b.disabled = !channel || locked || desktopState === "console" || recovering;
   b.textContent = !t ? "传递" : !t.accepted ? (t.incoming ? "待接收" : "等待接收") :
     Math.floor(100 * t.confirmed / Math.max(1, t.size)) + "%";
   b.classList.toggle("primary", !!t?.incoming && !t.accepted);
@@ -31,7 +31,7 @@ function clearTransfer() {
 }
 
 function transferMenu() {
-  if (!channel || locked || recovering) return;
+  if (!channel || locked || desktopState === "console" || recovering) return;
   releaseInput();
   const box = activeDialog = element("div");
   const t = exchange;
@@ -40,7 +40,7 @@ function transferMenu() {
     const actions = [button("关闭", hideModal), button(t.incoming && !t.accepted ? "拒绝" : "取消传递",
       () => stopTransfer("已取消", true))];
     if (t.incoming && !t.accepted) actions.push(button("接收", () => {
-      if (exchange !== t || !channel || locked || recovering) return;
+      if (exchange !== t || !channel || locked || desktopState === "console" || recovering) return;
       t.accepted = true;
       t.blocks = [];
       t.pending = new Map();
@@ -59,7 +59,7 @@ function transferMenu() {
   file.type = "file";
   file.hidden = true;
   const submit = (type, blob, name = "") => {
-    if (!channel || locked || recovering || exchange) return;
+    if (!channel || locked || desktopState === "console" || recovering || exchange) return;
     if (!blob || blob.size > (type === "text" ? 65536 : fileLimit) ||
         (type === "text" && !blob.size) || utf.encode(name).length > 192) {
       toast("文字限 64 KB，文件限 128 MB，请检查内容和文件名。");
@@ -83,7 +83,7 @@ function transferMenu() {
 async function transferEvent(j) {
   if (!/^[a-f0-9]{16}$/.test(j.id)) return;
   if (j.kind === "offer") {
-    if (locked || recovering || exchange || !Number.isInteger(j.size) || j.size < 0 || j.size > fileLimit ||
+    if (locked || desktopState === "console" || recovering || exchange || !Number.isInteger(j.size) || j.size < 0 || j.size > fileLimit ||
         !["text", "file"].includes(j.type) || (j.type === "text" && (!j.size || j.size > 65536)) ||
         (j.type === "file" && (typeof j.name !== "string" || !j.name || utf.encode(j.name).length > 192 ||
          /[\\/:*?"<>|\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(j.name)))) {
