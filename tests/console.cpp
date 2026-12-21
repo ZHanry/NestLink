@@ -41,7 +41,6 @@ int hosted_console(int argc, wchar_t** argv) {
         ~Cleanup() { service_setup(L"--remove-service"); }
     } cleanup;
 
-    check(WaitNamedPipeW(pipe_name(console_pipe).c_str(), 3000) != FALSE, "test service readiness");
     auto permit = std::make_shared<ConsolePermit>();
     check(permit->alive(), "unlocked permit");
     std::cout << "PASS: signed-in Windows console and local authorization" << std::endl;

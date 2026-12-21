@@ -73,9 +73,10 @@ bool login_desktop() {
 ConsolePermit::ConsolePermit() {
     control.connect(console_pipe);
     ULONG pid{};
-    check(GetNamedPipeServerProcessId(control.pipe.value, &pid) && pid && service_process(pid) &&
-              control.receive(nullptr, 2000) == "ok" && local_station() == Station::normal,
-          "service");
+    check(GetNamedPipeServerProcessId(control.pipe.value, &pid) && pid && service_process(pid),
+          "service identity");
+    check(control.receive(nullptr, 2000) == "ok" && local_station() == Station::normal,
+          "service authorization");
 }
 
 bool ConsolePermit::alive() const {

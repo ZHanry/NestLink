@@ -204,14 +204,21 @@ void WINAPI broker(DWORD, LPWSTR*) {
         report(SERVICE_STOPPED, ERROR_NOT_ENOUGH_MEMORY);
         return;
     }
-    report(SERVICE_RUNNING);
+    bool starting = true;
     while (WaitForSingleObject(stop.value, 0) == WAIT_TIMEOUT) {
         try {
             Pipe control;
             control.create(console_pipe, L"D:P(A;;GA;;;SY)(A;;GRGW;;;IU)", 4096);
+            // A successful SCM start must mean CreateFile can already connect.
+            if (std::exchange(starting, false))
+                report(SERVICE_RUNNING);
             if (control.accept(stop.value, INFINITE))
                 serve(control);
         } catch (const std::exception&) {
+            if (starting) {
+                report(SERVICE_STOPPED, ERROR_PIPE_NOT_CONNECTED);
+                return;
+            }
             WaitForSingleObject(stop.value, 250);
         }
         attached = MAXDWORD;
