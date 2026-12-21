@@ -2,30 +2,28 @@
 
 在 Windows 上远程操作电脑，把内网服务分享给访客，或让指定设备通过虚拟 IPv4 互访。Ubuntu 服务端自带网页控制台，支持浏览器发起远控和管理访问权限。
 
-[English](README.en.md) · [安装与使用](docs/guide.md) · [发布说明](CHANGELOG.md) · [功能与验收](docs/acceptance.md) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [安装与使用](docs/guide.md) · [发布说明](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.3) · [功能与验收](docs/acceptance.md) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 远程控制页面，使用演示数据](docs/images/remote.png)
 
 ## 选择安装包
 
-当前为本地候选包。公开构建会在 [GitHub Releases](https://github.com/ZHanry/NestLink/releases) 列出，请核对版本。
-
-| 运行环境 | 2.5.0 候选包 |
+| 运行环境 | 下载 2.5.0 候选版 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | `NestLink-2.5.0-rc.3-windows-x64-setup.exe` |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | `NestLink-2.5.0-rc.3-server.tar.gz` |
+| Windows 10 22H2 或 Windows 11 x64 | [NestLink-2.5.0-rc.3-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.3/NestLink-2.5.0-rc.3-windows-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [NestLink-2.5.0-rc.3-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.3/NestLink-2.5.0-rc.3-server.tar.gz) |
 
-**RC 3 用于实机验证，请全新安装。** Windows 和 Ubuntu 均使用 `2.5.0-rc.3`，请先备份原部署。含 RC 2 在内的旧账号、设备、授权、隧道和网络不会导入。请用 `NestLink-2.5.0-rc.3-SHA256SUMS.txt` 核对下载。Windows 安装包未做发行者签名。
+**RC 3 用于实机验证，请全新安装。** Windows 和 Ubuntu 均使用 `2.5.0-rc.3`，请先备份原部署。含 RC 2 在内的旧账号、设备、授权、隧道和网络不会导入。请用 [NestLink-2.5.0-rc.3-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.3/NestLink-2.5.0-rc.3-SHA256SUMS.txt) 核对下载。Windows 安装包未做发行者签名。
 
 ## 首次使用
 
 1. 准备域名和服务器。将 `console.example.com` 换成自己的域名，直接解析到服务器，允许 TCP 80、443。分享网页时还需将 `*.tunnel.console.example.com` 解析到同一地址。可选开放 UDP 28748 帮助直连。普通端口映射只放行实际使用的 TCP 或 UDP 端口。
-2. 将[核对过的服务端压缩包](docs/guide.md#核对文件并安装)放进 Ubuntu 的空目录，执行下方命令。安装程序选择架构、启动服务并接入系统 Caddy。已有自管代理时先看[自有网关](docs/guide.md#自有网关)。
+2. 在 Ubuntu 的空目录执行下方命令。安装程序下载并核对服务端包、选择架构、启动服务并接入系统 Caddy。已下载压缩包时可[直接安装](docs/guide.md#核对文件并安装)。已有自管代理时先看[自有网关](docs/guide.md#自有网关)。
 3. 访问 `https://console.example.com`，使用 `admin` 和 `sudo cat /var/lib/nestlink/initial-password` 读取的初始密码登录。在「账号设置」修改密码，给其他人创建独立账号。管理员改密后初始密码文件自动删除。
 4. 在 Windows 上安装并正常启动，填写服务器域名、账号和密码。个人电脑可选「在这台电脑保持登录」。登录后关窗会留在托盘，「账号设置」可开启随 Windows 登录启动。
 
 ~~~sh
-tar -xzf NestLink-2.5.0-rc.3-server.tar.gz && sudo bash NestLink-2.5.0-rc.3-server/install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v2.5.0-rc.3' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 ## 远控画面与连接

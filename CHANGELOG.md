@@ -1,6 +1,8 @@
 # NestLink 2.5.0 RC 3
 
-本地候选版，供独立测试环境验证。Windows 和 Ubuntu 请同时使用 `2.5.0-rc.3`。请先备份原部署，旧数据不会导入。详见[安装指南](docs/guide.md)和[验收范围](docs/acceptance.md)。
+[下载候选版](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.3) · [全新部署](docs/guide.md#首次部署) · [安全说明](SECURITY.md)
+
+供独立测试环境验证。Windows 和 Ubuntu 请同时使用 `2.5.0-rc.3`。请先备份原部署，旧数据不会导入。详见[安装指南](docs/guide.md)和[验收范围](docs/acceptance.md)。
 
 - 增加独立的 IPv6 物理网卡路径。原生端按地址类型匹配两端可用路径，每轮最多同时尝试三条。远控和组网继续仅直连。
 - Windows 和网页复制的脱敏诊断增加每条路径的候选地址类型、检查尝试、请求、响应、提名与最终选用状态。服务器的限量汇总仅保留预定义的状态和数量。

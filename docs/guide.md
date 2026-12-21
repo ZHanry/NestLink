@@ -23,11 +23,17 @@ Windows 端需要能访问控制台的 HTTPS 和长连接。端到端直连还�
 
 **RC 3 需要全新安装。** 请先备份已有部署和网关配置。Ubuntu 使用独立的空白环境，已有其他版本的程序、配置或数据目录时安装程序会停止。Windows 先从托盘退出并卸载其他版本。使用同一候选版重新建立账号、登记设备、授权、分享和组网。RC 1 的受保护网站不会自动公开。
 
-本地候选包按下文安装。只有在 [GitHub Releases](https://github.com/ZHanry/NestLink/releases) 已提供相同版本的安装包和 SHA-256 摘要时，才可用对应版本的仓库根目录 `install.sh` 在线安装。自管代理请先看[自有网关](#自有网关)。
+在线安装需要 curl、Python 3 和到 GitHub API 及其下载站点的 HTTPS 连接。确认域名和入站端口后，在空目录执行以下命令。使用自管代理时先看[自有网关](#自有网关)。
+
+~~~sh
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v2.5.0-rc.3' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+~~~
+
+脚本按 GitHub Release 的 SHA-256 校验服务端包后再解压。已完成在线安装可直接[登录控制台](#首次登录)。
 
 ### 核对文件并安装
 
-使用与当前版本对应的安装包和 `NestLink-2.5.0-rc.3-SHA256SUMS.txt`。在只放有服务端安装包和清单的目录，可运行 `sha256sum --check --ignore-missing NestLink-2.5.0-rc.3-SHA256SUMS.txt` 并确认该压缩包显示 `OK`。Windows 用 `Get-FileHash .\NestLink-2.5.0-rc.3-windows-x64-setup.exe` 对照清单。摘要可用来发现文件变化，需要独立确认文件来源。Windows 安装程序未做发行者代码签名。
+也可以从 [2.5.0 RC 3 发布页](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.3) 下载对应平台的安装包和 [NestLink-2.5.0-rc.3-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.3/NestLink-2.5.0-rc.3-SHA256SUMS.txt)。在只放有服务端安装包和清单的目录，可运行 `sha256sum --check --ignore-missing NestLink-2.5.0-rc.3-SHA256SUMS.txt` 并确认该压缩包显示 `OK`。Windows 用 `Get-FileHash .\NestLink-2.5.0-rc.3-windows-x64-setup.exe` 对照清单。摘要可用来发现文件变化，需要独立确认文件来源。Windows 安装程序未做发行者代码签名。
 
 将已校验的服务端压缩包放在空目录中，执行以下命令。使用容器网关、自定义证书策略或其他代理时请看[自有网关](#自有网关)。
 
