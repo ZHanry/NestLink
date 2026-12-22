@@ -26,7 +26,7 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
     # Nothing passes in round one. There the STUN listener answers the checks of
     # the system routes in `echo` (True is the offerer's, False the answerer's).
     # `limit` caps the translator's sockets. Those of earlier rounds still count.
-    allowed = {"127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4"} if pair else {"127.0.0.1"}
+    allowed = {"127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"} if pair else {"127.0.0.1"}
 
     def binding(packet):
         return len(packet) >= 20 and packet[:2] == b"\x00\x01" and packet[4:8] == b"\x21\x12\xa4\x42"
@@ -232,6 +232,13 @@ if __name__ == "__main__":
             "late-adapter-gone": ("127.0.0.2", "127.0.0.4"),
             "late-adapter-drop": ("127.0.0.2", "127.0.0.4"),
             "late-adapter-mesh": ("127.0.0.2", "127.0.0.4")}
+    # Both ends are dual-stack, and 127.0.0.4 is a second adapter from the start: the
+    # viewer's in "second-viewer", else the host's. No other pair opens after round one.
+    alternate = {"second-host": ("127.0.0.4", "127.0.0.3"),
+                 "second-viewer": ("127.0.0.2", "127.0.0.4"),
+                 "second-both": ("127.0.0.4", "127.0.0.5"),
+                 "second-mixed": ("127.0.0.4", "127.0.0.3"),
+                 "first-retained": ("127.0.0.2", "127.0.0.3")}
     # The remapped peer (True is the host) and whether the filter is strict. Each
     # strict mode differs from its remap mode in nothing but that filter.
     one_sided = {"remap-host": (True, False), "remap-viewer": (False, False),
@@ -239,7 +246,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
     parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise", "crossing",
-                                           *sticky, *late, *one_sided), default="normal")
+                                           *sticky, *late, *alternate, *one_sided), default="normal")
     args = parser.parse_args()
     if args.mode == "crossing":
         with translated_ports(crossing=True) as lab:
@@ -293,6 +300,23 @@ if __name__ == "__main__":
                 assert lab.links == {pair, pair[::-1]}
             # Exactly one new attempt, and no other extra sockets.
             assert 20 <= lab.count <= (20 if args.mode == "late-adapter-host" else 22)
+        raise SystemExit(0)
+    if args.mode in alternate:
+        pair = alternate[args.mode]
+        extra = ("127.0.0.4", "127.0.0.3") if args.mode == "first-retained" else pair
+        # The first pair and both crossed pairs must survive the additional one.
+        old = {("127.0.0.2", "127.0.0.3"), (extra[0], "127.0.0.1"), ("127.0.0.1", extra[1])}
+        with translated_ports(pair=pair) as lab:
+            test = subprocess.run([args.exe, "--" + args.mode, f"127.0.0.1:{lab.port}"], timeout=86)
+            print("Sockets", lab.count, "pairs tried after round one", len(lab.tried), "missing",
+                  len((old | {extra}) - lab.tried), flush=True)
+            test.check_returncode()
+            assert len(lab.decoys) == 4
+            assert lab.tried == old | {extra}
+            assert lab.links == {pair, pair[::-1]}
+            # Below the default limit, so the translator has not silently ignored a
+            # socket. Those bound to IPv6 never query STUN and do not count.
+            assert lab.count < 16
         raise SystemExit(0)
     target = urlsplit(os.environ["NESTLINK_TEST_URL"])
     assert target.scheme == "http" and target.hostname == "127.0.0.1"

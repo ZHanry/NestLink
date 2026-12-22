@@ -108,7 +108,12 @@ python -B tests/mapped.py "$bin/desktop_tests.exe" --mode noise
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode symmetric
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode blocked
 python -B tests/mapped.py "$bin/channel_tests.exe" --mode crossing
-foreach ($mode in 'sticky', 'sticky-one', 'sticky-mirror', 'sticky-mesh', 'sticky-dual', 'sticky-unmapped', 'late-adapter', 'late-adapter-host', 'late-adapter-gone', 'late-adapter-drop', 'late-adapter-mesh') {
+$cases = @(
+    'sticky', 'sticky-one', 'sticky-mirror', 'sticky-mesh', 'sticky-dual', 'sticky-unmapped'
+    'late-adapter', 'late-adapter-host', 'late-adapter-gone', 'late-adapter-drop', 'late-adapter-mesh'
+    'second-host', 'second-viewer', 'second-mixed', 'second-both', 'first-retained'
+)
+foreach ($mode in $cases) {
     python -B tests/mapped.py "$bin/channel_tests.exe" --mode $mode
     if ($LASTEXITCODE) { throw "ICE test failed ($mode)" }
 }
@@ -147,6 +152,8 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 六个 `sticky` 用例只在回环上运行。第一轮阻断对端数据，给选定的系统路径返回与检查事务匹配、来自映射服务地址且未通过对端认证的回复。其他路径收到错误事务号和无关数据。第二轮分别只放行物理到物理、物理到系统、系统到物理，组网用例不依赖诊断回报。`sticky-dual` 检查对端已占满三个路径名额时不替换任何组合，`sticky-unmapped` 检查本机物理网卡未取得映射时不开额外配对。各用例都核对双方提名、尝试过的组合和双向加密消息。
 
 `late-adapter` 和 `late-adapter-host` 在双方第三轮已向映射发起检查后，分别给控制端或被控端增加一张排序更靠前的模拟网卡。原网卡继续在线，只有新网卡对应的物理配对可通。`-mesh` 用例改为组网，不依赖远控诊断。`-gone` 用例在本轮结束前撤回新增网卡，须三轮停止。`-drop` 用例让旧路径先在第三轮接通，新增网卡不会打断连接。随后中断旧路径，验证业务暂停及新网卡上的双向恢复。所有网卡均为测试进程中的回环地址，不修改实际网卡。
+
+`second-host`、`second-viewer` 和 `second-both` 分别要求被控端、控制端或两端使用第二张双栈网卡的 IPv4 出口。`second-mixed` 的被控端第二张卡只有 IPv4。`first-retained` 要求原主网卡在第三轮仍能连接。测试只传递回环映射候选，主网卡 IPv6 使用回环，第二个 IPv6 地址使用文档保留地址，只参与排序，不要求能绑定。每组都应尝试原有主网卡配对、两个方向的交叉配对及新增配对，并仅在获准的路径上提名、双向收发。
 
 在允许使用实际网卡和自有 STUN 的环境下，可给 `channel_tests.exe` 传入 `--wan-auto <公网IPv4:端口>`。两端均使用自动模式。用 `--wan <公网IPv4:端口>` 对照实体网卡与跟随系统的组合。仅交换本次测试生成的映射候选。程序只汇总结果，不打印地址或密钥。同机公网回环无法替代两台异地设备。请勿在日常构建中自动执行这些联网测试。
 

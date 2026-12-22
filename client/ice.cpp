@@ -295,6 +295,35 @@ std::vector<IcePath> IceOptions::paths(unsigned rotation, int peer_family) const
     return result;
 }
 
+// In automatic mode an IPv6 bind can come back in the final round and
+// meet exactly the same physical IPv6 bind as in the first. Unlike IPv4,
+// these checks do not gain coordinated timing on the last attempt.
+AlternatePair IceOptions::alternate_ipv4(bool offerer) const {
+    if (policy != "auto")
+        return {};
+    const auto first = paths();
+    if (first.size() != 3 || first[0].family() != 4 || first[1].family() != 6)
+        return {};
+    const auto last = paths(4);
+    int slot = 1;
+    if (last[0].family() != 4 || last[1].bind != first[1].bind) {
+        // On an offerer with one dual-stack and one IPv4 adapter the
+        // repeated IPv6 bind moves to slot zero. The answerer's slot one
+        // would still be the first compatible choice for either offer.
+        if (!offerer || last[0].bind != first[1].bind)
+            return {};
+        slot = 0;
+    }
+    auto v4 = paths(0, 4);
+    if (v4.size() < 2)
+        return {};
+    // Choose the last physical path, keeping the system route in its own slot.
+    auto& selected = v4[v4.size() - 2];
+    if (!selected.index || selected.stun.empty())
+        return {};
+    return {std::move(selected), slot, int(v4.size()) - 1};
+}
+
 string IceOptions::interface_kind(const string& address) const {
     for (auto& card : interfaces)
         if (!address.empty() && (same_address(card.address, address) || same_address(card.ipv6, address)))

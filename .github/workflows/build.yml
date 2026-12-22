@@ -24,7 +24,12 @@ jobs:
       - name: Verify physical and crossed ICE pairings on loopback
         shell: pwsh
         run: |
-          foreach ($mode in 'sticky', 'sticky-one', 'sticky-mirror', 'sticky-mesh', 'sticky-dual', 'sticky-unmapped', 'late-adapter', 'late-adapter-host', 'late-adapter-gone', 'late-adapter-drop', 'late-adapter-mesh') {
+          $cases = @(
+              'sticky', 'sticky-one', 'sticky-mirror', 'sticky-mesh', 'sticky-dual', 'sticky-unmapped'
+              'late-adapter', 'late-adapter-host', 'late-adapter-gone', 'late-adapter-drop', 'late-adapter-mesh'
+              'second-host', 'second-viewer', 'second-mixed', 'second-both', 'first-retained'
+          )
+          foreach ($mode in $cases) {
             python -B tests/mapped.py build/win/client/Release/channel_tests.exe --mode $mode
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

@@ -341,8 +341,10 @@ void Channel::configure(const IceOptions& settings, IceChange change) {
     // families and how many paths the next round can use. Signal outside
     // the inbox lock, and ignore mere address churn on other adapters.
     if (keep_socket) {
-        restart = !offer && (options.single_family() != settings.single_family() ||
-                             options.paths().size() != settings.paths().size());
+        restart =
+            !offer && (options.single_family() != settings.single_family() ||
+                       options.paths().size() != settings.paths().size() ||
+                       options.alternate_ipv4(false).choices != settings.alternate_ipv4(false).choices);
         // Keep the original sources until we need a new round. A network
         // that appeared and disappeared in the meantime earns no attempts.
         if (original_interfaces.empty())
@@ -358,6 +360,7 @@ void Channel::configure(const IceOptions& settings, IceChange change) {
         signal({{"op", "paths"},
                 {"count", count},
                 {"family", options.single_family()},
+                {"alternate4", offer ? 0 : options.alternate_ipv4(false).choices},
                 {"reason", count ? "" : why}});
     if (keep_socket)
         return;
@@ -507,8 +510,20 @@ void Channel::start_round() {
     // One connection in system mode. A locally authorised race may also include
     // two hardware interfaces. Each offer/answer has independent ICE credentials.
     int count = std::max(int(paths.size()), peer_count);
-    for (int slot = 0; slot < count; ++slot)
+    // Only replace a duplicate IPv6 pair when at least one endpoint has
+    // a second IPv4 bind. Preserve the primary coordinated IPv4 check.
+    int alternate = -1;
+    if (tries == attempt_limit && peer_alternate && paths.size() == 3) {
+        auto extra = options.alternate_ipv4(true);
+        if (extra.choices && (extra.choices == 2 || peer_alternate == 2)) {
+            alternate = extra.slot;
+            paths[alternate] = std::move(extra.path);
+        }
+    }
+    for (int slot = 0; slot < count; ++slot) {
         create(slot, paths[slot % paths.size()]);
+        routes[slot]->physical_pair = slot == alternate;
+    }
     // With two IPv4 choices the second round normally tries only the two
     // crossed pairs. Keep both. Use the spare slot for hardware-to-hardware
     // if our physical socket mapped, even when the system route is silent.
@@ -581,6 +596,8 @@ void Channel::accept(const Json& event) {
             return;
         peer_count = std::max(1, count);
         peer_family = offered_family;
+        int choices = number(event, "alternate4");
+        peer_alternate = count == 3 && !peer_family && (choices == 1 || choices == 2) ? choices : 0;
         if (!count) {
             peer_disabled = true;
             retire();
@@ -684,6 +701,11 @@ void Channel::accept(const Json& event) {
         if (slot == 2 && tries == 2 && offered_family == 4 && flag(event, "physical") &&
             options.policy == "auto" && paths.front().family() == 4 && paths.front().index)
             path = paths.front();
+        if (slot < 2 && tries == attempt_limit && offered_family == 4 && flag(event, "physical")) {
+            auto extra = options.alternate_ipv4(false);
+            if (extra.choices)
+                path = std::move(extra.path);
+        }
         if (!path) {
             signal({{"op", "failed"}, {"k", slot}, {"reason", "family"}});
             return;

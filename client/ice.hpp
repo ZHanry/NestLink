@@ -28,6 +28,11 @@ struct IcePath {
     bool accepts(int other) const { return !available() || !other || available() == other; }
 };
 
+struct AlternatePair {
+    IcePath path;
+    int slot{-1}, choices{};
+};
+
 enum class IceChange { discovery, network, restart };
 
 struct IceOptions {
@@ -35,6 +40,7 @@ struct IceOptions {
     string dns{"off"};
     std::vector<Interface> interfaces;
     std::vector<IcePath> paths(unsigned rotation = 0, int peer_family = 0) const;
+    AlternatePair alternate_ipv4(bool offerer) const;
     bool on_lan(const string& local, const string& remote) const;
     string interface_kind(const string& address) const;
     unsigned route_index() const;

@@ -55,7 +55,7 @@ private:
     std::vector<Interface> original_interfaces;
     std::array<std::shared_ptr<Route>, 3> routes;
     bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{};
-    int generation{}, tries{}, peer_count{1}, peer_family{};
+    int generation{}, tries{}, peer_count{1}, peer_family{}, peer_alternate{};
     string stage{"waiting"}, reason, last_stage;
     Json previous, peer_report, probed;
     int viewer_fps{}, viewer_kbps{};
