@@ -29,11 +29,17 @@ jobs:
               'late-adapter', 'late-adapter-host', 'late-adapter-gone', 'late-adapter-drop', 'late-adapter-mesh'
               'late-system', 'late-system-host', 'late-system-gone'
               'second-host', 'second-viewer', 'second-mixed', 'second-both', 'first-retained'
+              'v6extra-host', 'v6extra-viewer'
           )
-          foreach ($mode in $cases) {
-            python -B tests/mapped.py build/win/client/Release/channel_tests.exe --mode $mode
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          # Independent loopback fixtures use OS-assigned ports. Bound the
+          # number of pairs so these timed checks fit within the Windows job.
+          $results = $cases | ForEach-Object -Parallel {
+            $trace = python -B tests/mapped.py build/win/client/Release/channel_tests.exe --mode $_ 2>&1
+            if ($LASTEXITCODE) { throw "$_ failed`n$($trace -join [Environment]::NewLine)" }
+            $_
+          } -ThrottleLimit 3
+          if ($results.Count -ne $cases.Count) { throw "Incomplete loopback suite" }
+          $results | ForEach-Object { Write-Host "PASS $_" }
       - name: Verify WinHTTP certificate handling, login and WSS on a disposable runner
         shell: pwsh
         env:

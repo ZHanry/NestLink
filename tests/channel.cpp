@@ -26,11 +26,13 @@ static void mapped_link(const string& server, string_view mode) {
     // "-mixed". Its pair is the only open one, or the first pair in "-retained".
     const bool mixed = mode == "--second-mixed", retained = mode == "--first-retained";
     const bool second_both = mode == "--second-both";
+    const bool v6extra = mode.starts_with("--v6extra-"), v6viewer = mode == "--v6extra-viewer";
     const bool alternate =
         mixed || retained || second_both || mode == "--second-host" || mode == "--second-viewer";
     // An additional pair takes the second round's spare slot, or the slot in which
     // the third round would only repeat the first round's pinned IPv6 pair.
-    const int extra_slot = !alternate ? 2 : mixed ? 0 : 1, extra_try = alternate ? 3 : 2;
+    const int extra_slot = v6extra ? 0 : !alternate ? 2 : mixed ? 0 : 1;
+    const int extra_try = alternate || v6extra ? 3 : 2;
     const auto host = server.substr(0, server.find(':'));
     check(stun_endpoint(server) && (wan ? public_stun_ip(host) : host == "127.0.0.1"),
           "expected an explicit STUN endpoint");
@@ -44,21 +46,22 @@ static void mapped_link(const string& server, string_view mode) {
         });
         check(nic != cards.end(), "missing physical IPv4");
         if (mode == "--wan-auto" || recover) {
-            if (recover) {
-                // Compare the same two IPv4 choices at both ends.
-                const auto physical = *nic;
-                cards = {physical};
-                cards.front().ipv6.clear();
-            }
             left.policy = right.policy = "auto";
-            left.interfaces = cards;
+            if (recover) {
+                // Keep the host's real stack. Restrict only the viewer to IPv4,
+                // so the offerer must account for the viewer's family.
+                left.interfaces = {*nic};
+                cards = left.interfaces;
+                cards.front().ipv6.clear();
+            } else
+                left.interfaces = cards;
         } else {
             left.policy = nic->id;
             left.interfaces.push_back(*nic);
             left.interfaces.front().ipv6.clear();
         }
         right.interfaces = std::move(cards);
-    } else if (sticky || alternate) {
+    } else if (sticky || alternate || v6extra) {
         // One loopback alias per peer stands in for its physical adapter. The
         // unbound system route of "auto" sends from 127.0.0.1.
         left.policy = right.policy = "auto";
@@ -75,6 +78,21 @@ static void mapped_link(const string& server, string_view mode) {
         } else if (dual_answer) {
             right.interfaces[0].ipv6 = "::1";
             right.interfaces[0].index6 = 1;
+        } else if (v6extra) {
+            // One extra IPv6-only device can rotate both physical slots
+            // away from IPv4 just when coordinated checks are needed.
+            right.interfaces[0].ipv6 = "::1";
+            right.interfaces[0].index6 = 1;
+            if (!v6viewer) {
+                left.interfaces[0].ipv6 = "::1";
+                left.interfaces[0].index6 = 1;
+            }
+            auto& side = v6viewer ? right : left;
+            auto extra = side.interfaces.front();
+            extra.id = "six";
+            extra.address.clear();
+            extra.ipv6 = "2001:db8::6";
+            side.interfaces.push_back(extra);
         } else if (alternate) {
             left.interfaces[0].ipv6 = right.interfaces[0].ipv6 = "::1";
             left.interfaces[0].index6 = right.interfaces[0].index6 = 1;
@@ -128,6 +146,8 @@ static void mapped_link(const string& server, string_view mode) {
         if (str(j, "op") == "candidate") {
             if (str(j, "candidate").find(" typ srflx") == string::npos)
                 return true;
+            if (v6extra && number(j, "g") < 3)
+                return true; // Only the last round can deliver a mapped candidate.
             // Withhold only the first physical pair. System candidates and
             // all subsequent rounds use actual mapped addresses unmodified.
             if (recover && number(j, "g") == 1 && number(j, "k") == 0)
@@ -333,7 +353,7 @@ static void mapped_link(const string& server, string_view mode) {
             check(number(stats, "round") == 2 && last == 1 &&
                       flag(r, mesh ? "bound" : "pinned") == !system && !flag(r, "checkFromStun"),
                   "expected the only open pair in round two");
-        } else if (alternate) {
+        } else if (alternate || v6extra) {
             check(last == 2 && number(stats, "round") == 3 && number(stats, "attempt") == 3 &&
                       number(r, "slot") == (retained ? 0 : extra_slot) && number(r, "family") == 4 &&
                       flag(r, "bound") && flag(r, "pinned") && flag(r, "aligned"),
@@ -369,11 +389,32 @@ static void check_alternates() {
                 }
                 configs.push_back(options);
             }
-    unsigned changed = 0, added = 0;
+    unsigned changed = 0, added = 0, restored = 0;
     for (const auto& a : configs)
         for (const auto& b : configs) {
-            const auto x = a.alternate_ipv4(true), y = b.alternate_ipv4(false);
-            if (!x.choices || !y.choices || std::max(x.choices, y.choices) != 2)
+            const auto x = a.alternate_ipv4(), y = b.alternate_ipv4();
+            if (a.single_family() == 4 && y.missing_ipv4()) {
+                const auto final = b.paths(4);
+                check(final[0].family() == 6 && final[1].family() == 6 && y.path.family() == 4,
+                      "a restored answer must have been missing physical IPv4");
+                // The displaced pairing with the system path must remain
+                // covered by another slot or by an earlier round.
+                auto displaced = a.paths(4).front().bind;
+                bool covered = false;
+                for (unsigned round = 0; round < 3; ++round) {
+                    auto offers = a.paths(2 * round);
+                    auto answers = b.paths(2 * round);
+                    for (unsigned k = 0; k < 3; ++k) {
+                        const auto& offer = offers[k % offers.size()];
+                        auto path = answer_path(answers, k, round, offer.available());
+                        if ((round != 2 || k) && offer.bind == displaced && path && path->bind.empty())
+                            covered = true;
+                    }
+                }
+                check(covered, "restoring IPv4 must not lose the crossed system pair");
+                ++restored;
+            }
+            if (!x.use_with(y.advertised()))
                 continue;
             const auto first = a.paths(0, b.single_family()), last = a.paths(4, b.single_family());
             auto old = answer_path(b.paths(0), 1, 0, first.at(1).available());
@@ -397,7 +438,7 @@ static void check_alternates() {
             }
             added += !tried;
         }
-    check(changed == 144 && added == 128, "unexpected change in alternate path coverage");
+    check(changed == 176 && added == 128 && restored == 16, "unexpected change in alternate path coverage");
 }
 
 int main(int argc, char** argv) {
@@ -414,7 +455,7 @@ int main(int argc, char** argv) {
              mode == "--late-adapter-drop" || mode == "--late-adapter-mesh" || mode == "--second-host" ||
              mode == "--second-viewer" || mode == "--second-mixed" || mode == "--first-retained" ||
              mode == "--late-system" || mode == "--late-system-host" || mode == "--late-system-gone" ||
-             mode == "--second-both")) {
+             mode == "--v6extra-host" || mode == "--v6extra-viewer" || mode == "--second-both")) {
             mapped_link(argv[2], mode);
             rtcCleanup();
             WSACleanup();
@@ -482,8 +523,7 @@ int main(int argc, char** argv) {
         auto both = dual.paths();
         auto local_only = dual;
         local_only.server.clear();
-        check(!local_only.alternate_ipv4(true).choices && !local_only.alternate_ipv4(false).choices,
-              "an alternate IPv4 probe requires STUN");
+        check(!local_only.alternate_ipv4().choices, "an alternate IPv4 probe requires STUN");
         check(both.size() == 3 && both[0].family() == 4 && both[1].family() == 6 && both[1].stun.empty() &&
                   both[2].family() == 0 && !both[2].stun.empty(),
               "bounded IPv4, IPv6 and system routes");

@@ -328,7 +328,7 @@ std::vector<IcePath> IceOptions::paths(unsigned rotation, int peer_family) const
 // In automatic mode an IPv6 bind can come back in the final round and
 // meet exactly the same physical IPv6 bind as in the first. Unlike IPv4,
 // these checks do not gain coordinated timing on the last attempt.
-AlternatePair IceOptions::alternate_ipv4(bool offerer) const {
+AlternatePair IceOptions::alternate_ipv4() const {
     if (policy != "auto")
         return {};
     const auto first = paths();
@@ -337,10 +337,9 @@ AlternatePair IceOptions::alternate_ipv4(bool offerer) const {
     const auto last = paths(4);
     int slot = 1;
     if (last[0].family() != 4 || last[1].bind != first[1].bind) {
-        // On an offerer with one dual-stack and one IPv4 adapter the
-        // repeated IPv6 bind moves to slot zero. The answerer's slot one
-        // would still be the first compatible choice for either offer.
-        if (!offerer || last[0].bind != first[1].bind)
+        // With three physical binds, rotation moves the first IPv6
+        // source to slot zero. Never replace an untried IPv6 source.
+        if (last[0].bind != first[1].bind)
             return {};
         slot = 0;
     }

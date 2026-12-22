@@ -113,6 +113,7 @@ $cases = @(
     'late-adapter', 'late-adapter-host', 'late-adapter-gone', 'late-adapter-drop', 'late-adapter-mesh'
     'late-system', 'late-system-host', 'late-system-gone'
     'second-host', 'second-viewer', 'second-mixed', 'second-both', 'first-retained'
+    'v6extra-host', 'v6extra-viewer'
 )
 foreach ($mode in $cases) {
     python -B tests/mapped.py "$bin/channel_tests.exe" --mode $mode
@@ -158,9 +159,11 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 
 `second-host`、`second-viewer` 和 `second-both` 分别要求被控端、控制端或两端使用第二张双栈网卡的 IPv4 出口。`second-mixed` 的被控端第二张卡只有 IPv4。`first-retained` 要求原主网卡在第三轮仍能连接。测试只传递回环映射候选，主网卡 IPv6 使用回环，第二个 IPv6 地址使用文档保留地址，只参与排序，不要求能绑定。每组都应尝试原有主网卡配对、两个方向的交叉配对及新增配对，并仅在获准的路径上提名、双向收发。
 
+`v6extra-host`、`v6extra-viewer` 分别在被控端或控制端模拟一张双栈网卡和一张仅 IPv6 的网卡。前两轮不转交映射候选，第三轮仅放行物理 IPv4 配对。前者验证被控端不丢失主 IPv4 出口，后者让被控端只提供 IPv4，验证控制端不会把三条路径全部配到系统出口。
+
 在允许使用实际网卡和自有 STUN 的环境下，可给 `channel_tests.exe` 传入 `--wan-auto <公网IPv4:端口>`。两端均使用自动模式。用 `--wan <公网IPv4:端口>` 对照实体网卡与跟随系统的组合。仅交换本次测试生成的映射候选。程序只汇总结果，不打印地址或密钥。同机公网回环无法替代两台异地设备。请勿在日常构建中自动执行这些联网测试。
 
-`--wan-recovery <公网IPv4:端口>` 模拟第一轮丢失物理路径的映射候选，系统路径继续真实协商。该对照要求网络支持物理出口公网回环且系统路径首轮无法互通。只有双方在第二轮选中第三个物理配对、完成提名并各收到 80 条按序校验的加密消息才通过。若首轮系统路径已通，则未复现测试条件。要在相同条件下验证视频与输入，使用上述隔离网关，在单次 `desktop_tests.exe` 测试进程中设置 `NESTLINK_TEST_WAN_STUN` 和 `NESTLINK_SOAK_SECONDS=300`，不要同时设置模拟映射端口或 NAT 模式。测试发送合成画面与模拟输入，逐帧解码、校验和回执。
+`--wan-recovery <公网IPv4:端口>` 让被控端保留首张可用物理网卡的原地址族，仅将控制端限制为 IPv4。模拟第一轮丢失物理路径的映射候选，系统路径继续真实协商。该对照要求网络支持物理出口公网回环且系统路径首轮无法互通。只有双方在第二轮选中第三个物理配对、完成提名并各收到 80 条按序校验的加密消息才通过。若首轮系统路径已通，则未复现测试条件。要在相同条件下验证视频与输入，使用上述隔离网关，在单次 `desktop_tests.exe` 测试进程中设置 `NESTLINK_TEST_WAN_STUN` 和 `NESTLINK_SOAK_SECONDS=300`，不要同时设置模拟映射端口或 NAT 模式。测试发送合成画面与模拟输入，逐帧解码、校验和回执。
 
 `udp_compare.exe --self-test` 离线校验 STUN 报文解析和输出，工具仅用于测试，不加入安装包。经授权的对照实验可运行 `udp_compare.exe <目标A的公网IPv4:端口> <目标B的公网IPv4:端口> [ethernet|wifi]`。两个服务必须位于不同的公网 IPv4 地址。两项服务均能看到请求的来源。工具分别使用物理网卡和系统出口，每个出口在两个独立的套接字上分别按 ABA、BAB 顺序各发送三次标准 Binding 请求，不重发、不重定向。每组内复用同一套接字。输出只包含网卡类型、比较结果、请求状态、延迟和端口保留次数。收到另一目标的匹配回复时仍等待正确来源，超时后只标出“另一目标回复”，不采信其中的映射。结果只能描述这两个目的地的样本，不能确定 NAT 类型或端到端可达性。
 

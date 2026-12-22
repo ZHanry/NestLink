@@ -165,7 +165,6 @@ struct DirectCall {
             options.dns = "literal";
             options.policy = "auto";
             options.interfaces = {*nic};
-            options.interfaces.front().ipv6.clear();
             recover_mapping = true;
         } else if (int port = decimal(setting(L"NESTLINK_TEST_MAPPING_PORT")); nl::port(port)) {
             options.server = "127.0.0.1:" + std::to_string(port);
@@ -179,6 +178,8 @@ struct DirectCall {
             viewer_signals.emplace(b.identity, a.identity.public_key, context, b.id, a.id);
         }
         host.begin(true, options);
+        if (recover_mapping)
+            options.interfaces.front().ipv6.clear(); // IPv4-only viewer, as in --wan-recovery.
         viewer.begin(false, options);
         auto nat = setting(L"NESTLINK_TEST_NAT");
         bool blocked = host_signals && no_path(nat);

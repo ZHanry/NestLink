@@ -248,7 +248,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
     parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise", "crossing",
-                                           *sticky, *late, *alternate, *one_sided), default="normal")
+                                           "v6extra-host", "v6extra-viewer", *sticky, *late, *alternate, *one_sided), default="normal")
     args = parser.parse_args()
     if args.mode == "crossing":
         with translated_ports(crossing=True) as lab:
@@ -312,6 +312,13 @@ if __name__ == "__main__":
                 assert lab.links == {pair, pair[::-1]}
             # Exactly one new attempt, and no other extra sockets.
             assert 20 <= lab.count <= (20 if args.mode == "late-adapter-host" else 22)
+        raise SystemExit(0)
+    if args.mode.startswith("v6extra-"):
+        pair = ("127.0.0.2", "127.0.0.3")
+        with translated_ports(pair=pair, first_sockets=0, limit=24) as lab:
+            test = subprocess.run([args.exe, "--" + args.mode, f"127.0.0.1:{lab.port}"], timeout=86)
+            test.check_returncode()
+            assert lab.count < 24 and lab.links == {pair, pair[::-1]}
         raise SystemExit(0)
     if args.mode in alternate:
         pair = alternate[args.mode]

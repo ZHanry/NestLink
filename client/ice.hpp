@@ -31,6 +31,17 @@ struct IcePath {
 struct AlternatePair {
     IcePath path;
     int slot{-1}, choices{};
+
+    // The answerer's slot one is a repeat for either compatible offer.
+    int advertised() const { return slot == 1 ? choices : 0; }
+
+    // With a dual-stack card followed by an IPv6-only card, rotation
+    // leaves the last attempt with two IPv6 binds and no physical IPv4.
+    bool missing_ipv4() const { return slot == 0 && choices == 1; }
+
+    bool use_with(int peer) const {
+        return choices && peer && (choices == 2 || peer == 2 || missing_ipv4());
+    }
 };
 
 enum class IceChange { discovery, network, restart };
@@ -41,7 +52,7 @@ struct IceOptions {
     std::vector<Interface> interfaces;
     unsigned system_route{}; // last route_index() result, zero if unknown
     std::vector<IcePath> paths(unsigned rotation = 0, int peer_family = 0) const;
-    AlternatePair alternate_ipv4(bool offerer) const;
+    AlternatePair alternate_ipv4() const;
     bool on_lan(const string& local, const string& remote) const;
     string interface_kind(const string& address) const;
     unsigned route_index() const;
