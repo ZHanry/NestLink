@@ -63,7 +63,8 @@ void report_path(Call& call, const Device& device, const Json& message) {
                           << " sameExit=" << value("sameExit", 1) << " nearby=" << flag(path, "nearby")
                           << " pinned=" << flag(path, "pinned")
                           << " socketMatch=" << value("socketMatch", 1)
-                          << " afterPeer=" << value("afterPeer", 1);
+                          << " afterPeer=" << value("afterPeer", 1)
+                          << " checkFromStun=" << flag(path, "checkFromStun");
             }
             std::clog << "]";
         }

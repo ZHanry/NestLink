@@ -294,6 +294,8 @@ struct ScreenTest {
                                                           {"sent", 8},
                                                           {"toMapped", 4},
                                                           {"socketMatch", 1},
+                                                          {"checkFromStun", true},
+                                                          {"afterPeer", 1},
                                                           {"firstMs", 120},
                                                           {"lastMs", 6153},
                                                           {"otherPort", "secret"},
@@ -329,6 +331,8 @@ struct ScreenTest {
                   stats.find(L"H.264") != wstring::npos && stats.find(L"公网 IPv6") != wstring::npos &&
                   stats.find(L"本地端口一致") != wstring::npos && stats.find(L"8/4") != wstring::npos &&
                   stats.find(L"120–6153 ms") != wstring::npos &&
+                  stats.find(L"来自 STUN 服务地址的回复，已忽略") != wstring::npos &&
+                  stats.find(L"获悉对端检查映射后仍向映射发送") != wstring::npos &&
                   stats.find(L"映射地址相同") != wstring::npos && stats.find(L"9/0/0") != wstring::npos &&
                   stats.find(L"65535") == wstring::npos,
               "whitelisted quality export");

@@ -14,7 +14,29 @@ from types import SimpleNamespace
 
 
 @contextlib.contextmanager
-def translated_ports(changed=0, delay=0, noise=False, crossing=False):
+def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None, echo=(),
+                     first_sockets=4, no_map=False):
+    # `pair` is the only route open from round two on, as the source addresses of
+    # the offerer and the answerer. 127.0.0.1 is the system route of either peer.
+    # Nothing passes in round one. There the STUN listener answers the checks of
+    # the system routes in `echo` (True is the offerer's, False the answerer's).
+    allowed = {"127.0.0.1", "127.0.0.2", "127.0.0.3"} if pair else {"127.0.0.1"}
+
+    def binding(packet):
+        return len(packet) >= 20 and packet[:2] == b"\x00\x01" and packet[4:8] == b"\x21\x12\xa4\x42"
+
+    def controlling(packet):
+        # The role a check states itself: True for ICE-CONTROLLING (the offerer),
+        # False for ICE-CONTROLLED, None if this is not a check between peers.
+        if binding(packet):
+            at, end = 20, min(len(packet), 20 + int.from_bytes(packet[2:4], "big"))
+            while at + 4 <= end:
+                kind, size = struct.unpack_from("!HH", packet, at)
+                if kind in (0x8029, 0x802a) and size == 8:
+                    return kind == 0x802a
+                at += 4 + (size + 3) // 4 * 4
+        return None
+
     with contextlib.ExitStack() as stack:
         def listen():
             sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
@@ -36,6 +58,11 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False):
         # replace their sockets. This models a collision, not ordinary NAT.
         first_check = {}
         result.skew_ms = []
+        # Sockets from round one, and the role each socket stated in its first check.
+        early, roles = set(), {}
+        result.echoed, result.decoys = set(), set()
+        # Pairs checked after round one (offerer first), and directions that passed.
+        result.tried, result.links = set(), set()
         stop = threading.Event()
 
         def translate():
@@ -48,6 +75,11 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False):
                     due.append((time.monotonic() + (2 * delay if sock is stun else delay), sock, packet, peer))
                 else:
                     sock.sendto(packet, peer)
+
+            def reply(transaction, sender):
+                port = inside[sender].getsockname()[1]
+                address = struct.pack("!HHHHI", 0x20, 8, 1, port ^ 0x2112, 0x7f000001 ^ 0x2112a442)
+                deliver(stun, struct.pack("!HH", 0x101, 12) + transaction + address, sender)
 
             while not stop.is_set():
                 if result.expire.is_set():
@@ -68,10 +100,10 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False):
                         packet, sender = incoming.recvfrom(4096)
                     except ConnectionResetError:
                         continue
-                    if sender[0] != "127.0.0.1" or incoming in expired:
+                    if sender[0] not in allowed or incoming in expired:
                         continue
                     if incoming is stun:
-                        if len(packet) < 20 or packet[:2] != b"\x00\x01" or packet[4:8] != b"\x21\x12\xa4\x42":
+                        if not binding(packet):
                             continue
                         if sender not in inside:
                             if len(outside) >= 16:
@@ -82,15 +114,43 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False):
                             if len(server_only) < changed:
                                 server_only.add(mapped)
                             result.count += 1
+                            if pair and result.count <= first_sockets:
+                                # Keep the first generation's registrations in any order.
+                                early.add(sender)
                             if noise:
                                 # This must appear as an unknown source only. It is
                                 # neither an ICE response nor a signal of reachability.
                                 other.sendto(b"unrelated datagram", sender)
-                        port = inside[sender].getsockname()[1]
-                        address = struct.pack("!HHHHI", 0x20, 8, 1, port ^ 0x2112, 0x7f000001 ^ 0x2112a442)
-                        deliver(stun, struct.pack("!HH", 0x101, 12) + packet[4:20] + address, sender)
+                        if no_map and sender in early and sender[0] == "127.0.0.2":
+                            continue
+                        reply(packet[4:20], sender)
                     elif sender in inside and outside[incoming] != sender:
                         peer = outside[incoming]
+                        if pair:
+                            role = controlling(packet)
+                            if role is not None:
+                                roles.setdefault(sender, role)
+                            if sender not in roles:
+                                # Whatever comes before a socket's first check is not ICE.
+                                result.blocked += 1
+                                continue
+                            link = (sender[0], peer[0]) if roles[sender] else (peer[0], sender[0])
+                            if sender not in early:
+                                result.tried.add(link)
+                            if sender in early or link != pair:
+                                # Not an attempt: nothing left towards the other peer.
+                                result.blocked += 1
+                                if sender in early and role is not None:
+                                    if sender[0] == "127.0.0.1" and role in echo:
+                                        reply(packet[4:20], sender)
+                                        result.echoed.add(sender)
+                                    else:
+                                        # Negative control: same source, but an unknown
+                                        # transaction, then a datagram that is not STUN.
+                                        reply(packet[4:8] + bytes(b ^ 0xff for b in packet[8:20]), sender)
+                                        deliver(stun, b"unrelated datagram", sender)
+                                        result.decoys.add(sender)
+                                continue
                         if sender not in outgoing and inside[sender] in server_only:
                             outgoing[sender] = listen()
                             outside[outgoing[sender]] = sender
@@ -110,6 +170,7 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False):
                             continue
                         deliver(outgoing.get(sender, inside[sender]), packet, peer)
                         result.forwarded += 1
+                        result.links.add((sender[0], peer[0]))
 
         worker = threading.Thread(target=translate, daemon=True)
         worker.start()
@@ -125,9 +186,20 @@ if __name__ == "__main__":
     import argparse
     from urllib.parse import urlsplit
 
+    # The system routes answered in round one, then the only pair open in round
+    # two. The one-sided modes answer for the very system route that pair needs,
+    # so giving a route up because of such an answer fails. The mesh mode answers
+    # for none, so the physical pair may not depend on an answer either.
+    sticky = {"sticky": ({True, False}, ("127.0.0.2", "127.0.0.3")),
+              "sticky-one": ({False}, ("127.0.0.2", "127.0.0.1")),
+              "sticky-mirror": ({True}, ("127.0.0.1", "127.0.0.3")),
+              "sticky-mesh": (set(), ("127.0.0.2", "127.0.0.3")),
+              "sticky-dual": (set(), ("127.0.0.2", "127.0.0.3")),
+              "sticky-unmapped": (set(), ("127.0.0.2", "127.0.0.1"))}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
-    parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise", "crossing"), default="normal")
+    parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise", "crossing",
+                                           *sticky), default="normal")
     args = parser.parse_args()
     if args.mode == "crossing":
         with translated_ports(crossing=True) as lab:
@@ -136,6 +208,27 @@ if __name__ == "__main__":
             test.check_returncode()
             assert len(lab.skew_ms) == 3 and lab.skew_ms[2] < 80 <= min(lab.skew_ms[:2])
             assert lab.count == 6 and lab.forwarded > 0 and lab.blocked > 0
+        raise SystemExit(0)
+    if args.mode in sticky:
+        echo, pair = sticky[args.mode]
+        first_sockets = 6 if args.mode == "sticky-dual" else 4
+        no_map = args.mode == "sticky-unmapped"
+        with translated_ports(pair=pair, echo=echo, first_sockets=first_sockets, no_map=no_map) as lab:
+            test = subprocess.run([args.exe, "--" + args.mode, f"127.0.0.1:{lab.port}"], timeout=86)
+            print("Sockets", lab.count, "pairs tried after round one", sorted(lab.tried),
+                  "forwarded", sorted(lab.links), flush=True)
+            test.check_returncode()
+            assert len(lab.echoed) == len(echo)
+            if not no_map:
+                assert len(lab.decoys) == first_sockets - len(echo)
+            # A dual-stack answerer already has three slots. A physical socket
+            # without a mapping must not cost an additional pair in round two.
+            expected = {("127.0.0.2", "127.0.0.1"), ("127.0.0.1", "127.0.0.3")}
+            if not no_map:
+                expected.add(("127.0.0.2", "127.0.0.3"))
+            assert lab.tried == expected
+            assert lab.count == first_sockets + 2 * len(expected)
+            assert lab.links == {pair, pair[::-1]}
         raise SystemExit(0)
     target = urlsplit(os.environ["NESTLINK_TEST_URL"])
     assert target.scheme == "http" and target.hostname == "127.0.0.1"

@@ -165,8 +165,8 @@ struct Channel::Route {
     string description, failure, partial;
     Probe probe;
     Clock::time_point created = Clock::now();
-    int mapped_ms{-1}, sent_at_peer_check{-1};
-    bool binding_seen{}, nominated{}, opened{}, nearby{};
+    int mapped_ms{-1}, mapped_at_peer_check{-1};
+    bool binding_seen{}, nominated{}, opened{}, nearby{}, physical_pair{};
     unsigned local_port{};
     string pair_local, pair_remote;
     std::deque<std::pair<string, string>> outgoing, incoming;
@@ -305,6 +305,7 @@ void Channel::begin(bool initiator, const IceOptions& settings) {
 
 void Channel::configure(const IceOptions& settings, IceChange change) {
     bool restart = change != IceChange::discovery;
+    bool keep_socket = false;
     if (change == IceChange::network && !stopped && began != Clock::time_point{}) {
         // A VPN route or temporary IPv6 address can change during a good
         // physical IPv4 attempt. Keep that socket until this round ends.
@@ -319,10 +320,12 @@ void Channel::configure(const IceOptions& settings, IceChange change) {
                 bool v6 = path.family() == 6;
                 if (allowed && path.index == (v6 ? card.index6 : card.index) &&
                     same_address(path.bind, v6 ? card.ipv6 : card.address)) {
-                    options = settings;
-                    return;
+                    keep_socket = true;
+                    break;
                 }
             }
+            if (keep_socket)
+                break;
         }
     }
     // DNS may complete after the initial probes have started. Replace
@@ -334,6 +337,12 @@ void Channel::configure(const IceOptions& settings, IceChange change) {
                   !std::equal(old.begin(), old.end(), fresh.begin(),
                               [](const auto& a, const auto& b) { return a.stun == b.stun; });
     }
+    // Keep a working bind on family changes, but tell the offerer which
+    // families and how many paths the next round can use. Signal outside
+    // the inbox lock, and ignore mere address churn on other adapters.
+    if (keep_socket)
+        restart = !offer && (options.single_family() != settings.single_family() ||
+                             options.paths().size() != settings.paths().size());
     options = settings;
     if (!started || stopped || !restart)
         return;
@@ -345,6 +354,8 @@ void Channel::configure(const IceOptions& settings, IceChange change) {
                 {"count", count},
                 {"family", options.single_family()},
                 {"reason", count ? "" : why}});
+    if (keep_socket)
+        return;
     if (!count) {
         retire();
         began = healthy = choose = {};
@@ -492,6 +503,20 @@ void Channel::start_round() {
     int count = std::max(int(paths.size()), peer_count);
     for (int slot = 0; slot < count; ++slot)
         create(slot, paths[slot % paths.size()]);
+    // With two IPv4 choices the second round normally tries only the two
+    // crossed pairs. Keep both. Use the spare slot for hardware-to-hardware
+    // if our physical socket mapped, even when the system route is silent.
+    if (tries == 2 && options.policy == "auto" && paths.size() == 2 && peer_count == 2 &&
+        peer_family == 4 && paths.front().family() == 4 && paths.front().index &&
+        !paths.front().stun.empty() && number(previous, "round") == generation - 1 &&
+        number(previous, "attempt") == 1 && !flag(previous, "direct") && previous.contains("paths")) {
+        for (const auto& old : previous.at("paths"))
+            if (flag(old, "bound") && number(old, "family") == 4 && number(old, "mapping") >= 0) {
+                create(2, paths.front());
+                routes[2]->physical_pair = true;
+                break;
+            }
+    }
 }
 
 void Channel::retry(const string& why, bool immediate) {
@@ -566,18 +591,22 @@ void Channel::accept(const Json& event) {
     if (op == "status" && reporting && (id == generation || stage == "disabled") &&
         event.contains("info") && event.at("info").is_object()) {
         peer_report = event.at("info");
-        // A remote status sent after a check, followed by a local send,
+        // Count only checks to advertised mappings. Local host checks in the
+        // same round may precede public checks by several seconds. This
         // establishes ordering without comparing the machines' clocks.
         if (auto paths = peer_report.find("paths"); !direct() && paths != peer_report.end() &&
                                                     paths->is_array() && paths->size() <= routes.size()) {
             for (const auto& peer : *paths) {
                 int k = number(peer, "slot");
-                if (k < 0 || k >= int(routes.size()) || number(peer, "sent") <= 0)
+                if (k < 0 || k >= int(routes.size()) || number(peer, "toMapped") <= 0)
                     continue;
                 auto& r = routes[k];
                 nl_ice_report snapshot{};
-                if (r && r->pc >= 0 && r->sent_at_peer_check < 0 && rtcGetIceReport(r->pc, &snapshot) == 0)
-                    r->sent_at_peer_check = snapshot.sent;
+                if (r && flag(peer, "checkFromStun"))
+                    r->mapped_at_peer_check = -1;
+                else if (r && r->pc >= 0 && r->mapped_at_peer_check < 0 &&
+                         rtcGetIceReport(r->pc, &snapshot) == 0)
+                    r->mapped_at_peer_check = snapshot.to_mapped;
             }
         }
         return;
@@ -624,6 +653,9 @@ void Channel::accept(const Json& event) {
         if (paths.empty())
             return;
         auto path = answer_path(paths, slot, tries - 1, number(event, "family", 0));
+        if (slot == 2 && tries == 2 && offered_family == 4 && flag(event, "physical") &&
+            options.policy == "auto" && paths.front().family() == 4 && paths.front().index)
+            path = paths.front();
         if (!path) {
             signal({{"op", "failed"}, {"k", slot}, {"reason", "family"}});
             return;
@@ -804,11 +836,14 @@ void Channel::poll_routes(Clock::time_point now) {
         }
         if (!sdp.empty()) {
             r->sdp_sent = Clock::now();
-            signal({{"op", offer ? "offer" : "answer"},
-                    {"k", i},
-                    {"try", tries},
-                    {"family", r->path.available()},
-                    {"sdp", sdp}});
+            Json description{{"op", offer ? "offer" : "answer"},
+                             {"k", i},
+                             {"try", tries},
+                             {"family", r->path.available()},
+                             {"sdp", sdp}};
+            if (r->physical_pair)
+                description["physical"] = true;
+            signal(std::move(description));
         }
         for (auto& [line, mid] : outgoing)
             if (signal({{"op", "candidate"}, {"k", i}, {"candidate", line}, {"mid", mid}}))
@@ -1007,6 +1042,7 @@ Json Channel::diagnostics() const {
                 path.update({{"checks", report.checks},
                              {"sent", report.sent},
                              {"toMapped", report.to_mapped},
+                             {"checkFromStun", report.check_from_stun != 0},
                              {"denied", report.denied},
                              {"unreachable", report.unreachable},
                              {"datagrams", report.datagrams},
@@ -1019,8 +1055,8 @@ Json Channel::diagnostics() const {
                              {"sameExit", report.same_exit},
                              {"nearby", r->nearby},
                              {"pinned", report.pinned != 0}});
-                if (r->sent_at_peer_check >= 0)
-                    path["afterPeer"] = int(report.sent > r->sent_at_peer_check);
+                if (r->mapped_at_peer_check >= 0 && !report.check_from_stun)
+                    path["afterPeer"] = int(report.to_mapped > r->mapped_at_peer_check);
                 if (r->local_port)
                     path["socketMatch"] = int(r->local_port == unsigned(report.port));
                 if (report.checks) {

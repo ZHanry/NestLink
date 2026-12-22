@@ -210,8 +210,10 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                 if (number(path, "checks") > 0)
                     line +=
                         L" · 首末检查 " + count("firstMs", 60000) + L"–" + count("lastMs", 60000) + L" ms";
+                if (flag(path, "checkFromStun"))
+                    line += L" · 对端检查收到来自 STUN 服务地址的回复，已忽略";
                 if (number(path, "afterPeer") == 1)
-                    line += L" · 收到对端检查进度后仍有发包";
+                    line += L" · 获悉对端检查映射后仍向映射发送";
                 if (number(path, "sameExit") == 1)
                     line += L" · 映射地址相同";
                 if (flag(path, "nearby"))

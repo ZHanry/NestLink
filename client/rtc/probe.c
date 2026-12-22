@@ -56,6 +56,25 @@ void nl_ice_datagram(juice_agent_t* agent, const addr_record_t* src) {
         ++r->unknown;
 }
 
+// Called only for an unauthenticated Binding success that matched a live
+// peer-check transaction. The ICE agent still rejects it. A reply from our
+// configured mapping server must not count as peer traffic or connectivity.
+void nl_ice_server_reply(juice_agent_t* agent, const agent_stun_entry_t* entry, const addr_record_t* src) {
+    if (agent->report.complete || agent->report.check_from_stun || !entry->pair ||
+        entry->state != AGENT_STUN_ENTRY_STATE_PENDING || entry->transaction_id_expired ||
+        entry->pair->remote->type != ICE_CANDIDATE_TYPE_SERVER_REFLEXIVE ||
+        addr_record_is_equal(&entry->record, src, true))
+        return;
+    for (int i = 0; i < agent->entries_count; ++i) {
+        const agent_stun_entry_t* server = &agent->entries[i];
+        if (server->type == AGENT_STUN_ENTRY_TYPE_SERVER &&
+            addr_record_is_equal(&server->record, src, true)) {
+            agent->report.check_from_stun = 1;
+            return;
+        }
+    }
+}
+
 void nl_ice_check(juice_agent_t* agent, const agent_stun_entry_t* entry, int result) {
     nl_ice_report* r = &agent->report;
     if (r->checks >= 4096)

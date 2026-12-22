@@ -126,6 +126,7 @@ struct DirectCall {
     std::mutex lock;
     std::deque<string> to_host, to_viewer;
     std::optional<Cipher> host_signals, viewer_signals;
+    bool recover_mapping{};
     Channel host, viewer;
 
     DirectCall(TestClient& a, TestClient& b, const string& sid, const string& context)
@@ -147,12 +148,28 @@ struct DirectCall {
                   to_viewer.push_back(std::move(data));
               }) {
         IceOptions options;
-        if (int port = decimal(setting(L"NESTLINK_TEST_MAPPING_PORT")); nl::port(port)) {
+        auto endpoint = setting(L"NESTLINK_TEST_WAN_STUN");
+        if (!endpoint.empty()) {
+            CHECK(stun_endpoint(endpoint) && public_stun_ip(endpoint.substr(0, endpoint.find(':'))));
+            auto cards = network_interfaces();
+            auto nic = std::find_if(cards.begin(), cards.end(), [](const auto& card) {
+                return card.physical() && card.index && !card.address.empty();
+            });
+            CHECK(nic != cards.end());
+            options.server = endpoint;
+            options.dns = "literal";
+            options.policy = "auto";
+            options.interfaces = {*nic};
+            options.interfaces.front().ipv6.clear();
+            recover_mapping = true;
+        } else if (int port = decimal(setting(L"NESTLINK_TEST_MAPPING_PORT")); nl::port(port)) {
             options.server = "127.0.0.1:" + std::to_string(port);
             options.dns = "literal";
             options.policy = "loop";
             options.interfaces = {{"loop", "127.0.0.1", "ethernet", "", L"Fixture", 8}};
             options.interfaces.front().index = 1;
+        }
+        if (!options.server.empty()) {
             host_signals.emplace(a.identity, b.identity.public_key, context, a.id, b.id);
             viewer_signals.emplace(b.identity, a.identity.public_key, context, b.id, a.id);
         }
@@ -160,7 +177,7 @@ struct DirectCall {
         viewer.begin(false, options);
         auto nat = setting(L"NESTLINK_TEST_NAT");
         bool blocked = host_signals && (nat == "blocked" || nat == "symmetric");
-        auto deadline = Clock::now() + (blocked ? 78s : 18s);
+        auto deadline = Clock::now() + (blocked || recover_mapping ? 78s : 18s);
         while (Clock::now() < deadline && (!host.direct() || !viewer.direct())) {
             pump();
             if (blocked) {
@@ -192,8 +209,18 @@ struct DirectCall {
                 auto remote = str(info, "pairRemote");
                 CHECK(str(info, "stun") == "mapped" && (remote == "srflx" || remote == "prflx") &&
                       !flag(info, "lan") && !str(info, "pairLocal").empty());
-                auto path = info.at("paths").at(0);
-                CHECK(flag(path, "selected") && number(path, "checks") > 0 &&
+                const auto& paths = info.at("paths");
+                auto selected = std::find_if(paths.begin(), paths.end(),
+                                             [](const Json& path) { return flag(path, "selected"); });
+                CHECK(selected != paths.end());
+                const auto& path = *selected;
+                if (recover_mapping) {
+                    CHECK(number(info, "round") == 2 && number(path, "slot") == 2);
+                    std::cout << "Mapped pair round=" << number(info, "round")
+                              << " slot=" << number(path, "slot") << " pinned=" << flag(path, "pinned")
+                              << " nominated=" << flag(path, "nominated") << std::endl;
+                }
+                CHECK(flag(path, "nominated") && flag(path, "open") && number(path, "checks") > 0 &&
                       number(path, "requests") > 0 && number(path, "responses") > 0 &&
                       number(path, "succeeded") > 0 && number(path, "datagrams") > 0 &&
                       number(path, "sent") > 0 && number(path, "sameExit") == 1 && flag(path, "pinned") &&
@@ -221,9 +248,13 @@ struct DirectCall {
                         auto clear = signals->open(envelope.substr(2));
                         CHECK(clear && clear->starts_with('S'));
                         auto message = parse(string_view(*clear).substr(1));
-                        if (str(message, "op") == "candidate" &&
-                            str(message, "candidate").find(" typ srflx") == string::npos)
-                            continue;
+                        CHECK(str(message, "sdp").find("a=candidate:") == string::npos);
+                        if (str(message, "op") == "candidate") {
+                            if (str(message, "candidate").find(" typ srflx") == string::npos)
+                                continue;
+                            if (recover_mapping && number(message, "g") == 1 && number(message, "k") == 0)
+                                continue; // Same recovery control as channel_tests --wan-recovery.
+                        }
                     }
                     channel.receive(envelope);
                 }
@@ -733,6 +764,9 @@ void network_link(const Endpoint& ep, const string& password) {
 void integration(const string& url) {
     auto ep = Endpoint::from(url);
     auto password = setting(L"NESTLINK_TEST_PASSWORD");
+    if (!setting(L"NESTLINK_TEST_WAN_STUN").empty())
+        CHECK(!ep.tls && ep.host == L"127.0.0.1" && setting(L"NESTLINK_TEST_MAPPING_PORT").empty() &&
+              setting(L"NESTLINK_TEST_NAT").empty());
     if (!setting(L"NESTLINK_GUEST").empty()) {
         network_link(ep, password);
         return;

@@ -9,7 +9,13 @@ using namespace nl::win;
 // Optional, two endpoints in one process. Only mapped candidates cross the
 // delayed signaling fixture. No desktop, accounts, user input or relayed data.
 static void mapped_link(const string& server, string_view mode) {
-    const bool wan = mode != "--crossing";
+    const bool wan = mode.starts_with("--wan"), sticky = mode.starts_with("--sticky");
+    // The STUN listener answers the checks of both system routes in round one, or
+    // only of the one that is then part of the single open pair, or of neither.
+    const bool mesh = mode == "--sticky-mesh", recover = mode == "--wan-recovery";
+    const bool dual_answer = mode == "--sticky-dual", no_map = mode == "--sticky-unmapped";
+    const bool both = mode == "--sticky", offer_system = mode == "--sticky-mirror",
+               answer_system = mode == "--sticky-one";
     const auto host = server.substr(0, server.find(':'));
     check(stun_endpoint(server) && (wan ? public_stun_ip(host) : host == "127.0.0.1"),
           "expected an explicit STUN endpoint");
@@ -22,7 +28,13 @@ static void mapped_link(const string& server, string_view mode) {
             return c.physical() && c.index && !c.address.empty();
         });
         check(nic != cards.end(), "missing physical IPv4");
-        if (mode == "--wan-auto") {
+        if (mode == "--wan-auto" || recover) {
+            if (recover) {
+                // Compare the same two IPv4 choices at both ends.
+                const auto physical = *nic;
+                cards = {physical};
+                cards.front().ipv6.clear();
+            }
             left.policy = right.policy = "auto";
             left.interfaces = cards;
         } else {
@@ -31,6 +43,23 @@ static void mapped_link(const string& server, string_view mode) {
             left.interfaces.front().ipv6.clear();
         }
         right.interfaces = std::move(cards);
+    } else if (sticky) {
+        // One loopback alias per peer stands in for its physical adapter. The
+        // unbound system route of "auto" sends from 127.0.0.1.
+        left.policy = right.policy = "auto";
+        left.interfaces = {{"loop", "127.0.0.2", "ethernet", "", L"Fixture", 8}};
+        left.interfaces[0].index = 1;
+        right.interfaces = left.interfaces;
+        right.interfaces[0].address = "127.0.0.3";
+        if (both) {
+            // A dual-stack offerer learns the far end is IPv4-only before
+            // gathering. Its unused IPv6 bind must not crowd out a v4 slot.
+            left.interfaces[0].ipv6 = "::1";
+            left.interfaces[0].index6 = 1;
+        } else if (dual_answer) {
+            right.interfaces[0].ipv6 = "::1";
+            right.interfaces[0].index6 = 1;
+        }
     } else {
         left.policy = "loop";
         left.interfaces = {{"loop", "127.0.0.1", "ethernet", "", L"Fixture", 8}};
@@ -38,18 +67,35 @@ static void mapped_link(const string& server, string_view mode) {
         right = left;
     }
     const auto a = Identity::create(), b = Identity::create();
-    const string me(16, 'a'), peer(16, 'b'), context = "call/fixture/mapped";
+    // Mesh peers exchange no "ready" or status messages.
+    const string me(16, 'a'), peer(16, 'b'), context = mesh ? "mesh/fixture/mapped" : "call/fixture/mapped";
     Cipher from_a(b, a.public_key, context, peer, me), from_b(a, b.public_key, context, me, peer);
     using Packet = std::pair<Clock::time_point, string>;
     std::deque<Packet> to_a, to_b;
-    std::atomic<int> arrived{};
+    const int total = recover ? 80 : 1;
+    auto payload = [&](char side, int n) {
+        return "J" + std::to_string(n) + string(recover ? 24 * 1024 : 1, side);
+    };
+    std::atomic<int> from_left{}, from_right{};
+    int physical_offers = 0;
     auto forward = [&](std::deque<Packet>& queue, Cipher& inspect, string data) {
         check(data.starts_with("S2"), "unexpected signaling");
         auto plain = inspect.open(string_view(data).substr(2));
         check(plain && plain->starts_with('S'), "business data on signaling");
         auto j = parse(string_view(*plain).substr(1));
-        if (str(j, "op") == "candidate" && str(j, "candidate").find(" typ srflx") == string::npos)
-            return true;
+        if (str(j, "op") == "offer" && flag(j, "physical")) {
+            check(number(j, "k") == 2 && number(j, "try") == 2 && number(j, "family") == 4,
+                  "unexpected additional pair");
+            ++physical_offers;
+        }
+        if (str(j, "op") == "candidate") {
+            if (str(j, "candidate").find(" typ srflx") == string::npos)
+                return true;
+            // Withhold only the first physical pair. System candidates and
+            // all subsequent rounds use actual mapped addresses unmodified.
+            if (recover && number(j, "g") == 1 && number(j, "k") == 0)
+                return true;
+        }
         check(str(j, "sdp").find("a=candidate:") == string::npos, "embedded candidate");
         queue.emplace_back(Clock::now() + 160ms, std::move(data));
         return true;
@@ -58,15 +104,15 @@ static void mapped_link(const string& server, string_view mode) {
         a, b.public_key, context, me, peer,
         [&](string data) { return forward(to_b, from_a, std::move(data)); },
         [&](string data) {
-            if (data == "Jreply")
-                ++arrived;
+            if (data == payload('r', from_right))
+                ++from_right;
         });
     Channel second(
         b, a.public_key, context, peer, me,
         [&](string data) { return forward(to_a, from_b, std::move(data)); },
         [&](string data) {
-            if (data == "Jprobe")
-                ++arrived;
+            if (data == payload('l', from_left))
+                ++from_left;
         });
     auto drain = [](Channel& channel, auto& queue, auto& next) {
         if (Clock::now() < next)
@@ -80,9 +126,9 @@ static void mapped_link(const string& server, string_view mode) {
     };
     first.begin(true, left);
     second.begin(false, right);
-    const auto end = Clock::now() + 78s;
-    bool sent = false;
-    int last = 0;
+    const auto started = Clock::now(), end = started + (recover ? 100s : 78s);
+    auto due = started;
+    int last = 0, sent = 0;
     auto show = [](const Json& info) {
         if (!info.contains("paths") || info.at("paths").empty())
             return;
@@ -92,42 +138,85 @@ static void mapped_link(const string& server, string_view mode) {
             for (auto key : {"mapping", "sent", "toMapped", "datagrams", "otherPort", "requests",
                              "responses", "sameExit"})
                 std::cout << " " << key << "=" << number(r, key);
-            std::cout << " aligned=" << flag(r, "aligned") << " selected=" << flag(r, "selected")
-                      << std::endl;
+            std::cout << " checkFromStun=" << flag(r, "checkFromStun")
+                      << " afterPeer=" << number(r, "afterPeer") << " aligned=" << flag(r, "aligned")
+                      << " selected=" << flag(r, "selected") << std::endl;
         }
+    };
+    // After round one: two paths, and only an answered system route is marked,
+    // never one that got decoys. No server reply counts as peer traffic.
+    auto marked = [](const Json& info, bool answered) {
+        const auto& paths = info.at("paths");
+        return paths.size() == 2 && std::all_of(paths.begin(), paths.end(), [&](const Json& r) {
+                   return flag(r, "checkFromStun") == (answered && !flag(r, "pinned")) &&
+                          number(r, "toMapped") > 0 && number(r, "datagrams") == 0 &&
+                          number(r, "requests") == 0 && number(r, "responses") == 0 &&
+                          number(r, "succeeded") == 0 && !flag(r, "nominated") && !flag(r, "open") &&
+                          (!flag(r, "checkFromStun") || number(r, "afterPeer") < 0);
+               });
     };
     // Independent Win32-style timer phases. A shared fast test loop masks skew.
     auto tick_a = Clock::now(), tick_b = tick_a + 37ms;
-    while (Clock::now() < end && arrived < 2) {
+    while (Clock::now() < end && (from_left < total || from_right < total)) {
         drain(first, to_a, tick_a);
         drain(second, to_b, tick_b);
         if (first.phase() == "retry" && last != number(first.diagnostics(), "round")) {
             last = number(first.diagnostics(), "round");
             show(first.diagnostics());
             show(second.diagnostics());
+            if (sticky && !mesh && !dual_answer && !no_map && last == 1)
+                check(marked(first.diagnostics(), both || offer_system) &&
+                          marked(second.diagnostics(), both || answer_system),
+                      "round one marks exactly the answered system routes");
         }
         if (first.phase() == "failed" && second.phase() == "failed")
             break;
-        if (!sent && first.direct() && second.direct()) {
-            check(first.send("Jprobe") && second.send("Jreply"), "direct test payload");
-            sent = true;
+        auto wake = std::min(tick_a, tick_b);
+        if (sent < total && first.direct() && second.direct()) {
+            if (Clock::now() >= due) {
+                if (!sent && recover)
+                    std::cout << "Both direct ms="
+                              << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
+                                                                                       started)
+                                     .count()
+                              << std::endl;
+                check(first.send(payload('l', sent)) && second.send(payload('r', sent)),
+                      "direct test payload");
+                ++sent;
+                due = Clock::now() + 80ms;
+            }
+            if (sent < total)
+                wake = std::min(wake, due);
         }
-        std::this_thread::sleep_until(std::min(tick_a, tick_b));
+        std::this_thread::sleep_until(wake);
     }
     show(first.diagnostics());
     show(second.diagnostics());
-    check(arrived == 2 && first.direct() && second.direct(), "no two-way mapped path");
-    for (auto stats : {first.diagnostics(), second.diagnostics()}) {
+    std::cout << "Ordered encrypted messages: " << from_left << "/" << from_right << std::endl;
+    check(from_left == total && from_right == total && first.direct() && second.direct(),
+          "no two-way mapped path");
+    if (sticky)
+        check(physical_offers == int(!dual_answer && !no_map), "unexpected physical pair count");
+    for (const Channel* channel : {&first, &second}) {
+        const auto stats = channel->diagnostics();
         const auto& paths = stats.at("paths");
         auto selected = std::find_if(paths.begin(), paths.end(),
                                      [](const Json& path) { return flag(path, "selected"); });
         check(selected != paths.end(), "missing selected path");
         const auto& r = *selected;
         check(flag(r, "nominated") && flag(r, "selected") && flag(r, "open") &&
-                  number(r, "succeeded") > 0 && number(r, "toMapped") > 0 &&
+                  (mesh || (number(r, "succeeded") > 0 && number(r, "toMapped") > 0)) &&
                   str(stats, "pairRemote") != "host",
               "unconfirmed mapped pair");
-        if (!wan)
+        if (recover) {
+            check(last == 1 && number(stats, "round") == 2 && number(r, "slot") == 2 && flag(r, "pinned"),
+                  "recovery control did not exercise the second round's physical pair");
+        } else if (sticky) {
+            const bool system = channel == &first ? offer_system : (answer_system || no_map);
+            check(number(stats, "round") == 2 && last == 1 &&
+                      flag(r, mesh ? "bound" : "pinned") == !system && !flag(r, "checkFromStun"),
+                  "expected the only open pair in round two");
+        } else if (!wan)
             check(number(stats, "round") == 3 && flag(r, "aligned"),
                   "expected a coordinated third attempt");
     }
@@ -141,7 +230,10 @@ int main(int argc, char** argv) {
         return 1;
     try {
         const string_view mode = argc >= 2 ? argv[1] : "";
-        if (argc == 3 && (mode == "--crossing" || mode == "--wan" || mode == "--wan-auto")) {
+        if (argc == 3 &&
+            (mode == "--crossing" || mode == "--wan" || mode == "--wan-auto" || mode == "--sticky" ||
+             mode == "--sticky-one" || mode == "--sticky-mirror" || mode == "--sticky-mesh" ||
+             mode == "--sticky-dual" || mode == "--sticky-unmapped" || mode == "--wan-recovery")) {
             mapped_link(argv[2], mode);
             rtcCleanup();
             WSACleanup();
@@ -397,6 +489,30 @@ int main(int argc, char** argv) {
             pump();
             check(one.direct() && two.direct() && number(one.diagnostics(), "round") == round_before_change,
                   "changing the other family does not interrupt a selected socket");
+            if (family == 4) {
+                auto dual_stack = test4;
+                dual_stack.interfaces[0].ipv6 = "::1";
+                Cipher inspect(a, b.public_key, context, alice, bob);
+                auto update = [&](const IceOptions& settings, int count, int family) {
+                    two.configure(settings, IceChange::network);
+                    check(left.size() == 1 && left.front().starts_with("S2"), "notify path availability");
+                    auto clear = inspect.open(string_view(left.front()).substr(2));
+                    check(clear && clear->starts_with('S'), "authenticated path update");
+                    auto event = parse(string_view(*clear).substr(1));
+                    check(str(event, "op") == "paths" && number(event, "count") == count &&
+                              number(event, "family") == family,
+                          "capability change for next round");
+                    pump();
+                    check(one.direct() && two.direct() &&
+                              number(one.diagnostics(), "round") == round_before_change,
+                          "capability update preserves selected path");
+                };
+                update(dual_stack, 2, 0);
+                dual_stack.interfaces[0].name = L"Renamed";
+                two.configure(dual_stack, IceChange::network);
+                check(left.empty(), "no repeated capability update");
+                update(test4, 1, 4);
+            }
             check(one.send(payload) && two.send(reply), "bound traffic");
             auto before = Clock::now() + 4s;
             while (received < 2 && Clock::now() < before)

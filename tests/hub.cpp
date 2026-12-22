@@ -159,6 +159,8 @@ int main() {
                                    {{"slot", 1}, {"checks", 9000}, {"requests", "unsafe"}},
                                    {{"slot", 88}, {"remote4", 999}}})},
             {"added", 9999}};
+        report["paths"][0]["checkFromStun"] = true;
+        report["paths"][1]["checkFromStun"] = "unsafe";
         act(other, report);
         act(b, report);
         act(b, report);
@@ -179,6 +181,8 @@ int main() {
               summary.find("sent=7 toMapped=3 datagrams=-1 otherPort=-1 unknown=-1") != string::npos &&
               summary.find("firstMs=54 lastMs=-1 sameExit=-1 nearby=0 pinned=1 socketMatch=1") !=
                   string::npos &&
+              summary.find("checkFromStun=1]") != string::npos &&
+              summary.find("checkFromStun=0]") != string::npos &&
               summary.find("[path=88") == string::npos &&
               summary.find("paired=1 open=1 family=6") != string::npos &&
               summary.find("selected=1") != string::npos && summary.find("unsafe") == string::npos &&

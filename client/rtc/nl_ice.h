@@ -7,6 +7,6 @@ typedef struct nl_ice_report {
     int port, pinned, complete;
     int checks, sent, to_mapped, unreachable, denied;
     int first_ms, last_ms;
-    int datagrams, other_port, unknown, rejected;
+    int datagrams, other_port, unknown, rejected, check_from_stun;
     int requests, responses, succeeded, same_exit;
 } nl_ice_report;

@@ -21,6 +21,13 @@ jobs:
       - name: Build native desktop, run tests and package
         shell: pwsh
         run: ./packaging/windows/build.ps1
+      - name: Verify physical and crossed ICE pairings on loopback
+        shell: pwsh
+        run: |
+          foreach ($mode in 'sticky', 'sticky-one', 'sticky-mirror', 'sticky-mesh', 'sticky-dual', 'sticky-unmapped') {
+            python -B tests/mapped.py build/win/client/Release/channel_tests.exe --mode $mode
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Verify WinHTTP certificate handling, login and WSS on a disposable runner
         shell: pwsh
         env:

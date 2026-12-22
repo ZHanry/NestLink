@@ -530,7 +530,8 @@ function connectionQuality(link) {
         " · 收包/异端口/未知来源/校验失败 " + n("datagrams",4096) + "/" + n("otherPort",4096) + "/" +
         n("unknown",4096) + "/" + n("rejected",4096) +
         (Number.isInteger(p.checks) && p.checks > 0 ? " · 首末检查 " + n("firstMs",60000) + "–" + n("lastMs",60000) + " ms" : "") +
-        (p.afterPeer === 1 ? " · 收到对端检查进度后仍有发包" : "") +
+        (p.checkFromStun === true ? " · 对端检查收到来自 STUN 服务地址的回复，已忽略" : "") +
+        (p.afterPeer === 1 ? " · 获悉对端检查映射后仍向映射发送" : "") +
         (p.sameExit === 1 ? " · 映射地址相同" : "") + (p.nearby === true ? " · 存在相同网段，未确认局域网互通" : "") : "";
       extra.push([side + "路径 " + (p.slot + 1),
         bind + " · 本端 IPv4/IPv6 " + n("local4") + "/" + n("local6") + " · 公网 IPv6 " + n("global6") +
