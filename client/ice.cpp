@@ -119,8 +119,16 @@ std::vector<Interface> network_interfaces() {
         card.index6 = a->Ipv6IfIndex;
         card.name = a->FriendlyName;
         card.kind = interface_type(*a);
-        if (a->FirstGatewayAddress)
-            card.gateway = address_text(a->FirstGatewayAddress->Address);
+        // Enumerating an IPv6 gateway first must not hide an IPv4 route change.
+        for (auto g = a->FirstGatewayAddress; g; g = g->Next) {
+            auto address = address_text(g->Address);
+            if (ip_family(address) == 4) {
+                card.gateway = std::move(address);
+                break;
+            }
+            if (card.gateway.empty())
+                card.gateway = std::move(address);
+        }
         bool temporary = false;
         for (auto p = a->FirstUnicastAddress; p; p = p->Next) {
             if (p->DadState != IpDadStatePreferred || !p->Address.lpSockaddr)
@@ -188,13 +196,13 @@ bool IceOptions::refresh(std::vector<Interface> current, unsigned old_route, uns
     // cancel working ICE checks or refill the retry budget every five seconds.
     const bool system = policy == "auto" || policy == "system";
     auto sources = [&](const auto& cards, unsigned route) {
-        std::set<std::tuple<string, string, string, unsigned, unsigned>> result;
+        std::set<std::tuple<string, string, string, string, unsigned, unsigned>> result;
         for (const auto& card : cards) {
             bool relevant =
                 system ? (route && card.index == route) || ((policy == "auto" || !route) && card.physical())
                        : card.id == policy;
             if (relevant)
-                result.emplace(card.id, card.address, card.ipv6, card.index, card.index6);
+                result.emplace(card.id, card.address, card.ipv6, card.gateway, card.index, card.index6);
         }
         return result;
     };
@@ -202,6 +210,27 @@ bool IceOptions::refresh(std::vector<Interface> current, unsigned old_route, uns
         (system && old_route != new_route) || sources(interfaces, old_route) != sources(current, new_route);
     interfaces = std::move(current);
     return changed;
+}
+
+// A second physical network can become available while an earlier bind is
+// still checking. A new temporary IPv6 address alone is not another network.
+bool IceOptions::gained_source(std::span<const Interface> previous, int peer_family) const {
+    for (const auto& card : interfaces) {
+        if (policy == "auto" ? !card.physical() : card.id != policy)
+            continue;
+        const bool v4 = peer_family != 6 && !card.address.empty();
+        const bool v6 = peer_family != 4 && !card.ipv6.empty();
+        if (!v4 && !v6)
+            continue;
+        auto old = std::find_if(previous.begin(), previous.end(),
+                                [&](const auto& was) { return was.id == card.id; });
+        const bool gateway = (v4 && ip_family(card.gateway) == 4) || (v6 && ip_family(card.gateway) == 6);
+        if (old == previous.end() || (gateway && card.gateway != old->gateway) ||
+            (v4 && (card.address != old->address || card.index != old->index)) ||
+            (v6 && (old->ipv6.empty() || card.index6 != old->index6)))
+            return true;
+    }
+    return false;
 }
 
 int IceOptions::single_family() const {

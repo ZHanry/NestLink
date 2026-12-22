@@ -9,10 +9,14 @@ using namespace nl::win;
 // Optional, two endpoints in one process. Only mapped candidates cross the
 // delayed signaling fixture. No desktop, accounts, user input or relayed data.
 static void mapped_link(const string& server, string_view mode) {
-    const bool wan = mode.starts_with("--wan"), sticky = mode.starts_with("--sticky");
+    // A late adapter appears at the answerer, or at the offerer with "-host".
+    const bool late = mode.starts_with("--late-adapter"), late_host = mode == "--late-adapter-host";
+    const bool vanished = mode == "--late-adapter-gone", drop = mode == "--late-adapter-drop";
+    const bool wan = mode.starts_with("--wan"), sticky = late || mode.starts_with("--sticky");
     // The STUN listener answers the checks of both system routes in round one, or
     // only of the one that is then part of the single open pair, or of neither.
-    const bool mesh = mode == "--sticky-mesh", recover = mode == "--wan-recovery";
+    const bool mesh = mode == "--sticky-mesh" || mode == "--late-adapter-mesh";
+    const bool recover = mode == "--wan-recovery";
     const bool dual_answer = mode == "--sticky-dual", no_map = mode == "--sticky-unmapped";
     const bool both = mode == "--sticky", offer_system = mode == "--sticky-mirror",
                answer_system = mode == "--sticky-one";
@@ -72,7 +76,7 @@ static void mapped_link(const string& server, string_view mode) {
     Cipher from_a(b, a.public_key, context, peer, me), from_b(a, b.public_key, context, me, peer);
     using Packet = std::pair<Clock::time_point, string>;
     std::deque<Packet> to_a, to_b;
-    const int total = recover ? 80 : 1;
+    const int total = recover ? 80 : drop ? 2 : 1;
     auto payload = [&](char side, int n) {
         return "J" + std::to_string(n) + string(recover ? 24 * 1024 : 1, side);
     };
@@ -155,11 +159,53 @@ static void mapped_link(const string& server, string_view mode) {
                           (!flag(r, "checkFromStun") || number(r, "afterPeer") < 0);
                });
     };
+    // The third attempt is live, and both old routes of this end, one of them
+    // physical, have sent checks to a mapping.
+    auto checking = [mesh](const Channel& channel) {
+        if (channel.phase() != "checking")
+            return false;
+        const auto info = channel.diagnostics();
+        int pinned = 0;
+        for (const auto& r : info.at("paths")) {
+            if (number(r, mesh ? "added" : "toMapped") <= 0)
+                return false;
+            pinned += flag(r, mesh ? "bound" : "pinned");
+        }
+        return info.at("paths").size() == 2 && pinned == 1 && number(info, "attempt") == 3;
+    };
+    bool added = false;
     // Independent Win32-style timer phases. A shared fast test loop masks skew.
     auto tick_a = Clock::now(), tick_b = tick_a + 37ms;
     while (Clock::now() < end && (from_left < total || from_right < total)) {
         drain(first, to_a, tick_a);
         drain(second, to_b, tick_b);
+        if (late && !added &&
+            (drop ? from_left == 1 && from_right == 1 : checking(first) && checking(second))) {
+            // The new card goes first. Listed last, an answerer's card would get
+            // the extra slot of this same round, which hides a missing budget.
+            auto& changed = late_host ? left : right;
+            auto card = changed.interfaces.front();
+            card.id = "late";
+            card.address = "127.0.0.4";
+            changed.interfaces.insert(changed.interfaces.begin(), card);
+            auto& endpoint = late_host ? first : second;
+            endpoint.configure(changed, IceChange::network);
+            if (drop) {
+                check(first.direct() && second.direct() && number(first.diagnostics(), "round") == 3,
+                      "a new adapter must not interrupt the working old path");
+                first.interrupt();
+                check(!first.direct() && !first.send("Joffline"), "stop business on link loss");
+            } else {
+                check(checking(endpoint), "a new adapter must not abort a pending physical check");
+                if (vanished) {
+                    changed.interfaces.erase(changed.interfaces.begin());
+                    endpoint.configure(changed, IceChange::network);
+                    check(checking(endpoint), "the original path is still present");
+                }
+            }
+            added = true;
+            std::cout << "Late adapter added during attempt 3" << std::endl;
+        }
         if (first.phase() == "retry" && last != number(first.diagnostics(), "round")) {
             last = number(first.diagnostics(), "round");
             show(first.diagnostics());
@@ -172,7 +218,7 @@ static void mapped_link(const string& server, string_view mode) {
         if (first.phase() == "failed" && second.phase() == "failed")
             break;
         auto wake = std::min(tick_a, tick_b);
-        if (sent < total && first.direct() && second.direct()) {
+        if (sent < total && (!drop || !sent || added) && first.direct() && second.direct()) {
             if (Clock::now() >= due) {
                 if (!sent && recover)
                     std::cout << "Both direct ms="
@@ -193,6 +239,15 @@ static void mapped_link(const string& server, string_view mode) {
     show(first.diagnostics());
     show(second.diagnostics());
     std::cout << "Ordered encrypted messages: " << from_left << "/" << from_right << std::endl;
+    check(!late || added, "the third attempt never checked the old mappings from both ends");
+    if (vanished) {
+        for (const auto* side : {&first, &second})
+            check(side->phase() == "failed" && number(side->diagnostics(), "round") == 3 && !side->direct(),
+                  "a vanished adapter must not renew the budget");
+        check(!sent && !from_left && !from_right, "no payload on blocked routes");
+        std::cout << "PASS: transient adapter, no fourth round" << std::endl;
+        return;
+    }
     check(from_left == total && from_right == total && first.direct() && second.direct(),
           "no two-way mapped path");
     if (sticky)
@@ -211,6 +266,12 @@ static void mapped_link(const string& server, string_view mode) {
         if (recover) {
             check(last == 1 && number(stats, "round") == 2 && number(r, "slot") == 2 && flag(r, "pinned"),
                   "recovery control did not exercise the second round's physical pair");
+        } else if (late) {
+            // Neither an extra slot in round three nor a fourth attempt on the
+            // old budget counts.
+            check(number(stats, "round") == 4 && number(stats, "attempt") == 1 && flag(r, "bound") &&
+                      (mesh || flag(r, "pinned")),
+                  "expected a physical pair in the first attempt of a new budget");
         } else if (sticky) {
             const bool system = channel == &first ? offer_system : (answer_system || no_map);
             check(number(stats, "round") == 2 && last == 1 &&
@@ -233,7 +294,9 @@ int main(int argc, char** argv) {
         if (argc == 3 &&
             (mode == "--crossing" || mode == "--wan" || mode == "--wan-auto" || mode == "--sticky" ||
              mode == "--sticky-one" || mode == "--sticky-mirror" || mode == "--sticky-mesh" ||
-             mode == "--sticky-dual" || mode == "--sticky-unmapped" || mode == "--wan-recovery")) {
+             mode == "--sticky-dual" || mode == "--sticky-unmapped" || mode == "--wan-recovery" ||
+             mode == "--late-adapter" || mode == "--late-adapter-host" || mode == "--late-adapter-gone" ||
+             mode == "--late-adapter-drop" || mode == "--late-adapter-mesh")) {
             mapped_link(argv[2], mode);
             rtcCleanup();
             WSACleanup();
@@ -320,6 +383,27 @@ int main(int argc, char** argv) {
         check(!refreshed.refresh(churn, 12, 12) && !refreshed.refresh(saved, 12, 12),
               "irrelevant changes do not reset checks");
         check(refreshed.refresh(saved, 12, 14), "system route change is relevant");
+        auto extra = refreshed;
+        extra.interfaces = churn;
+        check(!extra.gained_source(refreshed.interfaces, 0),
+              "rename, metric and virtual changes do not renew ICE");
+        extra.interfaces = saved;
+        extra.interfaces[0].ipv6 = "2001:db8:1::6";
+        check(!extra.gained_source(refreshed.interfaces, 0), "temporary IPv6 change is not a new path");
+        extra.interfaces[0].gateway = "10.0.0.1";
+        auto moved = refreshed;
+        check(moved.refresh(extra.interfaces, 12, 12) && moved.gained_source(refreshed.interfaces, 4) &&
+                  !moved.refresh(extra.interfaces, 12, 12),
+              "a new gateway with the same local address is noticed once");
+        auto additional = refreshed;
+        additional.interfaces.push_back({"new", "10.0.1.2", "wifi", "", L"Test", 24});
+        check(additional.gained_source(refreshed.interfaces, 4) &&
+                  !additional.gained_source(refreshed.interfaces, 6) &&
+                  !refreshed.gained_source(additional.interfaces, 4),
+              "only a new, compatible adapter can renew a pending check");
+        additional.policy = "eth";
+        check(!additional.gained_source(refreshed.interfaces, 4),
+              "an unselected adapter cannot renew pinned ICE");
         refreshed.policy = "eth";
         check(!refreshed.refresh(churn, 14, 12), "a pinned path ignores other routes");
         saved[0].address = "10.0.0.8";
@@ -330,6 +414,8 @@ int main(int argc, char** argv) {
         auto v4only = dual;
         v4only.interfaces.front().ipv6.clear();
         check(v4only.single_family() == 4, "IPv4-only system route");
+        check(dual.gained_source(v4only.interfaces, 0) && !dual.gained_source(v4only.interfaces, 4),
+              "a newly available family must be usable by the peer");
         auto v6only = dual;
         v6only.interfaces.front().address.clear();
         check(v6only.single_family() == 6, "IPv6-only system route");

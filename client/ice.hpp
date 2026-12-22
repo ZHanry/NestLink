@@ -39,6 +39,7 @@ struct IceOptions {
     string interface_kind(const string& address) const;
     unsigned route_index() const;
     bool refresh(std::vector<Interface> current, unsigned old_route, unsigned new_route);
+    bool gained_source(std::span<const Interface> previous, int peer_family) const;
     int single_family() const;
 };
 

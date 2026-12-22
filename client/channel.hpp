@@ -52,6 +52,7 @@ private:
     std::atomic<int> frame_ms{-1}, measured_rtt{-1};
     std::atomic<bool> desktop_changes{};
     IceOptions options;
+    std::vector<Interface> original_interfaces;
     std::array<std::shared_ptr<Route>, 3> routes;
     bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{};
     int generation{}, tries{}, peer_count{1}, peer_family{};
@@ -61,7 +62,8 @@ private:
     bool hardware_video{}, viewer_video{};
     Clock::time_point began{}, last_candidate{}, next{}, choose{}, announce{}, last_request{}, healthy{};
     void retire(int keep = -1);
-    void retry(const string& why, bool immediate = false);
+    bool new_source() const;
+    void retry(string why, bool immediate = false);
     void start_round();
     bool signal(Json event);
     void accept(const Json& event);

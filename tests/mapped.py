@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 @contextlib.contextmanager
 def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None, echo=(),
-                     first_sockets=4, no_map=False, remap_role=None, strict=False):
+                     first_sockets=4, no_map=False, remap_role=None, strict=False, limit=16, initial_pair=None):
     # `remap_role` names the one peer whose every socket has another port towards
     # its peer than towards STUN: True is ICE-CONTROLLING (the host), False is
     # ICE-CONTROLLED (the viewer). Unlike `changed`, STUN order does not matter.
@@ -25,7 +25,8 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
     # the offerer and the answerer. 127.0.0.1 is the system route of either peer.
     # Nothing passes in round one. There the STUN listener answers the checks of
     # the system routes in `echo` (True is the offerer's, False the answerer's).
-    allowed = {"127.0.0.1", "127.0.0.2", "127.0.0.3"} if pair else {"127.0.0.1"}
+    # `limit` caps the translator's sockets. Those of earlier rounds still count.
+    allowed = {"127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4"} if pair else {"127.0.0.1"}
 
     def binding(packet):
         return len(packet) >= 20 and packet[:2] == b"\x00\x01" and packet[4:8] == b"\x21\x12\xa4\x42"
@@ -118,7 +119,7 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
                         if not binding(packet):
                             continue
                         if sender not in inside:
-                            if len(outside) >= 16:
+                            if len(outside) >= limit:
                                 continue
                             mapped = listen()
                             inside[sender] = mapped
@@ -154,7 +155,7 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
                             link = (sender[0], peer[0]) if roles[sender] else (peer[0], sender[0])
                             if sender not in early:
                                 result.tried.add(link)
-                            if sender in early or link != pair:
+                            if sender in early or link not in (pair, initial_pair):
                                 # Not an attempt: nothing left towards the other peer.
                                 result.blocked += 1
                                 if sender in early and role is not None:
@@ -224,6 +225,13 @@ if __name__ == "__main__":
               "sticky-mesh": (set(), ("127.0.0.2", "127.0.0.3")),
               "sticky-dual": (set(), ("127.0.0.2", "127.0.0.3")),
               "sticky-unmapped": (set(), ("127.0.0.2", "127.0.0.1"))}
+    # In the third attempt one end gets a new first adapter, 127.0.0.4: the viewer,
+    # or the host in "-host". The only open pair needs it, so the old attempts fail.
+    late = {"late-adapter": ("127.0.0.2", "127.0.0.4"),
+            "late-adapter-host": ("127.0.0.4", "127.0.0.3"),
+            "late-adapter-gone": ("127.0.0.2", "127.0.0.4"),
+            "late-adapter-drop": ("127.0.0.2", "127.0.0.4"),
+            "late-adapter-mesh": ("127.0.0.2", "127.0.0.4")}
     # The remapped peer (True is the host) and whether the filter is strict. Each
     # strict mode differs from its remap mode in nothing but that filter.
     one_sided = {"remap-host": (True, False), "remap-viewer": (False, False),
@@ -231,7 +239,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
     parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise", "crossing",
-                                           *sticky, *one_sided), default="normal")
+                                           *sticky, *late, *one_sided), default="normal")
     args = parser.parse_args()
     if args.mode == "crossing":
         with translated_ports(crossing=True) as lab:
@@ -261,6 +269,30 @@ if __name__ == "__main__":
             assert lab.tried == expected
             assert lab.count == first_sockets + 2 * len(expected)
             assert lab.links == {pair, pair[::-1]}
+        raise SystemExit(0)
+    if args.mode in late:
+        pair = late[args.mode]
+        # The old attempts use 4 + 6 + 4 sockets. A viewer's change may add one
+        # slot (2) to the third. Each new attempt uses 6, so three fit in the limit.
+        # For the drop control, let the old physical pair connect in attempt 3.
+        initial = ("127.0.0.2", "127.0.0.3") if args.mode == "late-adapter-drop" else None
+        with translated_ports(pair=pair, limit=34, first_sockets=10 if initial else 4,
+                              initial_pair=initial) as lab:
+            test = subprocess.run([args.exe, "--" + args.mode, f"127.0.0.1:{lab.port}"], timeout=86)
+            print("Sockets", lab.count, "pairs tried after round one", sorted(lab.tried),
+                  "forwarded", sorted(lab.links), flush=True)
+            test.check_returncode()
+            old = {(a, b) for a in ("127.0.0.1", "127.0.0.2") for b in ("127.0.0.1", "127.0.0.3")}
+            if args.mode == "late-adapter-gone":
+                assert lab.tried == old and not lab.forwarded and 14 <= lab.count <= 16
+                raise SystemExit(0)
+            if initial:
+                assert lab.links == {initial, initial[::-1], pair, pair[::-1]}
+            else:
+                assert lab.tried == old | {pair}
+                assert lab.links == {pair, pair[::-1]}
+            # Exactly one new attempt, and no other extra sockets.
+            assert 20 <= lab.count <= (20 if args.mode == "late-adapter-host" else 22)
         raise SystemExit(0)
     target = urlsplit(os.environ["NESTLINK_TEST_URL"])
     assert target.scheme == "http" and target.hostname == "127.0.0.1"

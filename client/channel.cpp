@@ -340,9 +340,14 @@ void Channel::configure(const IceOptions& settings, IceChange change) {
     // Keep a working bind on family changes, but tell the offerer which
     // families and how many paths the next round can use. Signal outside
     // the inbox lock, and ignore mere address churn on other adapters.
-    if (keep_socket)
+    if (keep_socket) {
         restart = !offer && (options.single_family() != settings.single_family() ||
                              options.paths().size() != settings.paths().size());
+        // Keep the original sources until we need a new round. A network
+        // that appeared and disappeared in the meantime earns no attempts.
+        if (original_interfaces.empty())
+            original_interfaces = std::move(options.interfaces);
+    }
     options = settings;
     if (!started || stopped || !restart)
         return;
@@ -491,7 +496,8 @@ void Channel::start_round() {
         return;
     retire();
     ++generation;
-    ++tries;
+    if (++tries == 1)
+        original_interfaces.clear();
     measured_rtt = -1;
     probed = {};
     stage = "gathering";
@@ -519,15 +525,25 @@ void Channel::start_round() {
     }
 }
 
-void Channel::retry(const string& why, bool immediate) {
+bool Channel::new_source() const {
+    return !original_interfaces.empty() && options.gained_source(original_interfaces, peer_family);
+}
+
+void Channel::retry(string why, bool immediate) {
+    if (!immediate && new_source()) {
+        why = "network";
+        immediate = true;
+    }
     if (stage != "retry" && stage != "failed")
         last_stage = stage;
     previous = diagnostics();
     reason = why;
     auto now = Clock::now();
     retire();
-    if (immediate || (healthy != Clock::time_point{} && now - healthy >= 20s))
+    if (immediate || (healthy != Clock::time_point{} && now - healthy >= 20s)) {
         tries = 0;
+        original_interfaces.clear();
+    }
     healthy = began = choose = announce = {};
     stage = tries >= attempt_limit ? "failed" : "retry";
     auto delay = immediate ? 0s : tries <= 1 ? 2s : 5s;
@@ -535,7 +551,10 @@ void Channel::retry(const string& why, bool immediate) {
         signal({{"op", "retry"}, {"reason", why}});
     } else {
         next = stage == "failed" ? Clock::time_point::max() : now + delay;
-        signal({{"op", "pause"}, {"reason", why}, {"final", stage == "failed"}});
+        signal({{"op", "pause"},
+                {"reason", why},
+                {"family", options.single_family()},
+                {"final", stage == "failed"}});
     }
 }
 
@@ -550,7 +569,7 @@ void Channel::accept(const Json& event) {
         peer_ready = true;
         peer_family = offered_family;
         if (offer) {
-            signal({{"op", "ready"}});
+            signal({{"op", "ready"}, {"family", options.single_family()}});
             if (options.paths().empty())
                 signal({{"op", "paths"}, {"count", 0}, {"reason", "interface"}});
         }
@@ -625,6 +644,13 @@ void Channel::accept(const Json& event) {
         return;
     }
     if (!offer && op == "pause" && id >= generation) {
+        // Often the offerer ends the round first. Report the new source
+        // before retiring the old sockets, including after a final pause.
+        peer_family = offered_family;
+        if (id == generation && new_source()) {
+            retry("network", true);
+            return;
+        }
         if (began != Clock::time_point{})
             previous = diagnostics();
         retire();
@@ -643,6 +669,8 @@ void Channel::accept(const Json& event) {
             generation = id;
             probed = {};
             tries = std::clamp(number(event, "try"), 1, 9999);
+            if (tries == 1)
+                original_interfaces.clear();
             last_candidate = began = now;
             choose = announce = {};
             stage = "gathering";
