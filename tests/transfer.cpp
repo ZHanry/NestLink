@@ -16,7 +16,12 @@ struct Scratch {
 
     ~Scratch() {
         std::error_code error;
-        fs::remove_all(dir, error);
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            fs::remove_all(dir, error);
+            if (error.value() != ERROR_SHARING_VIOLATION)
+                break;
+            std::this_thread::sleep_for(15ms);
+        }
     }
 };
 
@@ -52,8 +57,10 @@ void copy(const std::shared_ptr<Transfer>& out, const wstring& destination) {
 int main() {
     try {
         Scratch test;
-        auto input = test.dir / L"测试.bin", output = test.dir / L"copy.bin";
+        auto input = test.dir / L"测试.bin";
         for (auto n : {0, 1, 32768, 541237}) {
+            // A scanner can still be reading the last completed download.
+            auto output = test.dir / (L"接收" + std::to_wstring(n) + L".bin");
             auto data = string(n, 'z');
             std::ofstream(input, std::ios::binary).write(data.data(), data.size());
             copy(Transfer::send_file(input.wstring()), output.wstring());
@@ -63,8 +70,28 @@ int main() {
             }
             auto t = Transfer::offer(Transfer::send_file(input.wstring())->description());
             check(!t->accept(output.wstring()), "overwriting an existing file");
-            check(fs::exists(output.wstring() + L":Zone.Identifier"), "Windows security zone");
-            fs::remove(output);
+            {
+                std::ifstream zone(fs::path(output.wstring() + L":Zone.Identifier"), std::ios::binary);
+                check(string(std::istreambuf_iterator<char>(zone), {}) == "[ZoneTransfer]\r\nZoneId=3\r\n",
+                      "Windows security zone");
+            }
+        }
+        {
+            // A local file can appear between accepting an offer and the last chunk.
+            auto other = test.dir / L"同名.bin";
+            auto offer = Transfer::send_file(input.wstring())->description();
+            offer["size"] = 3;
+            auto receiver = Transfer::offer(offer);
+            check(receiver->accept(other.wstring()), "accept unused name");
+            std::ofstream(other, std::ios::binary) << "keep";
+            check(receiver->receive(string(4, 0) + "new") < 0 && !receiver->done(), "no replacement");
+            receiver.reset();
+            {
+                std::ifstream stream(other, std::ios::binary);
+                check(string(std::istreambuf_iterator<char>(stream), {}) == "keep" &&
+                          !fs::exists(other.wstring() + L":Zone.Identifier"),
+                      "preserve existing file and metadata");
+            }
         }
         copy(Transfer::send_text("你好，NestLink！" + string(40000, ' ')), L"");
         check(!Transfer::send_text(string(70000, 'a')) && !Transfer::send_text(string("a\0b", 3)),
@@ -75,6 +102,7 @@ int main() {
             check_name["name"] = bad;
             check(!Transfer::offer(check_name), "unsafe offered name");
         }
+        const auto output = test.dir / L"unfinished.bin";
         {
             auto incoming = Transfer::offer(offer);
             check(incoming->accept(output.wstring()), "partial");
@@ -99,9 +127,9 @@ int main() {
                   "reordered bytes");
             check(sender->reply(65536, send) && sender->done(), "cumulative ack");
         }
-        check(!fs::exists(output) &&
-                  std::distance(fs::directory_iterator(test.dir), fs::directory_iterator()) == 1,
-              "partial file cleanup");
+        check(!fs::exists(output), "cancelled download must not be published");
+        for (const auto& entry : fs::directory_iterator(test.dir))
+            check(entry.path().extension() != L".part", "partial file cleanup");
         std::cout << "PASS: explicit accept, Unicode, empty and multi-block files, MOTW, no overwrite and "
                      "cancel\n";
     } catch (const std::exception& e) {

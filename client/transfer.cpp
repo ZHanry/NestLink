@@ -1,6 +1,8 @@
 
 #include "transfer.hpp"
+#include <cstring>
 #include <filesystem>
+#include <new>
 
 namespace nl::win {
 namespace {
@@ -24,17 +26,38 @@ bool selected_file(const wstring& path) {
 }
 
 bool mark_internet(const wstring& path) {
-    Handle zone(CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                            FILE_ATTRIBUTE_NORMAL, nullptr));
+    Handle zone(CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_WRITE, FILE_SHARE_DELETE, nullptr,
+                            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!zone)
         return false;
     constexpr char data[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
     DWORD count{};
-    return WriteFile(zone.value, data, sizeof(data) - 1, &count, nullptr) && count == sizeof(data) - 1;
+    return WriteFile(zone.value, data, sizeof(data) - 1, &count, nullptr) && count == sizeof(data) - 1 &&
+           FlushFileBuffers(zone.value);
+}
+
+// Keep the original file locked until the download is marked and published.
+// Closing it before renaming allows another opener to block the final move.
+bool publish(HANDLE file, const wstring& partial, const wstring& destination) {
+    if (destination.size() > 32767 || !FlushFileBuffers(file) || !mark_internet(partial))
+        return false;
+    const DWORD length = static_cast<DWORD>(destination.size() * sizeof(wchar_t));
+    const DWORD bytes = static_cast<DWORD>(sizeof(FILE_RENAME_INFO)) + length;
+    auto buffer = std::make_unique<std::byte[]>(bytes);
+    auto* info = new (buffer.get()) FILE_RENAME_INFO{};
+    info->ReplaceIfExists = FALSE;
+    info->FileNameLength = length;
+    std::memcpy(info->FileName, destination.data(), length);
+    return SetFileInformationByHandle(file, FileRenameInfo, info, bytes);
 }
 } // namespace
 
 Transfer::~Transfer() {
+    if (file && !partial.empty()) {
+        FILE_DISPOSITION_INFO discard{TRUE};
+        if (SetFileInformationByHandle(file.value, FileDispositionInfo, &discard, sizeof(discard)))
+            partial.clear();
+    }
     file.reset();
     if (!partial.empty())
         DeleteFileW(partial.c_str());
@@ -104,8 +127,8 @@ bool Transfer::accept(const wstring& path) {
         if (!selected_file(path) || GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
             return false;
         auto tmp = path + L".nestlink-" + random_name() + L".part";
-        file = Handle(CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
-                                  nullptr));
+        file = Handle(CreateFileW(tmp.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!file)
             return false;
         partial = std::move(tmp);
@@ -215,11 +238,10 @@ bool Transfer::append(string_view data) {
             if (text.find('\0') != string::npos || wide(text).empty())
                 return false;
         } else {
-            file.reset();
-            if (!mark_internet(partial) ||
-                !MoveFileExW(partial.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH))
+            if (!publish(file.value, partial, destination))
                 return false;
             partial.clear();
+            file.reset();
         }
         complete = true;
     }
