@@ -1,4 +1,4 @@
-# NestLink 2.5.0 RC 5 安装与使用
+# NestLink 2.5.0 RC 6 安装与使用
 
 [首次部署](#首次部署) · [远控](#远程控制) · [穿透](#内网穿透) · [组网](#虚拟组网) · [排查](#排查与卸载)
 
@@ -21,24 +21,24 @@ Windows 端需要能访问控制台的 HTTPS 和长连接。端到端直连还�
 
 ### 全新安装
 
-**RC 5 需要全新安装。** 请先备份已有部署和网关配置。Ubuntu 使用独立的空白环境，已有其他版本的程序、配置或数据目录时安装程序会停止。Windows 先从托盘退出并卸载其他版本。使用同一候选版重新建立账号、登记设备、授权、分享和组网。RC 1 的受保护网站不会自动公开。
+**RC 6 需要全新安装。** 请先备份已有部署和网关配置。Ubuntu 使用独立的空白环境，已有其他版本的程序、配置或数据目录时安装程序会停止。Windows 先从托盘退出并卸载其他版本。使用同一候选版重新建立账号、登记设备、授权、分享和组网。RC 1 的受保护网站不会自动公开。
 
 在线安装需要 curl、Python 3 和到 GitHub API 及其下载站点的 HTTPS 连接。确认域名和入站端口后，在空目录执行以下命令。使用自管代理时先看[自有网关](#自有网关)。
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v2.5.0-rc.5' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v2.5.0-rc.6' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 脚本按 GitHub Release 的 SHA-256 校验服务端包后再解压。已完成在线安装可直接[登录控制台](#首次登录)。
 
 ### 核对文件并安装
 
-也可以从 [2.5.0 RC 5 发布页](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.5) 下载对应平台的安装包和 [NestLink-2.5.0-rc.5-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.5/NestLink-2.5.0-rc.5-SHA256SUMS.txt)。在只放有服务端安装包和清单的目录，可运行 `sha256sum --check --ignore-missing NestLink-2.5.0-rc.5-SHA256SUMS.txt` 并确认该压缩包显示 `OK`。Windows 用 `Get-FileHash .\NestLink-2.5.0-rc.5-windows-x64-setup.exe` 对照清单。摘要可用来发现文件变化，需要独立确认文件来源。Windows 安装程序未做发行者代码签名。
+也可以从 [2.5.0 RC 6 发布页](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.6) 下载对应平台的安装包和 [NestLink-2.5.0-rc.6-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.6/NestLink-2.5.0-rc.6-SHA256SUMS.txt)。在只放有服务端安装包和清单的目录，可运行 `sha256sum --check --ignore-missing NestLink-2.5.0-rc.6-SHA256SUMS.txt` 并确认该压缩包显示 `OK`。Windows 用 `Get-FileHash .\NestLink-2.5.0-rc.6-windows-x64-setup.exe` 对照清单。摘要可用来发现文件变化，需要独立确认文件来源。Windows 安装程序未做发行者代码签名。
 
 将已校验的服务端压缩包放在空目录中，执行以下命令。使用容器网关、自定义证书策略或其他代理时请看[自有网关](#自有网关)。
 
 ~~~sh
-tar -xzf NestLink-2.5.0-rc.5-server.tar.gz && sudo bash NestLink-2.5.0-rc.5-server/install.sh console.example.com
+tar -xzf NestLink-2.5.0-rc.6-server.tar.gz && sudo bash NestLink-2.5.0-rc.6-server/install.sh console.example.com
 ~~~
 
 安装程序会检查包内文件，选用本机架构，安装所需依赖，接入系统 Caddy，并以独立的 `nestlink` 账户启动系统服务。相同版本、域名和网关模式下可重复执行。发现已有其他部署或 Caddy 文件与运行状态不一致时会停止。
@@ -91,14 +91,14 @@ tar -xzf NestLink-2.5.0-rc.5-server.tar.gz && sudo bash NestLink-2.5.0-rc.5-serv
 
 ### 直连与代理
 
-远控和组网只使用直连。双方在身份验证后交换候选地址，选中可达的候选对并验证数据通道的双向心跳。直连前及断线时，服务器不会中继画面、输入、文字、文件或虚拟网卡数据。连续失败最多尝试三轮，间隔约 2 秒、5 秒。最后一轮会尝试让双方接近同时向对方的公网 IPv4 映射地址发起检查。这个过程自动进行。局域网地址与 IPv6 候选无需等待。换网或手动重试可重新协商。恢复时重新授权键鼠并请求关键帧。
+远控和组网只使用直连。双方在身份验证后交换候选地址，选中可达的候选对并验证数据通道的双向心跳。直连前及断线时，服务器不会中继画面、输入、文字、文件或虚拟网卡数据。连续失败最多尝试三轮，间隔约 2 秒、5 秒。最后一轮会尝试让双方接近同时向对方的公网 IPv4 映射地址发起检查。这个过程自动进行。局域网地址与 IPv6 候选无需等待。新出口出现时，仍可用的物理路径会继续检查。若这一轮未成功，客户端会重新评估可用出口。手动重试也可重新协商。恢复时重新授权键鼠并请求关键帧。
 
 在 Windows「账号设置 → 直连设置」选择本机策略，同时影响远控和虚拟组网。设置按服务器、账号和设备保存。网页遵循浏览器的 WebRTC 和网络策略。
 
 | 模式 | 适用情况 |
 | --- | --- |
 | 跟随系统 | 使用系统 IP 路由，不主动指定物理网卡。仅有 HTTP 代理时，UDP 仍可能直出。 |
-| 多网卡择优 | 默认选项。每轮同时探测系统路径和最多两条物理网卡路径，按实测往返耗时择优。有公网 IPv6 时可单独尝试 IPv6。更多地址会在后续轮次轮换。 |
+| 多网卡择优 | 默认选项。每轮同时探测系统路径和最多两条物理网卡路径，按实测往返耗时择优。有公网 IPv6 时可单独尝试 IPv6。更多地址会在后续轮次轮换。两端都使用 Windows 时，客户端也会尝试在空闲或重复的位置补测物理 IPv4 配对。 |
 | 指定网卡 | 只从所选 WLAN、有线、VPN 或 TUN 接口尝试直连。网卡有 IPv4 和公网 IPv6 时可同时尝试，网卡不可用时请恢复网卡或重新选择。 |
 
 **多网卡择优和指定物理网卡可能绕过代理，向对端和 STUN 服务显示真实 IP。** 遇到 Fake-IP 时，客户端可使用服务器提供的 STUN 公网 IPv4。浏览器可能受 WebRTC 策略限制。网络禁止双方直接互访时请停用远控和组网。无须关闭防火墙。
@@ -117,6 +117,7 @@ tar -xzf NestLink-2.5.0-rc.5-server.tar.gz && sudo bash NestLink-2.5.0-rc.5-serv
 - 双方 STUN 都显示「已获映射」只说明探测服务器可达。若双方已添加候选、始终未选中候选对且检查没有回应，请核对浏览器网络策略、防火墙及路由。可以将一端换到手机热点后重试。某些 NAT 组合无法建立直连。
 - 浏览器可能不提供网卡类别。需要定位问题时，双方在同一轮点「复制脱敏诊断」，同时记下时间与所用网络。内容省略原始地址、设备标识、凭据和会话描述。服务器的 `NestLink path` 日志按单次连接汇总端点上报的阶段和数量，不能据此认定画面已到达。
 - 复制的明细按路径列出双方可见的 IPv4、IPv6 候选数、因地址类型不匹配跳过的数量、检查尝试、收到的请求和成功响应。浏览器可能用本地名称隐藏地址。RC 3 只统计可与已交换或选中端点关联的网络库事件，可能漏掉临时端口。缺少可靠计数时，面板显示「—」，日志显示 `-1`。
+- 如果看到对端检查收到了来自 STUN 服务地址的回复，客户端已忽略这类回复。它无法证明对方收到了数据。请保留同一会话两端的脱敏诊断，无需关闭防火墙或更改代理。详见[如何对照直连诊断](acceptance.md#如何对照直连诊断)。
 - Windows 端会区分系统接受发送、收到数据包、校验通过和最终提名。收包数排除了 STUN 映射服务的回应，仍可能含无关数据。系统接受发送仅表示本机调用成功。两端均选中候选对且有双向收发，才能确认直连。「已协调发起检查」只表示安排了本轮发包时间。公网映射地址相同或候选位于同一网段也不能单独证明互通。不同地点的路由器可能使用相同的内网网段。
 - 若多条路径都已提名，以「已选用」和实际双向收发判断所走路径。两端都没有收到响应时，先在同一局域网对照，再只换一端到手机热点，保持另一端和账号不变。记录时间、代理开关和网络环境。不要关闭防火墙。
 
@@ -220,7 +221,7 @@ tar -xzf NestLink-2.5.0-rc.5-server.tar.gz && sudo bash NestLink-2.5.0-rc.5-serv
 默认安装会核对系统 Caddy 的配置和运行状态，备份原文件后验证并平滑加载。要保留完全自管的代理，可解压服务端安装包后运行下列命令。
 
 ~~~sh
-sudo bash NestLink-2.5.0-rc.5-server/install.sh --external console.example.com
+sudo bash NestLink-2.5.0-rc.6-server/install.sh --external console.example.com
 ~~~
 
 外部模式只安装服务端。将 `/etc/nestlink/global.caddy` 和 `/etc/nestlink/sites.caddy` 的只读权限限于运行网关的账户。使用 Caddy 时将全局片段导入已有全局选项块，站点片段放到块外。没有全局选项时可按以下结构添加。
