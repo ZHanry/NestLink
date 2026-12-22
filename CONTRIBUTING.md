@@ -99,6 +99,10 @@ python -B tests/browser.py
 python -B tests/network_link.py "$bin/desktop_tests.exe"
 python -B tests/mapped.py "$bin/desktop_tests.exe"
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode remap
+foreach ($mode in 'remap-viewer', 'strict-viewer', 'remap-host', 'strict-host') {
+    python -B tests/mapped.py "$bin/desktop_tests.exe" --mode $mode
+    if ($LASTEXITCODE) { throw "Mapped UDP control failed ($mode)" }
+}
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode delayed
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode noise
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode symmetric
@@ -133,6 +137,8 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 | `--legacy-cache --interrupt` | 带有旧浏览器设置时仍能直连，断开后停止业务，验证重新协商。 |
 
 用 `NESTLINK_TEST_SOFTWARE=1` 强制合成视频源使用软件编码。仅在允许物理直出的测试环境使用多网卡选项。测试页将 `console.localhost` 映射到临时网关，保留浏览器代理设置。[端口转换测试](tests/mapped.py) 只绑定并转发回环地址。默认模式测试双方端口映射不变、互相发包后允许返回。`remap` 模拟一端对 STUN 与对端使用不同的源端口，另一端允许从同地址的新端口返回，预期选中对端反射候选。`symmetric` 模拟两端均按目的端改变映射，拒绝来自其他目的端的流量。`blocked` 仅允许 STUN。后两种模式均需三轮停止，信令中没有业务负载。本机模拟无法覆盖两个独立的公网 NAT。
+
+用 `remap-viewer` 与 `strict-viewer` 固定控制端换端口，用 `remap-host` 与 `strict-host` 固定被控端换端口。每轮根据 ICE 检查中的角色区分两端，避免首个 STUN 请求的先后影响测试。每对只改变接收条件。前者允许同一对端从新端口返回，须在另一端确认 `prflx`、提名和双向加密数据。后者只允许曾发往的确切端口。须逐轮验证两个方向都发起检查、原条件下可通过的包被严格条件拦下、第三轮停止且没有业务转发。两端都不能先向尚未获知的映射端口发包。对成功用例可额外设置 `NESTLINK_SOAK_SECONDS=45` 对照合成视频及反向输入，完成后清除此变量。
 
 `tests/channel.cpp` 使用 IPv4、IPv6 回环分别核对双向检查计数、绑定、提名及收发。用 `& "$bin/channel_tests.exe" --self` 在本机物理 IPv4 地址上跑双端自测，只向本机地址发包。它不能证明两台机器之间的可达性。[计数代码](client/rtc/probe.c) 按套接字区分映射服务器、其他来源、不同端口和有效检查。`delayed` 模拟往返约 210 毫秒的数据路径，`noise` 验证无关来包不会计为检查响应。`tests/gateway.py` 在临时网络环境中先复现内部代理 Host 错误，验证只修改授权请求的 Host 后平滑加载，核对有效网站、未启用网站和公网入口。
 

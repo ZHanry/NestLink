@@ -15,7 +15,12 @@ from types import SimpleNamespace
 
 @contextlib.contextmanager
 def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None, echo=(),
-                     first_sockets=4, no_map=False):
+                     first_sockets=4, no_map=False, remap_role=None, strict=False):
+    # `remap_role` names the one peer whose every socket has another port towards
+    # its peer than towards STUN: True is ICE-CONTROLLING (the host), False is
+    # ICE-CONTROLLED (the viewer). Unlike `changed`, STUN order does not matter.
+    # With `strict` a mapping accepts only the exact ports its owner has sent to.
+    # Otherwise anything from a peer that its owner has sent to is accepted.
     # `pair` is the only route open from round two on, as the source addresses of
     # the offerer and the answerer. 127.0.0.1 is the system route of either peer.
     # Nothing passes in round one. There the STUN listener answers the checks of
@@ -63,6 +68,11 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
         result.echoed, result.decoys = set(), set()
         # Pairs checked after round one (offerer first), and directions that passed.
         result.tried, result.links = set(), set()
+        # Evidence by socket, as (sender, peer): attempted, forwarded, and those
+        # where the peer had contacted the sender but never the port it sent from.
+        result.attempted, result.passed, result.address_only = attempted, set(), set()
+        result.roles, result.role_changes, result.unlearned = roles, 0, 0
+        contacted = set()  # (sender, exact mapped socket it sent to)
         stop = threading.Event()
 
         def translate():
@@ -90,6 +100,8 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
                     outgoing.clear()
                     server_only.clear()
                     attempted.clear()
+                    contacted.clear()
+                    result.passed.clear()
                     result.expire.clear()
                 while due and due[0][0] <= time.monotonic():
                     _, sock, data, peer = due.popleft()
@@ -126,14 +138,19 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
                         reply(packet[4:20], sender)
                     elif sender in inside and outside[incoming] != sender:
                         peer = outside[incoming]
-                        if pair:
+                        if pair or remap_role is not None:
                             role = controlling(packet)
-                            if role is not None:
-                                roles.setdefault(sender, role)
+                            if role is not None and roles.setdefault(sender, role) is not role:
+                                result.role_changes += 1
                             if sender not in roles:
                                 # Whatever comes before a socket's first check is not ICE.
                                 result.blocked += 1
                                 continue
+                        if remap_role is not None and roles[sender] is remap_role:
+                            # Done before this packet counts as an attempt, so the
+                            # STUN-facing mapping is never open to the peer.
+                            server_only.add(inside[sender])
+                        if pair:
                             link = (sender[0], peer[0]) if roles[sender] else (peer[0], sender[0])
                             if sender not in early:
                                 result.tried.add(link)
@@ -154,7 +171,12 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
                         if sender not in outgoing and inside[sender] in server_only:
                             outgoing[sender] = listen()
                             outside[outgoing[sender]] = sender
+                        source = outgoing.get(sender, inside[sender])
+                        if incoming is not inside[peer] and (peer, sender) not in result.passed:
+                            # Neither signaled as a candidate nor learned from a datagram.
+                            result.unlearned += 1
                         attempted.add((sender, peer))
+                        contacted.add((sender, incoming))
                         if crossing:
                             first = (sender, peer) not in first_check
                             sent = first_check.setdefault((sender, peer), time.monotonic())
@@ -168,8 +190,14 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
                                 (peer, sender) not in attempted):
                             result.blocked += 1
                             continue
-                        deliver(outgoing.get(sender, inside[sender]), packet, peer)
+                        if (peer, source) not in contacted:
+                            result.address_only.add((sender, peer))
+                            if strict:
+                                result.blocked += 1
+                                continue
+                        deliver(source, packet, peer)
                         result.forwarded += 1
+                        result.passed.add((sender, peer))
                         result.links.add((sender[0], peer[0]))
 
         worker = threading.Thread(target=translate, daemon=True)
@@ -196,10 +224,14 @@ if __name__ == "__main__":
               "sticky-mesh": (set(), ("127.0.0.2", "127.0.0.3")),
               "sticky-dual": (set(), ("127.0.0.2", "127.0.0.3")),
               "sticky-unmapped": (set(), ("127.0.0.2", "127.0.0.1"))}
+    # The remapped peer (True is the host) and whether the filter is strict. Each
+    # strict mode differs from its remap mode in nothing but that filter.
+    one_sided = {"remap-host": (True, False), "remap-viewer": (False, False),
+                 "strict-host": (True, True), "strict-viewer": (False, True)}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
     parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise", "crossing",
-                                           *sticky), default="normal")
+                                           *sticky, *one_sided), default="normal")
     args = parser.parse_args()
     if args.mode == "crossing":
         with translated_ports(crossing=True) as lab:
@@ -232,17 +264,35 @@ if __name__ == "__main__":
         raise SystemExit(0)
     target = urlsplit(os.environ["NESTLINK_TEST_URL"])
     assert target.scheme == "http" and target.hostname == "127.0.0.1"
+    remap_role, strict = one_sided.get(args.mode, (None, False))
     with translated_ports({"remap": 1, "symmetric": 16}.get(args.mode, 0),
                           delay=.105 if args.mode == "delayed" else 0,
-                          noise=args.mode == "noise") as mapped:
+                          noise=args.mode == "noise", remap_role=remap_role, strict=strict) as mapped:
         if args.mode == "blocked":
             mapped.block_peers.set()
         fixture = {**os.environ, "NESTLINK_TEST_MAPPING_PORT": str(mapped.port), "NESTLINK_TEST_NAT": args.mode}
         subprocess.run([args.exe], check=True, timeout=90, env=fixture)
-        assert mapped.count >= 2 and mapped.blocked > 0
-        if args.mode in ("blocked", "symmetric"):
-            assert mapped.count >= 6 and not mapped.forwarded
-            print("PASS: two native peers, no UDP path, bounded rounds and no application traffic", args.mode)
+    # The translator has stopped, so its evidence is final.
+    assert mapped.count >= 2 and mapped.blocked > 0
+    if remap_role is not None:
+        # One pair of sockets per round, the remapped peer first. The two sets are
+        # equal only if both ends of each pair sent checks, in opposite roles.
+        pairs = {(s, p) for s, p in mapped.attempted if mapped.roles[s] is remap_role}
+        replies = {(p, s) for s, p in mapped.attempted if mapped.roles[s] is not remap_role}
+        passed = pairs & mapped.passed
+        print("Socket pairs", len(pairs), "tried both ways", len(pairs & replies), "address-only match",
+              len(mapped.address_only), "passed", len(passed), "role changes", mapped.role_changes,
+              "unlearned ports", mapped.unlearned, flush=True)
+        assert pairs and pairs == replies and not mapped.role_changes and not mapped.unlearned
+        if strict:
+            # In every round the address-only filter would have let a check in.
+            assert len(pairs) == 3 and mapped.address_only == pairs
         else:
-            assert mapped.forwarded > 0
-            print("PASS: two native WebRTC endpoints with mapped-only candidates and bidirectional UDP", args.mode)
+            assert passed and passed <= mapped.address_only
+            assert {(p, s) for s, p in passed} <= mapped.passed
+    if strict or args.mode in ("blocked", "symmetric"):
+        assert mapped.count >= 6 and not mapped.forwarded
+        print("PASS: two native peers, no UDP path, bounded rounds and no application traffic", args.mode)
+    else:
+        assert mapped.forwarded > 0
+        print("PASS: two native WebRTC endpoints with mapped-only candidates and bidirectional UDP", args.mode)

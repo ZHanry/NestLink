@@ -20,6 +20,11 @@ string setting(const wchar_t* key) {
     return n && n < 1024 ? utf8(wstring_view(value, n)) : "";
 }
 
+// Simulated mappings that must leave the two peers without a direct path.
+bool no_path(string_view nat) {
+    return nat == "blocked" || nat == "symmetric" || nat == "strict-host" || nat == "strict-viewer";
+}
+
 Profile test_device(const Endpoint& ep, const string& user) {
     Profile device;
     device.user = user;
@@ -176,7 +181,7 @@ struct DirectCall {
         host.begin(true, options);
         viewer.begin(false, options);
         auto nat = setting(L"NESTLINK_TEST_NAT");
-        bool blocked = host_signals && (nat == "blocked" || nat == "symmetric");
+        bool blocked = host_signals && no_path(nat);
         auto deadline = Clock::now() + (blocked || recover_mapping ? 78s : 18s);
         while (Clock::now() < deadline && (!host.direct() || !viewer.direct())) {
             pump();
@@ -205,7 +210,8 @@ struct DirectCall {
         CHECK(host.direct() && viewer.direct());
         if (host_signals) {
             bool changed = false, other_port = false;
-            for (auto info : {host.diagnostics(), viewer.diagnostics()}) {
+            for (const auto* side : {&host, &viewer}) {
+                auto info = side->diagnostics();
                 auto remote = str(info, "pairRemote");
                 CHECK(str(info, "stun") == "mapped" && (remote == "srflx" || remote == "prflx") &&
                       !flag(info, "lan") && !str(info, "pairLocal").empty());
@@ -229,10 +235,16 @@ struct DirectCall {
                     CHECK(number(path, "unknown") > 0 && number(path, "rejected") == 0);
                 if (nat == "delayed")
                     CHECK(number(path, "mapping") >= 150);
+                if (nat == "remap-host" || nat == "remap-viewer") {
+                    // Only the far end of the named peer learns a new port. This ties the
+                    // role the translator read from the checks to the actual host and viewer.
+                    bool learns = (side == &host) == (nat == "remap-viewer");
+                    CHECK((remote == "prflx") == learns && (number(path, "otherPort") > 0) == learns);
+                }
                 changed |= remote == "prflx";
                 other_port |= number(path, "otherPort") > 0;
             }
-            CHECK(changed == (nat == "remap") && other_port == changed);
+            CHECK(changed == nat.starts_with("remap") && other_port == changed);
         }
     }
 
@@ -795,8 +807,7 @@ void integration(const string& url) {
     {
         DirectCall call(a, b, sid, context);
         if (!call.host.direct()) {
-            CHECK(setting(L"NESTLINK_TEST_NAT") == "blocked" ||
-                  setting(L"NESTLINK_TEST_NAT") == "symmetric");
+            CHECK(no_path(setting(L"NESTLINK_TEST_NAT")));
             b.link.tell({{"op", "end"}, {"sid", sid}});
             a.wait("ended");
             return;
