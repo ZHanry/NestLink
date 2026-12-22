@@ -104,6 +104,10 @@ python -B tests/mapped.py "$bin/desktop_tests.exe" --mode noise
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode symmetric
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode blocked
 python -B tests/mapped.py "$bin/channel_tests.exe" --mode crossing
+foreach ($mode in 'sticky', 'sticky-one', 'sticky-mirror', 'sticky-mesh', 'sticky-dual', 'sticky-unmapped') {
+    python -B tests/mapped.py "$bin/channel_tests.exe" --mode $mode
+    if ($LASTEXITCODE) { throw "ICE test failed ($mode)" }
+}
 python -B tests/native_browser.py "$bin/desktop_tests.exe"
 & "$bin/recovery_tests.exe"
 ~~~
@@ -134,7 +138,13 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 
 `crossing` 使用同进程两个原生端点和独立轮询周期，只交换映射候选。测试信令单程延迟 160 毫秒，首包相差超过或等于 80 毫秒时，该模拟路径本轮不再通过。这是专门的时序压力用例。请勿据此推算一般 NAT 的成功率。
 
+六个 `sticky` 用例只在回环上运行。第一轮阻断对端数据，给选定的系统路径返回与检查事务匹配、来自映射服务地址且未通过对端认证的回复。其他路径收到错误事务号和无关数据。第二轮分别只放行物理到物理、物理到系统、系统到物理，组网用例不依赖诊断回报。`sticky-dual` 检查对端已占满三个路径名额时不替换任何组合，`sticky-unmapped` 检查本机物理网卡未取得映射时不开额外配对。各用例都核对双方提名、尝试过的组合和双向加密消息。
+
 在允许使用实际网卡和自有 STUN 的环境下，可给 `channel_tests.exe` 传入 `--wan-auto <公网IPv4:端口>`。两端均使用自动模式。用 `--wan <公网IPv4:端口>` 对照实体网卡与跟随系统的组合。仅交换本次测试生成的映射候选。程序只汇总结果，不打印地址或密钥。同机公网回环无法替代两台异地设备。请勿在日常构建中自动执行这些联网测试。
+
+`--wan-recovery <公网IPv4:端口>` 模拟第一轮丢失物理路径的映射候选，系统路径继续真实协商。该对照要求网络支持物理出口公网回环且系统路径首轮无法互通。只有双方在第二轮选中第三个物理配对、完成提名并各收到 80 条按序校验的加密消息才通过。若首轮系统路径已通，则未复现测试条件。要在相同条件下验证视频与输入，使用上述隔离网关，在单次 `desktop_tests.exe` 测试进程中设置 `NESTLINK_TEST_WAN_STUN` 和 `NESTLINK_SOAK_SECONDS=300`，不要同时设置模拟映射端口或 NAT 模式。测试发送合成画面与模拟输入，逐帧解码、校验和回执。
+
+`udp_compare.exe --self-test` 离线校验 STUN 报文解析和输出，工具仅用于测试，不加入安装包。经授权的对照实验可运行 `udp_compare.exe <目标A的公网IPv4:端口> <目标B的公网IPv4:端口> [ethernet|wifi]`。两个服务必须位于不同的公网 IPv4 地址。两项服务均能看到请求的来源。工具分别使用物理网卡和系统出口，每个出口在两个独立的套接字上分别按 ABA、BAB 顺序各发送三次标准 Binding 请求，不重发、不重定向。每组内复用同一套接字。输出只包含网卡类型、比较结果、请求状态、延迟和端口保留次数。收到另一目标的匹配回复时仍等待正确来源，超时后只标出“另一目标回复”，不采信其中的映射。结果只能描述这两个目的地的样本，不能确定 NAT 类型或端到端可达性。
 
 在只映射到本机回环的隔离容器中，给 `tests/browser.py` 设置 `NESTLINK_TEST_INGRESS=1`，可通过 TCP 19243 到容器 30005 验证非回环入站、服务端先发数据和窄屏状态。默认模式限制到回环来源，只测等待和排版。
 
