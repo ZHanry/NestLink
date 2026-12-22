@@ -1,3 +1,13 @@
+# NestLink 2.5.0 RC 5
+
+[下载候选版](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.5) · [全新部署](docs/guide.md#首次部署) · [验证范围](docs/acceptance.md#25-rc-5-本地验证)
+
+本版用于验证异地直连。Windows 和 Ubuntu 请同时使用 `2.5.0-rc.5`，备份后全新安装。旧账号、授权、隧道和组网数据不会导入。
+
+- 前两轮照常尝试直连。最后一轮尝试协调两端向对方公网 IPv4 映射地址发包的时间。丢失协调消息时会自动继续普通检查，局域网和 IPv6 候选不等待。远控与组网仍仅直连。
+- Windows 和网页的脱敏诊断标明哪些路径参与了协调。请结合双方选中的候选对、持续画面和实际操作回执判断是否可用。
+- 检查 TCP 隧道时分别显示内网服务状态和外部连接到达情况。来源限制继续生效。检查不会更改服务器防火墙或云安全组。
+
 # NestLink 2.5.0 RC 4
 
 [下载候选版](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.4) · [全新部署](docs/guide.md#首次部署) · [安全说明](SECURITY.md)

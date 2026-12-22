@@ -103,6 +103,7 @@ python -B tests/mapped.py "$bin/desktop_tests.exe" --mode delayed
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode noise
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode symmetric
 python -B tests/mapped.py "$bin/desktop_tests.exe" --mode blocked
+python -B tests/mapped.py "$bin/channel_tests.exe" --mode crossing
 python -B tests/native_browser.py "$bin/desktop_tests.exe"
 & "$bin/recovery_tests.exe"
 ~~~
@@ -120,6 +121,8 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 | `--late` | 两端增量候选延迟 4.7 秒，仍能建立直连。 |
 | `--blocked` | 限制浏览器的 UDP 候选，检查三轮后停止自动重试，WSS 远控业务数据为零。 |
 | `--mapped --blocked` | 允许双方 STUN，阻断对等 UDP。核对双端已映射、候选已添加、检查无响应、未选中候选对及失败提示。 |
+| `--mapped --third-round` | 前两轮阻断，第三轮放行。检查乱序旧消息、协调释放、双方提名、实际画面、输入和文件。 |
+| `--mapped --missing-go` | 丢弃最后一轮的协调消息，确认等待有上限，接着按普通 ICE 检查完成双向通信。 |
 | `--mapped --restore` | 首轮双方均已映射但对等 UDP 被阻断。恢复放行，验证下一轮自动直连和双向收发。 |
 | `--restore` | 首轮限制浏览器的 UDP 候选，恢复后点击重试，在同一会话内直连。 |
 | `--heartbeat` 或 `--slow` | 分别丢弃或延迟心跳回包。丢失后暂停并重试，单纯高延迟保留可用通道。 |
@@ -128,6 +131,12 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 用 `NESTLINK_TEST_SOFTWARE=1` 强制合成视频源使用软件编码。仅在允许物理直出的测试环境使用多网卡选项。测试页将 `console.localhost` 映射到临时网关，保留浏览器代理设置。[端口转换测试](tests/mapped.py) 只绑定并转发回环地址。默认模式测试双方端口映射不变、互相发包后允许返回。`remap` 模拟一端对 STUN 与对端使用不同的源端口，另一端允许从同地址的新端口返回，预期选中对端反射候选。`symmetric` 模拟两端均按目的端改变映射，拒绝来自其他目的端的流量。`blocked` 仅允许 STUN。后两种模式均需三轮停止，信令中没有业务负载。本机模拟无法覆盖两个独立的公网 NAT。
 
 `tests/channel.cpp` 使用 IPv4、IPv6 回环分别核对双向检查计数、绑定、提名及收发。用 `& "$bin/channel_tests.exe" --self` 在本机物理 IPv4 地址上跑双端自测，只向本机地址发包。它不能证明两台机器之间的可达性。[计数代码](client/rtc/probe.c) 按套接字区分映射服务器、其他来源、不同端口和有效检查。`delayed` 模拟往返约 210 毫秒的数据路径，`noise` 验证无关来包不会计为检查响应。`tests/gateway.py` 在临时网络环境中先复现内部代理 Host 错误，验证只修改授权请求的 Host 后平滑加载，核对有效网站、未启用网站和公网入口。
+
+`crossing` 使用同进程两个原生端点和独立轮询周期，只交换映射候选。测试信令单程延迟 160 毫秒，首包相差超过或等于 80 毫秒时，该模拟路径本轮不再通过。这是专门的时序压力用例。请勿据此推算一般 NAT 的成功率。
+
+在允许使用实际网卡和自有 STUN 的环境下，可给 `channel_tests.exe` 传入 `--wan-auto <公网IPv4:端口>`。两端均使用自动模式。用 `--wan <公网IPv4:端口>` 对照实体网卡与跟随系统的组合。仅交换本次测试生成的映射候选。程序只汇总结果，不打印地址或密钥。同机公网回环无法替代两台异地设备。请勿在日常构建中自动执行这些联网测试。
+
+在只映射到本机回环的隔离容器中，给 `tests/browser.py` 设置 `NESTLINK_TEST_INGRESS=1`，可通过 TCP 19243 到容器 30005 验证非回环入站、服务端先发数据和窄屏状态。默认模式限制到回环来源，只测等待和排版。
 
 认证接口每来源每分钟限制 12 次。连续执行多个测试时，分批使用新的临时网关并更新密码和 CA 副本，或等待限速窗口结束。用 Windows 客户端保存端口，验证内网 HTTP 服务晚启动后 Caddy 首次签发、本机转发、暂停、恢复和删除。另测端口映射、握手超时、无响应后的恢复，以及 Windows 拒绝不可信证书。
 
