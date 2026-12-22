@@ -7,6 +7,7 @@ Json Hub::shares(const string& user) const {
                           JOIN devices ON devices.id=routes.device
                           WHERE devices.user=? ORDER BY label)",
                         {user});
+    const auto t = route_clock();
     for (auto& item : list) {
         auto name = str(item, "label");
         auto it = routes.find(name);
@@ -18,13 +19,17 @@ Json Hub::shares(const string& user) const {
         if (it == routes.end())
             continue;
         auto& r = it->second;
-        if (r.checked && r.checked + 300 > now()) {
+        const bool pending = r.requested > r.checked, fresh = r.checked && r.checked + 300 > t;
+        if (fresh) {
             item["health"] = r.health;
             item["checked"] = r.checked;
             item["status"] = r.status;
         }
-        if (r.requested > r.checked && r.requested + 50 > now())
+        if (pending && r.requested + 50 > t)
             item["health"] = "checking";
+        // Reported beside the desktop's local probe, never merged into it.
+        if (r.watch_until && (pending || fresh))
+            item["ingress"] = string(r.ingress(t));
     }
     return list;
 }
@@ -116,9 +121,18 @@ void Hub::sharing(Peer& peer, const Json& j, const string& op) {
             if (op == "check_route") {
                 auto target = online(device);
                 require(target, "offline");
-                require(r.requested + 5 <= now() && (r.requested <= r.checked || r.requested + 50 <= now()),
+                const auto t = route_clock();
+                require(r.requested + 5 <= t && (r.requested <= r.checked || r.requested + 50 <= t) &&
+                            !r.watching(t),
                         "limit");
-                r.requested = now();
+                r.requested = t;
+                if (r.protocol == "tcp") {
+                    // The desktop can only probe its own side. A host or cloud firewall in front of
+                    // this server shows up solely as the absence of real visitors.
+                    r.watch_until = t + 15;
+                    r.arrival = Arrival::none;
+                    r.unannounced = true;
+                }
                 target->tell({{"op", "check_route"}, {"id", id}, {"revision", revision}});
             } else {
                 require(device == d.id && str(j, "revision") == revision && r.requested > r.checked);
@@ -129,7 +143,7 @@ void Hub::sharing(Peer& peer, const Json& j, const string& op) {
                         health == "udp");
                 r.status = std::clamp(number(j, "status", 0), 0, 599);
                 r.health = health;
-                r.checked = now();
+                r.checked = route_clock();
             }
         }
     }

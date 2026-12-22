@@ -129,6 +129,25 @@ static wstring share_status(const string& health, int status = 0) {
     return L"尚未检查";
 }
 
+// The local probe and an observed arrival are separate facts. Neither verifies the service end to end.
+static std::pair<wstring, wstring> tcp_status(const Json& route) {
+    auto health = str(route, "health"), ingress = str(route, "ingress");
+    wstring local = health == "checking"                    ? L"正在检查内网"
+                    : health == "connected"                 ? L"内网可连接"
+                    : health == "refused"                   ? L"内网端口未监听"
+                    : health == "local_timeout"             ? L"内网连接超时"
+                    : health.empty() || health == "timeout" ? L"内网检查无响应"
+                                                            : L"内网不可达";
+    auto port = std::to_wstring(number(route, "outside"));
+    if (ingress == "waiting")
+        return {local + L" · 等待外部连接", L"15 秒内用其他网络连接 " + port};
+    if (ingress == "seen")
+        return {local + L" · 有外部连接", L"仅确认入站，服务请自行验证"};
+    if (ingress == "rejected")
+        return {local + L" · 来源均被拒", L"请核对允许的来源 IP"};
+    return {local + L" · 无外部连接", L"检查 " + port + L" 端口防火墙和云安全组"};
+}
+
 void Window::draw_tunnels(Box b) {
     auto& routes = list(runtime.state, "tunnels");
     if (routes.empty()) {
@@ -188,17 +207,20 @@ void Window::draw_tunnels(Box b) {
             action_icon({r - 52, y + 14, 32, 32}, "stop_route:" + id, Icon::trash, red);
         canvas.rect({x + 18, y + 79, w - 36, 1}, palette::line);
         float at = x + 18;
-        auto control = [&](string key, wstring_view text, float size, Style style = Style::normal) {
-            button({at, y + 94, size, 34}, key + ":" + id, text, style);
+        auto control = [&](string key, wstring_view text, float size, Style style = Style::normal,
+                           bool enabled = true) {
+            button({at, y + 94, size, 34}, key + ":" + id, text, style, {}, enabled);
             at += size + 8;
         };
+        auto ingress = active ? str(route, "ingress") : "";
         control("copy_url", L"复制地址", 83, Style::quiet);
         if (runtime.online()) {
             control("pause_route", paused ? L"恢复" : L"暂停", 58);
             if (local)
                 control("edit_route", L"编辑", 58);
             if (active)
-                control("check_route", L"检查", 58);
+                control("check_route", L"检查", 58, Style::normal,
+                        ingress != "waiting" && str(route, "health") != "checking");
         }
         auto text = !runtime.online()         ? L"重连后刷新"
                     : active                  ? share_status(str(route, "health"), number(route, "status"))
@@ -207,7 +229,15 @@ void Window::draw_tunnels(Box b) {
                     : !online                 ? L"等待设备上线"
                     : runtime.route_health(id).empty() ? L"服务就绪后自动转发"
                                                        : share_status(runtime.route_health(id));
-        canvas.text({at, y + 94, r - 16 - at, 34}, text, 12.5f, mid, false, Align::right);
+        if (ingress.empty())
+            canvas.text({at, y + 94, r - 16 - at, 34}, text, 12.5f, mid, false, Align::right);
+        else {
+            // Two short lines fit beside the buttons, where one sentence would not.
+            auto [fact, hint] = tcp_status(route);
+            canvas.text({at, y + 92, r - 16 - at, 19}, fact, 12.5f, mid, false, Align::right);
+            canvas.text({at, y + 111, r - 16 - at, 19}, hint, 12.5f,
+                        ingress == "rejected" || ingress == "none" ? amber : mid, false, Align::right);
+        }
         y += 157;
     }
     end_list(body);
@@ -416,7 +446,7 @@ void Window::draw_modal() {
                    startup ? L"随 Windows 登录启动　·　已开启" : L"随 Windows 登录启动　·　已关闭",
                    startup ? Style::quiet : Style::normal);
             button({x + 30, y + 279, w - 60, 40}, "lock_access",
-                   runtime.profile.lock_access ? (!runtime.profile.allow    ? L"锁屏连接　·　远控已暂停"
+                   runtime.profile.lock_access ? (!runtime.profile.allow ? L"锁屏连接　·　远控已暂停"
                                                   : runtime.console_ready() ? L"锁屏连接　·　已开启"
                                                                             : L"锁屏连接　·　等待本机服务")
                                                : L"锁屏连接　·　已关闭",

@@ -249,6 +249,8 @@ class SecureChannel {
       }
     } else if (op === "candidate" && g === this.generation) {
       this.routes.get(k)?.candidate(event);
+    } else if (op === "go" && g === this.generation) {
+      this.routes.get(k)?.release(true);
     }
   }
 
@@ -380,6 +382,8 @@ class DirectRoute {
     pc.oniceconnectionstatechange = () => {
       if (!this.current()) return;
       const state = pc.iceConnectionState;
+      // A pair that already works ends the wait for mapped candidates.
+      if (state === "connected" || state === "completed") this.release(false);
       if (state === "failed" || state === "closed" || (owner.active === this && state === "disconnected"))
         this.failed("ice");
       else if (!owner.direct && dc.readyState !== "open")
@@ -399,6 +403,24 @@ class DirectRoute {
       if (this.sent) owner.signal(event);
       else this.outgoing.push(event);
     };
+    // On the third and final attempt, the host's mapped IPv4 candidates wait for
+    // its "go", so both ends can send a first public check at about the same time.
+    this.held = urls && owner.attempt === 3 ? [] : null;
+    this.aligned = false;
+  }
+
+  // Ends staging once, for any reason. Later candidates are no longer held.
+  // The flag describes scheduling only, not what either NAT observed.
+  release(synced) {
+    clearTimeout(this.holdTimer);
+    const held = this.held;
+    this.held = null;
+    if (!held?.length || !this.current()) return;
+    this.aligned = synced;
+    for (const item of held) {
+      if (this.remoteSet) this.add(item);
+      else this.incoming.push(item);
+    }
   }
 
   countFamily(address, local) {
@@ -417,7 +439,7 @@ class DirectRoute {
   counters() {
     const paired = !!this.pairLocal && !!this.pairRemote;
     return {slot: this.k, family: 0, mapped: this.local.has("srflx"), generated: this.generated, received: this.received, added: this.added,
-      local4: this.local4, local6: this.local6, global6: this.global6, remote4: this.remote4,
+      aligned: this.aligned, local4: this.local4, local6: this.local6, global6: this.global6, remote4: this.remote4,
       remote6: this.remote6, skipped: 0, checks: this.checks, requests: this.requests,
       responses: this.responses, succeeded: this.succeeded, paired, nominated: paired,
       selected: this.owner.active === this && this.owner.direct, open: this.dc.readyState === "open"};
@@ -446,12 +468,19 @@ class DirectRoute {
     if (this.received >= 48 || typeof candidate !== "string" || !candidate.startsWith("candidate:") ||
         candidate.length > 1024 || typeof mid !== "string" || mid.length > 32 || /[\r\n\0]/.test(candidate + mid)) return;
     const type = candidate.match(/ typ (host|srflx|prflx)\b/)?.[1];
-    if (!type || /^198\.(18|19)\./.test(candidate.split(" ")[4])) return;
+    const address = candidate.split(" ")[4];
+    if (!type || /^198\.(18|19)\./.test(address)) return;
     this.received++;
-    this.countFamily(candidate.split(" ")[4], false);
+    this.countFamily(address, false);
     this.remote.add(type);
     const item = {candidate, sdpMid: mid || null, sdpMLineIndex: 0};
-    if (this.remoteSet) this.add(item);
+    if (this.held && type === "srflx" && /^\d+\.\d+\.\d+\.\d+$/.test(address)) {
+      if (!this.held.length) {
+        const remaining = this.owner.started + 5000 - performance.now();
+        this.holdTimer = setTimeout(() => this.release(false), Math.min(2500, Math.max(0, remaining)));
+      }
+      this.held.push(item);
+    } else if (this.remoteSet) this.add(item);
     else this.incoming.push(item);
   }
 
@@ -522,6 +551,8 @@ class DirectRoute {
   }
 
   close() {
+    clearTimeout(this.holdTimer);
+    this.held = null;
     // Keep only counters and coarse candidate types after the final attempt.
     const counters = this.counters();
     this.owner.completedPaths.set(this.k, counters);

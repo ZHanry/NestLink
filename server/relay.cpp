@@ -229,7 +229,15 @@ awaitable<void> Mapping::listen_tcp() {
             continue;
         }
         auto remote = incoming.remote_endpoint(ec);
-        if (ec || !allowed(remote.address()))
+        if (ec)
+            continue;
+        const auto source = remote.address();
+        const bool permitted = allowed(source);
+        // Loopback and the server's own address bypass its public firewall, so they prove nothing.
+        const auto own = incoming.local_endpoint(ec).address();
+        if (!ec && !source.is_loopback() && source != own)
+            server.hub.arrived(route, permitted);
+        if (!permitted)
             continue;
         incoming.set_option(Tcp::no_delay(true), ec);
         auto b = std::make_shared<Bridge>(server, route, Stream(std::move(incoming)));

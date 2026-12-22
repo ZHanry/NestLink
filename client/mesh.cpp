@@ -275,7 +275,7 @@ bool Mesh::send(string bytes) {
     return target->channel->send("I" + bytes);
 }
 
-bool Mesh::tick() {
+Mesh::Poll Mesh::tick() {
     // Session lifecycle is owned by the UI thread. Adapter and signaling threads only read the index.
     std::vector<std::shared_ptr<Member>> list;
     {
@@ -283,10 +283,13 @@ bool Mesh::tick() {
         for (auto& [id, m] : members)
             list.push_back(m);
     }
-    bool changed = false;
-    for (auto& m : list)
-        changed = m->tick() || changed;
-    return changed;
+    Poll result;
+    for (auto& m : list) {
+        result.changed |= m->tick();
+        if (m->channel)
+            result.interval = std::min(result.interval, m->channel->poll_ms());
+    }
+    return result;
 }
 
 void Mesh::probe(const string& id) {

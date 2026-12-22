@@ -20,6 +20,7 @@ public:
     void begin(bool offerer, const IceOptions& options);
     void configure(const IceOptions& options, IceChange change);
     void tick();
+    unsigned poll_ms() const;
     bool send(string_view data);
 
     bool tell(const Json& event) { return send("J" + event.dump()); }
@@ -62,8 +63,10 @@ private:
     void retire(int keep = -1);
     void retry(const string& why, bool immediate = false);
     void start_round();
-    void signal(Json event);
+    bool signal(Json event);
     void accept(const Json& event);
+    void add_candidates(Route& r, Clock::time_point now);
+    void release(Route& r, bool synced, Clock::time_point now);
     void create(int slot, const IcePath& path);
     void poll_routes(Clock::time_point now);
     bool transmit(int channel, string_view envelope);

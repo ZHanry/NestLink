@@ -6,11 +6,147 @@
 using namespace nl;
 using namespace nl::win;
 
+// Optional, two endpoints in one process. Only mapped candidates cross the
+// delayed signaling fixture. No desktop, accounts, user input or relayed data.
+static void mapped_link(const string& server, string_view mode) {
+    const bool wan = mode != "--crossing";
+    const auto host = server.substr(0, server.find(':'));
+    check(stun_endpoint(server) && (wan ? public_stun_ip(host) : host == "127.0.0.1"),
+          "expected an explicit STUN endpoint");
+    IceOptions left, right;
+    left.dns = right.dns = "literal";
+    left.server = right.server = server;
+    if (wan) {
+        auto cards = network_interfaces();
+        auto nic = std::find_if(cards.begin(), cards.end(), [](const auto& c) {
+            return c.physical() && c.index && !c.address.empty();
+        });
+        check(nic != cards.end(), "missing physical IPv4");
+        if (mode == "--wan-auto") {
+            left.policy = right.policy = "auto";
+            left.interfaces = cards;
+        } else {
+            left.policy = nic->id;
+            left.interfaces.push_back(*nic);
+            left.interfaces.front().ipv6.clear();
+        }
+        right.interfaces = std::move(cards);
+    } else {
+        left.policy = "loop";
+        left.interfaces = {{"loop", "127.0.0.1", "ethernet", "", L"Fixture", 8}};
+        left.interfaces[0].index = 1;
+        right = left;
+    }
+    const auto a = Identity::create(), b = Identity::create();
+    const string me(16, 'a'), peer(16, 'b'), context = "call/fixture/mapped";
+    Cipher from_a(b, a.public_key, context, peer, me), from_b(a, b.public_key, context, me, peer);
+    using Packet = std::pair<Clock::time_point, string>;
+    std::deque<Packet> to_a, to_b;
+    std::atomic<int> arrived{};
+    auto forward = [&](std::deque<Packet>& queue, Cipher& inspect, string data) {
+        check(data.starts_with("S2"), "unexpected signaling");
+        auto plain = inspect.open(string_view(data).substr(2));
+        check(plain && plain->starts_with('S'), "business data on signaling");
+        auto j = parse(string_view(*plain).substr(1));
+        if (str(j, "op") == "candidate" && str(j, "candidate").find(" typ srflx") == string::npos)
+            return true;
+        check(str(j, "sdp").find("a=candidate:") == string::npos, "embedded candidate");
+        queue.emplace_back(Clock::now() + 160ms, std::move(data));
+        return true;
+    };
+    Channel first(
+        a, b.public_key, context, me, peer,
+        [&](string data) { return forward(to_b, from_a, std::move(data)); },
+        [&](string data) {
+            if (data == "Jreply")
+                ++arrived;
+        });
+    Channel second(
+        b, a.public_key, context, peer, me,
+        [&](string data) { return forward(to_a, from_b, std::move(data)); },
+        [&](string data) {
+            if (data == "Jprobe")
+                ++arrived;
+        });
+    auto drain = [](Channel& channel, auto& queue, auto& next) {
+        if (Clock::now() < next)
+            return;
+        while (!queue.empty() && queue.front().first <= Clock::now()) {
+            channel.receive(queue.front().second);
+            queue.pop_front();
+        }
+        channel.tick();
+        next = Clock::now() + std::chrono::milliseconds(channel.poll_ms());
+    };
+    first.begin(true, left);
+    second.begin(false, right);
+    const auto end = Clock::now() + 78s;
+    bool sent = false;
+    int last = 0;
+    auto show = [](const Json& info) {
+        if (!info.contains("paths") || info.at("paths").empty())
+            return;
+        for (const auto& r : info.at("paths")) {
+            std::cout << str(info, "stage") << " round=" << number(info, "round")
+                      << " path=" << number(r, "slot") << " pinned=" << flag(r, "pinned");
+            for (auto key : {"mapping", "sent", "toMapped", "datagrams", "otherPort", "requests",
+                             "responses", "sameExit"})
+                std::cout << " " << key << "=" << number(r, key);
+            std::cout << " aligned=" << flag(r, "aligned") << " selected=" << flag(r, "selected")
+                      << std::endl;
+        }
+    };
+    // Independent Win32-style timer phases. A shared fast test loop masks skew.
+    auto tick_a = Clock::now(), tick_b = tick_a + 37ms;
+    while (Clock::now() < end && arrived < 2) {
+        drain(first, to_a, tick_a);
+        drain(second, to_b, tick_b);
+        if (first.phase() == "retry" && last != number(first.diagnostics(), "round")) {
+            last = number(first.diagnostics(), "round");
+            show(first.diagnostics());
+            show(second.diagnostics());
+        }
+        if (first.phase() == "failed" && second.phase() == "failed")
+            break;
+        if (!sent && first.direct() && second.direct()) {
+            check(first.send("Jprobe") && second.send("Jreply"), "direct test payload");
+            sent = true;
+        }
+        std::this_thread::sleep_until(std::min(tick_a, tick_b));
+    }
+    show(first.diagnostics());
+    show(second.diagnostics());
+    check(arrived == 2 && first.direct() && second.direct(), "no two-way mapped path");
+    for (auto stats : {first.diagnostics(), second.diagnostics()}) {
+        const auto& paths = stats.at("paths");
+        auto selected = std::find_if(paths.begin(), paths.end(),
+                                     [](const Json& path) { return flag(path, "selected"); });
+        check(selected != paths.end(), "missing selected path");
+        const auto& r = *selected;
+        check(flag(r, "nominated") && flag(r, "selected") && flag(r, "open") &&
+                  number(r, "succeeded") > 0 && number(r, "toMapped") > 0 &&
+                  str(stats, "pairRemote") != "host",
+              "unconfirmed mapped pair");
+        if (!wan)
+            check(number(stats, "round") == 3 && flag(r, "aligned"),
+                  "expected a coordinated third attempt");
+    }
+    std::cout << "PASS: mapped-only ICE, two nominated pairs and bidirectional authenticated traffic"
+              << std::endl;
+}
+
 int main(int argc, char** argv) {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa))
         return 1;
     try {
+        const string_view mode = argc >= 2 ? argv[1] : "";
+        if (argc == 3 && (mode == "--crossing" || mode == "--wan" || mode == "--wan-auto")) {
+            mapped_link(argv[2], mode);
+            rtcCleanup();
+            WSACleanup();
+            return 0;
+        }
         {
             // The OS must reject a vanished interface. A bound socket may not
             // silently use the default route when IP_UNICAST_IF fails.

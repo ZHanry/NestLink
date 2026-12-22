@@ -198,7 +198,7 @@ void Runtime::reconnect() {
         connect();
 }
 
-void Runtime::tick() {
+unsigned Runtime::tick() {
     tasks.collect();
     auto now = Clock::now();
     if ((remote.load() || mesh.load()) && now >= check_interfaces) {
@@ -208,8 +208,13 @@ void Runtime::tick() {
     }
     tick_call();
     probe_routes();
-    if (auto active = mesh.load(); active && active->tick())
-        notify({{"op", "connectivity"}});
+    unsigned interval = 500;
+    if (auto active = mesh.load()) {
+        auto poll = active->tick();
+        interval = poll.interval;
+        if (poll.changed)
+            notify({{"op", "connectivity"}});
+    }
     std::erase_if(streams, [](auto& p) { return p.expired(); });
     if (status == Status::offline && now >= retry_at)
         connect();
@@ -220,6 +225,9 @@ void Runtime::tick() {
         end();
         error("timeout");
     }
+    if (auto channel = remote.load(); channel && verified)
+        interval = std::min(interval, channel->poll_ms());
+    return interval;
 }
 
 void Runtime::release() {

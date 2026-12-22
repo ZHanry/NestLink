@@ -52,7 +52,13 @@ public:
     void stop();
     bool receive(string_view data);
     bool send(string packet);
-    bool tick();
+
+    struct Poll {
+        bool changed{};
+        unsigned interval{500};
+    };
+
+    Poll tick();
     void probe(const string& id);
     bool observe_udp(const string& id, int service);
     Connectivity status(const string& id) const;

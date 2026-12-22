@@ -285,6 +285,7 @@ void Runtime::tick_call() {
                             item[key] = value;
                     item["bound"] = flag(path, "bound");
                     item["pinned"] = flag(path, "pinned");
+                    item["aligned"] = flag(path, "aligned");
                     item["nearby"] = flag(path, "nearby");
                     item["mapped"] = number(path, "mapping") >= 0;
                     mapped |= flag(item, "mapped");

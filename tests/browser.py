@@ -3,12 +3,13 @@ import http.client
 from concurrent.futures import ThreadPoolExecutor
 import struct
 import secrets
+import socket
 from secure import Channel, Identity
 import json
 import os
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from websockets.sync.client import connect
 
 HOST = "console.localhost"
@@ -17,6 +18,7 @@ VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
 PASSWORD = os.environ["NESTLINK_TEST_PASSWORD"]
 PORT = int(os.getenv("NESTLINK_TEST_HTTP", "19241"))
 TLS_PORT = int(os.getenv("NESTLINK_TEST_HTTPS", "19242"))
+TCP_PORT = int(os.getenv("NESTLINK_TEST_TCP", "19243"))  # Forwarded to port 30005 of the gateway.
 
 
 def receive(ws, op):
@@ -109,6 +111,73 @@ def public_share(ws, engine):
     print("PASS: public HTTPS, no interstitial or cookies, pause and exact reactivation", flush=True)
 
 
+def tcp_ingress(ws, tab):
+    # Only a forwarded container port shows the server a non-loopback visitor, so that part is opt-in.
+    bridged = os.getenv("NESTLINK_TEST_INGRESS") == "1"
+    send(ws, "publish", protocol="tcp", public=bridged, source="" if bridged else "127.0.0.1",
+         outside=30005, port=8080)
+    entry = receive(ws, "published")
+    entry.pop("op")
+    row = tab.locator(".tunnel").filter(has_text=HOST + ":30005")
+    check = row.get_by_role("button", name="检查", exact=True)
+
+    def shows(text):
+        text = "转发中 · " + text
+        expect(row.locator(".status")).to_have_text(text, timeout=8000)
+        for w, h in [(320, 680), (376, 710)]:
+            tab.set_viewport_size(dict(width=w, height=h))
+            # Find and measure in one step, because every state message replaces the row.
+            assert tab.evaluate("""text => {
+              const status = [...document.querySelectorAll('.tunnel .status')].find(s => s.textContent === text);
+              const box = status.getBoundingClientRect();
+              const card = status.closest('.tunnel').getBoundingClientRect();
+              const range = document.createRange();
+              range.selectNodeContents(status);
+              const lines = [...range.getClientRects()];
+              return lines.length > 0 && lines.every(r => r.left >= box.left - 1 && r.right <= box.right + 1 &&
+                  r.top >= box.top - 1 && r.bottom <= box.bottom + 1) &&
+                box.right <= card.right && box.bottom <= card.bottom && card.right <= innerWidth &&
+                document.documentElement.scrollWidth <= innerWidth;
+            }""", text), (w, text)
+
+    try:
+        send(ws, "enable", **entry)
+        send(ws, "ping")
+        receive(ws, "pong")
+        expect(check).to_be_enabled(timeout=8000)
+        check.click()
+        query = receive(ws, "check_route")
+        assert query["id"] == entry["id"]
+        waiting = "等待外部连接，请在 15 秒内用其他网络连接端口 30005"
+        shows("正在检查内网 · " + waiting)
+        expect(check).to_be_disabled()
+        # The local result must not end the wait, which alone keeps the button disabled now.
+        send(ws, "route_health", id=query["id"], revision=query["revision"], health="connected")
+        shows("内网可连接 · " + waiting)
+        expect(check).to_be_disabled()
+        if bridged:
+            with socket.create_connection(("127.0.0.1", TCP_PORT), timeout=8) as visitor:
+                ticket = receive(ws, "stream")
+                assert ticket["id"] == entry["id"]
+                with connect(f"ws://127.0.0.1:{PORT}/v1/stream", proxy=None, close_timeout=2) as stream:
+                    send(stream, "stream", ticket=ticket["ticket"])
+                    # As with SSH or SMTP, the service speaks before its visitor has sent anything.
+                    stream.send(b"220 ready\r\n")
+                    assert visitor.recv(64) == b"220 ready\r\n"
+                    visitor.sendall(b"QUIT\r\n")
+                    assert stream.recv(timeout=8) == b"QUIT\r\n"
+            shows("内网可连接 · 有外部连接，仅确认入站，服务请自行验证")
+            expect(check).to_be_enabled()
+    finally:
+        send(ws, "unpublish", id=entry["id"])
+    expect(row).to_have_count(0, timeout=8000)
+    send(ws, "ping")
+    receive(ws, "pong")
+    print("PASS: TCP check, local result, ingress wait and narrow status layout" +
+          (", permitted arrival and server-first data" if bridged else
+           " (arrival skipped, set NESTLINK_TEST_INGRESS=1)"), flush=True)
+
+
 def browser(ws):
     with sync_playwright() as p:
         engine = p.chromium.launch(channel=os.environ.get("NESTLINK_TEST_BROWSER", "msedge"),
@@ -146,6 +215,7 @@ def browser(ws):
                 tab.get_by_role("button",name="暂停",exact=True).first.wait_for()
                 send(ws,"enable",**route)
                 tab.get_by_text("转发中",exact=False).first.wait_for()
+                tcp_ingress(ws, tab)
             for w, h in [(320, 680), (376, 710), (1152, 704)]:
                 tab.set_viewport_size(dict(width=w, height=h))
                 assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth")

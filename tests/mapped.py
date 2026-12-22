@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 
 @contextlib.contextmanager
-def translated_ports(changed=0, delay=0, noise=False):
+def translated_ports(changed=0, delay=0, noise=False, crossing=False):
     with contextlib.ExitStack() as stack:
         def listen():
             sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
@@ -31,6 +31,11 @@ def translated_ports(changed=0, delay=0, noise=False):
         # The first N mappings use a different source port when sending to
         # another peer. Their STUN-facing sockets cannot accept peer traffic.
         server_only, outgoing = set(), {}
+        # Optional timing stressor. If the first packet would arrive before
+        # the far end sent anything, treat that pair as unusable until both
+        # replace their sockets. This models a collision, not ordinary NAT.
+        first_check = {}
+        result.skew_ms = []
         stop = threading.Event()
 
         def translate():
@@ -90,6 +95,15 @@ def translated_ports(changed=0, delay=0, noise=False):
                             outgoing[sender] = listen()
                             outside[outgoing[sender]] = sender
                         attempted.add((sender, peer))
+                        if crossing:
+                            first = (sender, peer) not in first_check
+                            sent = first_check.setdefault((sender, peer), time.monotonic())
+                            remote = first_check.get((peer, sender))
+                            if remote is not None and first:
+                                result.skew_ms.append(round(1000 * abs(remote - sent)))
+                            if remote is None or abs(remote - sent) >= .080:
+                                result.blocked += 1
+                                continue
                         if (result.block_peers.is_set() or incoming in server_only or
                                 (peer, sender) not in attempted):
                             result.blocked += 1
@@ -111,12 +125,20 @@ if __name__ == "__main__":
     import argparse
     from urllib.parse import urlsplit
 
-    target = urlsplit(os.environ["NESTLINK_TEST_URL"])
-    assert target.scheme == "http" and target.hostname == "127.0.0.1"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
-    parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise"), default="normal")
+    parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise", "crossing"), default="normal")
     args = parser.parse_args()
+    if args.mode == "crossing":
+        with translated_ports(crossing=True) as lab:
+            test = subprocess.run([args.exe, "--crossing", f"127.0.0.1:{lab.port}"], timeout=86)
+            print("First mapped check skew by round (ms)", lab.skew_ms, flush=True)
+            test.check_returncode()
+            assert len(lab.skew_ms) == 3 and lab.skew_ms[2] < 80 <= min(lab.skew_ms[:2])
+            assert lab.count == 6 and lab.forwarded > 0 and lab.blocked > 0
+        raise SystemExit(0)
+    target = urlsplit(os.environ["NESTLINK_TEST_URL"])
+    assert target.scheme == "http" and target.hostname == "127.0.0.1"
     with translated_ports({"remap": 1, "symmetric": 16}.get(args.mode, 0),
                           delay=.105 if args.mode == "delayed" else 0,
                           noise=args.mode == "noise") as mapped:

@@ -43,6 +43,8 @@ struct Peer {
     void tell(const Json& j) { send(j.dump()); }
 };
 
+enum class Arrival { none, rejected, allowed };
+
 struct Route {
     string label, id, device;
     int port;
@@ -50,6 +52,21 @@ struct Route {
     string health;
     int64_t checked{}, requested{};
     int status{};
+    // Passive half of a manual TCP check. Keep one coarse outcome, never who connected or what they sent.
+    int64_t watch_until{};
+    Arrival arrival{};
+    bool unannounced{};
+
+    bool watching(int64_t t) const { return t < watch_until && arrival != Arrival::allowed; }
+
+    // An allowed arrival only proves that the port is reachable, not that the service answered.
+    string_view ingress(int64_t t) const {
+        return !watch_until                   ? ""
+               : arrival == Arrival::allowed  ? "seen"
+               : watching(t)                  ? "waiting"
+               : arrival == Arrival::rejected ? "rejected"
+                                              : "none";
+    }
 
     int external_port() const { return website(protocol) ? 0 : decimal(string_view(label).substr(4)); }
 };
@@ -100,6 +117,9 @@ public:
 
     std::function<void(const string&)> stop_streams;
     std::function<bool(const Route&)> start_mapping;
+    // Times route checks only. Sessions and calls stay on the wall clock; tests replace this one.
+    std::function<int64_t()> route_clock = now;
+    void arrived(const Route& route, bool allowed);
     void attach(const std::shared_ptr<Peer>& peer, Device d);
     bool current(const Peer& peer) const;
     void detach(Peer& peer);

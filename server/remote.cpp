@@ -53,7 +53,8 @@ void report_path(Call& call, const Device& device, const Json& message) {
                       << " requests=" << value("requests", 4096)
                       << " responses=" << value("responses", 4096)
                       << " succeeded=" << value("succeeded", 4096) << " paired=" << flag(path, "paired")
-                      << " open=" << flag(path, "open") << " selected=" << flag(path, "selected");
+                      << " open=" << flag(path, "open") << " selected=" << flag(path, "selected")
+                      << " aligned=" << flag(path, "aligned");
             if (!device.web) {
                 for (auto key : {"sent", "toMapped", "datagrams", "otherPort", "unknown", "rejected",
                                  "denied", "unreachable"})

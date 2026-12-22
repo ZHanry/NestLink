@@ -266,6 +266,165 @@ int main() {
     CHECK(!hub.find_route(host) && closed == 1);
     act(a, open);
     CHECK(!hub.find_route(host));
+    {
+        // Passive ingress diagnosis. The clock and the arrivals are synthetic; no socket is involved.
+        int64_t clock = now();
+        Route live{};
+        hub.route_clock = [&] { return clock; };
+        hub.start_mapping = [&](const Route& r) {
+            live = r;
+            return true;
+        };
+        auto tunnel = [&] {
+            auto list = a->last("state")["tunnels"].get<Json>();
+            return list.empty() ? Json::object() : list.at(0).get<Json>();
+        };
+        auto shows = [&](string_view health, string_view ingress) {
+            auto row = tunnel();
+            return str(row, "health") == health && str(row, "ingress") == ingress &&
+                   row.contains("ingress") == !ingress.empty();
+        };
+        auto snapshots = [&] {
+            return std::count_if(a->log.begin(), a->log.end(),
+                                 [](const Json& j) { return str(j, "op") == "state"; });
+        };
+        auto expose = [&](Json settings) {
+            settings.update({{"op", "publish"}, {"port", 2222}});
+            act(a, settings);
+            auto entry = a->last("published");
+            entry["op"] = "enable";
+            act(a, entry);
+            return entry;
+        };
+        auto check = [&] { act(browser, {{"op", "check_route"}, {"id", live.id}}); };
+        auto local = [&](const char* health) {
+            act(a,
+                {{"op", "route_health"}, {"id", live.id}, {"revision", live.revision}, {"health", health}});
+        };
+        Json tcp = {{"protocol", "tcp"}, {"outside", 30020}, {"public", false}, {"source", "198.51.100.7"}};
+        auto entry = expose(tcp);
+        CHECK(live.protocol == "tcp" && flag(tunnel(), "active") && shows("", ""));
+
+        // Nothing is observed without a manual check, and a local success never implies ingress.
+        hub.arrived(live, true);
+        check();
+        CHECK(str(a->last("check_route"), "revision") == live.revision && shows("checking", "waiting"));
+        local("connected");
+        CHECK(shows("connected", "waiting"));
+        clock += 6;
+        check();
+        CHECK(str(browser->last("error"), "code") == "limit" && shows("connected", "waiting"));
+
+        // A flood of rejected sources costs no snapshot until the window closes, then exactly one.
+        auto stale = live;
+        stale.revision = random_hex();
+        auto before = snapshots();
+        for (int i = 0; i < 10000; ++i)
+            hub.arrived(live, false);
+        hub.arrived(stale, true);
+        hub.expire();
+        CHECK(snapshots() == before);
+        clock += 9;
+        hub.arrived(live, true);
+        hub.expire();
+        hub.expire();
+        CHECK(snapshots() == before + 1 && shows("connected", "rejected"));
+        CHECK(tunnel().dump().find(live.source) == string::npos);
+
+        // One allowed arrival settles ingress early, but leaves the local result alone.
+        check();
+        hub.arrived(live, false);
+        before = snapshots();
+        for (int i = 0; i < 10000; ++i)
+            hub.arrived(live, true);
+        hub.arrived(live, false);
+        CHECK(snapshots() == before);
+        hub.expire();
+        hub.expire();
+        CHECK(snapshots() == before + 1 && shows("checking", "seen"));
+        local("refused");
+        CHECK(shows("refused", "seen"));
+
+        // The reported incident: a healthy local service behind a closed firewall.
+        clock += 5;
+        check();
+        local("connected");
+        clock += 14;
+        hub.expire();
+        CHECK(shows("connected", "waiting"));
+        clock += 1;
+        hub.expire();
+        CHECK(shows("connected", "none"));
+        clock += 300;
+        hub.expire();
+        CHECK(flag(tunnel(), "active") && shows("", ""));
+
+        // A silent desktop still gets its own timeout, separate from the ingress outcome.
+        check();
+        clock += 15;
+        hub.expire();
+        CHECK(shows("checking", "none"));
+        clock += 35;
+        hub.expire();
+        CHECK(shows("timeout", "none"));
+
+        // Pausing drops the observation. The same revision starts clean when it returns.
+        clock += 1;
+        check();
+        hub.arrived(live, true);
+        Json pause = {
+            {"op", "pause_route"}, {"id", live.id}, {"revision", live.revision}, {"paused", true}};
+        act(a, pause);
+        hub.arrived(live, true);
+        hub.expire();
+        CHECK(!flag(tunnel(), "active") && shows("", ""));
+        pause["paused"] = false;
+        act(a, pause);
+        act(a, entry);
+        hub.arrived(live, true);
+        CHECK(flag(tunnel(), "active") && shows("", ""));
+
+        // Connections to an edited route's previous revision do not count for the new one.
+        check();
+        stale = live;
+        tcp.update({{"id", live.id}, {"revision", live.revision}});
+        expose(tcp);
+        CHECK(live.id == stale.id && live.revision != stale.revision && shows("", ""));
+        check();
+        hub.arrived(stale, true);
+        local("connected");
+        clock += 15;
+        hub.expire();
+        CHECK(shows("connected", "none"));
+
+        // Deleting within the window leaves nothing to report.
+        check();
+        act(a, {{"op", "unpublish"}, {"id", live.id}});
+        before = snapshots();
+        hub.arrived(live, true);
+        hub.expire();
+        CHECK(snapshots() == before && tunnel().empty());
+
+        // UDP and HTTPS checks keep their existing meaning.
+        for (auto settings : {Json{{"protocol", "udp"}, {"outside", 30021}, {"public", true}},
+                              Json{{"protocol", "https"}, {"label", "plain"}, {"public", true}}}) {
+            entry = expose(settings);
+            // A website has no mapping, so it never reaches the start_mapping callback above.
+            live.id = str(entry, "id");
+            live.label = str(entry, "label");
+            live.revision = str(entry, "revision");
+            check();
+            hub.arrived(live, true);
+            clock += 15;
+            hub.expire();
+            CHECK(shows("checking", ""));
+            local("unreachable");
+            CHECK(shows("unreachable", ""));
+            act(a, {{"op", "unpublish"}, {"id", live.id}});
+        }
+        hub.route_clock = now;
+        hub.start_mapping = nullptr;
+    }
     act(a, {{"op", "create"}, {"name", "home"}});
     auto net = a->network;
     CHECK(net > 0 && !a->ready);

@@ -37,7 +37,8 @@ struct Hit {
 class Window {
     friend struct ScreenTest;
     HWND window{}, strip{}, visitor{};
-    bool fast_timer{}, show_diagnostics{};
+    unsigned timer_ms{500};
+    bool show_diagnostics{};
     int visitor_down{}, history_offset{};
     Json history = Json::array();
     bool history_more{};

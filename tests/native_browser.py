@@ -26,9 +26,12 @@ parser.add_argument("--blocked", action="store_true", help="force an empty brows
 parser.add_argument("--late", action="store_true", help="delay trickled candidates past four seconds")
 parser.add_argument("--motion", action="store_true", help="drop a delta in a continuous H.264 sequence")
 parser.add_argument("--mapped", action="store_true", help="exchange only mapped, translated loopback UDP candidates")
+parser.add_argument("--third-round", action="store_true", help="with --mapped, allow UDP only for the final attempt")
+parser.add_argument("--missing-go", action="store_true", help="like --third-round, but drop the host's 'go'")
 args = parser.parse_args()
 assert sum([args.slow, args.heartbeat, args.interrupt]) <= 1
 args.interrupt = args.interrupt or args.heartbeat
+args.third_round = args.third_round or args.missing_go
 full = args.full_size
 no_direct = args.blocked
 assert not (no_direct and args.interrupt)
@@ -37,6 +40,8 @@ assert not args.late_offer or args.multipath
 assert not (args.multipath and args.pinned)
 assert not (args.restore and (no_direct or args.late))
 assert not (args.mapped and (args.multipath or args.pinned))
+assert not args.third_round or (args.mapped and not (
+    no_direct or args.restore or args.interrupt or args.slow or args.late))
 env = {**os.environ, "NESTLINK_SYNTHETIC_HOST": "1", "NESTLINK_TEST_FULL_FILE": "1" if full else "0",
        "NESTLINK_TEST_MULTIPATH": "1" if args.multipath else "0",
        "NESTLINK_TEST_PINNED": "1" if args.pinned else "0",
@@ -52,6 +57,28 @@ def wait_until(page, expression, seconds=15):
             return
         page.wait_for_timeout(80)
     raise AssertionError(expression)
+
+def send_without_path(page):
+    # Must be dropped, not queued. The host also fails on a file block without a transfer.
+    page.locator("#screen").press("a")
+    assert page.evaluate("""() => {
+      const queue = channel.writer;
+      channel.tell({kind:'key', key:65});
+      channel.send(utf.encode('B' + 'x'.repeat(4096)));
+      return !channel.direct && channel.writer === queue;
+    }""")
+
+def check_final_go(page, synced):
+    # One 'go', only in the final round and after the host's mapped candidate.
+    # `aligned` is each side's own scheduling: the host's stays true if 'go' is lost.
+    assert page.evaluate("""synced => {
+      const [go] = goEvents, [hold] = holdEvents;
+      return goEvents.length === 1 && go.g === 3 && go.held > 0 && go.afterStale === go.held &&
+        holdEvents.length === 1 && hold.g === 3 && hold.held > 0 && hold.synced === synced &&
+        (synced || hold.ms > 2400) && channel.attempt === 3 && channel.info.attempt === 3 &&
+        channel.info.paths[0].aligned === true && channel.pathStats()[0].aligned === synced;
+    }""", synced), page.evaluate("""({goEvents, holdEvents, attempt:channel.attempt,
+        host:channel.info.paths?.map(p => p.aligned), browser:channel.pathStats().map(p => p.aligned)})""")
 
 with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright() as p, contextlib.ExitStack() as cleanup:
     destination = Path(folder) / "roundtrip.bin"
@@ -98,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
               .then(data => {
                 const text = decode.decode(data);
                 if (text.startsWith('S') && ['ready','offer','answer','candidate','status','paths',
-                  'retry','pause','failed'].includes(JSON.parse(text.slice(1)).op))
+                  'retry','pause','failed','go'].includes(JSON.parse(text.slice(1)).op))
                   signals += packet.byteLength;
                 else business += packet.byteLength;
               }).catch(() => business += packet.byteLength).finally(() => --checking);
@@ -109,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
     if args.mapped:
         from mapped import translated_ports
         mapped = cleanup.enter_context(translated_ports())
-        if args.blocked or args.restore:
+        if args.blocked or args.restore or args.third_round:
             mapped.block_peers.set()
         env["NESTLINK_TEST_MAPPING_PORT"] = str(mapped.port)
         page.evaluate(r"""port => {
@@ -130,6 +157,28 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             send.call(this, event);
           };
         }""", mapped.port)
+        page.evaluate("""dropGo => {
+          window.goEvents = [];
+          window.holdEvents = [];
+          const negotiate = SecureChannel.prototype.negotiate;
+          SecureChannel.prototype.negotiate = function(event) {
+            if (event?.op === 'go') {
+              // Replay it first as the previous round's 'go', which must release nothing.
+              const count = () => this.routes.get(event.k)?.held?.length || 0;
+              const held = count();
+              negotiate.call(this, {...event, g: event.g - 1});
+              goEvents.push({g: event.g, held, afterStale: count()});
+              if (dropGo) return;
+            }
+            negotiate.call(this, event);
+          };
+          const release = DirectRoute.prototype.release;
+          DirectRoute.prototype.release = function(synced) {
+            if (this.held) holdEvents.push({g: this.owner.generation, synced, held: this.held.length,
+              ms: Math.round(performance.now() - this.owner.started)});
+            release.call(this, synced);
+          };
+        }""", args.missing_go)
     if args.late_offer:
         page.evaluate("""() => {
           const receive = SecureChannel.prototype.negotiate;
@@ -172,16 +221,13 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             wait_until(page, "channel?.stage === 'failed'", 84)
             assert page.evaluate("""channel.generation === 3 && lastFrame === 0 && !channel.direct &&
                 !channel.routes.size && !inputGrant && !exchange && $('transfer').disabled && !$('cover').hidden""")
-            page.locator("#screen").press("a")
-            page.evaluate("""async () => {
-              channel.tell({kind:'key', key:65});
-              channel.send(utf.encode('B' + 'x'.repeat(4096)));
-              await channel.writer;
-            }""")
+            send_without_path(page)
             page.locator("#quality").click()
             assert "直连失败" in page.locator("#quality-path").inner_text()
             if args.mapped:
                 wait_until(page, "channel.info.stage === 'failed'")
+                if not args.late:  # those candidates arrive after the hold, so no 'go' is due
+                    check_final_go(page, True)
                 assert page.evaluate("""channel.info.stun === 'mapped' && channel.lastPath.local.has('srflx')
                     && channel.info.paths[0].added && channel.lastPath.added && channel.lastPath.checks > 0
                     && channel.lastPath.responses === 0""")
@@ -223,6 +269,26 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 assert page.evaluate("session") == current
                 print("PASS: UDP restored,", "automatic" if args.mapped else "manual",
                       "ICE restart without a new session", flush=True)
+            if args.third_round:
+                for n in (1, 2):
+                    wait_until(page, "channel?.stage === 'retry' && channel.info.stage === 'retry' && "
+                               f"channel.info.round === {n}", 30)
+                    assert page.evaluate("""lastFrame === 0 && !channel.direct && !firstFrame && !inputGrant &&
+                        !goEvents.length && !holdEvents.length""")
+                    send_without_path(page)
+                assert mapped.blocked > 0 and not mapped.forwarded
+                mapped.block_peers.clear()  # within the 5 s pause before the final attempt
+                wait_until(page, "channel.generation === 3 && channel.direct && channel.info.direct", 20)
+                check_final_go(page, not args.missing_go)
+                assert page.evaluate("""async () => {
+                  const rows = [...(await channel.pc.getStats()).values()];
+                  const transport = rows.find(s => s.type === 'transport' && s.selectedCandidatePairId);
+                  const pair = rows.find(s => s.id === transport?.selectedCandidatePairId);
+                  return pair?.nominated === true && pair.state === 'succeeded' &&
+                    channel.info.paths.some(p => p.selected && p.nominated && p.open);
+                }""")
+                print("PASS: final attempt nominated a pair,", "hold expired without 'go'" if args.missing_go
+                      else "released by its own 'go'", flush=True)
             if args.late:
                 page.wait_for_timeout(4100)
                 assert page.evaluate("lastFrame === 0 && !channel.direct")

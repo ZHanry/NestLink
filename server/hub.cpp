@@ -113,18 +113,34 @@ void Hub::sync(const string& user) {
     refresh(user);
 }
 
+// Called for every external connection to a mapped TCP port, so it must stay cheap when flooded.
+// Only note the outcome here. The maintenance pass announces it once per check.
+void Hub::arrived(const Route& route, bool allowed) {
+    auto it = routes.find(route.label);
+    if (it == routes.end())
+        return;
+    auto& r = it->second;
+    if (r.id != route.id || r.revision != route.revision || !r.watching(route_clock()))
+        return;
+    r.arrival = allowed ? Arrival::allowed : Arrival::rejected;
+}
+
 void Hub::expire() {
-    auto t = now();
+    auto t = route_clock();
     std::vector<string> changed;
     for (auto& [name, r] : routes) {
+        bool update = r.unannounced && !r.watching(t);
+        if (update)
+            r.unannounced = false;
         if (r.requested > r.checked && r.requested + 50 <= t) {
             r.checked = t;
             r.status = 0;
             r.health = "timeout";
         } else if (r.checked && r.checked + 300 <= t && r.requested <= r.checked) {
-            r.checked = r.requested = 0;
+            r.checked = r.requested = r.watch_until = 0;
+            r.arrival = Arrival::none;
             r.health.clear();
-        } else
+        } else if (!update)
             continue;
         if (auto p = online(r.device);
             p && std::find(changed.begin(), changed.end(), p->device.user) == changed.end())
@@ -132,6 +148,7 @@ void Hub::expire() {
     }
     for (auto& user : changed)
         refresh(user);
+    t = now();
     std::vector<string> stale;
     for (const auto& [id, p] : peers) {
         if (t - p->last_seen > 35 || p->device.expires <= t)

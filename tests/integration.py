@@ -218,6 +218,10 @@ async def mappings(host):
         await send(host, "ping")
         await get(host, "pong")
 
+    async def tunnel():
+        [row] = [t for t in (await get(host, "state"))["tunnels"] if t["id"] == entry["id"]]
+        return row
+
     for protocol, port in (("tcp", 30015), ("udp", 30016)):
         settings = dict(protocol=protocol, outside=port, port=8030)
         await send(host, "publish", **settings)
@@ -227,6 +231,15 @@ async def mappings(host):
         entry.pop("op")
         await send(host, "enable", **entry)
         await sync()
+        # Only a manual TCP check opens an ingress window. A local success must not settle it.
+        watching = "waiting" if protocol == "tcp" else None
+        healthy = "connected" if protocol == "tcp" else "udp"
+        await send(host, "check_route", id=entry["id"])
+        query = await get(host, "check_route")
+        await send(host, "route_health", id=query["id"], revision=query["revision"], health=healthy)
+        for health in ("checking", healthy):
+            row = await tunnel()
+            assert (row["health"], row.get("ingress")) == (health, watching), row
         target = ("127.0.0.1",port)
         socktype = socket.SOCK_STREAM if protocol=="tcp" else socket.SOCK_DGRAM
         with socket.socket(type=socktype) as blocked, socket.socket(type=socktype) as visitor:
@@ -248,6 +261,9 @@ async def mappings(host):
                 assert await asyncio.wait_for(stream.recv(),3)==b"permitted"
                 await stream.send(b"accepted")
                 assert await asyncio.to_thread(visitor.recv,512)==b"accepted"
+                # The rejected and the served visitor both used loopback, which no firewall filters.
+                await send(host, "allow", enabled=True)
+                assert (await tunnel()).get("ingress") == watching
                 if protocol=="tcp":
                     visitor.shutdown(socket.SHUT_WR)
                     assert await asyncio.wait_for(stream.recv(),3)==b""
@@ -267,10 +283,12 @@ async def mappings(host):
                         await stream.send(packet)
                         assert await asyncio.to_thread(visitor.recv,65535)==packet
                 await send(host,"pause_route",id=entry["id"],revision=entry["revision"],paused=True)
+                row = await tunnel()
+                assert row["paused"] and "ingress" not in row
                 await asyncio.wait_for(stream.wait_closed(),3)
         await send(host,"unpublish",id=entry["id"])
         await sync()
-    print("PASS: TCP/UDP source authorization, half-close, datagram sizes and cancellation")
+    print("PASS: TCP/UDP source authorization, loopback excluded from ingress, half-close, datagram sizes and cancellation")
 
 
 def binding():

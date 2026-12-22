@@ -128,7 +128,6 @@ public:
     QualityRows quality(bool copy = false) const;
     wstring route_label() const;
     bool can_retry_direct() const;
-    bool negotiating() const;
     void retry_direct();
 
     bool hosting() const { return as_host && call != CallState::idle; }
@@ -163,7 +162,7 @@ public:
     void init(HWND owner);
     void shutdown();
     void dispatch();
-    void tick();
+    unsigned tick();
     void sign_in(string url, string user, string password, bool remember);
     void sign_out();
     void reconnect();

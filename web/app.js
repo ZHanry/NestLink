@@ -227,6 +227,15 @@ async function copy(text, label = "复制地址") {
   try { await navigator.clipboard.writeText(text); toast("已复制到剪贴板"); }
   catch { modal(label, text, [button("关闭", hideModal)]); }
 }
+// The local probe and an observed arrival are separate facts. Neither verifies the service end to end.
+function tcpStatus(d) {
+  const local = {checking: "正在检查内网", connected: "内网可连接", refused: "内网端口未监听",
+    local_timeout: "内网连接超时", timeout: "内网检查无响应"}[d.health || "timeout"] || "内网不可达";
+  const ingress = {waiting: "等待外部连接，请在 15 秒内用其他网络连接端口 " + d.outside,
+    seen: "有外部连接，仅确认入站，服务请自行验证", rejected: "外部连接的来源均被拒，请核对允许的来源 IP",
+    none: "无外部连接，请检查 " + d.outside + " 端口、服务器防火墙和云安全组"}[d.ingress];
+  return local + " · " + ingress;
+}
 function renderShare(d) {
   const site = d.protocol === "https";
   const host = site ? d.label + ".tunnel." + state.domain : state.domain + ":" + d.outside;
@@ -238,7 +247,7 @@ function renderShare(d) {
     refused: "内网端口未监听", local_timeout: "内网连接超时", connected: "内网 TCP 可连接", unreachable: "请检查内网服务和防火墙", dns: "公网域名解析失败",
     certificate: "请检查 HTTPS 证书", gateway: "网关或公网入口未响应", timeout: "公网请求超时",
     udp: "请使用 UDP 应用确认应答"};
-  const status = !ready ? "重连后刷新" : d.paused ? "已暂停" : !active ? (owner?.online ? "等待内网服务就绪" : "等待设备上线") : "转发中 · " + (last[d.health] || "尚未检查");
+  const status = !ready ? "重连后刷新" : d.paused ? "已暂停" : !active ? (owner?.online ? "等待内网服务就绪" : "等待设备上线") : "转发中 · " + (d.ingress ? tcpStatus(d) : last[d.health] || "尚未检查");
   const {item, actions} = row("globe", host, status, active);
   item.classList.add("tunnel");
   const title = item.querySelector(".detail b");
@@ -253,7 +262,7 @@ function renderShare(d) {
     send("pause_route", {id:d.id, revision:d.revision, paused:!d.paused}));
   pause.disabled = !ready;
   const test = button("检查", () => send("check_route", {id:d.id}));
-  test.disabled = !active || d.health === "checking";
+  test.disabled = !active || d.health === "checking" || d.ingress === "waiting";
   actions.append(button(site ? "复制链接" : "复制地址", () => copy(url), "", "copy"), test, pause,
     remove("停止并删除", host + " 将停止转发，重新开放需要在本机创建新隧道。", "unpublish", {id:d.id}));
   return item;

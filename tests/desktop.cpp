@@ -439,7 +439,7 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         CHECK(plain && plain->starts_with('S'));
         auto op = str(parse(string_view(*plain).substr(1)), "op");
         CHECK(op == "ready" || op == "offer" || op == "answer" || op == "candidate" || op == "status" ||
-              op == "paths" || op == "retry" || op == "pause" || op == "failed");
+              op == "paths" || op == "retry" || op == "pause" || op == "failed" || op == "go");
         signal_bytes += data.size();
     };
     Channel channel(

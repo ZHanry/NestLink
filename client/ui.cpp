@@ -70,7 +70,7 @@ void Window::setup() {
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
         tray(true);
-        SetTimer(window, 1, 500, nullptr);
+        SetTimer(window, 1, timer_ms, nullptr);
     }
     remember = runtime.profile.remember;
     reset_edits();
@@ -365,12 +365,9 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_TIMER: {
             auto previous = runtime.status;
-            runtime.tick();
-            // Drain trickled candidates promptly only while a call negotiates.
-            if (bool fast = runtime.negotiating(); fast != fast_timer && !testing) {
-                fast_timer = fast;
-                SetTimer(window, 1, fast ? 90 : 500, nullptr);
-            }
+            if (auto interval = runtime.tick();
+                interval != timer_ms && !testing && SetTimer(window, 1, interval, nullptr))
+                timer_ms = interval;
             if (visitor)
                 InvalidateRect(visitor, nullptr, FALSE);
             if (runtime.status != previous)

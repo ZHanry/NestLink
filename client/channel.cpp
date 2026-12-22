@@ -21,6 +21,11 @@ constexpr size_t candidate_limit = 48;
 constexpr auto round_limit = 14s;
 constexpr int attempt_limit = 3;
 constexpr auto max_round = 24s;
+// Leave the library's whole 7.5 s check schedule within round_limit.
+// Slow STUN discovery must not consume the wait for the coordination message.
+constexpr auto hold_limit = 2500ms;
+constexpr auto hold_deadline = 5s;
+constexpr auto lead_limit = 250ms;
 
 struct Probe {
     Clock::time_point sent{}, last{}, next{};
@@ -84,6 +89,10 @@ string candidate_field(string_view line, int index) {
 
 string candidate_address(string_view line) {
     return candidate_field(line, 4);
+}
+
+bool mapped_ipv4(string_view line) {
+    return candidate_type(line) == "srflx" && ip_family(candidate_address(line)) == 4;
 }
 
 bool valid_candidate(string_view candidate, string_view mid) {
@@ -164,6 +173,12 @@ struct Channel::Route {
     std::set<string> local, remote;
     size_t received{}, generated{}, added{};
     unsigned local4{}, local6{}, remote4{}, remote6{}, skipped{}, global6{};
+    // While staged, the peer's mapped IPv4 candidates wait in `held` until `due`
+    // or its "go". Used by the ticking thread only, like `incoming`.
+    std::deque<std::pair<string, string>> held;
+    bool staged{}, mapped_sent{}, synced{}, aligned{};
+    Clock::time_point due{}, sdp_sent{};
+    Clock::duration one_way{};
 
     // Only a round-trip on this exact negotiated stream can promote a route.
     // 'u' is ordered ahead of the first application fragment on the winner.
@@ -263,19 +278,16 @@ void Channel::stop() {
     retire();
 }
 
-void Channel::signal(Json event) {
+bool Channel::signal(Json event) {
     event["g"] = generation;
     auto plain = "S" + event.dump();
     if (plain.size() > 32768 || stopped)
-        return;
+        return false;
     // Once connected, periodic diagnostic summaries stay on the direct link.
-    if (direct() && str(event, "op") == "status") {
-        send(plain);
-        return;
-    }
+    if (direct() && str(event, "op") == "status")
+        return send(plain);
     std::lock_guard lock(writer);
-    if (!stopped)
-        forward("S2" + inbox->cipher.seal(plain));
+    return !stopped && forward("S2" + inbox->cipher.seal(plain));
 }
 
 void Channel::begin(bool initiator, const IceOptions& settings) {
@@ -355,6 +367,10 @@ void Channel::create(int slot, const IcePath& path) {
     r->inbox = inbox;
     r->path = path;
     r->initiator = offer;
+    // The final attempt tries to send the first public check from both ends at
+    // about the same time. Host and IPv6 candidates never wait for this.
+    r->staged = tries == attempt_limit && !path.stun.empty() && path.accepts(4);
+    r->due = began + hold_deadline;
     rtcConfiguration config{};
     config.disableAutoNegotiation = true;
     config.maxMessageSize = static_cast<int>(piece + 1);
@@ -630,7 +646,15 @@ void Channel::accept(const Json& event) {
             ++r->skipped;
             return;
         }
-        r->incoming.emplace_back(std::move(line), std::move(mid));
+        if (r->staged && mapped_ipv4(line)) {
+            if (r->held.empty())
+                r->due = std::min(r->due, now + hold_limit);
+            r->held.emplace_back(std::move(line), std::move(mid));
+        } else
+            r->incoming.emplace_back(std::move(line), std::move(mid));
+    } else if (op == "go" && !offer) {
+        // Also ends staging if it is early: later candidates are not held.
+        release(*r, now < r->due, now);
     } else if (op == "failed") {
         std::lock_guard lock(inbox->lock);
         r->failure = known_reason(str(event, "reason"));
@@ -642,29 +666,45 @@ void Channel::accept(const Json& event) {
             return;
         }
         r->remote_set = true;
+        if (offer)
+            r->one_way = std::min<Clock::duration>((now - r->sdp_sent) / 2, lead_limit);
     }
-    if (r->remote_set) {
-        while (!r->incoming.empty()) {
-            const auto& [line, mid] = r->incoming.front();
-            // A browser may hide an address behind mDNS. Do not discard all other
-            // routes if one candidate is unsupported by the local ICE library.
-            if (rtcAddRemoteCandidate(r->pc, line.c_str(), mid.c_str()) >= 0) {
-                ++r->added;
-                r->remote.insert(candidate_type(line));
-                if (candidate_type(line) == "host") {
-                    auto remote_address = candidate_address(line);
-                    if (!r->path.bind.empty())
-                        r->nearby |= options.on_lan(r->path.bind, remote_address);
-                    else
-                        for (const auto& card : options.interfaces)
-                            r->nearby |= options.on_lan(
-                                ip_family(remote_address) == 6 ? card.ipv6 : card.address, remote_address);
-                }
-                last_candidate = now;
+    add_candidates(*r, now);
+}
+
+void Channel::add_candidates(Route& r, Clock::time_point now) {
+    while (r.remote_set && !r.incoming.empty()) {
+        const auto& [line, mid] = r.incoming.front();
+        // A browser may hide an address behind mDNS. Do not discard all other
+        // routes if one candidate is unsupported by the local ICE library.
+        if (rtcAddRemoteCandidate(r.pc, line.c_str(), mid.c_str()) >= 0) {
+            ++r.added;
+            r.remote.insert(candidate_type(line));
+            if (candidate_type(line) == "host") {
+                auto remote_address = candidate_address(line);
+                if (!r.path.bind.empty())
+                    r.nearby |= options.on_lan(r.path.bind, remote_address);
+                else
+                    for (const auto& card : options.interfaces)
+                        r.nearby |= options.on_lan(
+                            ip_family(remote_address) == 6 ? card.ipv6 : card.address, remote_address);
             }
-            r->incoming.pop_front();
+            last_candidate = now;
         }
+        r.incoming.pop_front();
     }
+}
+
+// Ends staging once, for any reason. Held candidates join the ordinary queue,
+// and later ones are no longer held. `aligned` describes scheduling only.
+void Channel::release(Route& r, bool synced, Clock::time_point now) {
+    if (!std::exchange(r.staged, false))
+        return;
+    r.aligned = synced && !r.held.empty();
+    for (auto& candidate : r.held)
+        r.incoming.push_back(std::move(candidate));
+    r.held.clear();
+    add_candidates(r, now);
 }
 
 void Channel::poll_routes(Clock::time_point now) {
@@ -762,14 +802,29 @@ void Channel::poll_routes(Clock::time_point now) {
                 }
             }
         }
-        if (!sdp.empty())
+        if (!sdp.empty()) {
+            r->sdp_sent = Clock::now();
             signal({{"op", offer ? "offer" : "answer"},
                     {"k", i},
                     {"try", tries},
                     {"family", r->path.available()},
                     {"sdp", sdp}});
+        }
         for (auto& [line, mid] : outgoing)
-            signal({{"op", "candidate"}, {"k", i}, {"candidate", line}, {"mid", mid}});
+            if (signal({{"op", "candidate"}, {"k", i}, {"candidate", line}, {"mid", mid}}))
+                r->mapped_sent |= mapped_ipv4(line);
+        if (r->staged) {
+            // Signaling is ordered, so the peer has our mapped address before
+            // this "go". Wait about as long as it takes to arrive.
+            if (offer && !r->synced && !connected && now < r->due && r->mapped_sent && r->remote_set &&
+                !r->held.empty()) {
+                r->synced = signal({{"op", "go"}, {"k", i}});
+                r->due = r->synced ? std::min(began + hold_deadline, Clock::now() + r->one_way) : now;
+            }
+            // A pair that already works (LAN, IPv6 or peer-reflexive) ends the wait.
+            if (connected || now >= r->due)
+                release(*r, r->synced && !connected, now);
+        }
         if (!heartbeat.empty() && rtcSendMessage(r->dc, heartbeat.data(), int(heartbeat.size())) < 0) {
             std::lock_guard lock(inbox->lock);
             r->failure = "channel";
@@ -845,6 +900,17 @@ void Channel::tick() {
                        : now + (direct() || stage == "retry" ? 2s : 1s);
         signal({{"op", "status"}, {"info", diagnostics()}});
     }
+}
+
+unsigned Channel::poll_ms() const {
+    if (stopped || !peer_ready || direct() || stage == "retry" || stage == "failed" || stage == "disabled")
+        return 500;
+    // Keep a single UI timer. Only the last round's short coordination
+    // window needs sub-ICE-check timing, including for a mesh peer.
+    for (const auto& r : routes)
+        if (r && r->staged && Clock::now() < r->due)
+            return 15;
+    return reporting ? 90 : 500;
 }
 
 bool Channel::direct() const {
@@ -931,6 +997,7 @@ Json Channel::diagnostics() const {
                  {"mapping", r->mapped_ms},
                  {"received", r->received},
                  {"added", r->added},
+                 {"aligned", r->aligned},
                  {"failure", r->failure},
                  {"local", r->local},
                  {"gathered", r->gathered},

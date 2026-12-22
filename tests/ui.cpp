@@ -199,6 +199,15 @@ struct ScreenTest {
         app.command("tunnels");
         render("tunnels", 1060, 664);
         render("tunnels-small", 772, 536);
+        auto& tunnel = runtime.state["tunnels"][0];
+        auto website = tunnel;
+        tunnel.update(
+            {{"protocol", "tcp"}, {"outside", 30005}, {"label", "tcp:30005"}, {"health", "local_timeout"}});
+        for (auto state : {"waiting", "seen", "rejected", "none"}) {
+            tunnel["ingress"] = state;
+            render((string("tcp-") + state).c_str(), 772, 536);
+        }
+        tunnel = std::move(website);
         app.command("edit_route:1234567890abcdef");
         check(app.edit(1) == L"studio" && app.share_public && app.edit(0) == L"192.168.1.25:3000",
               "saved web target");
@@ -323,6 +332,23 @@ struct ScreenTest {
                   stats.find(L"映射地址相同") != wstring::npos && stats.find(L"9/0/0") != wstring::npos &&
                   stats.find(L"65535") == wstring::npos,
               "whitelisted quality export");
+        Json failed_path = {{"round", 3},
+                            {"stun", "mapped"},
+                            {"reason", "ice"},
+                            {"paths", Json::array({{{"toMapped", 5}, {"datagrams", 0}}})}};
+        auto no_udp = [&](Json peer) {
+            auto result = quality_rows(failed_path, peer, false, false, "failed");
+            return std::any_of(result.begin(), result.end(), [](const auto& row) {
+                return row.second.find(L"均未收到对端 UDP") != wstring::npos;
+            });
+        };
+        check(no_udp(failed_path), "both native peers saw no datagrams");
+        auto earlier = failed_path;
+        earlier["round"] = 2;
+        check(!no_udp(earlier), "ignore peer counters from another round");
+        auto active = failed_path;
+        active["paths"][0]["datagrams"] = 1;
+        check(!no_udp(active), "do not report zero when one path saw traffic");
         app.event({{"op", "call_closed"}});
         check(app.modal == Modal::none, "close quality panel with session");
         runtime.call = CallState::idle;

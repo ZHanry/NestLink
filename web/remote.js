@@ -531,12 +531,13 @@ function connectionQuality(link) {
         n("unknown",4096) + "/" + n("rejected",4096) +
         (Number.isInteger(p.checks) && p.checks > 0 ? " · 首末检查 " + n("firstMs",60000) + "–" + n("lastMs",60000) + " ms" : "") +
         (p.afterPeer === 1 ? " · 收到对端检查进度后仍有发包" : "") +
-        (p.sameExit === 1 ? " · 映射地址相同" : "") + (p.nearby === true ? " · 存在同网段候选" : "") : "";
+        (p.sameExit === 1 ? " · 映射地址相同" : "") + (p.nearby === true ? " · 存在相同网段，未确认局域网互通" : "") : "";
       extra.push([side + "路径 " + (p.slot + 1),
         bind + " · 本端 IPv4/IPv6 " + n("local4") + "/" + n("local6") + " · 公网 IPv6 " + n("global6") +
         " · 对端 " + n("remote4") + "/" + n("remote6") + " · 跳过 " + n("skipped") +
         " · 检查尝试/收到请求/收到响应 " + n("checks", 4096) + "/" + n("requests", 4096) + "/" +
         n("responses", 4096) + " · 通过 " + n("succeeded", 4096) + socket +
+        (p.aligned === true ? " · 已协调发起检查" : "") +
         (p.nominated === true ? " · 已提名" : " · 未提名") + (p.open === true ? " · 已打开" : " · 未打开") + (p.selected === true ? " · 已选用" : "")]);
     }
   };

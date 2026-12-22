@@ -144,20 +144,19 @@ void Viewer::paint(HDC dc) {
         canvas.text({0, 0, width, bounds.bottom / scale},
                     recovering ? L"网络暂时中断，正在恢复会话…"
                     : desktop == "negotiating"
-                        ? (route == L"直连失败"
-                               ? L"直连失败。请检查双方网络是否允许 UDP，可在连接质量中重试。"
+                        ? (route == L"直连失败" ? L"直连失败。请确认网络允许 UDP，或切换一端网络后重试。"
                            : route == L"直连不可用" ? L"直连不可用，请检查所选网卡"
                                                     : L"正在建立直连…")
-                    : desktop == "console"            ? L"正在连接 Windows 登录界面…"
-                    : desktop == "offline"            ? L"等待对方的 Windows 用户会话恢复"
-                    : desktop == "secure"             ? L"请在对方电脑完成系统确认，随后自动继续"
-                    : desktop == "display"            ? L"暂时无法获取显示画面，正在重试"
-                    : desktop == "lock_service"       ? L"锁屏服务暂不可用，正在自动恢复…"
-                    : desktop == "lock_system"        ? L"等待 Windows 登录界面，系统确认需在本机完成"
-                    : desktop == "lock_off"           ? L"被控电脑未开启锁屏连接，解锁后自动继续"
+                    : desktop == "console" ? L"正在连接 Windows 登录界面…"
+                    : desktop == "offline" ? L"等待对方的 Windows 用户会话恢复"
+                    : desktop == "secure"  ? L"请在对方电脑完成系统确认，随后自动继续"
+                    : desktop == "display" ? L"暂时无法获取显示画面，正在重试"
+                    : desktop == "lock_service" ? L"锁屏服务暂不可用，正在自动恢复…"
+                    : desktop == "lock_system" ? L"等待 Windows 登录界面，系统确认需在本机完成"
+                    : desktop == "lock_off" ? L"被控电脑未开启锁屏连接，解锁后自动继续"
                     : desktop == "lock_authorization" ? L"当前 Windows 会话未授权，需在本机解锁"
-                    : locked                          ? L"对方电脑已锁屏，解锁后自动继续"
-                                                      : L"正在等待对方的画面…",
+                    : locked ? L"对方电脑已锁屏，解锁后自动继续"
+                             : L"正在等待对方的画面…",
                     16, white, false, Align::center);
     }
     canvas.rect({0, 0, width, 48}, 0x25263b);

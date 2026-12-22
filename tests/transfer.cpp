@@ -36,7 +36,12 @@ void copy(const std::shared_ptr<Transfer>& out, const wstring& destination) {
         wire.pop_front();
         check(bytes.starts_with("B" + out->id), "id");
         int count = incoming->receive(string_view(bytes).substr(17));
-        check(count >= 0 && out->reply(count, send), "exchange");
+        if (count < 0) {
+            auto error = GetLastError();
+            std::cerr << "Receive failed with Win32 error " << error << " at size " << out->size << "\n";
+        }
+        check(count >= 0, "receive");
+        check(out->reply(count, send), "acknowledgement");
     }
     check(out->done() && incoming->done() && !out->reply(out->size, send), "finish");
     if (incoming->clipboard)

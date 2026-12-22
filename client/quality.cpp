@@ -122,6 +122,21 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     auto last = label(stages, str(host, "lastStage"), L"");
     if (!last.empty() && phase != "disabled" && failure != L"无")
         failure = last + L" → " + failure;
+    auto no_reply = [](const Json& side) {
+        auto paths = side.find("paths");
+        if (str(side, "stun") != "mapped" || paths == side.end() || !paths->is_array() || paths->size() > 3)
+            return false;
+        bool sent = false;
+        for (const auto& path : *paths) {
+            if (flag(path, "nominated") || number(path, "datagrams") != 0)
+                return false;
+            sent |= number(path, "toMapped") > 0;
+        }
+        return sent;
+    };
+    if (phase == "failed" && !direct && !web && number(host, "round") > 0 &&
+        number(host, "round") == number(viewer, "round") && no_reply(host) && no_reply(viewer))
+        failure = L"双方已获映射，均未收到对端 UDP 数据";
     auto has_v6 = [](const Json& side) {
         auto paths = side.find("paths");
         return paths != side.end() && paths->is_array() && paths->size() <= 3 &&
@@ -178,6 +193,8 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
             line += L" · 检查尝试/收到请求/收到响应 " + count("checks", 4096) + L"/" +
                     count("requests", 4096) + L"/" + count("responses", 4096);
             line += L" · 通过 " + count("succeeded", 4096);
+            if (flag(path, "aligned"))
+                line += L" · 已协调发起检查";
             if (number(path, "sent") >= 0) {
                 if (flag(path, "pinned"))
                     line += L" · 已指定出口";
@@ -198,7 +215,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                 if (number(path, "sameExit") == 1)
                     line += L" · 映射地址相同";
                 if (flag(path, "nearby"))
-                    line += L" · 存在同网段候选";
+                    line += L" · 存在相同网段，未确认局域网互通";
             }
             line += flag(path, "nominated") ? L" · 已提名" : L" · 未提名";
             line += flag(path, "open") ? L" · 已打开" : L" · 未打开";
@@ -239,12 +256,6 @@ wstring Runtime::route_label() const {
 bool Runtime::can_retry_direct() const {
     auto channel = remote.load();
     return channel && verified && !channel->direct() && channel->phase() != "disabled";
-}
-
-bool Runtime::negotiating() const {
-    auto channel = remote.load();
-    return channel && verified && !channel->direct() && channel->phase() != "retry" &&
-           channel->phase() != "failed" && channel->phase() != "disabled";
 }
 
 void Runtime::retry_direct() {
