@@ -1,6 +1,8 @@
-# NestLink 2.5.0 RC 4 · 本地验证，尚未发布
+# NestLink 2.5.0 RC 4
 
-[最新公开候选版为 RC 3](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.3)。本地构建使用 `2.5.0-rc.4`，测试时两端与服务端需使用同一版本。
+[下载候选版](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.4) · [全新部署](docs/guide.md#首次部署) · [安全说明](SECURITY.md)
+
+请备份原部署，在全新环境中使用 `2.5.0-rc.4`。Windows 客户端与 Ubuntu 服务端需使用同一版本。旧账号、授权、隧道和组网数据不会导入。
 
 - Windows 的物理直连路径同时绑定源地址和出口网卡。无关网卡变化不会打断仍然可用的物理路径，单栈设备提前排除不匹配的候选。远控、组网仍仅直连。
 - 双端诊断增加每条路径的系统发送结果、收包、来源变化、检查时间和提名状态。地址、端口和设备标识不进入诊断。

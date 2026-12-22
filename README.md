@@ -1,8 +1,8 @@
-# NestLink 2.5.0 RC 3
+# NestLink 2.5.0 RC 4
 
 在 Windows 上远程操作电脑，把内网服务分享给访客，或让指定设备通过虚拟 IPv4 互访。Ubuntu 服务端自带网页控制台，支持浏览器发起远控和管理访问权限。
 
-[English](README.en.md) · [安装与使用](docs/guide.md) · [发布说明](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.3) · [功能与验收](docs/acceptance.md) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [安装与使用](docs/guide.md) · [发布说明](https://github.com/ZHanry/NestLink/releases/tag/v2.5.0-rc.4) · [功能与验收](docs/acceptance.md) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 远程控制页面，使用演示数据](docs/images/remote.png)
 
@@ -10,10 +10,10 @@
 
 | 运行环境 | 下载 2.5.0 候选版 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | [NestLink-2.5.0-rc.3-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.3/NestLink-2.5.0-rc.3-windows-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [NestLink-2.5.0-rc.3-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.3/NestLink-2.5.0-rc.3-server.tar.gz) |
+| Windows 10 22H2 或 Windows 11 x64 | [NestLink-2.5.0-rc.4-windows-x64-setup.exe](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.4/NestLink-2.5.0-rc.4-windows-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [NestLink-2.5.0-rc.4-server.tar.gz](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.4/NestLink-2.5.0-rc.4-server.tar.gz) |
 
-**RC 3 用于实机验证，请全新安装。** Windows 和 Ubuntu 均使用 `2.5.0-rc.3`，请先备份原部署。含 RC 2 在内的旧账号、设备、授权、隧道和网络不会导入。请用 [NestLink-2.5.0-rc.3-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.3/NestLink-2.5.0-rc.3-SHA256SUMS.txt) 核对下载。Windows 安装包未做发行者签名。
+**RC 4 用于实机验证，请全新安装。** Windows 和 Ubuntu 均使用 `2.5.0-rc.4`，请先备份原部署。含 RC 3 在内的旧账号、设备、授权、隧道和网络不会导入。请用 [NestLink-2.5.0-rc.4-SHA256SUMS.txt](https://github.com/ZHanry/NestLink/releases/download/v2.5.0-rc.4/NestLink-2.5.0-rc.4-SHA256SUMS.txt) 核对下载。Windows 安装包未做发行者签名。
 
 ## 首次使用
 
@@ -23,7 +23,7 @@
 4. 在 Windows 上安装并正常启动，填写服务器域名、账号和密码。个人电脑可选「在这台电脑保持登录」。登录后关窗会留在托盘，「账号设置」可开启随 Windows 登录启动。
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v2.5.0-rc.3' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v2.5.0-rc.4' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 ## 远控画面与连接
