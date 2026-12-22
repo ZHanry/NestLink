@@ -27,6 +27,7 @@ jobs:
           $cases = @(
               'sticky', 'sticky-one', 'sticky-mirror', 'sticky-mesh', 'sticky-dual', 'sticky-unmapped'
               'late-adapter', 'late-adapter-host', 'late-adapter-gone', 'late-adapter-drop', 'late-adapter-mesh'
+              'late-system', 'late-system-host', 'late-system-gone'
               'second-host', 'second-viewer', 'second-mixed', 'second-both', 'first-retained'
           )
           foreach ($mode in $cases) {

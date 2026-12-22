@@ -52,7 +52,7 @@ class Runtime {
     string local_nonce, input_grant;
     IceOptions ice;
     string server_stun, stun_hint;
-    unsigned dns_ticket{}, route_index{};
+    unsigned dns_ticket{};
     Clock::time_point check_interfaces{};
     void update_ice(IceChange change);
     int input_sequence{};

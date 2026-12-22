@@ -168,7 +168,7 @@ struct Channel::Route {
     int mapped_ms{-1}, mapped_at_peer_check{-1};
     bool binding_seen{}, nominated{}, opened{}, nearby{}, physical_pair{};
     unsigned local_port{};
-    string pair_local, pair_remote;
+    bool ipv4_pair{};
     std::deque<std::pair<string, string>> outgoing, incoming;
     std::set<string> local, remote;
     size_t received{}, generated{}, added{};
@@ -306,15 +306,27 @@ void Channel::begin(bool initiator, const IceOptions& settings) {
 void Channel::configure(const IceOptions& settings, IceChange change) {
     bool restart = change != IceChange::discovery;
     bool keep_socket = false;
+    const bool same = change == IceChange::network && options.same_networks(settings);
     if (change == IceChange::network && !stopped && began != Clock::time_point{}) {
         // A VPN route or temporary IPv6 address can change during a good
         // physical IPv4 attempt. Keep that socket until this round ends.
         std::lock_guard lock(inbox->lock);
         for (const auto& route : routes) {
-            if (!route || !route->path.index || !route->failure.empty() ||
-                (direct() && selected != route->dc))
+            if (!route || !route->failure.empty() || (direct() && selected != route->dc))
                 continue;
             const auto& path = route->path;
+            if (!path.index) {
+                // IPv6 privacy address rotation does not affect an established
+                // system IPv4 pair. The existing heartbeat still guards liveness.
+                if (same && direct() && path.bind.empty() && route->ipv4_pair && route->confirmed &&
+                    route->nominated &&
+                    (route->ice == RTC_ICE_CONNECTED || route->ice == RTC_ICE_COMPLETED) &&
+                    Clock::now() - route->probe.last < 4s) {
+                    keep_socket = true;
+                    break;
+                }
+                continue;
+            }
             for (const auto& card : settings.interfaces) {
                 bool allowed = settings.policy == "auto" ? card.physical() : card.id == settings.policy;
                 bool v6 = path.family() == 6;
@@ -347,8 +359,10 @@ void Channel::configure(const IceOptions& settings, IceChange change) {
                        options.alternate_ipv4(false).choices != settings.alternate_ipv4(false).choices);
         // Keep the original sources until we need a new round. A network
         // that appeared and disappeared in the meantime earns no attempts.
-        if (original_interfaces.empty())
+        if (!same && original_interfaces.empty()) {
             original_interfaces = std::move(options.interfaces);
+            original_route = options.system_route;
+        }
     }
     options = settings;
     if (!started || stopped || !restart)
@@ -541,7 +555,9 @@ void Channel::start_round() {
 }
 
 bool Channel::new_source() const {
-    return !original_interfaces.empty() && options.gained_source(original_interfaces, peer_family);
+    return !original_interfaces.empty() &&
+           (options.gained_source(original_interfaces, peer_family) ||
+            options.gained_route(original_interfaces, original_route, peer_family));
 }
 
 void Channel::retry(string why, bool immediate) {
@@ -811,14 +827,14 @@ void Channel::poll_routes(Clock::time_point now) {
         if (completed && !r->nominated) {
             char from[2048]{}, to[2048]{};
             if (rtcGetSelectedCandidatePair(r->pc, from, sizeof(from), to, sizeof(to)) >= 0) {
-                r->pair_local = candidate_type(from);
-                r->pair_remote = candidate_type(to);
-                const auto address = candidate_address(from);
-                r->nominated = !r->pair_local.empty() && !r->pair_remote.empty() && !fake_ip(address) &&
-                               !fake_ip(candidate_address(to));
+                const auto local = candidate_type(from);
+                const auto address = candidate_address(from), remote = candidate_address(to);
+                r->nominated =
+                    !local.empty() && !candidate_type(to).empty() && !fake_ip(address) && !fake_ip(remote);
+                r->ipv4_pair = r->nominated && ip_family(remote) == 4;
                 std::lock_guard lock(inbox->lock);
-                if (!r->path.bind.empty() && (!r->binding_seen || (r->pair_local == "host" &&
-                                                                   !same_address(address, r->path.bind)))) {
+                if (!r->path.bind.empty() &&
+                    (!r->binding_seen || (local == "host" && !same_address(address, r->path.bind)))) {
                     r->nominated = false;
                     if (r->gathered || open)
                         r->failure = "interface";

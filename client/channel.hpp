@@ -53,6 +53,7 @@ private:
     std::atomic<bool> desktop_changes{};
     IceOptions options;
     std::vector<Interface> original_interfaces;
+    unsigned original_route{}; // only meaningful while original_interfaces is not empty
     std::array<std::shared_ptr<Route>, 3> routes;
     bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{};
     int generation{}, tries{}, peer_count{1}, peer_family{}, peer_alternate{};

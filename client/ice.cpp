@@ -36,6 +36,25 @@ string interface_type(const IP_ADAPTER_ADDRESSES& adapter) {
         return "vpn";
     return "virtual";
 }
+
+// Friendly names, metric changes and unrelated virtual adapters must not
+// cancel working ICE checks or refill the retry budget every five seconds.
+// Without `exact6` only the presence of a global IPv6 address counts.
+auto sources(const IceOptions& options, bool exact6) {
+    const bool system = options.policy == "auto" || options.policy == "system";
+    const unsigned route = system ? options.system_route : 0u;
+    std::set<std::tuple<string, string, string, string, unsigned, unsigned>> cards;
+    for (const auto& card : options.interfaces) {
+        bool relevant = system ? (route && card.index == route) ||
+                                     ((options.policy == "auto" || !route) && card.physical())
+                               : card.id == options.policy;
+        if (relevant)
+            cards.emplace(card.id, card.address,
+                          exact6 || card.ipv6.empty() ? card.ipv6 : string("present"), card.gateway,
+                          card.index, card.index6);
+    }
+    return std::pair(route, std::move(cards));
+}
 } // namespace
 
 int ip_family(const string& address) {
@@ -191,25 +210,18 @@ unsigned IceOptions::route_index() const {
     return GetBestInterface(address.s_addr, &index) == NO_ERROR ? index : 0;
 }
 
-bool IceOptions::refresh(std::vector<Interface> current, unsigned old_route, unsigned new_route) {
-    // Friendly names, metric changes and unrelated virtual adapters must not
-    // cancel working ICE checks or refill the retry budget every five seconds.
-    const bool system = policy == "auto" || policy == "system";
-    auto sources = [&](const auto& cards, unsigned route) {
-        std::set<std::tuple<string, string, string, string, unsigned, unsigned>> result;
-        for (const auto& card : cards) {
-            bool relevant =
-                system ? (route && card.index == route) || ((policy == "auto" || !route) && card.physical())
-                       : card.id == policy;
-            if (relevant)
-                result.emplace(card.id, card.address, card.ipv6, card.gateway, card.index, card.index6);
-        }
-        return result;
-    };
-    bool changed =
-        (system && old_route != new_route) || sources(interfaces, old_route) != sources(current, new_route);
+bool IceOptions::refresh(std::vector<Interface> current, unsigned current_route) {
+    const auto before = sources(*this, true);
     interfaces = std::move(current);
-    return changed;
+    system_route = current_route;
+    return before != sources(*this, true);
+}
+
+// True if at most the chosen global IPv6 addresses differ. `dns` is left out:
+// it returns to "pending" on every network change, whatever the cause.
+bool IceOptions::same_networks(const IceOptions& next) const {
+    return policy == next.policy && server == next.server && hint == next.hint &&
+           sources(*this, false) == sources(next, false);
 }
 
 // A second physical network can become available while an earlier bind is
@@ -231,6 +243,24 @@ bool IceOptions::gained_source(std::span<const Interface> previous, int peer_fam
             return true;
     }
     return false;
+}
+
+// The unbound slot follows the system's IPv4 route, so another usable route is
+// another network even if no hardware changed. Compare the adapters behind the
+// indexes: a tunnel recreated with the same address is still the old network.
+bool IceOptions::gained_route(std::span<const Interface> previous, unsigned old_route,
+                              int peer_family) const {
+    if (policy != "auto" || peer_family == 6 || !system_route)
+        return false;
+    auto now = std::find_if(interfaces.begin(), interfaces.end(), [&](const auto& card) {
+        return card.index == system_route && !card.address.empty();
+    });
+    if (now == interfaces.end())
+        return false;
+    auto old = std::find_if(previous.begin(), previous.end(),
+                            [&](const auto& card) { return old_route && card.index == old_route; });
+    return old == previous.end() || now->id != old->id || now->address != old->address ||
+           (ip_family(now->gateway) == 4 && now->gateway != old->gateway);
 }
 
 int IceOptions::single_family() const {

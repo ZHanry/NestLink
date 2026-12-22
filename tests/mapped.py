@@ -231,7 +231,9 @@ if __name__ == "__main__":
             "late-adapter-host": ("127.0.0.4", "127.0.0.3"),
             "late-adapter-gone": ("127.0.0.2", "127.0.0.4"),
             "late-adapter-drop": ("127.0.0.2", "127.0.0.4"),
-            "late-adapter-mesh": ("127.0.0.2", "127.0.0.4")}
+            "late-adapter-mesh": ("127.0.0.2", "127.0.0.4"),
+            **{name: ("127.0.0.1", "127.0.0.1") for name in
+               ("late-system", "late-system-host", "late-system-gone")}}
     # Both ends are dual-stack, and 127.0.0.4 is a second adapter from the start: the
     # viewer's in "second-viewer", else the host's. No other pair opens after round one.
     alternate = {"second-host": ("127.0.0.4", "127.0.0.3"),
@@ -283,13 +285,23 @@ if __name__ == "__main__":
         # slot (2) to the third. Each new attempt uses 6, so three fit in the limit.
         # For the drop control, let the old physical pair connect in attempt 3.
         initial = ("127.0.0.2", "127.0.0.3") if args.mode == "late-adapter-drop" else None
-        with translated_ports(pair=pair, limit=34, first_sockets=10 if initial else 4,
+        # An unbound socket still uses loopback after our simulated route change.
+        # Block all old mappings (4 + 6 + 4) and require actual fresh sockets.
+        reroute = args.mode.startswith("late-system")
+        with translated_ports(pair=pair, limit=34, first_sockets=14 if reroute else 10 if initial else 4,
                               initial_pair=initial) as lab:
             test = subprocess.run([args.exe, "--" + args.mode, f"127.0.0.1:{lab.port}"], timeout=86)
             print("Sockets", lab.count, "pairs tried after round one", sorted(lab.tried),
                   "forwarded", sorted(lab.links), flush=True)
             test.check_returncode()
             old = {(a, b) for a in ("127.0.0.1", "127.0.0.2") for b in ("127.0.0.1", "127.0.0.3")}
+            if reroute:
+                assert len(lab.decoys) == 14
+                if args.mode.endswith("-gone"):
+                    assert not lab.tried and not lab.forwarded and lab.count == 14
+                else:
+                    assert lab.count == 18 and lab.links == {pair} and lab.forwarded > 0
+                raise SystemExit(0)
             if args.mode == "late-adapter-gone":
                 assert lab.tried == old and not lab.forwarded and 14 <= lab.count <= 16
                 raise SystemExit(0)

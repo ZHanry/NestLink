@@ -20,7 +20,8 @@ void Runtime::update_ice(IceChange change) {
     ice.policy = profile.ice_policy;
     ice.server = profile.stun_server.empty() ? server_stun : profile.stun_server;
     ice.hint = profile.stun_server.empty() ? stun_hint : "";
-    route_index = ice.route_index();
+    if (change != IceChange::network) // The periodic refresh already resolved this route.
+        ice.system_route = ice.route_index();
     ice.dns = ice.server.empty() ? "off" : "pending";
     if (ice.dns == "pending" && source_address(ice.server.substr(0, ice.server.find(':'))))
         ice.dns = stun_resolution(ice.server);

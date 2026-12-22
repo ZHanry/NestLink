@@ -9,9 +9,11 @@ using namespace nl::win;
 // Optional, two endpoints in one process. Only mapped candidates cross the
 // delayed signaling fixture. No desktop, accounts, user input or relayed data.
 static void mapped_link(const string& server, string_view mode) {
-    // A late adapter appears at the answerer, or at the offerer with "-host".
-    const bool late = mode.starts_with("--late-adapter"), late_host = mode == "--late-adapter-host";
-    const bool vanished = mode == "--late-adapter-gone", drop = mode == "--late-adapter-drop";
+    // A late route appears at the answerer, or at the offerer with "-host".
+    const bool reroute = mode.starts_with("--late-system");
+    const bool late = reroute || mode.starts_with("--late-adapter"),
+               late_host = late && mode.ends_with("-host");
+    const bool vanished = late && mode.ends_with("-gone"), drop = mode == "--late-adapter-drop";
     const bool wan = mode.starts_with("--wan"), sticky = late || mode.starts_with("--sticky");
     // The STUN listener answers the checks of both system routes in round one, or
     // only of the one that is then part of the single open pair, or of neither.
@@ -62,9 +64,10 @@ static void mapped_link(const string& server, string_view mode) {
         left.policy = right.policy = "auto";
         left.interfaces = {{"loop", "127.0.0.2", "ethernet", "", L"Fixture", 8}};
         left.interfaces[0].index = 1;
+        left.system_route = right.system_route = 1;
         right.interfaces = left.interfaces;
         right.interfaces[0].address = "127.0.0.3";
-        if (both) {
+        if (both || offer_system) {
             // A dual-stack offerer learns the far end is IPv4-only before
             // gathering. Its unused IPv6 bind must not crowd out a v4 slot.
             left.interfaces[0].ipv6 = "::1";
@@ -217,6 +220,11 @@ static void mapped_link(const string& server, string_view mode) {
             auto card = changed.interfaces.front();
             card.id = "late";
             card.address = "127.0.0.4";
+            if (reroute) {
+                changed.system_route = 2;
+                card.kind = "tun";
+                card.index = 2;
+            }
             changed.interfaces.insert(changed.interfaces.begin(), card);
             auto& endpoint = late_host ? first : second;
             endpoint.configure(changed, IceChange::network);
@@ -228,13 +236,14 @@ static void mapped_link(const string& server, string_view mode) {
             } else {
                 check(checking(endpoint), "a new adapter must not abort a pending physical check");
                 if (vanished) {
+                    changed.system_route = 1;
                     changed.interfaces.erase(changed.interfaces.begin());
                     endpoint.configure(changed, IceChange::network);
                     check(checking(endpoint), "the original path is still present");
                 }
             }
             added = true;
-            std::cout << "Late adapter added during attempt 3" << std::endl;
+            std::cout << "New route during attempt 3" << std::endl;
         }
         if (first.phase() == "retry" && last != number(first.diagnostics(), "round")) {
             last = number(first.diagnostics(), "round");
@@ -263,6 +272,13 @@ static void mapped_link(const string& server, string_view mode) {
                                                                                        started)
                                      .count()
                               << std::endl;
+                if (offer_system) {
+                    check(number(first.diagnostics(), "family") == 4, "system IPv4 control required");
+                    left.interfaces.front().ipv6 = "2001:db8::5";
+                    first.configure(left, IceChange::network);
+                    check(first.direct() && number(first.diagnostics(), "round") == 2,
+                          "temporary IPv6 rotation interrupted the selected system IPv4 path");
+                }
                 check(first.send(payload('l', sent)) && second.send(payload('r', sent)),
                       "direct test payload");
                 ++sent;
@@ -309,9 +325,9 @@ static void mapped_link(const string& server, string_view mode) {
         } else if (late) {
             // Neither an extra slot in round three nor a fourth attempt on the
             // old budget counts.
-            check(number(stats, "round") == 4 && number(stats, "attempt") == 1 && flag(r, "bound") &&
-                      (mesh || flag(r, "pinned")),
-                  "expected a physical pair in the first attempt of a new budget");
+            check(number(stats, "round") == 4 && number(stats, "attempt") == 1 &&
+                      flag(r, "bound") != reroute && (mesh || flag(r, "pinned") != reroute),
+                  "expected the new route in the first attempt of a fresh budget");
         } else if (sticky) {
             const bool system = channel == &first ? offer_system : (answer_system || no_map);
             check(number(stats, "round") == 2 && last == 1 &&
@@ -397,6 +413,7 @@ int main(int argc, char** argv) {
              mode == "--late-adapter" || mode == "--late-adapter-host" || mode == "--late-adapter-gone" ||
              mode == "--late-adapter-drop" || mode == "--late-adapter-mesh" || mode == "--second-host" ||
              mode == "--second-viewer" || mode == "--second-mixed" || mode == "--first-retained" ||
+             mode == "--late-system" || mode == "--late-system-host" || mode == "--late-system-gone" ||
              mode == "--second-both")) {
             mapped_link(argv[2], mode);
             rtcCleanup();
@@ -480,26 +497,54 @@ int main(int argc, char** argv) {
         auto saved = refreshed.interfaces;
         saved.front().index = 12;
         refreshed.interfaces = saved;
+        refreshed.system_route = 12;
         auto churn = saved;
         churn[0].metric++;
         churn[0].name = L"renamed";
         churn.push_back({"tun", "198.18.0.1", "tun", "", L"TUN", 30});
         churn.push_back({"vm", "172.22.0.1", "virtual", "", L"Virtual", 16});
         std::reverse(churn.begin(), churn.end());
-        check(!refreshed.refresh(churn, 12, 12) && !refreshed.refresh(saved, 12, 12),
+        check(!refreshed.refresh(churn, 12) && !refreshed.refresh(saved, 12),
               "irrelevant changes do not reset checks");
-        check(refreshed.refresh(saved, 12, 14), "system route change is relevant");
+        auto rerouted = refreshed;
+        check(rerouted.refresh(saved, 14) && !rerouted.gained_route(saved, 12, 4),
+              "an unknown system route is not evidence of a new IPv4 path");
+        rerouted.interfaces.push_back({"vpn", "10.8.0.9", "vpn"});
+        auto& vpn = rerouted.interfaces.back();
+        vpn.index = 14;
+        check(rerouted.gained_route(saved, 12, 0) && rerouted.gained_route(saved, 12, 4) &&
+                  !rerouted.gained_route(saved, 12, 6) && !refreshed.same_networks(rerouted),
+              "the new system route must be usable by the peer");
+        auto original = rerouted.interfaces;
+        vpn.index = rerouted.system_route = 15;
+        check(!rerouted.gained_route(original, 14, 4), "a recreated tunnel can still be the same route");
+        vpn.address.clear();
+        check(!rerouted.gained_route(saved, 12, 4), "missing route address");
+        vpn.address = "10.8.0.10";
+        check(rerouted.gained_route(original, 14, 4), "an existing tunnel gained another address");
+        rerouted.policy = "eth";
+        check(!rerouted.gained_route(saved, 12, 4), "a pinned card ignores new system routes");
         auto extra = refreshed;
         extra.interfaces = churn;
         check(!extra.gained_source(refreshed.interfaces, 0),
               "rename, metric and virtual changes do not renew ICE");
         extra.interfaces = saved;
         extra.interfaces[0].ipv6 = "2001:db8:1::6";
-        check(!extra.gained_source(refreshed.interfaces, 0), "temporary IPv6 change is not a new path");
+        check(!extra.gained_source(refreshed.interfaces, 0) && refreshed.same_networks(extra),
+              "temporary IPv6 change is not a new path");
+        auto changed = extra;
+        changed.interfaces[0].address = "10.0.0.5";
+        check(!refreshed.same_networks(changed), "IPv4 address rotation remains significant");
+        changed = extra;
+        changed.interfaces[0].ipv6.clear();
+        check(!refreshed.same_networks(changed), "IPv6 loss remains significant");
+        changed = extra;
+        changed.hint.clear();
+        check(!refreshed.same_networks(changed), "a changed STUN hint remains significant");
         extra.interfaces[0].gateway = "10.0.0.1";
         auto moved = refreshed;
-        check(moved.refresh(extra.interfaces, 12, 12) && moved.gained_source(refreshed.interfaces, 4) &&
-                  !moved.refresh(extra.interfaces, 12, 12),
+        check(!refreshed.same_networks(extra) && moved.refresh(extra.interfaces, 12) &&
+                  moved.gained_source(refreshed.interfaces, 4) && !moved.refresh(extra.interfaces, 12),
               "a new gateway with the same local address is noticed once");
         auto additional = refreshed;
         additional.interfaces.push_back({"new", "10.0.1.2", "wifi", "", L"Test", 24});
@@ -511,10 +556,9 @@ int main(int argc, char** argv) {
         check(!additional.gained_source(refreshed.interfaces, 4),
               "an unselected adapter cannot renew pinned ICE");
         refreshed.policy = "eth";
-        check(!refreshed.refresh(churn, 14, 12), "a pinned path ignores other routes");
+        check(!refreshed.refresh(churn, 12), "a pinned path ignores other routes");
         saved[0].address = "10.0.0.8";
-        check(refreshed.refresh(saved, 12, 12) && refreshed.refresh({}, 12, 12) &&
-                  refreshed.refresh(saved, 12, 12),
+        check(refreshed.refresh(saved, 12) && refreshed.refresh({}, 12) && refreshed.refresh(saved, 12),
               "pinned address changed, removed and restored");
         check(dual.single_family() == 0, "dual-stack default");
         auto v4only = dual;

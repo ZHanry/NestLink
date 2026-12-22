@@ -39,13 +39,16 @@ struct IceOptions {
     string policy{"system"}, server, hint;
     string dns{"off"};
     std::vector<Interface> interfaces;
+    unsigned system_route{}; // last route_index() result, zero if unknown
     std::vector<IcePath> paths(unsigned rotation = 0, int peer_family = 0) const;
     AlternatePair alternate_ipv4(bool offerer) const;
     bool on_lan(const string& local, const string& remote) const;
     string interface_kind(const string& address) const;
     unsigned route_index() const;
-    bool refresh(std::vector<Interface> current, unsigned old_route, unsigned new_route);
+    bool refresh(std::vector<Interface> current, unsigned current_route);
+    bool same_networks(const IceOptions& next) const;
     bool gained_source(std::span<const Interface> previous, int peer_family) const;
+    bool gained_route(std::span<const Interface> previous, unsigned old_route, int peer_family) const;
     int single_family() const;
 };
 

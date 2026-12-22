@@ -203,7 +203,7 @@ unsigned Runtime::tick() {
     auto now = Clock::now();
     if ((remote.load() || mesh.load()) && now >= check_interfaces) {
         check_interfaces = now + 5s;
-        if (ice.refresh(network_interfaces(), route_index, ice.route_index()))
+        if (ice.refresh(network_interfaces(), ice.route_index()))
             update_ice(IceChange::network);
     }
     tick_call();
