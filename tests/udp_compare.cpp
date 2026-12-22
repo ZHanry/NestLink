@@ -1,5 +1,7 @@
 // Standalone test tool, excluded from the installer. With no arguments the normal build only
 // runs offline tests. An explicit pair of numeric endpoints enables at most 12 Binding requests.
+// --hairpin with one operator-owned service enables at most 9, plus 8 random markers that only go
+// between three sockets of this process.
 // The result contains no addresses, port numbers, credentials, or packet data.
 #include "ice.hpp"
 #include <bit>
@@ -134,6 +136,59 @@ Verdict judge(const Mapping& first, const Mapping& middle, const Mapping& last) 
     return first->ip == middle->ip ? Verdict::different_port : Verdict::different_address;
 }
 
+// Hairpin trial. R, P and Q are three live sockets of this process behind one NAT.
+constexpr Timeout listen_time = 1000ms, prompt_time = 250ms;
+constexpr unsigned early_markers = 3, max_markers = 8, max_reads = 64;
+using Marker = std::array<uint8_t, 16>;
+using Trio = std::array<Mapping, 3>; // R, P, Q.
+
+enum class Fault { none, mapping, source, late, error };
+enum class Delivery { all, none, inconclusive };
+
+struct Sent {
+    Marker tag{};
+    Endpoint source; // The sender's confirmed mapping.
+    size_t to{};
+    Clock::time_point time;
+    bool received{};
+};
+
+struct Hairpin {
+    Fault fault{Fault::error};
+    unsigned control{}, early{}, contact{}; // Exact receipts, out of 2, early_markers and 2.
+};
+
+// One public IP with three ports. It must be neither this computer's own address, which would not
+// leave the host, nor the server's.
+bool separate(const Trio& found, const IP& local, const IP& asked) {
+    const auto& [r, p, q] = found;
+    return r && p && q && r->ip == p->ip && r->ip == q->ip && r->port != p->port && r->port != q->port &&
+           p->port != q->port && r->ip != local && r->ip != asked;
+}
+
+// Feed one datagram that reached socket `at`. Unrelated data is ignored; a marker of ours must be
+// exact, prompt, on the right socket and from the sender's confirmed mapping.
+Fault receive(std::span<Sent> sent, Bytes data, size_t at, const Endpoint& source, Clock::time_point now) {
+    for (auto& item : sent) {
+        if (!std::equal(data.begin(), data.end(), item.tag.begin(), item.tag.end()))
+            continue;
+        if (item.to != at || source != item.source)
+            return Fault::source;
+        if (now - item.time > prompt_time)
+            return Fault::late;
+        item.received = true;
+    }
+    return Fault::none;
+}
+
+// The early count means something only if every control around it held. Partial loss is ambiguous.
+Delivery conclude(const Hairpin& run) {
+    if (run.fault != Fault::none || run.control != 2 || run.contact != 2 ||
+        (run.early && run.early != early_markers))
+        return Delivery::inconclusive;
+    return run.early ? Delivery::all : Delivery::none;
+}
+
 namespace {
 struct Socket {
     SOCKET value = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -162,6 +217,18 @@ bool pin(SOCKET sock, unsigned index) {
     return !setsockopt(sock, IPPROTO_IP, IP_UNICAST_IF, reinterpret_cast<char*>(&value), sizeof(value)) &&
            !getsockopt(sock, IPPROTO_IP, IP_UNICAST_IF, reinterpret_cast<char*>(&observed), &size) &&
            observed == index;
+}
+
+// Bind, pin and make nonblocking. Returns the local port, or zero on any failure.
+uint16_t prepare(SOCKET sock, const Interface* card) {
+    auto local = socket_address({card ? ipv4(card->address) : IP{}, 0});
+    const auto address = reinterpret_cast<sockaddr*>(&local);
+    int size = sizeof(local);
+    u_long nonblocking = 1;
+    if (::bind(sock, address, size) || getsockname(sock, address, &size) ||
+        ioctlsocket(sock, FIONBIO, &nonblocking) || (card && !pin(sock, card->index)))
+        return 0;
+    return ntohs(local.sin_port);
 }
 
 Sample probe(SOCKET sock, const Endpoint& asked, const Endpoint& other, Timeout timeout) {
@@ -211,12 +278,8 @@ Sample probe(SOCKET sock, const Endpoint& asked, const Endpoint& other, Timeout 
 Sequence measure(const Servers& pair, const Interface* card, bool reversed, Timeout timeout) {
     Sequence result;
     Socket sock;
-    auto local = socket_address({card ? ipv4(card->address) : IP{}, 0});
-    const auto address = reinterpret_cast<sockaddr*>(&local);
-    int size = sizeof(local);
-    u_long nonblocking = 1;
-    if (::bind(sock.value, address, size) || getsockname(sock.value, address, &size) ||
-        ioctlsocket(sock.value, FIONBIO, &nonblocking) || (card && !pin(sock.value, card->index)))
+    const auto port = prepare(sock.value, card);
+    if (!port)
         return result; // Never fall back to another path.
     std::array<Mapping, 3> mappings;
     for (size_t i = 0; i < mappings.size(); ++i) {
@@ -226,15 +289,135 @@ Sequence measure(const Servers& pair, const Interface* card, bool reversed, Time
         result.probes[i].outcome = sample.outcome;
         result.probes[i].ms = sample.ms;
         if (sample.mapping)
-            result.probes[i].port_preserved = sample.mapping->port == ntohs(local.sin_port);
+            result.probes[i].port_preserved = sample.mapping->port == port;
     }
     result.verdict = judge(mappings[0], mappings[1], mappings[2]);
     return result;
 }
+
+struct Trial {
+    std::array<Socket, 3> sockets;
+    Trio mapped;
+    std::vector<Sent> sent;
+    Fault fault{Fault::none};
+
+    // One request per socket. Only the server that was asked may answer.
+    Trio mappings(const Endpoint& asked) const {
+        Trio found;
+        for (size_t i = 0; i < found.size(); ++i) {
+            found[i] = probe(sockets[i].value, asked, asked, listen_time).mapping;
+            if (!found[i])
+                break;
+        }
+        return found;
+    }
+
+    // Always listens on all three sockets for the whole window, so a late or stray marker is noticed.
+    void collect() {
+        std::array<uint8_t, sizeof(Marker) + 1> buffer; // A longer datagram cannot pass for a marker.
+        const auto deadline = Clock::now() + listen_time;
+        for (unsigned reads = 0; reads < max_reads;) {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
+            if (left <= 0)
+                return;
+            const timeval wait{static_cast<long>(left / 1000000), static_cast<long>(left % 1000000)};
+            fd_set ready{3, {sockets[0].value, sockets[1].value, sockets[2].value}};
+            if (select(0, &ready, nullptr, nullptr, &wait) == SOCKET_ERROR)
+                break;
+            for (size_t at = 0; at < sockets.size(); ++at) {
+                if (!FD_ISSET(sockets[at].value, &ready))
+                    continue;
+                ++reads;
+                sockaddr_in from{};
+                int length = sizeof(from);
+                const int size =
+                    recvfrom(sockets[at].value, reinterpret_cast<char*>(buffer.data()), int{sizeof(buffer)},
+                             0, reinterpret_cast<sockaddr*>(&from), &length);
+                if (size == SOCKET_ERROR) {
+                    // Ignore non-markers. An ICMP error makes a loss measurement ambiguous.
+                    const int code = WSAGetLastError();
+                    if (code == WSAEWOULDBLOCK || code == WSAEMSGSIZE)
+                        continue;
+                    fault = Fault::error;
+                    return;
+                }
+                const Endpoint source{std::bit_cast<IP>(from.sin_addr), ntohs(from.sin_port)};
+                fault = receive(sent, Bytes(buffer.data(), size), at, source, Clock::now());
+                if (fault != Fault::none)
+                    return;
+            }
+        }
+        fault = Fault::error; // select() failed, or too much unrelated traffic to trust a count.
+    }
+
+    // Send fresh markers to a confirmed mapping and return how many arrived. Sends nothing after a fault.
+    unsigned step(size_t from, size_t to, unsigned count = 1) {
+        if (fault != Fault::none)
+            return 0;
+        const auto first = sent.size();
+        const auto target = socket_address(*mapped[to]);
+        for (unsigned i = 0; i < count; ++i) {
+            Sent item{{}, *mapped[from], to};
+            if (sent.size() >= max_markers || BCryptGenRandom(nullptr, item.tag.data(), sizeof(item.tag),
+                                                              BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+                fault = Fault::error;
+                return 0;
+            }
+            item.time = Clock::now();
+            sent.push_back(item);
+            if (sendto(sockets[from].value, reinterpret_cast<const char*>(item.tag.data()),
+                       sizeof(item.tag), 0, reinterpret_cast<const sockaddr*>(&target),
+                       sizeof(target)) == SOCKET_ERROR) {
+                fault = Fault::error;
+                return 0;
+            }
+        }
+        collect();
+        return static_cast<unsigned>(std::count_if(sent.begin() + static_cast<ptrdiff_t>(first), sent.end(),
+                                                   [](const Sent& item) { return item.received; }));
+    }
+};
 } // namespace
 
-// The only function that uses the network. Blocks for up to 12 timeouts. Returns nothing, and sends
-// nothing, if an argument is refused. The card must come from a recent network_interfaces() call.
+// At most 9 STUN requests and 8 markers, none retried, within about 15 seconds. Returns nothing, and
+// sends nothing, if an argument is refused. A failed control ends the trial early.
+std::optional<Hairpin> hairpin(string_view service, const Interface& card) {
+    const auto asked = server(service);
+    if (!asked || !usable(card))
+        return {};
+    constexpr size_t R = 0, P = 1, Q = 2;
+    Hairpin result;
+    Trial trial;
+    for (const auto& sock : trial.sockets)
+        if (!prepare(sock.value, &card))
+            return result;
+    // Discover, then confirm, before any marker is sent.
+    result.fault = Fault::mapping;
+    trial.mapped = trial.mappings(*asked);
+    if (!separate(trial.mapped, ipv4(card.address), asked->ip) || trial.mappings(*asked) != trial.mapped)
+        return result;
+    // The first marker only opens R towards P. P may filter it, so its receipt is not required.
+    trial.step(R, P);
+    result.control = trial.step(P, R);
+    if (result.control)
+        result.control += trial.step(R, P);
+    if (result.control == 2) {
+        // R has contacted this public IP, through P's port, but has never sent anything to Q's port.
+        result.early = trial.step(Q, R, early_markers);
+        result.contact = trial.step(R, Q);
+        if (result.contact)
+            result.contact += trial.step(Q, R);
+    }
+    result.fault = trial.fault;
+    if (result.fault == Fault::none && result.contact == 2 && trial.mappings(*asked) != trial.mapped)
+        result.fault = Fault::mapping;
+    return result;
+}
+
+// Besides hairpin(), the only function that uses the network. Blocks for up to 12 timeouts. Returns
+// nothing, and sends nothing, if an argument is refused. The card must come from a recent
+// network_interfaces() call.
 std::optional<Report> compare(string_view a, string_view b, const Interface& card, Timeout timeout) {
     const auto pair = servers(a, b);
     if (!pair || !usable(card) || timeout <= 0ms || timeout > max_timeout)
@@ -333,6 +516,51 @@ void self_test() {
     check(judge(home, new_address, home) == Verdict::different_address, "different address");
     check(judge(home, home, new_port) == Verdict::unstable, "unstable");
     check(judge(home, {}, home) == Verdict::inconclusive, "inconclusive");
+
+    const Endpoint r{home.ip, 1001}, p{home.ip, 1002}, q{home.ip, 1003};
+    const IP local{192, 168, 1, 2};
+    check(separate({r, p, q}, local, a.ip), "separate mappings");
+    check(!separate({r, p, {}}, local, a.ip), "missing mapping");
+    check(!separate({r, p, p}, local, a.ip), "shared port");
+    check(!separate({r, p, new_address}, local, a.ip), "two public addresses");
+    check(!separate({r, p, q}, home.ip, a.ip), "untranslated host");
+    check(!separate({r, p, q}, local, home.ip), "server's own address");
+
+    // Two markers in flight: R to P, and Q to R. Only the second is ever delivered.
+    const auto arrive = [&](const char* why, Fault fault, bool received, const Reply& data, size_t at,
+                            const Endpoint& source, Timeout after = 1ms) {
+        const Clock::time_point start{};
+        std::array<Sent, 2> sent{{{{1}, r, 1, start}, {{2}, q, 0, start}}};
+        check(receive(sent, data, at, source, start + after) == fault && !sent[0].received &&
+                  sent[1].received == received,
+              why);
+    };
+    const Reply marker = changed(Reply(sizeof(Marker)), 0, 2);
+    arrive("exact marker", Fault::none, true, marker, 0, q);
+    arrive("slowest prompt marker", Fault::none, true, marker, 0, q, prompt_time);
+    arrive("late marker", Fault::late, false, marker, 0, q, prompt_time + 1ms);
+    arrive("unknown marker", Fault::none, false, changed(marker, 15, 1), 0, q);
+    arrive("short marker", Fault::none, false, Reply(marker.begin(), marker.end() - 1), 0, q);
+    arrive("long marker", Fault::none, false, add(marker, 0, 0, {}), 0, q);
+    arrive("marker from another port", Fault::source, false, marker, 0, p);
+    arrive("marker from a local source", Fault::source, false, marker, 0, {local, q.port});
+    arrive("marker on another socket", Fault::source, false, marker, 1, q);
+
+    check(conclude({Fault::none, 2, 3, 2}) == Delivery::all, "all early markers");
+    check(conclude({Fault::none, 2, 0, 2}) == Delivery::none, "no early marker");
+    const Hairpin doubtful[]{{},
+                             {Fault::none, 2, 1, 2},
+                             {Fault::none, 2, 2, 2},
+                             {Fault::none, 2, 4, 2},
+                             {Fault::none, 1, 0, 2},
+                             {Fault::none, 2, 3, 1},
+                             {Fault::none, 2, 0, 0},
+                             {Fault::mapping, 2, 3, 2},
+                             {Fault::source, 2, 3, 2},
+                             {Fault::late, 2, 0, 2},
+                             {Fault::error, 2, 0, 2}};
+    for (const auto& run : doubtful)
+        check(conclude(run) == Delivery::inconclusive, "doubtful hairpin trial");
 }
 } // namespace nl::win::udp_compare
 
@@ -368,16 +596,49 @@ wstring summary(const udp::Sequence& line) {
     return result + L"\n";
 }
 
+std::optional<Interface> pick(string_view adapter) {
+    for (const auto& item : network_interfaces())
+        if (udp::usable(item) && (adapter.empty() || adapter == item.kind))
+            return item;
+    return {};
+}
+
+int run_hairpin(string_view service, string_view adapter) {
+    const auto card = pick(adapter);
+    const auto result = card ? udp::hairpin(service, *card) : std::nullopt;
+    if (!result) {
+        std::cerr << "Refused: one public IPv4:port and a usable adapter are required. Nothing was sent.\n";
+        return 2;
+    }
+    constexpr const char* faults[]{"none", "mapping missing, shared or changed",
+                                   "source or socket mismatch", "late marker",
+                                   "system error or excess traffic"};
+    constexpr const char* results[]{
+        "all early markers returned, so R did not have to contact Q's exact port first",
+        "no early marker returned on this hairpin path before exact-port contact", "inconclusive"};
+    const auto delivery = udp::conclude(*result);
+    std::cout << "UDP hairpin trial v1 (developer fixture)\n"
+              << "R/P control receipts: " << result->control << "/2\n"
+              << "Q to R receipts before R contacts Q: "
+              << (result->control == 2
+                      ? std::to_string(result->early) + "/" + std::to_string(udp::early_markers)
+                      : "not tested")
+              << "\n"
+              << "R/Q receipts after contact: "
+              << (result->control == 2 ? std::to_string(result->contact) + "/2" : "not tested") << "\n"
+              << "Fault: " << faults[static_cast<size_t>(result->fault)] << "\n"
+              << "Result: " << results[static_cast<size_t>(delivery)] << "\n"
+              << "This does not measure inbound Internet traffic or show that two computers can connect.\n";
+    return delivery == udp::Delivery::inconclusive ? 3 : 0;
+}
+
 int run(string_view a, string_view b, bool prompt, string_view adapter) {
     if (!udp::servers(a, b)) {
         print(L"请指定两个不同的公网 IPv4 STUN 服务地址和端口。\n");
         return 2;
     }
-    const auto cards = network_interfaces();
-    auto card = std::find_if(cards.begin(), cards.end(), [&](const Interface& item) {
-        return udp::usable(item) && (adapter.empty() || adapter == item.kind);
-    });
-    if (card == cards.end()) {
+    const auto card = pick(adapter);
+    if (!card) {
         print(L"未找到符合条件的有线或 WLAN 网卡，没有发送数据。\n");
         return 2;
     }
@@ -423,7 +684,8 @@ int main(int argc, char** argv) {
     }
 #endif
     else if (argc != 1 && !(argc == 2 && string_view(argv[1]) == "--self-test")) {
-        std::cerr << "Usage: udp_compare [ipv4:port ipv4:port [ethernet|wifi]]\n";
+        std::cerr << "Usage: udp_compare [ipv4:port ipv4:port [ethernet|wifi]]\n"
+                     "       udp_compare --hairpin ipv4:port [ethernet|wifi]\n";
         return 2;
     }
     try {
@@ -439,7 +701,8 @@ int main(int argc, char** argv) {
         }
         WSADATA data{};
         check(WSAStartup(MAKEWORD(2, 2), &data) == 0, "Winsock");
-        int code = run(a, b, prompt, argc == 4 ? string_view(argv[3]) : string_view{});
+        const auto adapter = argc == 4 ? string_view(argv[3]) : string_view{};
+        int code = a == "--hairpin" ? run_hairpin(b, adapter) : run(a, b, prompt, adapter);
         WSACleanup();
         if (prompt) {
             print(L"按回车键退出。\n");
