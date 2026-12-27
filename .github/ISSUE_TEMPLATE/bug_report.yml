@@ -1,0 +1,26 @@
+name: 问题反馈
+description: 复现连接、安装或界面问题
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: 请勿附上密码、令牌、地址、私钥或未脱敏的日志。安全问题请遵循 SECURITY.md 的私密反馈说明。
+  - type: dropdown
+    id: feature
+    attributes:
+      label: 功能
+      options: [安装与登录, 远程控制, 内网穿透, 虚拟组网]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 系统及 NestLink 版本
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 操作步骤、预期结果和实际现象
+    validations:
+      required: true

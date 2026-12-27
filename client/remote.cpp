@@ -1,0 +1,857 @@
+
+#include "runtime.hpp"
+
+namespace nl::win {
+// Decode on a single MTA worker, never on the WebSocket reader, ICE callback,
+// or the UI thread. A slow viewer asks for a new IDR instead of queuing seconds
+// of old desktop data.
+struct Runtime::Playback {
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<string> packets;
+    Picture spare;
+    bool stopped{};
+
+    void put(string data) {
+        std::lock_guard lock(mutex);
+        if (stopped)
+            return;
+        if (packets.size() >= 4)
+            packets.clear();
+        packets.push_back(std::move(data));
+        ready.notify_one();
+    }
+
+    void stop() {
+        std::lock_guard lock(mutex);
+        stopped = true;
+        packets.clear();
+        ready.notify_one();
+    }
+};
+
+void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch) {
+    Com com;
+    std::optional<VideoDecoder> decoder;
+    // Activate the MFT while the first screen is being captured and encoded.
+    // Frame dimensions are configured when its first IDR arrives.
+    try {
+        decoder.emplace();
+    } catch (const Failure&) {
+        // Retry in the normal frame error path below.
+    }
+    int accepted = 0, errors = 0;
+    std::shared_ptr<Picture> latest;
+    Clock::time_point next_request{};
+    auto repair = [&] {
+        next_request = Clock::now() + 500ms;
+        post([this, epoch, video] {
+            if (epoch == media_epoch && playback.load() == video && verified && !locked)
+                if (auto channel = remote.load())
+                    channel->tell({{"kind", "keyframe"}});
+        });
+    };
+    for (;;) {
+        string packet;
+        Picture spare;
+        {
+            std::unique_lock lock(video->mutex);
+            auto ready = [&] { return video->stopped || !video->packets.empty(); };
+            if (next_request == Clock::time_point{})
+                video->ready.wait(lock, ready);
+            else if (!video->ready.wait_until(lock, next_request, ready)) {
+                // No new frame will arrive on an unchanged desktop if a
+                // previous request was throttled or lost during recovery.
+                lock.unlock();
+                repair();
+                continue;
+            }
+            if (video->stopped)
+                return;
+            packet = std::move(video->packets.front());
+            video->packets.pop_front();
+            spare = std::move(video->spare);
+        }
+        auto view = VideoFrame::parse(packet);
+        if (view && view->serial <= accepted)
+            continue;
+        if (next_request != Clock::time_point{} && view && !view->key) {
+            // A delta cannot repair a missing reference.
+            if (Clock::now() >= next_request)
+                repair();
+            continue;
+        }
+        try {
+            check(view.has_value(), "frame");
+            if (!decoder)
+                decoder.emplace();
+            auto decoded = std::make_shared<Picture>(decoder->decode(*view, std::move(spare)));
+            accepted = view->serial;
+            next_request = {};
+            errors = 0;
+            // Decode every H.264 reference, but keep just the latest pending
+            // picture. Older callbacks remain in order with rights/display
+            // messages, without occupying the UI mailbox with stale pixels.
+            // A cumulative "seen" for the newest frame frees all older ones.
+            if (post(
+                    [this, epoch, video, serial = accepted, monitor = view->monitor,
+                     hardware = view->hardware, bytes = packet.size(), pending = std::weak_ptr(decoded)] {
+                        if (epoch != media_epoch || playback.load() != video ||
+                            call != CallState::viewing || !verified)
+                            return;
+                        video_bytes += bytes;
+                        auto picture = pending.lock();
+                        if (!picture)
+                            return;
+                        if (serial > last_frame && !locked) {
+                            last_frame = serial;
+                            if (screen != monitor) {
+                                screen = monitor;
+                                notify({{"op", "display"}});
+                            }
+                            hardware_video = hardware;
+                            ++received_frames;
+                            frame(std::move(*picture));
+                            // The native viewer swaps back its previous pixels. They
+                            // are writable again only after the UI has finished.
+                            if (!picture->bgra.empty()) {
+                                std::lock_guard lock(video->mutex);
+                                video->spare = std::move(*picture);
+                            }
+                        }
+                        if (auto channel = remote.load())
+                            channel->tell({{"kind", "seen"}, {"frame", serial}});
+                    },
+                    sizeof(std::weak_ptr<Picture>)))
+                latest = std::move(decoded);
+        } catch (const std::exception&) {
+            decoder.reset();
+            if ((!view || view->key) && ++errors >= 3) {
+                post([this, epoch, video] {
+                    if (epoch == media_epoch && playback.load() == video) {
+                        end();
+                        error("codec");
+                    }
+                });
+                return;
+            }
+            if (Clock::now() >= next_request)
+                repair();
+        }
+    }
+}
+
+void Runtime::stop_media() {
+    ++media_epoch;
+    if (auto channel = remote.exchange(nullptr))
+        channel->stop();
+    verified = false;
+    last_phase.clear();
+    proof_deadline = {};
+    pause_media();
+}
+
+void Runtime::pause_media() {
+    ++path_epoch;
+    if (auto active = playback.exchange(nullptr))
+        active->stop();
+    transfer.reset();
+    if (console)
+        console->stop();
+    console.reset();
+    console_retry = {};
+    console_failures = 0;
+    if (host)
+        host->stop();
+    host.reset();
+    control.reset();
+    direct_path = false;
+    input_grant.clear();
+    input_sequence = last_frame = 0;
+    received_frames = frame_rate = kbps = 0;
+    video_bytes = 0;
+    hardware_video = false;
+    sampled = Clock::now();
+}
+
+void Runtime::clear_call() {
+    stop_media();
+    direct_session.reset();
+    auto previous = std::exchange(call, CallState::idle);
+    if (previous != CallState::idle && !quitting)
+        notify({{"op", "call_closed"}});
+    sid.clear();
+    peer.clear();
+    peer_id.clear();
+    peer_key.clear();
+    desktop.clear();
+    lock_reason.clear();
+    peer_user.clear();
+    local_nonce.clear();
+    web_peer = as_host = temporary = controlling = resumed = locked = false;
+    screen = 0;
+    screen_count = 1;
+}
+
+void Runtime::disconnect_call() {
+    if (call == CallState::recovering)
+        return;
+    if ((call != CallState::hosting && call != CallState::viewing) || !verified) {
+        clear_call();
+        return;
+    }
+    stop_media();
+    call = CallState::recovering;
+    call_timeout = Clock::now() + 90s;
+    resumed = true;
+    notify({{"op", "recovering"}});
+}
+
+void Runtime::suspend() {
+    if (online())
+        disconnected("disconnect");
+}
+
+string Runtime::desktop_status() const {
+    auto current = local_station();
+    if (current == Station::offline)
+        return "offline";
+    if (current == Station::locked)
+        return "locked";
+    if (!accessible_desktop())
+        return "secure";
+    if (host && host->unavailable())
+        return "display";
+    return {};
+}
+
+void Runtime::announce() {
+    tell({{"op", "allow"},
+          {"enabled", profile.allow},
+          {"locked", blocked()},
+          {"desktop", local_desktop},
+          {"lockState", lock_state()}});
+}
+
+void Runtime::desktop_changed() {
+    local_desktop = desktop_status();
+    if (local_desktop != "locked") {
+        console_failures = 0;
+        console_retry = {};
+    }
+    refresh_console();
+    announce();
+    if (blocked() && transfer)
+        finish_transfer("cancel", true);
+    if (blocked() && call == CallState::invited)
+        answer(false);
+    if (host)
+        rights();
+}
+
+void Runtime::tick_call() {
+    if (transfer) {
+        auto channel = remote.load();
+        auto now = Clock::now();
+        if (now >= transfer->deadline)
+            finish_transfer("timeout", true);
+        else if (!channel || !transfer->retry(now, [&](string data) { return channel->send(data); }))
+            finish_transfer("failed", true);
+    }
+    if (!assist_code.empty() && Clock::now() >= assist_deadline) {
+        assist_code.clear();
+        notify({{"op", "assist"}});
+    }
+    if (online()) {
+        if (local_desktop != desktop_status() || (permit && !permit->alive()))
+            desktop_changed();
+        else if (!permit && !attaching && profile.allow && profile.lock_access &&
+                 (!blocked() || prior_approval) && Clock::now() >= permit_retry)
+            refresh_console();
+        if (host && console_retry != Clock::time_point{} && Clock::now() >= console_retry) {
+            console_retry = {};
+            announce();
+            rights();
+        }
+    }
+    if (auto channel = remote.load()) {
+        channel->tick();
+        if (!verified) {
+            if (channel->authenticated()) {
+                verified = true;
+                notify({{"op", "start"}, {"resumed", resumed}});
+                if (remote.load() != channel)
+                    return;
+            } else if (Clock::now() >= proof_deadline) {
+                end();
+                error("crypto");
+                return;
+            }
+        }
+        auto now = Clock::now();
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - sampled).count();
+        if (verified && ms >= 1000) {
+            if (!as_host) {
+                frame_rate = int((received_frames * 1000LL + ms / 2) / ms);
+                kbps = int(video_bytes * 8 / ms);
+                channel->viewer_stats(frame_rate, kbps, hardware_video);
+                received_frames = 0;
+                video_bytes = 0;
+            }
+            sampled = now;
+            notify({{"op", "quality"}});
+        }
+        if (verified && channel->phase() != last_phase) {
+            last_phase = channel->phase();
+            if (last_phase == "direct" || last_phase == "failed" || last_phase == "retry" ||
+                last_phase == "disabled") {
+                auto info = channel->diagnostics();
+                int generated = 0, received = 0, added = 0;
+                bool mapped = false, paired = false, open = false;
+                Json paths = Json::array();
+                for (auto& path : info["paths"]) {
+                    Json item = Json::object();
+                    for (auto key :
+                         {"slot",        "family",   "local4",      "local6",    "global6",   "remote4",
+                          "remote6",     "skipped",  "added",       "checks",    "requests",  "responses",
+                          "succeeded",   "sent",     "toMapped",    "datagrams", "otherPort", "unknown",
+                          "rejected",    "denied",   "unreachable", "firstMs",   "lastMs",    "sameExit",
+                          "socketMatch", "afterPeer"})
+                        if (int value = number(path, key); value >= 0)
+                            item[key] = value;
+                    item["bound"] = flag(path, "bound");
+                    item["pinned"] = flag(path, "pinned");
+                    item["aligned"] = flag(path, "aligned");
+                    item["checkFromStun"] = flag(path, "checkFromStun");
+                    item["nearby"] = flag(path, "nearby");
+                    item["mapped"] = number(path, "mapping") >= 0;
+                    mapped |= flag(item, "mapped");
+                    item["paired"] = flag(path, "nominated");
+                    item["selected"] = flag(path, "selected");
+                    item["open"] = flag(path, "open");
+                    paths.push_back(std::move(item));
+                    generated += number(path, "generated", 0);
+                    received += number(path, "received", 0);
+                    added += number(path, "added", 0);
+                    paired |= flag(path, "nominated");
+                    open |= flag(path, "open");
+                }
+                tell({{"op", "path"},
+                      {"sid", sid},
+                      {"stage", last_phase},
+                      {"round", number(info, "round")},
+                      {"reason", str(info, "reason")},
+                      {"mapped", mapped},
+                      {"family", last_phase == "direct" ? number(info, "family", 0) : 0},
+                      {"generated", generated},
+                      {"received", received},
+                      {"added", added},
+                      {"paths", std::move(paths)},
+                      {"paired", paired},
+                      {"open", open}});
+            }
+        }
+        if (direct_path != channel->direct()) {
+            direct_path = channel->direct();
+            if (!direct_path) {
+                if (transfer)
+                    finish_transfer("cancel");
+                pause_media();
+            } else if (!as_host) {
+                // The viewer has verified its own nominated pair. Only now
+                // request a fresh input grant and an independent first frame.
+                auto video = std::make_shared<Playback>();
+                playback.store(video);
+                tasks.start([this, video, epoch = media_epoch.load()] { play_video(video, epoch); });
+                channel->tell({{"kind", "hello"}, {"pointerShapes", true}});
+            }
+            notify({{"op", "path"}});
+        }
+    }
+}
+
+void Runtime::allow(bool enabled) {
+    profile.allow = enabled;
+    persist();
+    if (!enabled) {
+        assist_code.clear();
+        if (hosting())
+            end();
+    }
+    refresh_console();
+    announce();
+}
+
+void Runtime::ask(const string& id, const string& code) {
+    if (call != CallState::idle)
+        return;
+    local_nonce = utf8(random_name());
+    if (tell({{"op", "ask"}, {"id", id}, {"code", code}, {"nonce", local_nonce}})) {
+        call = CallState::requesting;
+        peer_id = id;
+        temporary = !code.empty();
+        call_timeout = Clock::now() + 38s;
+    } else
+        error("offline");
+}
+
+string Runtime::fingerprint() const {
+    if (peer_key.empty() || profile.identity.public_key.empty())
+        return {};
+    auto& mine = profile.identity.public_key;
+    auto fp = sha256(std::min(mine, peer_key) + std::max(mine, peer_key) + sid);
+    return fp.substr(0, 4) + " " + fp.substr(4, 4) + " " + fp.substr(8, 4);
+}
+
+void Runtime::answer(bool allow_call, bool operate) {
+    if (call != CallState::invited)
+        return;
+    bool ok = allow_call && profile.allow &&
+              (desktop_status().empty() ||
+               can_open_console(same_account(), temporary, operate, console_ready(), local_station()));
+    local_nonce = utf8(random_name());
+    controlling = operate;
+    if (tell({{"op", "answer"},
+              {"sid", sid},
+              {"accept", ok},
+              {"control", operate},
+              {"nonce", local_nonce}}) &&
+        ok)
+        call = CallState::accepting;
+    else
+        clear_call();
+}
+
+void Runtime::end() {
+    if (!sid.empty())
+        tell({{"op", "end"}, {"sid", sid}});
+    clear_call();
+}
+
+void Runtime::permission(bool enabled) {
+    if (!hosting() || !verified || blocked())
+        return;
+    control.reset();
+    controlling = enabled;
+    tell({{"op", "permission"}, {"sid", sid}, {"control", enabled}});
+    rights();
+}
+
+void Runtime::rights() {
+    auto channel = remote.load();
+    if (!channel || !verified || !as_host || !host || !channel->direct())
+        return;
+    // A delayed input from a previous grant (including before locking) must never
+    // be applied after re-enabling control. Do not reuse the grant across suspension.
+    control.reset();
+    input_sequence = 0;
+    if (console)
+        console->stop();
+    console.reset();
+    if (local_desktop == "locked" && console_retry == Clock::time_point{} &&
+        can_open_console(same_account(), temporary, controlling, console_ready(), local_station()))
+        console = std::make_shared<ConsoleView>(permit);
+    const bool hidden = blocked() && !console;
+    input_grant = controlling && !hidden ? utf8(random_name()).substr(0, 16) : "";
+    int first = 0;
+    if (host) {
+        // Both the Windows viewer and the web viewer already have a local
+        // pointer. A second one baked into H.264 trails it by a full frame
+        // round trip. View-only sessions still need the host's cursor.
+        host->draw_client_cursor(!input_grant.empty());
+        first = host->switch_source(hidden && local_desktop != "display", console);
+    }
+    channel->tell({{"kind", "rights"},
+                   {"grant", input_grant},
+                   {"control", controlling},
+                   {"locked", hidden},
+                   {"desktop", console ? "console" : local_desktop},
+                   {"lockState", temporary || !controlling ? "" : lock_state()},
+                   {"first", first}});
+    notify({{"op", "rights"}});
+}
+
+void Runtime::input(Json command) {
+    if (call == CallState::viewing && verified && direct_path && controlling && !locked &&
+        !input_grant.empty() && input_sequence < INT_MAX && input_event(command)) {
+        command["screen"] = screen;
+        command["grant"] = input_grant;
+        command["sequence"] = ++input_sequence;
+        if (auto channel = remote.load())
+            channel->tell(command);
+    }
+}
+
+void Runtime::select_screen(int index) {
+    if (call == CallState::viewing && verified && direct_path && !locked && desktop != "console" &&
+        index >= 0 && index < screen_count)
+        if (auto channel = remote.load())
+            channel->tell({{"kind", "select"}, {"screen", index}});
+}
+
+void Runtime::remote_event(const Json& j) {
+    auto op = str(j, "op"), id = str(j, "sid");
+    if (op == "assist") {
+        auto code = str(j, "code");
+        assist_code = hex_id(code, 12) ? code : "";
+        assist_deadline = Clock::now() + 300s;
+        notify(j);
+        return;
+    }
+    if (!hex_id(id))
+        return;
+    if (op == "invite" || op == "waiting") {
+        bool invitation = op == "invite";
+        auto device = str(j, "id"), key = str(j, "publicKey"), user = str(j, "user");
+        bool temp = flag(j, "temporary");
+        if ((invitation && (!profile.allow || call != CallState::idle)) ||
+            (!invitation &&
+             (call != CallState::requesting || temporary != temp || (!temp && device != peer_id))) ||
+            !hex_id(device) || !hex_id(key, 130) || !key.starts_with("04") ||
+            (!temp && user != profile.user)) {
+            tell({{"op", "end"}, {"sid", id}});
+            return;
+        }
+        peer_id = device;
+        peer_key = key;
+        peer_user = user;
+        as_host = invitation;
+        peer = str(j, "name");
+        web_peer = flag(j, "web");
+        temporary = temp;
+        sid = id;
+        call = invitation ? CallState::invited : CallState::waiting;
+        call_timeout = Clock::now() + (invitation ? 32s : 38s);
+        if (invitation) {
+            // The hub authenticated this account and bound the public key at login.
+            // Never auto-accept an assistance code, even from the same account.
+            if (same_account()) {
+                answer(true);
+                return;
+            }
+            if (!desktop_status().empty()) {
+                answer(false);
+                return;
+            }
+        }
+        notify(j);
+    } else if (op == "suspended") {
+        if (id != sid ||
+            (call != CallState::hosting && call != CallState::viewing && call != CallState::recovering)) {
+            tell({{"op", "end"}, {"sid", id}});
+            return;
+        }
+        disconnect_call();
+        if (call != CallState::recovering || (as_host && !profile.allow)) {
+            tell({{"op", "end"}, {"sid", id}});
+            return;
+        }
+        local_nonce = utf8(random_name());
+        tell({{"op", "resume"}, {"sid", sid}, {"nonce", local_nonce}, {"control", controlling}});
+    } else if (op == "start" && id == sid) {
+        try {
+            start_call(j);
+        } catch (const std::exception&) {
+            end();
+            error("crypto");
+        }
+    } else if (op == "ended" && id == sid) {
+        clear_call();
+        auto reason = str(j, "reason");
+        if (reason != "closed")
+            error(reason);
+    }
+}
+
+void Runtime::start_call(const Json& j) {
+    auto first = str(j, "viewerNonce"), second = str(j, "hostNonce");
+    check(
+        (call == CallState::recovering || call == (as_host ? CallState::accepting : CallState::waiting)) &&
+            (!as_host || profile.allow) && str(j, "role") == (as_host ? "host" : "viewer") &&
+            peer_id == str(j, "id") && peer_key == str(j, "publicKey") && peer_user == str(j, "user") &&
+            web_peer == flag(j, "web") && temporary == flag(j, "temporary") && hex_id(first, 32) &&
+            hex_id(second, 32) && local_nonce == (as_host ? second : first),
+        "identity");
+    stop_media();
+    auto epoch = media_epoch.load();
+    const auto context = "call/" + sid + "/" + first + "/" + second;
+    auto channel = std::make_shared<Channel>(
+        profile.identity, peer_key, context, profile.id, peer_id,
+        [session = link, prefix = "R" + sid](string packet) {
+            return session->send(prefix + packet, true);
+        },
+        [this, epoch](string payload) { remote_data(epoch, std::move(payload)); },
+        [session = link, prefix = "R" + sid](string packet) {
+            return session->send(prefix + packet, true, true);
+        });
+    // Only an admitted call reaches here. Temporary invitations must have
+    // passed answer() and the identity checks above, even for the same user.
+    if ((same_account() || temporary) && !web_peer && profile.paired_udp && ice.policy != "system") {
+        if (!direct_session)
+            direct_session = std::make_shared<paired_udp::DirectSession>();
+        channel->paired_retry(paired_udp::make_retry(tasks, direct_session, profile.identity, peer_key,
+                                                     context, profile.id, peer_id));
+    }
+    proof_deadline = Clock::now() + 12s;
+    remote.store(channel);
+    call = as_host ? CallState::hosting : CallState::viewing;
+    channel->begin(as_host, ice);
+}
+
+void Runtime::remote_data(uint64_t epoch, string data) {
+    auto path = path_epoch.load();
+    if (data.empty() || epoch != media_epoch)
+        return;
+    if (data.front() == 'B' && data.size() >= 21 && data.size() <= chunk + 21) {
+        auto size = data.size();
+        post(
+            [this, epoch, path, data = std::move(data)] {
+                if (epoch == media_epoch && path == path_epoch && direct_path && verified)
+                    exchange_data(data);
+            },
+            size);
+        return;
+    }
+    if (data.front() == 'V') {
+        if (auto video = playback.load())
+            video->put(std::move(data));
+    } else if (data.front() == 'J' && data.size() <= max_text) {
+        auto j = parse(string_view(data).substr(1));
+        if (!j.empty())
+            post(
+                [this, epoch, path, j = std::move(j)] {
+                    if (epoch == media_epoch && path == path_epoch && direct_path && verified)
+                        remote_command(j);
+                },
+                data.size());
+    }
+}
+
+void Runtime::begin_host(bool pointer_shapes_enabled) {
+    if (!profile.allow || !as_host || !verified || host || !direct_path || call != CallState::hosting)
+        return;
+    auto channel = remote.load();
+    if (!channel || !channel->direct())
+        return;
+    local_desktop = desktop_status();
+    host = std::make_shared<Host>(sid, pointer_shapes_enabled && !web_peer);
+    rights();
+    tasks.start([this, active = host, channel] {
+        active->stream(channel, [this, active](Json event) {
+            post([this, active, event = std::move(event)] {
+                if (host != active)
+                    return;
+                if (str(event, "op") == "console_lost") {
+                    if (console && local_desktop == "locked") {
+                        console_retry =
+                            Clock::now() + std::chrono::seconds(1 << std::min(console_failures++, 5u));
+                        desktop_changed();
+                    }
+                    return;
+                }
+                auto code = str(event, "code");
+                if (code == "disconnect") {
+                    disconnected(code);
+                    return;
+                }
+                end();
+                error(code);
+            });
+        });
+    });
+}
+
+void Runtime::remote_command(const Json& j) {
+    auto kind = str(j, "kind");
+    if (call == CallState::hosting && kind == "hello") {
+        begin_host(flag(j, "pointerShapes"));
+        return;
+    }
+    if (call == CallState::viewing && kind == "rights") {
+        controlling = flag(j, "control");
+        locked = flag(j, "locked");
+        desktop = str(j, "desktop");
+        lock_reason = str(j, "lockState");
+        const int first = number(j, "first");
+        if (first > last_frame)
+            last_frame = first - 1;
+        if (desktop == "console") {
+            if (locked || !controlling || !same_account()) {
+                end();
+                error("identity");
+                return;
+            }
+            screen = 0;
+            screen_count = 1;
+        }
+        input_sequence = 0;
+        input_grant = str(j, "grant");
+        if (!locked && controlling && !hex_id(input_grant)) {
+            end();
+            error("crypto");
+            return;
+        }
+        if ((locked || desktop == "console") && transfer)
+            finish_transfer("cancel", true);
+        notify({{"op", "rights"}});
+        return;
+    }
+    if (!verified)
+        return;
+    if (kind == "offer" || kind == "accept" || kind == "receipt" || kind == "cancel") {
+        exchange_event(j);
+        return;
+    }
+    if (call == CallState::viewing && kind == "pointer") {
+        int shape = number(j, "shape");
+        if (controlling && !locked && desktop.empty() && number(j, "screen") == screen &&
+            known_pointer(shape))
+            notify({{"op", "pointer"}, {"shape", shape}});
+    } else if (call == CallState::viewing && kind == "display") {
+        screen_count = std::clamp(number(j, "count"), 1, 16);
+        auto first = number(j, "first");
+        if (first <= 0 || first > last_frame) {
+            screen = std::clamp(number(j, "screen"), 0, screen_count - 1);
+            if (first > 0)
+                last_frame = first - 1;
+        }
+        notify({{"op", "display"}});
+    } else if (host && call == CallState::hosting) {
+        if (kind == "seen")
+            host->ack(number(j, "frame"));
+        else if (kind == "keyframe" && (!blocked() || console))
+            host->keyframe();
+        else if (kind == "select" && !blocked()) {
+            control.reset();
+            host->select(number(j, "screen"));
+        } else if (controlling && !choosing && (!blocked() || console) && input_event(j) &&
+                   number(j, "screen") == host->monitor() && !input_grant.empty() &&
+                   str(j, "grant") == input_grant && number(j, "sequence") > input_sequence) {
+            // Release held keys if any event was skipped.
+            const bool gap = number(j, "sequence") != input_sequence + 1;
+            input_sequence = number(j, "sequence");
+            if (desktop_status() != local_desktop) {
+                desktop_changed();
+                return;
+            }
+            if (console) {
+                if (console_ready())
+                    console->queue(j, gap);
+                return;
+            }
+            if (gap)
+                control.reset();
+            if (!control.apply(j, host->bounds())) {
+                control.reset();
+                if (!accessible_desktop())
+                    desktop_changed();
+                else {
+                    permission(false);
+                    error("input");
+                }
+                return;
+            }
+            host->on_input();
+        }
+    }
+}
+
+bool Runtime::console_ready() const {
+    return signed_in() && profile.allow && profile.lock_access && permit && permit->alive();
+}
+
+string Runtime::lock_state() const {
+    if (local_desktop == "secure" || console_retry != Clock::time_point{})
+        return "system";
+    if (!profile.lock_access || !profile.allow)
+        return "off";
+    if (console_ready())
+        return "ready";
+    if (attaching || service_problem || prior_approval)
+        return "service";
+    return "authorization";
+}
+
+void Runtime::drop_console() {
+    ++permit_ticket;
+    attaching = service_problem = false;
+    prior_approval.reset();
+    permit_retry = {};
+    if (console)
+        console->stop();
+    console.reset();
+    permit.reset();
+}
+
+void Runtime::refresh_console() {
+    if (!signed_in() || !profile.allow || !profile.lock_access || local_desktop == "offline") {
+        drop_console();
+        return;
+    }
+    if (permit && !permit->alive()) {
+        auto previous = permit->approval;
+        drop_console();
+        if (previous && previous->valid())
+            prior_approval = std::move(previous);
+    }
+    if (prior_approval && !prior_approval->valid())
+        prior_approval.reset();
+    if (!online() || attaching || permit || Clock::now() < permit_retry ||
+        (blocked() && (local_desktop != "locked" || !prior_approval)))
+        return;
+    attaching = true;
+    auto ticket = ++permit_ticket;
+    tasks.start([this, ticket, previous = prior_approval] {
+        std::shared_ptr<ConsolePermit> authorization;
+        try {
+            authorization = std::make_shared<ConsolePermit>(previous);
+        } catch (const std::exception&) {
+            // The service may still be starting. No new approval is issued while locked.
+        }
+        post([this, ticket, authorization] {
+            if (ticket != permit_ticket)
+                return;
+            attaching = false;
+            if (!signed_in() || !profile.allow || !profile.lock_access ||
+                local_station() == Station::offline) {
+                drop_console();
+                return;
+            }
+            if (authorization && authorization->alive()) {
+                permit = authorization;
+                prior_approval.reset();
+                service_problem = false;
+                permit_retry = {};
+                console_retry = {};
+                notify({{"op", "console_ready"}});
+                // Locking can race the service reply. Publish the current
+                // desktop and permit together, including after reconnection.
+                if (online()) {
+                    local_desktop = desktop_status();
+                    announce();
+                    if (host && blocked())
+                        rights();
+                }
+            } else {
+                permit_retry = Clock::now() + 3s;
+                if (!std::exchange(service_problem, true)) {
+                    notify({{"op", "console_unavailable"}});
+                    announce();
+                }
+            }
+        });
+    });
+}
+
+void Runtime::set_lock_access(bool enabled) {
+    if (enabled && (!online() || call != CallState::idle || !profile.allow || !desktop_status().empty()))
+        return;
+    profile.lock_prompted = true;
+    profile.lock_access = enabled;
+    if (!profile.save()) {
+        profile.lock_access = false;
+        error("save");
+    }
+    desktop_changed();
+}
+} // namespace nl::win

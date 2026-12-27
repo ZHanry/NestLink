@@ -1,0 +1,17 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 108
+AccessModifierOffset: -4
+PointerAlignment: Left
+SortIncludes: Never
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+BreakConstructorInitializers: BeforeComma
+BinPackArguments: true
+BinPackParameters: true
+IndentCaseLabels: true
+SeparateDefinitionBlocks: Always
+NamespaceIndentation: None
+LineEnding: LF

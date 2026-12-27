@@ -1,0 +1,104 @@
+# NestLink
+
+**自建远程控制、虚拟组网和内网穿透服务。** 在 Windows 上接入设备，在另一台电脑或浏览器里打开远程桌面。账号、设备和授权由自己的 Ubuntu 服务器管理。
+
+[English](README.en.md) · [下载 1.0.0](https://github.com/ZHanry/NestLink/releases/tag/v1.0.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+
+![Windows 客户端的远程控制页，设备与账号为演示数据](docs/images/remote.png)
+
+| 用途 | 怎样开始 | 数据经过哪里 |
+| --- | --- | --- |
+| 远程操作电脑 | 同账号选在线设备，点击「连接」。帮助他人使用一次性协助码，由对方选择仅查看或允许操作。 | 画面、键鼠、文字和文件在两端之间加密直传。 |
+| 让几台电脑互访 | 在 Windows 创建或加入网络，使用分配的虚拟 IPv4。也可以只邀请其他账号访问某台设备的一个服务。 | 两台 Windows 设备直接交换加密的虚拟网络报文。 |
+| 分享内网服务 | 在「内网穿透」新建 HTTPS 网站或 TCP、UDP 映射。访客用浏览器或原有应用访问。 | 访客连接公网入口，流量经自建服务器转发到发布设备。 |
+
+远控和组网只走 **P2P 直连**。某些防火墙或 NAT 组合会阻止直连，服务器不会接管这两类业务流量。需要让外部访客访问应用时，单独创建隧道并核对公开范围。
+
+## 下载与安装
+
+| 平台 | 1.0.0 正式版 |
+| --- | --- |
+| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-ubuntu-server.tar.gz) |
+| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
+
+已有配套服务器域名和账号时，只需安装 Windows 客户端。自行搭建请先部署服务端。
+
+Windows 安装程序未做发行者签名。请从本页下载，安装前核对摘要。**客户端和服务端需配套全新部署。** 已有其他部署时先备份，在独立环境安装服务端，退出并卸载原客户端后再安装。账号、设备和授权需要重新设置，详见[全新安装](docs/guide.md#全新安装)。
+
+### 部署服务器
+
+1. 将下文的 `console.example.com` 替换成自己的小写域名，把 A 记录指向服务器。放行 TCP 80、443，建议开放 UDP 28748 供内置 STUN 使用。发布 HTTPS 网站时，再把 `*.tunnel.console.example.com` 解析到同一台服务器。
+2. 在 Ubuntu 的空目录中运行下方命令。需要 curl、Python 3 和可用的软件源。脚本从 GitHub 下载并校验服务端包，选择架构，安装 systemd 服务，接入系统 Caddy。已有自管反向代理时，请先看[自有网关](docs/guide.md#自有网关)。
+
+~~~sh
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.0.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+~~~
+
+3. 在服务器执行 `sudo cat /var/lib/nestlink/initial-password`。打开 `https://console.example.com`，用 `admin` 和初始密码登录，在「账号设置」改密。给其他使用者创建独立账号。
+
+### 连接第一台电脑
+
+1. 在被控电脑安装并打开 NestLink，填入服务器域名和账号，确认「允许远程控制本机」已开启。个人电脑可选保持登录和随 Windows 登录启动。
+2. 在另一台 Windows 电脑或支持 H.264 WebCodecs 的新版 Edge、Chrome 登录同一账号。点击目标设备旁的「连接」。获准操作后，鼠标在本地即时显示。Windows 用 F11 切换全屏，把鼠标移到顶部中央可唤出工具栏。
+3. 被控端可以随时收回键鼠或结束连接。需要锁屏后访问时，先在本机启用[锁屏连接](docs/guide.md#锁屏与身份验证)，连接后仍需通过 Windows 身份验证。开机未登录或已注销时设备离线，UAC 安全桌面需要本机确认。
+
+仅帮别人处理一次问题时，使用[临时协助](docs/guide.md#临时协助与传递)。双方登录同一服务器上的各自账号。协助码 5 分钟内有效，双方核对安全码后，由被协助者在本机选择权限。无需共享账号密码。
+
+## 实现思路
+
+### 连接如何建立
+
+~~~mermaid
+flowchart LR
+    A["Windows 或浏览器"] <-->|"HTTPS / WSS"| S["Caddy 与 NestLink 服务端"]
+    B["Windows 设备"] <-->|"HTTPS / WSS"| S
+    S --- D[("SQLite")]
+    A <-->|"加密直连 · 远控，组网仅限 Windows"| B
+    C["外部访客"] -->|"HTTPS / TCP / UDP"| S
+    S <-->|"已配置的隧道"| B
+~~~
+
+服务端用 Boost.Asio 和 Beast 处理网络连接。`Store` 将账号、设备公钥、服务授权和地址分配保存在 SQLite。`Hub` 按当前身份、权限和设备状态安排会话。Windows 用 DPAPI 保护本地设备凭据，网页使用 Web Crypto。两端根据设备公钥和本次会话信息派生密钥，验证对端后通过 WebRTC 数据通道收发加密消息。服务器仍能看到会话双方、时间和授权等元数据。
+
+**Windows 默认使用智能直连。** 局域网、可用的 IPv6 和常规 ICE 可以先接通。双方获准并支持增强探测时，首轮协商就能复核公网映射，无需先等普通连接失败。优先使用已验证的实际来源。只有分配顺序经对照和配对复核后，才可能验证同一公网出口的一个推算端口。双向验证通过后，在原 UDP 套接字上进行 ICE 协商，路径建立后停止多余探测。
+
+客户端按设备和网络环境记住近期成功策略。下次优先尝试有效路径，重新核对身份、权限和端点。短时断网会暂停输入和传递，恢复时更新输入凭证。浏览器使用自身支持的 WebRTC 路径。
+
+> **网络隐私**　智能直连或指定物理网卡可能绕过代理、VPN，让对端和 STUN 服务看见真实 IP。增强探测可能额外访问 Stuntman，必要时通过 Cloudflare 的 HTTPS DNS 查询该站域名。在 Windows 客户端的「账号设置 → 直连设置」中可跟随系统路由、指定网卡，或在高级设置关闭增强探测。[了解具体请求和保存范围](SECURITY.md#直连与诊断)
+
+### 从屏幕变化到鼠标反馈
+
+- **采集与编码**　Windows 先出首帧，再启用 DXGI 桌面复制和 GPU 缩放，必要时回落到 GDI。Media Foundation 先用软件编码 H.264，硬件就绪后试用硬编。硬编持续跟不上且软件更快时切回软件编码。
+- **发送与恢复**　运动画面以约 30 FPS 为目标，静止时减少发帧。发送端依据累计回执限制积压，随链路状况调整画面。首帧整张丢失也能主动补发关键帧。回执暂时变慢时，仍可保留有双向心跳的路径。
+- **呈现与操作**　Windows 在独立线程解码，用 Direct2D 绘制最新画面。浏览器用 WebCodecs 解码。获准操作后本地先显示指针，远端应用收到输入后的变化随视频返回。网络往返很低时，采集、编码和显示仍可能产生延迟。
+
+### 组网与服务分享
+
+Windows 通过 Wintun 提供虚拟 IPv4 网卡。同一网络中的设备各有自己的地址。受邀账号只可访问获准设备、协议和目的端口，收发两端都检查流向和回包。撤销授权会停止相应访问。详见[虚拟组网](docs/guide.md#虚拟组网)。
+
+HTTPS 网站由 Caddy 终止 TLS，按启用的域名申请证书，支持 WebSocket。**网站地址公开可达，请保留应用自己的登录验证。** TCP 和 UDP 映射默认限制来源公网 IPv4，只需按实际选择开放端口。网关和服务器可以接触隧道流量。详见[内网穿透](docs/guide.md#内网穿透)。
+
+## 问题排查
+
+| 现象 | 检查方法 |
+| --- | --- |
+| 设备能登录却连不上 | 检查目标是否暂停、忙碌或未授权锁屏。再看「连接质量」的实际选路和失败原因。仅取得 STUN 映射无法证明双方可互通。 |
+| 鼠标能动但画面更新慢 | 拖动窗口时比较网络往返、帧往返和帧率，再看详细诊断中的采集、编码和解码。静止桌面会主动降低帧率。Windows N 版需安装媒体功能包。 |
+| 服务显示在线却访问不了 | HTTPS 先检查内网地址、通配 DNS 和证书。组网检查应用监听的虚拟地址、服务授权和防火墙。 |
+
+[连接质量说明](docs/guide.md#连接质量) · [排查与卸载](docs/guide.md#排查与卸载) · [报告问题](https://github.com/ZHanry/NestLink/issues/new/choose)
+
+## 从源码开始
+
+| 想了解什么 | 代码入口 |
+| --- | --- |
+| 登录、设备、会话与持久化 | [协议](common/protocol.hpp) · [会话管理](server/hub.cpp) · [存储](server/store.cpp) |
+| 选路、通道与加密 | [连接](client/channel.cpp) · [智能直连](client/direct) · [会话保护](client/secure.cpp) |
+| 采集、编码、发送与显示 | [桌面采集](client/media.cpp) · [编码](client/video.cpp) · [发送](client/host.cpp) · [解码](client/remote.cpp) · [窗口](client/viewer.cpp) |
+| 虚拟网络与隧道 | [虚拟网卡](client/mesh.cpp) · [组网授权](server/networks.cpp) · [服务转发](server/relay.cpp) |
+| 网页和安装包 | [网页控制台](web) · [Windows 安装程序](packaging/windows) · [Ubuntu 打包](packaging/server) |
+
+Windows 使用 Visual Studio 2022 C++ 工具链和 PowerShell 7 执行 `./packaging/windows/build.ps1`。Ubuntu 使用 CMake 和 Ninja。依赖、完整命令与隔离测试见[开发与验证](CONTRIBUTING.md)。另见[功能验收](docs/acceptance.md)和[自动构建](https://github.com/ZHanry/NestLink/actions/workflows/build.yml)。
+
+项目采用 [Apache License 2.0](LICENSE)。随安装包分发的第三方组件遵循各自许可。

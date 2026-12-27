@@ -1,0 +1,196 @@
+#pragma once
+#include "media.hpp"
+#include "network.hpp"
+#include "mesh.hpp"
+#include "tunnel.hpp"
+#include "transfer.hpp"
+
+namespace nl::win {
+bool write_clipboard(HWND owner, const wstring& text);
+constexpr UINT dispatch_message = WM_APP + 20;
+enum class Status { signed_out, signing_in, connecting, online, offline };
+enum class CallState { idle, requesting, waiting, invited, accepting, hosting, viewing, recovering };
+using QualityRows = std::vector<std::pair<wstring, wstring>>;
+QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase,
+                         bool copy = false);
+
+class Runtime {
+    HWND window{};
+    Tasks tasks;
+    std::mutex queue_lock;
+    std::deque<std::function<void()>> mailbox;
+    size_t pending_bytes{};
+    std::atomic<bool> quitting{};
+    std::shared_ptr<Link> link;
+    std::shared_ptr<Host> host;
+    Control control;
+    bool choosing{};
+    std::shared_ptr<Transfer> transfer;
+    void exchange_event(const Json& j);
+    void exchange_data(string_view packet);
+    void finish_transfer(const string& reason, bool cancel = false);
+    void offer(std::shared_ptr<Transfer> pending);
+    std::shared_ptr<ConsolePermit> permit;
+    std::shared_ptr<ConsoleApproval> prior_approval;
+    std::shared_ptr<ConsoleView> console;
+    Clock::time_point permit_retry{}, console_retry{};
+    unsigned permit_ticket{}, console_failures{};
+    bool attaching{}, service_problem{};
+    void refresh_console();
+    void drop_console();
+    std::atomic<std::shared_ptr<Channel>> remote;
+    std::shared_ptr<paired_udp::DirectSession> direct_session;
+    struct Playback;
+    std::atomic<std::shared_ptr<Playback>> playback;
+    void play_video(const std::shared_ptr<Playback>& video, uint64_t epoch);
+    std::atomic<uint64_t> media_epoch{}, path_epoch{};
+    bool as_host{}, verified{}, resumed{}, direct_path{};
+    string local_desktop, last_phase;
+
+    bool blocked() const { return !local_desktop.empty(); }
+
+    string desktop_status() const;
+    string local_nonce, input_grant;
+    IceOptions ice;
+    string server_stun, stun_hint;
+    unsigned dns_ticket{};
+    Clock::time_point check_interfaces{};
+    void update_ice(IceChange change);
+    int input_sequence{};
+    int last_frame{};
+    int received_frames{}, frame_rate{}, kbps{};
+    size_t video_bytes{};
+    bool hardware_video{};
+    Clock::time_point sampled{};
+    Clock::time_point proof_deadline{}, assist_deadline{};
+    void announce();
+    void remote_event(const Json& j);
+    void start_call(const Json& j);
+    void remote_data(uint64_t epoch, string data);
+    void remote_command(const Json& j);
+    void rights();
+    void begin_host(bool pointer_shapes_enabled);
+    void disconnect_call();
+    void stop_media();
+    void pause_media();
+    void tick_call();
+    std::atomic<std::shared_ptr<Adapter>> adapter;
+    std::atomic<std::shared_ptr<Mesh>> mesh;
+    void stop_mesh();
+    unsigned check_number{};
+    WebStandby standby;
+    std::vector<std::weak_ptr<Tunnel>> streams;
+    std::atomic<uint64_t> generation{};
+    int retries{};
+    bool restoring{};
+
+    Clock::time_point retry_at{}, drop_at{}, call_timeout{};
+
+    struct RouteProbe {
+        string revision, health;
+        Clock::time_point due{};
+        unsigned attempt{}, ticket{};
+    };
+
+    std::map<string, RouteProbe> pending_routes;
+    unsigned probe_ticket{}, route_workers{};
+    void probe_routes();
+    std::optional<Json> publication;
+    void published(const Json& result);
+    void check_share(const Json& request);
+
+    bool post(std::function<void()> fn, size_t weight = 0);
+    void persist();
+    void connect();
+    void disconnected(const string& code);
+    void receive(Json msg);
+    void resume_tunnels(const Json& routes);
+    void stop_tunnels(const string& id = {});
+    void open_stream(const Json& j);
+    void assigned(const Json& j);
+    void adapter_ready();
+    void stop_adapter();
+    void clear_call();
+    void release();
+
+public:
+    const bool administrator = elevated();
+    Profile profile;
+    Status status = Status::signed_out;
+    CallState call = CallState::idle;
+    Json state;
+    string sid, peer, problem, lock_reason;
+    bool web_peer{}, temporary{}, controlling{}, locked{};
+    string peer_id, peer_key, peer_user, assist_code, desktop;
+    int screen{}, screen_count{1};
+
+    bool direct() const { return direct_path; }
+
+    QualityRows quality(bool copy = false) const;
+    wstring route_label() const;
+    string route_phase() const;
+
+    bool measuring() const {
+        auto channel = remote.load();
+        return channel && channel->pairing();
+    }
+
+    bool can_retry_direct() const;
+    void retry_direct();
+
+    bool hosting() const { return as_host && call != CallState::idle; }
+
+    bool same_account() const { return !temporary && !peer_user.empty() && peer_user == profile.user; }
+
+    string fingerprint() const;
+    void permission(bool enabled);
+    void desktop_changed();
+    bool console_ready() const;
+    string lock_state() const;
+    void set_lock_access(bool enabled);
+    bool set_ice(const string& policy, const string& server, std::optional<bool> paired = {});
+
+    bool fake_stun() const { return ice.dns == "fake"; }
+
+    void share_menu(HWND owner);
+    wstring transfer_label() const;
+
+    void suspend();
+    void select_screen(int index);
+    int joining{}, network{};
+    string address;
+    bool publishing{};
+    std::function<void(const Json&)> notify;
+    std::function<void(Picture&&)> frame;
+
+    bool online() const { return status == Status::online; }
+
+    bool signed_in() const { return !profile.token.empty(); }
+
+    void init(HWND owner);
+    void shutdown();
+    void dispatch();
+    unsigned tick();
+    void sign_in(string url, string user, string password, bool remember);
+    void sign_out();
+    void reconnect();
+    void ask(const string& id, const string& code = {});
+    void answer(bool allow, bool operate = true);
+    void end();
+    void allow(bool enabled);
+    void input(Json event);
+    void join(int id, const string& name = {});
+    void leave();
+    Connectivity connectivity(const string& device) const;
+    void probe(const string& id);
+    void check_application(const string& id, int port, bool udp = false);
+    void publish(string name, Target target, const string& protocol, bool open, const string& source,
+                 const string& id = {});
+    string route_health(const string& id) const;
+    void pause_route(const Json& route);
+    void unpublish(const string& id);
+    bool tell(const Json& j);
+    void error(const string& code);
+    bool cancel_login();
+};
+} // namespace nl::win

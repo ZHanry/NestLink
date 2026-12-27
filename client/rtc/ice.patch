@@ -1,0 +1,352 @@
+--- a/include/rtc/rtc.h
++++ b/include/rtc/rtc.h
+@@ -10,6 +10,7 @@
+ #define RTC_C_API
+ 
+ #include "version.h"
++#include "nl_ice.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -212,6 +213,7 @@
+ 	int mtu;                 // <= 0 means automatic
+ 	int maxMessageSize;      // <= 0 means default
+ 	bool disableFingerprintVerification;
++	unsigned int bindInterface;
+ } rtcConfiguration;
+ 
+ typedef struct {
+@@ -220,7 +222,9 @@
+ } rtcLocalDescriptionInit;
+ 
+ RTC_C_EXPORT int rtcCreatePeerConnection(const rtcConfiguration *config); // returns pc id
++RTC_C_EXPORT int rtcCreatePeerConnectionOnSocket(const rtcConfiguration *config, nl_ice_socket *held);
+ RTC_C_EXPORT int rtcClosePeerConnection(int pc);
++RTC_C_EXPORT int rtcGetIceReport(int pc, nl_ice_report *report);
+ RTC_C_EXPORT int rtcDeletePeerConnection(int pc);
+ 
+ RTC_C_EXPORT int rtcSetLocalDescriptionCallback(int pc, rtcDescriptionCallbackFunc cb);
+--- a/include/rtc/configuration.hpp
++++ b/include/rtc/configuration.hpp
+@@ -10,6 +10,7 @@
+ #define RTC_ICE_CONFIGURATION_H
+ 
+ #include "common.hpp"
++#include "nl_ice.h"
+ 
+ #include <vector>
+ 
+@@ -68,6 +69,8 @@
+ 	std::vector<IceServer> iceServers;
+ 	optional<ProxyServer> proxyServer; // libnice only
+ 	optional<string> bindAddress;      // libjuice only, default any
++	unsigned int bindInterface = 0;
++	std::shared_ptr<nl_ice_socket> boundSocket;
+ 
+ 	// Options
+ 	CertificateType certificateType = CertificateType::Default;
+--- a/include/rtc/peerconnection.hpp
++++ b/include/rtc/peerconnection.hpp
+@@ -10,6 +10,7 @@
+ #define RTC_PEER_CONNECTION_H
+ 
+ #include "candidate.hpp"
++#include "nl_ice.h"
+ #include "common.hpp"
+ #include "configuration.hpp"
+ #include "datachannel.hpp"
+@@ -94,6 +95,7 @@
+ 	optional<string> localAddress() const;
+ 	optional<string> remoteAddress() const;
+ 	uint16_t maxDataChannelId() const;
++	bool getIceReport(nl_ice_report *report);
+ 	bool getSelectedCandidatePair(Candidate *local, Candidate *remote);
+ 
+ 	void setLocalDescription(Description::Type type = Description::Type::Unspec, LocalDescriptionInit init = {});
+--- a/src/impl/icetransport.hpp
++++ b/src/impl/icetransport.hpp
+@@ -57,6 +57,7 @@
+ 
+ 	bool send(message_ptr message) override; // false if dropped
+ 
++	bool getIceReport(nl_ice_report *report);
+ 	bool getSelectedCandidatePair(Candidate *local, Candidate *remote);
+ 
+ private:
+@@ -80,6 +81,7 @@
+ 	gathering_state_callback mGatheringStateChangeCallback;
+ 
+ #if !USE_NICE
++	std::shared_ptr<nl_ice_socket> mBoundSocket;
+ 	unique_ptr<juice_agent_t, void (*)(juice_agent_t *)> mAgent;
+ 	int mTurnServersAdded = 0;
+ 
+--- a/src/impl/icetransport.cpp
++++ b/src/impl/icetransport.cpp
+@@ -117,6 +117,9 @@
+ 	// Bind address
+ 	if (config.bindAddress) {
+ 		jconfig.bind_address = config.bindAddress->c_str();
++		jconfig.bind_interface = config.bindInterface;
++		mBoundSocket = config.boundSocket;
++		jconfig.bound_socket = mBoundSocket.get();
+ 	}
+ 
+ 	// Port range
+@@ -139,6 +142,10 @@
+ 	for (const auto &server : servers)
+ 		if (!server.hostname.empty() && server.type != IceServer::Type::Stun)
+ 			addIceServer(server);
++}
++
++bool IceTransport::getIceReport(nl_ice_report *report) {
++	return juice_get_ice_report(mAgent.get(), report) == 0;
+ }
+ 
+ void IceTransport::setIceAttributes(string uFrag, string pwd) {
+--- a/src/peerconnection.cpp
++++ b/src/peerconnection.cpp
+@@ -389,6 +389,11 @@
+ 
+ void PeerConnection::resetCallbacks() { impl()->resetCallbacks(); }
+ 
++bool PeerConnection::getIceReport(nl_ice_report *report) {
++	auto iceTransport = impl()->getIceTransport();
++	return iceTransport && iceTransport->getIceReport(report);
++}
++
+ bool PeerConnection::getSelectedCandidatePair(Candidate *local, Candidate *remote) {
+ 	auto iceTransport = impl()->getIceTransport();
+ 	return iceTransport ? iceTransport->getSelectedCandidatePair(local, remote) : false;
+--- a/src/capi.cpp
++++ b/src/capi.cpp
+@@ -411,7 +411,11 @@
+ void *rtcGetUserPointer(int i) { return getUserPointer(i).value_or(nullptr); }
+ 
+ int rtcCreatePeerConnection(const rtcConfiguration *config) {
+-	return wrap([config] {
++	return rtcCreatePeerConnectionOnSocket(config, nullptr);
++}
++
++int rtcCreatePeerConnectionOnSocket(const rtcConfiguration *config, nl_ice_socket *held) {
++	return wrap([config, held] {
+ 		Configuration c;
+ 		for (int i = 0; i < config->iceServersCount; ++i)
+ 			c.iceServers.emplace_back(string(config->iceServers[i]));
+@@ -421,6 +425,15 @@
+ 
+ 		if (config->bindAddress)
+ 			c.bindAddress = string(config->bindAddress);
++		c.bindInterface = config->bindInterface;
++		if (held) {
++			if (!c.bindAddress || !c.bindInterface || config->iceServersCount || config->enableIceTcp ||
++			    config->enableIceUdpMux || !config->portRangeBegin ||
++			    config->portRangeBegin != config->portRangeEnd || !held->acquire || !held->release ||
++			    !held->acquire(held))
++				throw std::invalid_argument("Invalid or busy UDP binding");
++			c.boundSocket = std::shared_ptr<nl_ice_socket>(held, held->release);
++		}
+ 
+ 		if (config->portRangeBegin > 0 || config->portRangeEnd > 0) {
+ 			c.portRangeBegin = config->portRangeBegin;
+@@ -714,6 +727,12 @@
+ 			return copyAndReturn(std::move(*addr), buffer, size);
+ 		else
+ 			return RTC_ERR_NOT_AVAIL;
++	});
++}
++
++int rtcGetIceReport(int pc, nl_ice_report *report) {
++	return wrap([&] {
++		return report && getPeerConnection(pc)->getIceReport(report) ? 0 : RTC_ERR_NOT_AVAIL;
+ 	});
+ }
+ 
+--- a/deps/libjuice/include/juice/juice.h
++++ b/deps/libjuice/include/juice/juice.h
+@@ -16,6 +16,7 @@
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include "nl_ice.h"
+ 
+ #ifndef JUICE_STATIC // dynamic library
+ #  ifdef _WIN32
+@@ -116,7 +117,11 @@
+ 
+ 	void *user_ptr;
+ 
++	unsigned int bind_interface;
++	nl_ice_socket *bound_socket;
+ } juice_config_t;
++
++JUICE_EXPORT int juice_get_ice_report(juice_agent_t *agent, nl_ice_report *report);
+ 
+ JUICE_EXPORT juice_agent_t *juice_create(const juice_config_t *config);
+ JUICE_EXPORT void juice_destroy(juice_agent_t *agent);
+--- a/deps/libjuice/src/agent.h
++++ b/deps/libjuice/src/agent.h
+@@ -128,6 +128,8 @@
+ } agent_stun_entry_t;
+ 
+ struct juice_agent {
++	nl_ice_report report;
++	uint64_t created_ms;
+ 	juice_config_t config;
+ 	juice_state_t state;
+ 	agent_mode_t mode;
+@@ -157,6 +159,12 @@
+ 	thread_t resolver_thread;
+ 	bool resolver_thread_started;
+ };
++
++void nl_ice_datagram(juice_agent_t *agent, const addr_record_t *src);
++void nl_ice_check(juice_agent_t *agent, const agent_stun_entry_t *entry, int result);
++void nl_ice_server_reply(juice_agent_t *agent, const agent_stun_entry_t *entry, const addr_record_t *src);
++int nl_ice_pin(juice_agent_t *agent, socket_t sock, int family);
++int nl_ice_peer(const nl_ice_socket *held, const addr_record_t *address);
+ 
+ juice_agent_t *agent_create(const juice_config_t *config);
+ void agent_destroy(juice_agent_t *agent);
+--- a/deps/libjuice/src/conn_poll.c
++++ b/deps/libjuice/src/conn_poll.c
+@@ -54,7 +54,7 @@
+ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_t *next_timestamp);
+ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds);
+ void conn_poll_process_udp(juice_agent_t *agent, struct pollfd *pfd);
+-int conn_poll_recv_udp(socket_t sock, char *buffer, size_t size, addr_record_t *src);
++int conn_poll_recv_udp(juice_agent_t *agent, socket_t sock, char *buffer, size_t size, addr_record_t *src);
+ void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd);
+ void conn_poll_change_tcp_fail(juice_agent_t *agent);
+ void conn_poll_change_tcp_state(juice_agent_t *agent, tcp_state_t state);
+@@ -247,7 +247,7 @@
+ 		int ret = 0;
+ 		int left = 1000; // limit for fairness between sockets
+ 		while (left--) {
+-			if ((ret = conn_poll_recv_udp(conn_impl->udp_sock, buffer, BUFFER_SIZE,
++			if ((ret = conn_poll_recv_udp(agent, conn_impl->udp_sock, buffer, BUFFER_SIZE,
+ 							&src)) <= 0) {
+ 				break;
+ 			}
+@@ -289,9 +289,10 @@
+ 
+ }
+ 
+-int conn_poll_recv_udp(socket_t sock, char *buffer, size_t size, addr_record_t *src) {
++int conn_poll_recv_udp(juice_agent_t *agent, socket_t sock, char *buffer, size_t size, addr_record_t *src) {
+ 	JLOG_VERBOSE("Receiving datagram");
+ 	int len;
++	(void)agent;
+ 	while ((len = udp_recvfrom(sock, buffer, size, src)) == 0) {
+ 		// Empty datagram, ignore
+ 	}
+@@ -541,7 +542,8 @@
+ 		return -1;
+ 	}
+ 
+-	conn_impl->udp_sock = udp_create_socket(config);
++	conn_impl->udp_sock = agent->config.bound_socket ? (socket_t)agent->config.bound_socket->handle
++	                                              : udp_create_socket(config);
+ 	if (conn_impl->udp_sock == INVALID_SOCKET) {
+ 		JLOG_ERROR("UDP socket creation failed");
+ 		free(conn_impl);
+@@ -549,6 +551,12 @@
+ 	}
+ 
+ 	conn_impl->udp_family = udp_get_family(conn_impl->udp_sock);
++	if (nl_ice_pin(agent, conn_impl->udp_sock, conn_impl->udp_family)) {
++		if (!agent->config.bound_socket)
++			closesocket(conn_impl->udp_sock);
++		free(conn_impl);
++		return -1;
++	}
+ 	mutex_init(&conn_impl->send_mutex, 0);
+ 	conn_impl->registry = registry;
+ 	conn_impl->tcp_sock = INVALID_SOCKET;
+@@ -566,7 +574,8 @@
+ 	conn_poll_interrupt(agent);
+ 
+ 	mutex_destroy(&conn_impl->send_mutex);
+-	closesocket(conn_impl->udp_sock);
++	if (!agent->config.bound_socket)
++		closesocket(conn_impl->udp_sock);
+ 	closesocket(conn_impl->tcp_sock);
+ 	free(agent->conn_impl);
+ 	agent->conn_impl = NULL;
+--- a/deps/libjuice/src/agent.c
++++ b/deps/libjuice/src/agent.c
+@@ -101,6 +101,9 @@
+ 	agent->config.stun_server_host = alloc_string_copy(config->stun_server_host, &alloc_failed);
+ 	agent->config.stun_server_port = config->stun_server_port;
+ 	agent->config.bind_address = alloc_string_copy(config->bind_address, &alloc_failed);
++	agent->config.bind_interface = config->bind_interface;
++	agent->config.bound_socket = config->bound_socket;
++	agent->created_ms = GetTickCount64();
+ 	agent->config.local_port_range_begin = config->local_port_range_begin;
+ 	agent->config.local_port_range_end = config->local_port_range_end;
+ 	agent->config.cb_state_changed = config->cb_state_changed;
+@@ -694,6 +697,8 @@
+ 
+ int agent_direct_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
+                       int ds) {
++	if (agent->config.bound_socket && !nl_ice_peer(agent->config.bound_socket, dst))
++		return -1;
+ 	return conn_send(agent, dst, data, size, ds);
+ }
+ 
+@@ -788,6 +793,10 @@
+ }
+ 
+ int agent_conn_recv(juice_agent_t *agent, char *buf, size_t len, const addr_record_t *src) {
++	if (agent->config.bound_socket && !nl_ice_peer(agent->config.bound_socket, src))
++		return 0;
++	if (!agent->report.complete)
++		nl_ice_datagram(agent, src);
+ 	agent_input(agent, buf, len, src, NULL);
+ 	return 0; // ignore errors
+ }
+@@ -1364,6 +1373,8 @@
+ 		JLOG_VERBOSE("STUN message is from the remote peer");
+ 		// Verify the message now
+ 		if (agent_verify_stun_binding(agent, buf, size, msg)) {
++			if (!agent->report.complete && agent->report.rejected < 4096)
++				++agent->report.rejected;
+ 			JLOG_WARN("STUN message verification failed");
+ 			return -1;
+ 		}
+@@ -1399,8 +1410,16 @@
+ 		// Message was verified earlier, no need to re-verify
+ 		if (entry->type == AGENT_STUN_ENTRY_TYPE_CHECK && !msg->has_integrity &&
+ 		    (msg->msg_class == STUN_CLASS_REQUEST || msg->msg_class == STUN_CLASS_RESP_SUCCESS)) {
++			if (!relayed && msg->msg_class == STUN_CLASS_RESP_SUCCESS && msg->mapped.len)
++				nl_ice_server_reply(agent, entry, src);
+ 			JLOG_WARN("Missing integrity in STUN Binding message from remote peer, ignoring");
+ 			return -1;
++		}
++		if (entry->type == AGENT_STUN_ENTRY_TYPE_CHECK && !agent->report.complete) {
++			if (msg->msg_class == STUN_CLASS_REQUEST && agent->report.requests < 4096)
++				++agent->report.requests;
++			if (msg->msg_class == STUN_CLASS_RESP_SUCCESS && agent->report.responses < 4096)
++				++agent->report.responses;
+ 		}
+ 		return agent_process_stun_binding(agent, msg, entry, src, relayed);
+ 
+@@ -1589,6 +1608,8 @@
+ 				}
+ 
+ 				JLOG_DEBUG("Candidate pair check succeeded");
++				if (!agent->report.complete && agent->report.succeeded < 4096)
++					++agent->report.succeeded;
+ 				pair->state = ICE_CANDIDATE_PAIR_STATE_SUCCEEDED;
+ 			}
+ 
+@@ -1799,6 +1820,9 @@
+ 
+ 	// Direct send
+ 	int ret = agent_direct_send(agent, &entry->record, buffer, size, 0);
++	if (entry->type == AGENT_STUN_ENTRY_TYPE_CHECK && msg_class == STUN_CLASS_REQUEST &&
++	    !agent->report.complete)
++		nl_ice_check(agent, entry, ret);
+ 	if (ret < 0) {
+ 		if (ret == -SENETUNREACH)
+ 			JLOG_INFO("STUN binding failed: Network unreachable");

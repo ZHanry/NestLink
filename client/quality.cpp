@@ -1,0 +1,316 @@
+#include "runtime.hpp"
+
+namespace nl::win {
+namespace {
+using Labels = std::map<string, wstring>;
+
+wstring label(const Labels& labels, const string& key, const wchar_t* fallback = L"—") {
+    auto it = labels.find(key);
+    return it == labels.end() ? fallback : it->second;
+}
+
+wstring metric(int n, wstring_view unit, int limit = 1000000, bool tenths = false) {
+    if (n < 0 || n > limit)
+        return L"—";
+    auto value = std::to_wstring(tenths ? n / 10 : n);
+    if (tenths && n % 10)
+        value += L"." + std::to_wstring(n % 10);
+    return value + wstring(unit);
+}
+
+wstring candidates(const Json& stats, const char* key) {
+    auto it = stats.find(key);
+    wstring result;
+    for (auto type : {"host", "srflx", "prflx"}) {
+        if (it == stats.end() ||
+            !(it->is_array() ? std::find(it->begin(), it->end(), type) != it->end() : *it == type))
+            continue;
+        if (!result.empty())
+            result += L" / ";
+        result += wide(type);
+    }
+    return result.empty() ? L"—" : result;
+}
+} // namespace
+
+// Clipboard and drawing use the same whitelist. The peer may supply arbitrary
+// JSON, including candidate lines, ICE credentials and device identifiers.
+QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase,
+                         bool copy) {
+    static const Labels stages{{"waiting", L"等待对方"},       {"gathering", L"收集候选"},
+                               {"signaling", L"交换连接描述"}, {"checking", L"ICE 连通性检查"},
+                               {"channel", L"建立数据通道"},   {"heartbeat", L"验证双向心跳"},
+                               {"direct", L"双向心跳正常"},    {"retry", L"等待重试"},
+                               {"disabled", L"直连不可用"},    {"failed", L"自动重试已停止"}};
+    static const Labels reasons{
+        {"ice", L"ICE 未找到可用路径"},       {"sdp", L"连接描述无效"},
+        {"candidate", L"候选不可用"},         {"channel", L"数据通道中断"},
+        {"heartbeat", L"心跳超时"},           {"quality", L"持续高延时"},
+        {"stalled", L"发送积压或帧回执超时"}, {"network", L"网络或策略变更"},
+        {"unsupported", L"对方不支持直连"},   {"pair", L"未确认选中候选对"},
+        {"interface", L"所选网卡不可用"},     {"timeout", L"协商超时"},
+        {"signaling", L"等待应答超时"},       {"family", L"两端没有共用的地址类型"}};
+    static const Labels networks{{"system", L"系统路由"},   {"wifi", L"WLAN"},
+                                 {"ethernet", L"有线"},     {"virtual", L"虚拟网卡"},
+                                 {"tun", L"TUN"},           {"vpn", L"VPN"},
+                                 {"cellular", L"蜂窝网络"}, {"browser", L"浏览器未提供"}};
+    static const Labels stun{{"off", L"未探测"},
+                             {"pending", L"探测中"},
+                             {"mapped", L"已获映射"},
+                             {"none", L"未见映射"},
+                             {"error", L"探测异常"}};
+    static const Labels capture{
+        {"dxgi", L"GDI · DXGI 变化检测"}, {"gdi", L"GDI"}, {"duplication", L"DXGI 桌面复制"}};
+    const bool enhanced = direct && (flag(host, "enhanced") || flag(viewer, "enhanced"));
+    auto route = enhanced            ? L"智能直连 · 增强路径"
+                 : direct            ? flag(host, "lan") ? L"局域网直连" : L"UDP P2P 直连"
+                 : phase == "failed" ? L"直连失败"
+                                     : L"尚未直连";
+    auto transport = wstring(route) + L"  ·  " + label(stages, phase);
+    if (auto round = number(host, "attempt", number(host, "round")); round > 0 && round <= 1000000)
+        transport += L"  ·  第 " + std::to_wstring(round) + L" 轮";
+    auto kbps = number(viewer, "kbps");
+    wstring codec = L"—";
+    if (viewer.contains("hardware") && viewer["hardware"].is_boolean()) {
+        codec = flag(viewer, "hardware") ? L"H.264 硬件编码" : L"H.264 软件编码";
+        codec += web ? flag(viewer, "software") ? L" / WebCodecs 优先软件" : L" / WebCodecs 自动"
+                     : L" / Media Foundation";
+    }
+    auto endpoints = [&](const Labels& values, const char* key) {
+        return label(values, str(viewer, key)) + L" / " + label(values, str(host, key));
+    };
+    auto pair =
+        direct ? candidates(host, "pairRemote") + L" ↔ " + candidates(host, "pairLocal") : L"未选中";
+    if (auto family = number(host, "family"); direct && (family == 4 || family == 6))
+        pair += family == 4 ? L" · IPv4" : L" · IPv6";
+    static const Labels dns{{"fake", L"疑似 Fake-IP"},   {"resolved", L"未发现常见 Fake-IP"},
+                            {"failed", L"域名解析失败"}, {"literal", L"指定 IPv4"},
+                            {"pending", L"解析中"},      {"off", L"未探测"}};
+    auto counts = [](const Json& side) -> wstring {
+        auto routes = side.find("paths");
+        if (routes == side.end() || !routes->is_array() || routes->empty() || routes->size() > 3)
+            return L"—";
+        int added = 0, received = 0;
+        for (const auto& path : *routes) {
+            int a = number(path, "added"), r = number(path, "received");
+            if (a < 0 || a > r || r > 48)
+                return L"—";
+            added += a;
+            received += r;
+        }
+        return std::to_wstring(added) + L"/" + std::to_wstring(received);
+    };
+    wstring mapping;
+    if (auto paths = host.find("paths"); paths != host.end() && paths->is_array() && paths->size() <= 3) {
+        for (const auto& path : *paths) {
+            if (number(path, "family") == 6)
+                continue; // This direct path doesn't query an IPv4 STUN server.
+            if (!mapping.empty())
+                mapping += L" / ";
+            auto ms = number(path, "mapping");
+            mapping += label(networks, str(path, "interface"));
+            if (flag(path, "bound"))
+                mapping += L" 已绑定";
+            if (flag(path, "numeric"))
+                mapping += L" 数字 STUN";
+            mapping += L" ";
+            mapping += !flag(path, "stun")                               ? L"未探测"
+                       : ms >= 0                                         ? metric(ms, L" ms", 60000)
+                       : flag(path, "gathered")                          ? L"未映射"
+                       : direct || phase == "retry" || phase == "failed" ? L"未完成"
+                                                                         : L"探测中";
+        }
+    }
+    auto failure = label(reasons, str(host, "reason"), L"无");
+    auto last = label(stages, str(host, "lastStage"), L"");
+    if (!last.empty() && phase != "disabled" && failure != L"无")
+        failure = last + L" → " + failure;
+    auto no_reply = [](const Json& side) {
+        auto paths = side.find("paths");
+        if (str(side, "stun") != "mapped" || paths == side.end() || !paths->is_array() || paths->size() > 3)
+            return false;
+        bool sent = false;
+        for (const auto& path : *paths) {
+            if (flag(path, "nominated") || number(path, "datagrams") != 0)
+                return false;
+            sent |= number(path, "toMapped") > 0;
+        }
+        return sent;
+    };
+    if (phase == "failed" && !direct && !web && number(host, "round") > 0 &&
+        number(host, "round") == number(viewer, "round") && no_reply(host) && no_reply(viewer))
+        failure = L"双方已获映射，均未收到对端 UDP 数据";
+    auto has_v6 = [](const Json& side) {
+        auto paths = side.find("paths");
+        return paths != side.end() && paths->is_array() && paths->size() <= 3 &&
+               std::any_of(paths->begin(), paths->end(), [](const Json& path) {
+                   return number(path, "global6") > 0 && number(path, "global6") <= 48;
+               });
+    };
+    auto viewer_candidates =
+        candidates(viewer.contains("local") ? viewer : host, viewer.contains("local") ? "local" : "remote");
+    auto host_candidates = candidates(host, "local");
+    if (has_v6(viewer))
+        viewer_candidates += L" · 公网 IPv6";
+    if (has_v6(host))
+        host_candidates += L" · 公网 IPv6";
+    QualityRows rows{
+        {L"网络往返", metric(number(host, "rtt"), L" ms")},
+        {L"帧往返", metric(number(host, "frameMs"), L" ms")},
+        {L"帧率", metric(number(viewer, "fps"), L" FPS", 240)},
+        {L"接收带宽", kbps < 1000 ? metric(kbps, L" Kbps") : metric(kbps / 100, L" Mbps", 10000, true)},
+        {L"心跳丢失率", metric(number(host, "loss"), L"%", 1000, true)},
+        {L"抖动", metric(number(host, "jitter"), L" ms")},
+        {L"连接方式", transport},
+        {L"控制端 / 被控端", endpoints(networks, "interface")},
+        {L"STUN 探测", enhanced ? L"已复核，沿用原端口" : endpoints(stun, "stun")},
+        {L"被控端 DNS", label(dns, str(host, "dns"))},
+        {L"被控端映射耗时", enhanced || mapping.empty() ? L"—" : mapping},
+        {L"候选添加成功 / 收到", L"控制端 " + counts(viewer) + L"  ·  被控端 " + counts(host)},
+        {L"控制端候选", viewer_candidates},
+        {L"被控端候选", host_candidates},
+        {L"选中候选对", pair},
+        {L"最近失败", failure},
+        {L"编码 / 解码", codec},
+        {L"屏幕采集", label(capture, str(host, "capture"))}};
+    if (!copy)
+        return rows;
+    static const Labels smart{{"off", L"额外探测已关闭或不适用"},
+                              {"waiting", L"等待协商"},
+                              {"available", L"可用"},
+                              {"measuring", L"正在复核映射"},
+                              {"verified", L"互证通过，正在建立通道"},
+                              {"selected", L"增强路径已选用"},
+                              {"ordinary", L"常规路径先接通，已停止额外探测"},
+                              {"peer", L"对端未启用或不支持"},
+                              {"busy", L"其他连接正在探测"},
+                              {"unavailable", L"当前网卡或探测服务不可用"},
+                              {"network", L"网络已变更"},
+                              {"signaling", L"协商中断"},
+                              {"recovering", L"正在复核原路径"},
+                              {"mapping", L"映射变化，回退常规直连"},
+                              {"stun", L"映射复核未通过，回退常规直连"},
+                              {"proof", L"端点互证未通过，回退常规直连"},
+                              {"timeout", L"复核超时，回退常规直连"},
+                              {"interface", L"网卡绑定不可用"},
+                              {"ice", L"增强路径未接通，回退常规直连"}};
+    auto strategy = [&](const Json& side) {
+        auto status = label(smart, str(side, "smart"));
+        if (flag(side, "preferred"))
+            status += L" · 优先尝试近期成功路径";
+        return status;
+    };
+    rows.emplace_back(L"控制端智能直连", strategy(viewer));
+    rows.emplace_back(L"被控端智能直连", strategy(host));
+    auto describe = [&](const Json& side, const wchar_t* role) {
+        auto paths = side.find("paths");
+        if (paths == side.end() || !paths->is_array() || paths->size() > 3)
+            return;
+        for (const auto& path : *paths) {
+            int slot = number(path, "slot");
+            if (slot < 0 || slot >= 3)
+                continue;
+            auto count = [&](const char* key, int limit = 48) {
+                return metric(number(path, key), L"", limit);
+            };
+            int family = number(path, "family");
+            auto kind = family == 4 ? L"IPv4" : family == 6 ? L"IPv6" : L"自动";
+            wstring title = wstring(role) + L"路径 " + std::to_wstring(slot + 1);
+            wstring line = label(networks, str(path, "interface"), L"") + L" " + kind;
+            line += L" · 本端 IPv4/IPv6 " + count("local4") + L"/" + count("local6") + L" · 公网 IPv6 " +
+                    count("global6") + L" · 对端 " + count("remote4") + L"/" + count("remote6") +
+                    L" · 跳过 " + count("skipped");
+            line += L" · 检查尝试/收到请求/收到响应 " + count("checks", 4096) + L"/" +
+                    count("requests", 4096) + L"/" + count("responses", 4096);
+            line += L" · 通过 " + count("succeeded", 4096);
+            if (flag(path, "aligned"))
+                line += L" · 已协调发起检查";
+            if (number(path, "sent") >= 0) {
+                if (flag(path, "pinned"))
+                    line += L" · 已指定出口";
+                if (number(path, "socketMatch") == 1)
+                    line += L" · 本地端口一致";
+                else if (number(path, "socketMatch") == 0)
+                    line += L" · 本地端口不符";
+                line += L" · 系统接受/发往映射 " + count("sent", 4096) + L"/" + count("toMapped", 4096);
+                line += L" · 不可达/拒绝 " + count("unreachable", 4096) + L"/" + count("denied", 4096);
+                line += L" · 收包/异端口/未知来源/校验失败 " + count("datagrams", 4096) + L"/" +
+                        count("otherPort", 4096) + L"/" + count("unknown", 4096) + L"/" +
+                        count("rejected", 4096);
+                if (number(path, "checks") > 0)
+                    line +=
+                        L" · 首末检查 " + count("firstMs", 60000) + L"–" + count("lastMs", 60000) + L" ms";
+                if (flag(path, "checkFromStun"))
+                    line += L" · 对端检查收到来自 STUN 服务地址的回复，已忽略";
+                if (number(path, "afterPeer") == 1)
+                    line += L" · 获悉对端检查映射后仍向映射发送";
+                if (number(path, "sameExit") == 1)
+                    line += L" · 映射地址相同";
+                if (flag(path, "nearby"))
+                    line += L" · 存在相同网段，未确认局域网互通";
+            }
+            line += flag(path, "nominated") ? L" · 已提名" : L" · 未提名";
+            line += flag(path, "open") ? L" · 已打开" : L" · 未打开";
+            if (flag(path, "selected"))
+                line += L" · 已选用";
+            rows.emplace_back(std::move(title), std::move(line));
+        }
+    };
+    describe(viewer, L"控制端");
+    describe(host, L"被控端");
+    return rows;
+}
+
+QualityRows Runtime::quality(bool copy) const {
+    auto channel = remote.load();
+    auto local = channel ? channel->diagnostics() : Json{};
+    const auto& other = channel ? channel->peer_info() : Json{};
+    return quality_rows(as_host ? local : other, as_host ? other : local, web_peer, direct(),
+                        channel ? channel->phase() : "waiting", copy);
+}
+
+string Runtime::route_phase() const {
+    if (call == CallState::recovering)
+        return "recovering";
+    if (direct())
+        return "direct";
+    if (auto channel = remote.load())
+        return channel->pairing() ? "measuring" : channel->phase();
+    return "waiting";
+}
+
+wstring Runtime::route_label() const {
+    const auto phase = route_phase();
+    if (phase == "direct") {
+        auto channel = remote.load();
+        const int rtt = !channel  ? -1
+                        : as_host ? channel->transport_rtt()
+                                  : number(channel->peer_info(), "rtt");
+        return rtt < 0 || rtt > 9999 ? L"已连接" : L"直连 · " + std::to_wstring(rtt) + L" ms";
+    }
+    if (phase == "disabled")
+        return L"网卡不可用";
+    if (phase == "failed")
+        return L"直连失败";
+    if (phase == "recovering" || phase == "retry")
+        return L"正在重连";
+    return L"正在连接";
+}
+
+bool Runtime::can_retry_direct() const {
+    auto channel = remote.load();
+    return channel && verified && !channel->direct() && channel->phase() != "disabled";
+}
+
+void Runtime::retry_direct() {
+    if (can_retry_direct()) {
+        // A system proxy or DNS change may leave adapter addresses unchanged.
+        ice.refresh_local();
+        update_ice(IceChange::discovery);
+        auto channel = remote.load();
+        // Recheck the adapter on a manual retry, without discarding a
+        // measurement still running on that very same physical binding.
+        channel->configure(ice, channel->pairing() ? IceChange::network : IceChange::restart);
+    }
+}
+} // namespace nl::win

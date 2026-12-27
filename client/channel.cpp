@@ -1,0 +1,1584 @@
+#include "channel.hpp"
+#include <rtc/rtc.h>
+#include <map>
+#include <set>
+
+namespace nl::win {
+namespace {
+// Callbacks can arrive after a round ends. Keep the per-socket state alive, never
+// the Channel, its window, or an unrelated round's reassembly buffer.
+std::mutex registry_lock;
+std::map<int, std::weak_ptr<Channel::Route>> registry;
+
+std::shared_ptr<Channel::Route> lookup(int id) {
+    std::lock_guard lock(registry_lock);
+    auto it = registry.find(id);
+    return it == registry.end() ? nullptr : it->second.lock();
+}
+
+constexpr size_t piece = 16 * 1024 - 1;
+constexpr size_t candidate_limit = 48;
+constexpr auto round_limit = 14s;
+constexpr int attempt_limit = 3;
+constexpr auto max_round = 24s;
+// Leave the library's whole 7.5 s check schedule within round_limit.
+// Slow STUN discovery must not consume the wait for the coordination message.
+constexpr auto hold_limit = 2500ms;
+constexpr auto hold_deadline = 5s;
+constexpr auto lead_limit = 250ms;
+
+struct Probe {
+    Clock::time_point sent{}, last{}, next{};
+    string pending;
+    int rtt{-1}, jitter{-1}, serial{};
+
+    string ping(Clock::time_point now, std::chrono::seconds interval) {
+        if (now < next || !pending.empty())
+            return {};
+        sent = now;
+        next = now + interval;
+        pending = std::to_string(++serial);
+        return pending;
+    }
+
+    bool pong(string_view token) {
+        if (pending.empty() || token != pending)
+            return false;
+        last = Clock::now();
+        pending.clear();
+        int ms =
+            std::max(1, int(std::chrono::duration_cast<std::chrono::milliseconds>(last - sent).count()));
+        if (rtt >= 0)
+            jitter = jitter < 0 ? std::abs(rtt - ms) : (3 * jitter + std::abs(rtt - ms) + 2) / 4;
+        rtt = ms;
+        return true;
+    }
+
+    bool expired(Clock::time_point now) {
+        if (pending.empty() || now - sent < 3500ms)
+            return false;
+        pending.clear();
+        return true;
+    }
+
+    void report(Json& j) const {
+        j["rtt"] = rtt;
+        j["jitter"] = jitter;
+    }
+};
+
+string candidate_type(string_view line) {
+    for (auto type : {"host", "srflx", "prflx"}) {
+        auto mark = string(" typ ") + type;
+        auto at = line.find(mark);
+        if (at != string_view::npos && (at + mark.size() == line.size() || line[at + mark.size()] == ' '))
+            return type;
+    }
+    return {};
+}
+
+string candidate_field(string_view line, int index) {
+    for (int i = 0; i < index; ++i) {
+        auto space = line.find(' ');
+        if (space == string_view::npos)
+            return {};
+        line.remove_prefix(space + 1);
+    }
+    return string(line.substr(0, line.find(' ')));
+}
+
+string candidate_address(string_view line) {
+    return candidate_field(line, 4);
+}
+
+bool mapped_ipv4(string_view line) {
+    return candidate_type(line) == "srflx" && ip_family(candidate_address(line)) == 4;
+}
+
+bool valid_candidate(string_view candidate, string_view mid) {
+    return candidate.starts_with("candidate:") && candidate.size() <= 1024 &&
+           candidate.find_first_of("\r\n\0", 0, 3) == string_view::npos &&
+           !candidate_type(candidate).empty() && !fake_ip(candidate_address(candidate)) &&
+           mid.size() <= 32 && mid.find_first_of("\r\n\0", 0, 3) == string_view::npos;
+}
+
+bool valid_sdp(const string& sdp) {
+    return sdp.starts_with("v=0") && sdp.size() <= 24576 && sdp.find('\0') == string::npos &&
+           sdp.find("\nm=application ") != string::npos;
+}
+
+string known_reason(const string& reason) {
+    for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "quality", "stalled", "network",
+                      "unsupported", "pair", "interface", "family", "timeout", "signaling"})
+        if (reason == name)
+            return reason;
+    return "ice";
+}
+} // namespace
+
+struct Channel::Inbox {
+    Cipher cipher;
+    std::mutex lock;
+    Receiver consume;
+    std::deque<string> signals;
+    size_t bytes{};
+    // Preserve the last 30 heartbeat results across ICE restarts.
+    std::bitset<30> timeouts;
+    int samples{};
+
+    void heartbeat(bool missed) {
+        timeouts <<= 1;
+        timeouts.set(0, missed);
+        samples = std::min(30, samples + 1);
+    }
+
+    Inbox(const Identity& local, const string& remote, const string& context, const string& me,
+          const string& peer, Receiver callback)
+        : cipher(local, remote, context, me, peer)
+        , consume(std::move(callback)) {}
+
+    void deliver(string_view message, bool direct) {
+        if (!consume)
+            return;
+        auto plain = cipher.open(message);
+        if (!plain || plain->empty())
+            return;
+        if (plain->front() == 'S') {
+            if (plain->size() <= 32768 && signals.size() < 192 && bytes + plain->size() <= 256 * 1024) {
+                bytes += plain->size();
+                signals.push_back(plain->substr(1));
+            }
+        } else if (direct) {
+            // Even an authenticated envelope injected over WSS cannot deliver
+            // a frame, grant, keystroke, file block or IP packet.
+            consume(std::move(*plain));
+        }
+    }
+};
+
+struct Channel::Route {
+    std::shared_ptr<Inbox> inbox;
+    std::shared_ptr<paired_udp::VerifiedSocket> held_socket;
+    IcePath path;
+    int pc{-1}, dc{-1};
+    bool initiator{}, local_set{}, remote_set{}, gathered{}, confirmed{}, retired{}, failure_sent{};
+    rtcIceState ice{RTC_ICE_NEW};
+    string description, failure, partial;
+    Probe probe;
+    Clock::time_point created = Clock::now();
+    int mapped_ms{-1}, mapped_at_peer_check{-1};
+    bool binding_seen{}, nominated{}, opened{}, nearby{}, physical_pair{};
+    unsigned local_port{};
+    bool ipv4_pair{};
+    std::deque<std::pair<string, string>> outgoing, incoming;
+    std::set<string> local, remote;
+    size_t received{}, generated{}, added{};
+    unsigned local4{}, local6{}, remote4{}, remote6{}, skipped{}, global6{};
+    // While staged, the peer's mapped IPv4 candidates wait in `held` until `due`
+    // or its "go". Used by the ticking thread only, like `incoming`.
+    std::deque<std::pair<string, string>> held;
+    bool staged{}, mapped_sent{}, synced{}, aligned{};
+    Clock::time_point due{}, sdp_sent{};
+    Clock::duration one_way{};
+
+    // Only a round-trip on this exact negotiated stream can promote a route.
+    // 'u' is ordered ahead of the first application fragment on the winner.
+    void fragment(string_view part) {
+        if (part.empty() || part.size() > piece + 1)
+            return;
+        std::lock_guard guard(inbox->lock);
+        if (retired || !inbox->consume)
+            return;
+        const char kind = part.front();
+        part.remove_prefix(1);
+        if (kind == 'h' && !initiator && !part.empty() && part.size() <= 10) {
+            auto response = "a" + string(part);
+            if (rtcSendMessage(dc, response.data(), static_cast<int>(response.size())) >= 0)
+                probe.last = Clock::now();
+            return;
+        }
+        if (kind == 'a' && initiator) {
+            if (probe.pong(part) && confirmed)
+                inbox->heartbeat(false);
+            return;
+        }
+        if (kind == 'u' && !initiator && part.empty() && probe.last != Clock::time_point{}) {
+            confirmed = true;
+            return;
+        }
+        if (!confirmed || part.empty())
+            return;
+        if (kind == 's') {
+            partial.clear();
+            inbox->deliver(part, true);
+            return;
+        }
+        if (kind == 'b')
+            partial.clear();
+        else if ((kind != 'c' && kind != 'e') || partial.empty())
+            return;
+        if (partial.size() + part.size() > max_frame) {
+            partial.clear();
+            return;
+        }
+        partial.append(part);
+        if (kind == 'e') {
+            inbox->deliver(partial, true);
+            partial.clear();
+        }
+    }
+};
+
+Channel::Channel(const Identity& local, const string& remote, const string& context, const string& me,
+                 const string& peer, Signaler signaler, Receiver callback, Signaler status)
+    : forward(std::move(signaler))
+    , forward_report(std::move(status))
+    , inbox(std::make_shared<Inbox>(local, remote, context, me, peer, std::move(callback)))
+    , peer_device(peer + "/" + remote)
+    , reporting(context.starts_with("call/")) {}
+
+Channel::~Channel() {
+    stop();
+}
+
+void Channel::retire(int keep) {
+    // Stop new writers and drain any in-flight send before deleting a handle.
+    if (keep < 0) {
+        std::lock_guard lock(writer);
+        selected = -1;
+        stalled = false;
+    }
+    for (auto& r : routes) {
+        if (!r)
+            continue;
+        if (r->dc == keep && keep >= 0)
+            continue;
+        {
+            std::lock_guard lock(registry_lock);
+            registry.erase(r->pc);
+            registry.erase(r->dc);
+        }
+        {
+            std::lock_guard guard(inbox->lock);
+            r->retired = true;
+        }
+        if (r->dc >= 0)
+            rtcDeleteDataChannel(r->dc);
+        if (r->pc >= 0)
+            rtcDeletePeerConnection(r->pc);
+        r.reset();
+    }
+}
+
+void Channel::stop() {
+    if (stopped.exchange(true))
+        return;
+    {
+        std::lock_guard guard(inbox->lock);
+        inbox->consume = {};
+        inbox->signals.clear();
+    }
+    cancel_pairing(false);
+    retire();
+}
+
+bool Channel::signal(Json event) {
+    event["g"] = generation;
+#ifdef NL_DIRECT_LOOPBACK
+    // Avoid a same-host shortcut on the first attempt. Subsequent ordinary
+    // rounds may use loopback to demonstrate fallback after a failed upgrade.
+    if (str(event, "op") == "candidate") {
+        const auto line = str(event, "candidate");
+        if (!candidate_address(line).starts_with("127.") ||
+            ((generation == 1 || GetEnvironmentVariableA("NESTLINK_FIXTURE_WAN", nullptr, 0)) &&
+             candidate_type(line) == "host" &&
+             !GetEnvironmentVariableA("NESTLINK_FIXTURE_LAN", nullptr, 0)))
+            return false;
+    }
+#endif
+    auto plain = "S" + event.dump();
+    if (plain.size() > 32768 || stopped)
+        return false;
+    // Once connected, periodic diagnostic summaries stay on the direct link.
+    const bool summary = str(event, "op") == "status";
+    if (direct() && summary)
+        return write(plain, false);
+    std::lock_guard lock(writer);
+    auto& dispatch = summary && forward_report ? forward_report : forward;
+    return !stopped && dispatch("S2" + inbox->cipher.seal(plain));
+}
+
+void Channel::paired_retry(std::unique_ptr<paired_udp::Retry> retry) {
+    if (pairing_udp)
+        end_pairing("off");
+    cancel_pairing(true);
+    paired = std::move(retry);
+    smart_status = paired ? "waiting" : "off";
+}
+
+void Channel::send_ready(const IceOptions& settings) {
+    Json ready{{"op", "ready"}, {"family", settings.single_family()}};
+    if (paired) {
+        ready["pairedUdp"] = int(paired->mode(settings));
+        ready["smart"] = 1;
+    }
+    signal(std::move(ready));
+}
+
+void Channel::begin(bool initiator, const IceOptions& settings) {
+    if (stopped || started)
+        return;
+    started = true;
+    offer = initiator;
+    peer_ready = !reporting;
+    // The answerer proves it has the session keys before any offers are sent.
+    // This also keeps offers from racing asynchronous Web Crypto setup.
+    if (reporting && !offer)
+        send_ready(settings);
+    configure(settings, IceChange::restart);
+}
+
+void Channel::configure(const IceOptions& updated, IceChange change) {
+    auto settings = updated;
+    preferred_udp = false;
+    if (settings.recent) {
+        try {
+            preferred_udp = settings.recent->prefer(peer_device, settings);
+        } catch (const std::exception&) {
+            // Failure to read a local preference never disables ICE.
+        }
+    }
+    bool restart = change != IceChange::discovery;
+    bool keep_socket = change == IceChange::network && pairing_udp && paired->keeps_binding(settings);
+    const bool same = change == IceChange::network && options.same_networks(settings);
+    if (change == IceChange::network && !stopped && began != Clock::time_point{}) {
+        // A VPN route or temporary IPv6 address can change during a good
+        // physical IPv4 attempt. Keep that socket until this round ends.
+        std::lock_guard lock(inbox->lock);
+        for (const auto& route : routes) {
+            if (!route || !route->failure.empty() || (direct() && selected != route->dc))
+                continue;
+            const auto& path = route->path;
+            if (!path.index) {
+                // IPv6 privacy address rotation does not affect an established
+                // system IPv4 pair. The existing heartbeat still guards liveness.
+                if (same && direct() && path.bind.empty() && route->ipv4_pair && route->confirmed &&
+                    route->nominated &&
+                    (route->ice == RTC_ICE_CONNECTED || route->ice == RTC_ICE_COMPLETED) &&
+                    Clock::now() - route->probe.last < 4s) {
+                    keep_socket = true;
+                    break;
+                }
+                continue;
+            }
+            for (const auto& card : settings.interfaces) {
+                bool allowed = settings.policy == "auto" ? card.physical() : card.id == settings.policy;
+                bool v6 = path.family() == 6;
+                if (allowed && path.index == (v6 ? card.index6 : card.index) &&
+                    same_address(path.bind, v6 ? card.ipv6 : card.address)) {
+                    keep_socket = true;
+                    break;
+                }
+            }
+            if (keep_socket)
+                break;
+        }
+    }
+    // DNS may complete after the initial probes have started. Replace
+    // stale physical probes only if their destination actually changed.
+    if (!restart && started && !stopped && !direct() && generation && !pairing_udp && !held_round()) {
+        auto old = options.paths();
+        auto fresh = settings.paths();
+        restart = old.size() == fresh.size() &&
+                  !std::equal(old.begin(), old.end(), fresh.begin(),
+                              [](const auto& a, const auto& b) { return a.stun == b.stun; });
+    }
+    // Keep a working bind on family changes, but tell the offerer which
+    // families and how many paths the next round can use. Signal outside
+    // the inbox lock, and ignore mere address churn on other adapters.
+    if (keep_socket) {
+        restart =
+            !offer && (options.single_family() != settings.single_family() ||
+                       options.paths().size() != settings.paths().size() ||
+                       options.alternate_ipv4().advertised() != settings.alternate_ipv4().advertised());
+        // Keep the original sources until we need a new round. A network
+        // that appeared and disappeared in the meantime earns no attempts.
+        if (!same && original_interfaces.empty()) {
+            original_interfaces = std::move(options.interfaces);
+            original_route = options.system_route;
+        }
+    }
+    if (pairing_udp && restart && !keep_socket) {
+        end_pairing("network");
+    }
+    options = std::move(settings);
+    if (!started || stopped || !restart)
+        return;
+    auto count = options.paths().size();
+    auto why = "interface";
+    if ((!reporting || peer_ready || !offer) &&
+        (generation || !count || stage == "disabled" || (!offer && count > 1)))
+        signal({{"op", "paths"},
+                {"count", count},
+                {"family", options.single_family()},
+                {"alternate4", offer ? 0 : options.alternate_ipv4().advertised()},
+                {"reason", count ? "" : why}});
+    if (keep_socket)
+        return;
+    if (!count) {
+        retire();
+        began = healthy = choose = {};
+        previous = {};
+        reason = why;
+        stage = "disabled";
+        announce = {};
+        next = Clock::time_point::max();
+    } else if (generation && !peer_disabled) {
+        retry("network", true);
+    } else if (!peer_disabled) {
+        stage = "waiting";
+        reason.clear();
+        next = {};
+    }
+}
+
+void Channel::create(int slot, const IcePath& path, std::shared_ptr<paired_udp::VerifiedSocket> held) {
+    auto r = routes[slot] = std::make_shared<Route>();
+    r->inbox = inbox;
+    r->path = path;
+    r->held_socket = std::move(held);
+    r->initiator = offer;
+    // The final attempt tries to send the first public check from both ends at
+    // about the same time. Host and IPv6 candidates never wait for this.
+    r->staged = tries == attempt_limit && !path.stun.empty() && path.accepts(4);
+    r->due = began + hold_deadline;
+    rtcConfiguration config{};
+    config.disableAutoNegotiation = true;
+    config.maxMessageSize = static_cast<int>(piece + 1);
+    const char* server = path.stun.c_str();
+    if (!path.stun.empty()) {
+        config.iceServers = &server;
+        config.iceServersCount = 1;
+    }
+    config.bindAddress = path.bind.empty() ? nullptr : path.bind.c_str();
+    config.bindInterface = path.index;
+#ifdef NL_DIRECT_LOOPBACK
+    // Keep even the automatic system slot inside the simulated network.
+    if (!config.bindAddress && !options.interfaces.empty()) {
+        config.bindAddress = options.interfaces.front().address.c_str();
+        config.bindInterface = 1;
+    }
+#endif
+    if (auto& socket = r->held_socket) {
+        config.portRangeBegin = config.portRangeEnd = socket->port;
+        r->pc = rtcCreatePeerConnectionOnSocket(&config, socket.get());
+    } else
+        r->pc = rtcCreatePeerConnection(&config);
+    if (r->pc < 0) {
+        r->failure = "ice";
+        return;
+    }
+    rtcDataChannelInit init{};
+    init.negotiated = true;
+    init.manualStream = true;
+    init.stream = 0;
+    r->dc = rtcCreateDataChannelEx(r->pc, "nestlink", &init);
+    if (r->dc < 0) {
+        r->failure = "channel";
+        return;
+    }
+    {
+        std::lock_guard lock(registry_lock);
+        registry[r->pc] = registry[r->dc] = r;
+    }
+    rtcSetLocalDescriptionCallback(r->pc, [](int id, const char* sdp, const char*, void*) {
+        if (auto r = lookup(id); r && sdp) {
+            std::lock_guard lock(r->inbox->lock);
+            if (!r->retired)
+                r->description = sdp;
+        }
+    });
+    rtcSetLocalCandidateCallback(r->pc, [](int id, const char* line, const char* mid, void*) {
+        if (auto r = lookup(id); r && line) {
+#ifdef NL_DIRECT_LOOPBACK
+            if (r->held_socket && GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))
+                return;
+#endif
+            string_view candidate(line);
+            if (candidate.starts_with("a="))
+                candidate.remove_prefix(2);
+            string media = mid ? mid : "0";
+            std::lock_guard lock(r->inbox->lock);
+            if (r->retired || r->generated >= candidate_limit || !valid_candidate(candidate, media))
+                return;
+            auto kind = candidate_type(candidate);
+            auto address = candidate_address(candidate);
+            int family = ip_family(address);
+            if (!r->path.accepts(family))
+                return;
+            if (kind == "host" && !r->path.bind.empty()) {
+                if (!same_address(address, r->path.bind))
+                    return;
+                r->binding_seen = true;
+            }
+            if (kind == "host")
+                r->local_port = decimal(candidate_field(candidate, 5));
+            ++r->generated;
+            r->local4 += family == 4;
+            r->local6 += family == 6;
+            r->global6 += global_ipv6(address);
+            if (kind == "srflx" && r->mapped_ms < 0)
+                r->mapped_ms =
+                    int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - r->created)
+                            .count());
+            r->local.insert(kind);
+            r->outgoing.emplace_back(candidate, media);
+        }
+    });
+    rtcSetGatheringStateChangeCallback(r->pc, [](int id, rtcGatheringState state, void*) {
+        if (state == RTC_GATHERING_COMPLETE)
+            if (auto r = lookup(id)) {
+                std::lock_guard lock(r->inbox->lock);
+                r->gathered = true;
+            }
+    });
+    rtcSetIceStateChangeCallback(r->pc, [](int id, rtcIceState state, void*) {
+        if (auto r = lookup(id)) {
+            std::lock_guard lock(r->inbox->lock);
+            r->ice = state;
+        }
+    });
+    rtcSetClosedCallback(r->dc, [](int id, void*) {
+        if (auto r = lookup(id)) {
+            std::lock_guard lock(r->inbox->lock);
+            r->failure = "channel";
+        }
+    });
+    rtcSetMessageCallback(r->dc, [](int id, const char* data, int size, void*) {
+        try {
+            if (data && size > 0)
+                if (auto r = lookup(id))
+                    r->fragment({data, static_cast<size_t>(size)});
+        } catch (const std::exception&) {
+        }
+    });
+    if (offer && rtcSetLocalDescription(r->pc, "offer") < 0) {
+        std::lock_guard lock(inbox->lock);
+        r->failure = path.index && !r->binding_seen ? "interface" : "sdp";
+    }
+}
+
+void Channel::start_round() {
+    auto paths = options.paths(2 * tries, peer_family);
+    if (paths.empty() && peer_family)
+        paths = options.paths(2 * tries); // report an incompatible peer explicitly
+    if (peer_disabled || paths.empty())
+        return;
+    retire();
+    ++generation;
+    if (++tries == 1) {
+        original_interfaces.clear();
+        first_mapped = false;
+        smart_tried = false;
+        next_survey = {};
+    }
+    measured_rtt = -1;
+    probed = {};
+    stage = "gathering";
+    last_candidate = began = Clock::now();
+    choose = announce = {};
+    next = Clock::time_point::max();
+    // One connection in system mode. A locally authorised race may also include
+    // two hardware interfaces. Each offer/answer has independent ICE credentials.
+    int count = std::max(int(paths.size()), peer_count);
+    // Only trade a duplicate IPv6 pair for an additional physical IPv4
+    // pair, or to restore an otherwise missing coordinated IPv4 check.
+    int alternate = -1;
+    if (tries == attempt_limit && peer_alternate && paths.size() == 3) {
+        auto extra = options.alternate_ipv4();
+        if (extra.use_with(peer_alternate)) {
+            alternate = extra.slot;
+            paths[alternate] = std::move(extra.path);
+        }
+    }
+    for (int slot = 0; slot < count; ++slot) {
+        create(slot, paths[slot % paths.size()]);
+        routes[slot]->physical_pair = slot == alternate;
+    }
+    // With two IPv4 choices the second round normally tries only the two
+    // crossed pairs. Keep both. Use the spare slot for hardware-to-hardware
+    // if our physical socket mapped, even when the system route is silent.
+    if (tries == 2 && options.policy == "auto" && paths.size() == 2 && peer_count == 2 &&
+        peer_family == 4 && paths.front().family() == 4 && paths.front().index &&
+        !paths.front().stun.empty() && first_mapped) {
+        create(2, paths.front());
+        routes[2]->physical_pair = true;
+    }
+}
+
+bool Channel::new_source() const {
+    return !original_interfaces.empty() &&
+           (options.gained_source(original_interfaces, peer_family) ||
+            options.gained_route(original_interfaces, original_route, peer_family));
+}
+
+bool Channel::held_round() const {
+    return routes.front() && routes.front()->held_socket;
+}
+
+void Channel::cancel_pairing(bool forget) {
+    if (paired) {
+        if (forget)
+            paired->forget();
+        else
+            paired->cancel();
+    }
+    pairing_udp = false;
+    pairing_id = 0;
+}
+
+bool Channel::send_pairing(Json item) {
+    item["op"] = "pairedUdp";
+    if (pairing_id)
+        item["n"] = pairing_id;
+    return signal(std::move(item));
+}
+
+void Channel::end_pairing(const string& why, bool notify) {
+    smart_status = why;
+    if (pairing_udp && notify)
+        send_pairing({{"verified", false}, {"why", why}});
+    if (pairing_udp && paired && paired->can_defer()) {
+        const bool busy = why == "busy";
+        if (busy ||
+            (pairing_id && tries == 1 && (why == "mapping" || why == "stun" || why == "interface"))) {
+            // A busy or preempted member may queue again, even when round
+            // one has expired. If ICE disturbed an early control, allow one
+            // quiet measurement after retiring those agents, never after
+            // contact with a peer endpoint.
+            paired->restart();
+            smart_tried = false;
+            next_survey = busy ? Clock::now() + 750ms + std::chrono::milliseconds(GetTickCount64() % 350)
+                               : Clock::time_point::max();
+        }
+    }
+    cancel_pairing(false);
+}
+
+void Channel::remember_first_mapping() {
+    if (!offer || tries != 1 || first_mapped || healthy != Clock::time_point{} || held_round())
+        return;
+    std::lock_guard lock(inbox->lock);
+    first_mapped = std::any_of(routes.begin(), routes.end(), [](const auto& r) {
+        return r && r->path.index && r->path.family() == 4 && r->local.contains("srflx");
+    });
+}
+
+// The ordinary agents keep checking while the extra worker measures. Allow
+// their initial mappings and first destination checks to settle before the
+// short ordered bursts. Start once the remote SDP confirms the other
+// side entered this round. A fast LAN or IPv6 winner needs no extra STUN.
+void Channel::try_smart(Clock::time_point now, int progress) {
+    if (!offer || !paired || !smart_peer || smart_tried || pairing_udp ||
+        (tries != 1 && !restoring_ordinary && smart_status != "busy") || held_round() || direct() ||
+        progress != 2 || now < next_survey)
+        return;
+    if (now - began < (preferred_udp ? 750ms : 1500ms) ||
+        (now - last_candidate < 300ms && now - began < 3s))
+        return;
+    if (paired->mode(options) != paired_udp::Retry::measure) {
+        smart_status = "unavailable";
+        return;
+    }
+    const int id = last_pairing_id + 1;
+    if (!paired->start(paired_udp::Retry::measure, options, true, generation, id)) {
+        smart_status = paired->reason();
+        smart_tried = smart_status != "busy";
+        next_survey = now + 500ms;
+        return;
+    }
+    smart_tried = pairing_udp = true;
+    pairing_id = last_pairing_id = id;
+    smart_status = "measuring";
+    if (!send_pairing({{"request", true}}))
+        end_pairing("signaling");
+}
+
+// Both peers finish the authenticated socket exchange before either adds
+// the measured endpoint to ICE. A failed upgrade resumes the scheduled
+// ordinary retry, without spending a round or delaying it a second time.
+void Channel::poll_pairing() {
+    if (!pairing_udp || !paired)
+        return;
+    auto status = paired->poll([&](Json item) { return send_pairing(std::move(item)); });
+    if (status == paired_udp::Retry::failed) {
+        end_pairing(paired->reason());
+    } else if (status == paired_udp::Retry::ready && offer) {
+        auto path = paired->result();
+        cancel_pairing(false);
+        remember_first_mapping();
+        retire();
+        smart_status = "verified";
+        ++generation;
+        measured_rtt = -1;
+        probed = {};
+        stage = "gathering";
+        last_candidate = began = Clock::now();
+        next = Clock::time_point::max();
+        choose = announce = {};
+        create(0, path->local, path);
+    }
+}
+
+void Channel::retry(string why, bool immediate) {
+    if (!immediate && new_source()) {
+        why = "network";
+        immediate = true;
+    }
+    if (stage != "retry" && stage != "failed")
+        last_stage = stage;
+    previous = diagnostics();
+    reason = why;
+    auto now = Clock::now();
+    remember_first_mapping();
+    if (pairing_id && !immediate && !direct()) {
+        // All ordinary paths expired while a first-round measurement is
+        // still running. Do not cancel it or allocate another set of ports.
+        retire();
+        began = choose = announce = {};
+        stage = "checking";
+        if (offer)
+            next = now;
+        return;
+    }
+    if (pairing_udp)
+        end_pairing("network");
+    else if (held_round() && healthy == Clock::time_point{}) {
+        smart_status = "ice";
+        cancel_pairing(!immediate);
+    }
+    // A recently working LAN or ordinary ICE route did not fail discovery.
+    // Retry ICE first. If it stalls, try_smart can still join this round.
+    restoring_ordinary = smart_peer && healthy != Clock::time_point{} && !held_round();
+    const bool reset = immediate || (healthy != Clock::time_point{} && now - healthy >= 20s);
+    if (paired && reset)
+        paired->restart();
+    retire();
+    if (reset) {
+        tries = 0;
+        original_interfaces.clear();
+    }
+    healthy = began = choose = announce = {};
+    stage = tries >= attempt_limit ? "failed" : "retry";
+    auto delay = immediate ? 0s : tries <= 1 ? 2s : 5s;
+    if (!offer) {
+        signal({{"op", "retry"}, {"reason", why}});
+    } else {
+        next = stage == "failed" ? Clock::time_point::max() : now + delay;
+        Json pause{{"op", "pause"},
+                   {"reason", why},
+                   {"family", options.single_family()},
+                   {"final", stage == "failed"}};
+        if (paired && smart_peer && stage == "retry" && !peer_disabled) {
+            auto mode = paired->mode(options);
+            const bool measure_now = mode == paired_udp::Retry::measure && !immediate &&
+                                     !restoring_ordinary && tries == 1 && !smart_tried;
+            if (mode == paired_udp::Retry::reuse || measure_now) {
+                if (paired->start(mode, options, offer, generation)) {
+                    pairing_udp = true;
+                    smart_status = mode == paired_udp::Retry::reuse ? "recovering" : "measuring";
+                    pause["pairedUdp"] = int(mode);
+                } else if (paired->reason() == "busy") {
+                    smart_status = "busy";
+                    next_survey = now + 500ms;
+                }
+            }
+        }
+        if (!signal(std::move(pause)) && pairing_udp)
+            cancel_pairing(false);
+    }
+}
+
+void Channel::accept(const Json& event) {
+    auto op = str(event, "op");
+    auto id = number(event, "g"), slot = number(event, "k");
+    auto now = Clock::now();
+    auto offered_family = number(event, "family", 0);
+    if (offered_family != 4 && offered_family != 6)
+        offered_family = 0;
+    if (op == "ready" && reporting && !peer_ready && id == 0) {
+        peer_ready = true;
+        peer_family = offered_family;
+        const int mode = number(event, "pairedUdp");
+        smart_peer = paired && number(event, "smart") == 1;
+        if (paired)
+            smart_status = smart_peer ? "available" : "peer";
+        if (offer) {
+            send_ready(options);
+            if (options.paths().empty())
+                signal({{"op", "paths"}, {"count", 0}, {"reason", "interface"}});
+            else if (smart_peer && mode == paired_udp::Retry::reuse &&
+                     paired->mode(options) == paired_udp::Retry::reuse)
+                // The same authorized call resumed with fresh session keys.
+                // Try its known socket before repeating general discovery.
+                retry("network", true);
+        }
+        return;
+    }
+    if (op == "pairedUdp") {
+        if (id != generation)
+            return;
+        const int n = number(event, "n", 0);
+        if (flag(event, "request")) {
+            if (offer || direct() || n <= last_pairing_id || n <= 0 || pairing_udp)
+                return;
+            last_pairing_id = n;
+            bool can_start = paired && smart_peer && !peer_disabled && began != Clock::time_point{} &&
+                             !held_round() && !smart_tried;
+            if (!can_start || !paired->start(paired_udp::Retry::measure, options, false, generation, n)) {
+                const auto why = can_start ? paired->reason() : paired ? "unavailable" : "off";
+                signal({{"op", "pairedUdp"}, {"n", n}, {"verified", false}, {"why", why}});
+                return;
+            }
+            pairing_id = n;
+            smart_tried = pairing_udp = true;
+            smart_status = "measuring";
+            return;
+        }
+        if (pairing_udp && paired && n == pairing_id) {
+            if (event.contains("verified") && !flag(event, "verified")) {
+                const auto why = str(event, "why");
+                const bool known = why == "busy" || why == "stun" || why == "mapping" || why == "proof" ||
+                                   why == "interface" || why == "timeout" || why == "ordinary" ||
+                                   why == "network" || why == "unavailable";
+                end_pairing(known ? why : "peer", false);
+                return;
+            }
+            paired->input(event);
+            // The subsequent offer may be in the same ordered signal batch.
+            if (event.contains("verified"))
+                poll_pairing();
+        }
+        return;
+    }
+    if (op == "paths") {
+        int count = number(event, "count");
+        if (count < 0 || count > 3 || id < 0 || id > int64_t(generation) + 1)
+            return;
+        peer_count = std::max(1, count);
+        peer_family = offered_family;
+        int choices = number(event, "alternate4");
+        peer_alternate = count == 3 && !peer_family && (choices == 1 || choices == 2) ? choices : 0;
+        if (!count) {
+            peer_disabled = true;
+            cancel_pairing(false);
+            retire();
+            began = healthy = choose = announce = {};
+            previous = {};
+            stage = "disabled";
+            if (!options.paths().empty())
+                reason = str(event, "reason") == "interface"     ? "interface"
+                         : str(event, "reason") == "unsupported" ? "unsupported"
+                                                                 : "policy";
+            next = Clock::time_point::max();
+        } else if (std::exchange(peer_disabled, false)) {
+            if (!options.paths().empty()) {
+                stage = "waiting";
+                reason.clear();
+                next = announce = {};
+                tries = 0;
+            }
+        } else if (offer && count > 1 && began != Clock::time_point{} && !direct() && !held_round()) {
+            auto paths = options.paths(2 * std::max(0, tries - 1), peer_family);
+            for (int i = 1; i < count && !paths.empty(); ++i)
+                if (!routes[i])
+                    create(i, paths[i % paths.size()]);
+        }
+        return;
+    }
+    if (op == "status" && reporting && (id == generation || stage == "disabled") &&
+        event.contains("info") && event.at("info").is_object()) {
+        peer_report = event.at("info");
+        // Count only checks to advertised mappings. Local host checks in the
+        // same round may precede public checks by several seconds. This
+        // establishes ordering without comparing the machines' clocks.
+        if (auto paths = peer_report.find("paths"); !direct() && paths != peer_report.end() &&
+                                                    paths->is_array() && paths->size() <= routes.size()) {
+            for (const auto& peer : *paths) {
+                int k = number(peer, "slot");
+                if (k < 0 || k >= int(routes.size()) || number(peer, "toMapped") <= 0)
+                    continue;
+                auto& r = routes[k];
+                nl_ice_report snapshot{};
+                if (r && flag(peer, "checkFromStun"))
+                    r->mapped_at_peer_check = -1;
+                else if (r && r->pc >= 0 && r->mapped_at_peer_check < 0 &&
+                         rtcGetIceReport(r->pc, &snapshot) == 0)
+                    r->mapped_at_peer_check = snapshot.to_mapped;
+            }
+        }
+        return;
+    }
+    if (peer_disabled || stage == "disabled")
+        return;
+    if (op == "retry" && offer && id == generation) {
+        auto why = known_reason(str(event, "reason"));
+        if (why == "network") {
+            if (now - last_request >= 5s) {
+                last_request = now;
+                retry(why, true);
+            }
+        } else if (direct() || began != Clock::time_point{})
+            retry(why);
+        return;
+    }
+    if (!offer && op == "pause" && id >= generation) {
+        // Often the offerer ends the round first. Report the new source
+        // before retiring the old sockets, including after a final pause.
+        peer_family = offered_family;
+        if (id == generation && new_source()) {
+            retry("network", true);
+            return;
+        }
+        if (began != Clock::time_point{})
+            previous = diagnostics();
+        const bool restart = str(event, "reason") == "network";
+        if (pairing_udp || (held_round() && healthy == Clock::time_point{}))
+            cancel_pairing(!restart && !pairing_udp);
+        if (paired && restart)
+            paired->restart();
+        retire();
+        began = healthy = choose = announce = {};
+        generation = id;
+        stage = flag(event, "final") ? "failed" : "retry";
+        reason = known_reason(str(event, "reason"));
+        const auto mode = number(event, "pairedUdp");
+        if (mode == paired_udp::Retry::measure || mode == paired_udp::Retry::reuse) {
+            pairing_udp = paired && smart_peer && stage == "retry" &&
+                          paired->start(paired_udp::Retry::Mode(mode), options, offer, generation);
+            if (!pairing_udp) {
+                auto why = paired ? paired->reason() : "off";
+                signal({{"op", "pairedUdp"}, {"verified", false}, {"why", why}});
+            } else
+                smart_status = mode == paired_udp::Retry::reuse ? "recovering" : "measuring";
+        }
+        return;
+    }
+    if (slot < 0 || slot >= int(routes.size()) || id <= 0)
+        return;
+    string sdp = str(event, "sdp");
+    if (!offer && op == "offer" && valid_sdp(sdp) && id >= generation) {
+        std::shared_ptr<paired_udp::VerifiedSocket> held;
+        if (flag(event, "pairedUdp")) {
+            if (!pairing_udp || !paired || slot || id != int64_t(generation) + 1 ||
+                !(held = paired->result()))
+                return;
+            cancel_pairing(false);
+            smart_status = "verified";
+        } else if (pairing_udp && id != generation)
+            cancel_pairing(true);
+        if (id != generation) {
+            retire();
+            generation = id;
+            probed = {};
+            tries = std::clamp(number(event, "try"), 1, 9999);
+            if (tries == 1) {
+                original_interfaces.clear();
+                smart_tried = bool(held);
+            }
+            last_candidate = began = now;
+            choose = announce = {};
+            stage = "gathering";
+        }
+        if (routes[slot] || direct() || began == Clock::time_point{} || held_round())
+            return;
+        if (held)
+            create(0, held->local, held);
+        else {
+            auto paths = options.paths(2 * (tries - 1));
+            if (paths.empty())
+                return;
+            auto path = answer_path(paths, slot, tries - 1, number(event, "family", 0));
+            if (slot == 2 && tries == 2 && offered_family == 4 && flag(event, "physical") &&
+                options.policy == "auto" && paths.front().family() == 4 && paths.front().index)
+                path = paths.front();
+            if (slot < 2 && tries == attempt_limit && offered_family == 4) {
+                // A peer with only IPv4 would otherwise use the system route
+                // three times. Restore its primary check and leave the rest alone.
+                const bool primary = slot == 0 && peer_family == 4;
+                const bool requested = flag(event, "physical");
+                if (primary || requested) {
+                    auto extra = options.alternate_ipv4();
+                    if ((requested && extra.advertised()) || (primary && extra.missing_ipv4()))
+                        path = std::move(extra.path);
+                }
+            }
+            if (!path) {
+                signal({{"op", "failed"}, {"k", slot}, {"reason", "family"}});
+                return;
+            }
+            create(slot, *path);
+        }
+    }
+    auto& r = routes[slot];
+    if (id != generation || !r || r->pc < 0 || r->dc < 0)
+        return;
+    if (op == "candidate") {
+        if (r->held_socket)
+            return; // the proof, not signaling, supplies this sole target
+        auto line = str(event, "candidate"), mid = str(event, "mid");
+        if (r->received >= candidate_limit || !valid_candidate(line, mid))
+            return;
+        ++r->received;
+        auto address = candidate_address(line);
+        int family = ip_family(address);
+        r->remote4 += family == 4;
+        r->remote6 += family == 6;
+        if (!r->path.accepts(family)) {
+            ++r->skipped;
+            return;
+        }
+        if (r->staged && mapped_ipv4(line)) {
+            if (r->held.empty())
+                r->due = std::min(r->due, now + hold_limit);
+            r->held.emplace_back(std::move(line), std::move(mid));
+        } else
+            r->incoming.emplace_back(std::move(line), std::move(mid));
+    } else if (op == "go" && !offer) {
+        // Also ends staging if it is early: later candidates are not held.
+        release(*r, now < r->due, now);
+    } else if (op == "failed") {
+        std::lock_guard lock(inbox->lock);
+        r->failure = known_reason(str(event, "reason"));
+    } else if (op == (offer ? "answer" : "offer") && valid_sdp(sdp) && !r->remote_set) {
+        if (r->held_socket) {
+            auto lower = sdp;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return char(std::tolower(c)); });
+            if (!flag(event, "pairedUdp") || lower.find("candidate:") != string::npos)
+                return;
+        }
+        bool accepted = rtcSetRemoteDescription(r->pc, sdp.c_str(), offer ? "answer" : "offer") >= 0;
+        if (!accepted || (!offer && rtcSetLocalDescription(r->pc, "answer") < 0)) {
+            std::lock_guard lock(inbox->lock);
+            r->failure = accepted && r->path.index && !r->binding_seen ? "interface" : "sdp";
+            return;
+        }
+        r->remote_set = true;
+        // Mesh has no call-ready handshake. Advertise this optional feature
+        // inside the authenticated offer and answer instead.
+        if (!reporting && paired && number(event, "smart") == 1)
+            smart_peer = true;
+        if (auto& path = r->held_socket) {
+            r->incoming.emplace_back("candidate:nlp 1 UDP 1686052607 " + path->remote + " " +
+                                         std::to_string(path->peer_port) +
+                                         " typ srflx raddr 0.0.0.0 rport 0",
+                                     "0");
+            ++r->received;
+            ++r->remote4;
+        }
+        if (offer)
+            r->one_way = std::min<Clock::duration>((now - r->sdp_sent) / 2, lead_limit);
+    }
+    add_candidates(*r, now);
+}
+
+void Channel::add_candidates(Route& r, Clock::time_point now) {
+    while (r.remote_set && !r.incoming.empty()) {
+        const auto& [line, mid] = r.incoming.front();
+        // A browser may hide an address behind mDNS. Do not discard all other
+        // routes if one candidate is unsupported by the local ICE library.
+        if (rtcAddRemoteCandidate(r.pc, line.c_str(), mid.c_str()) >= 0) {
+            ++r.added;
+            r.remote.insert(candidate_type(line));
+            if (candidate_type(line) == "host") {
+                auto remote_address = candidate_address(line);
+                if (!r.path.bind.empty())
+                    r.nearby |= options.on_lan(r.path.bind, remote_address);
+                else
+                    for (const auto& card : options.interfaces)
+                        r.nearby |= options.on_lan(
+                            ip_family(remote_address) == 6 ? card.ipv6 : card.address, remote_address);
+            }
+            last_candidate = now;
+        }
+        r.incoming.pop_front();
+    }
+}
+
+// Ends staging once, for any reason. Held candidates join the ordinary queue,
+// and later ones are no longer held. `aligned` describes scheduling only.
+void Channel::release(Route& r, bool synced, Clock::time_point now) {
+    if (!std::exchange(r.staged, false))
+        return;
+    r.aligned = synced && !r.held.empty();
+    for (auto& candidate : r.held)
+        r.incoming.push_back(std::move(candidate));
+    r.held.clear();
+    add_candidates(r, now);
+}
+
+void Channel::poll_routes(Clock::time_point now) {
+    int winner = -1, best = INT_MAX, pending = 0, progress = 0;
+    bool has_candidates = false;
+    string failed;
+    for (int i = 0; i < int(routes.size()); ++i) {
+        auto& r = routes[i];
+        if (!r)
+            continue;
+        string sdp, heartbeat;
+        std::deque<std::pair<string, string>> outgoing;
+        bool open = r->dc >= 0 && rtcIsOpen(r->dc);
+        bool connected, completed;
+        {
+            std::lock_guard lock(inbox->lock);
+            completed = r->ice == RTC_ICE_COMPLETED;
+            connected = r->ice == RTC_ICE_CONNECTED || completed;
+        }
+        // libjuice can expose a provisional pair in CONNECTED. Only COMPLETED
+        // confirms nomination. SCTP opening alone does not establish a route.
+        if (completed && !r->nominated) {
+            char from[2048]{}, to[2048]{};
+            if (rtcGetSelectedCandidatePair(r->pc, from, sizeof(from), to, sizeof(to)) >= 0) {
+                const auto local = candidate_type(from);
+                const auto address = candidate_address(from), remote = candidate_address(to);
+                r->nominated =
+                    !local.empty() && !candidate_type(to).empty() && !fake_ip(address) && !fake_ip(remote);
+                if (auto& path = r->held_socket)
+                    r->nominated &= same_address(path->remote, remote) &&
+                                    decimal(candidate_field(to, 5)) == path->peer_port;
+                r->ipv4_pair = r->nominated && ip_family(remote) == 4;
+                std::lock_guard lock(inbox->lock);
+                if (r->held_socket && r->nominated && !r->binding_seen) {
+                    // This agent can only use the handle checked by nl_ice_pin.
+                    // Its host-candidate notification may arrive after nomination.
+                    r->local_port = r->held_socket->port;
+                    r->binding_seen = true;
+                }
+                if (!r->path.bind.empty() &&
+                    (!r->binding_seen || (local == "host" && !same_address(address, r->path.bind)) ||
+                     (r->held_socket &&
+                      (r->local_port != r->held_socket->port ||
+                       (local == "host" && decimal(candidate_field(from, 5)) != r->held_socket->port))))) {
+                    r->nominated = false;
+                    if (r->gathered || open)
+                        r->failure = "interface";
+                } else if (!r->nominated && open)
+                    r->failure = "pair";
+            }
+        }
+        r->opened = open;
+        {
+            std::unique_lock lock(inbox->lock);
+            bool candidates = !r->local.empty() && !r->remote.empty();
+            has_candidates = has_candidates || candidates;
+            if (r->ice == RTC_ICE_FAILED || r->ice == RTC_ICE_CLOSED)
+                r->failure = candidates ? "ice" : "candidate";
+            if (r->confirmed && (!open || r->ice == RTC_ICE_DISCONNECTED))
+                r->failure = "channel";
+            if (offer && r->probe.expired(now)) {
+                if (r->confirmed)
+                    inbox->heartbeat(true);
+                r->failure = "heartbeat";
+            }
+            if (!offer && r->confirmed && now - r->probe.last >= 4s)
+                r->failure = "heartbeat";
+            if (!r->failure.empty()) {
+                failed = r->failure;
+                if (!offer && !direct() && !std::exchange(r->failure_sent, true)) {
+                    lock.unlock();
+                    signal({{"op", "failed"}, {"k", i}, {"reason", failed}});
+                }
+                continue;
+            }
+            ++pending;
+            if (!r->local_set && !r->description.empty()) {
+                sdp = std::exchange(r->description, {});
+                r->local_set = valid_sdp(sdp);
+                if (!r->local_set) {
+                    r->failure = "sdp";
+                    continue;
+                }
+            }
+            if (r->local_set)
+                outgoing.swap(r->outgoing);
+            progress = std::max(progress, open            ? 4
+                                          : connected     ? 3
+                                          : r->remote_set ? 2
+                                          : r->local_set  ? 1
+                                                          : 0);
+            if (offer && r->confirmed && r->probe.rtt >= 0)
+                measured_rtt = r->probe.rtt;
+            if (offer && open && r->nominated) {
+                auto ping = r->probe.ping(now, 1s);
+                if (!ping.empty())
+                    heartbeat = "h" + ping;
+            }
+            if (open && r->nominated && (offer ? r->probe.rtt >= 0 : r->confirmed)) {
+                // Give already-open alternatives a short measurement window.
+                // Ties keep the first explicitly authorised interface.
+                if (choose == Clock::time_point{})
+                    choose = now + 300ms;
+                if (r->probe.rtt < best) {
+                    best = r->probe.rtt;
+                    winner = i;
+                }
+            }
+        }
+        if (!sdp.empty()) {
+            r->sdp_sent = Clock::now();
+            Json description{{"op", offer ? "offer" : "answer"},
+                             {"k", i},
+                             {"try", tries},
+                             {"family", r->path.available()},
+                             {"sdp", sdp}};
+            if (r->physical_pair)
+                description["physical"] = true;
+            if (!reporting && paired)
+                description["smart"] = 1;
+            if (r->held_socket)
+                description["pairedUdp"] = true;
+            signal(std::move(description));
+        }
+        if (r->held_socket)
+            outgoing.clear();
+        for (auto& [line, mid] : outgoing)
+            if (signal({{"op", "candidate"}, {"k", i}, {"candidate", line}, {"mid", mid}}))
+                r->mapped_sent |= mapped_ipv4(line);
+        if (r->staged) {
+            // Signaling is ordered, so the peer has our mapped address before
+            // this "go". Wait about as long as it takes to arrive.
+            if (offer && !r->synced && !connected && now < r->due && r->mapped_sent && r->remote_set &&
+                !r->held.empty()) {
+                r->synced = signal({{"op", "go"}, {"k", i}});
+                r->due = r->synced ? std::min(began + hold_deadline, Clock::now() + r->one_way) : now;
+            }
+            // A pair that already works (LAN, IPv6 or peer-reflexive) ends the wait.
+            if (connected || now >= r->due)
+                release(*r, r->synced && !connected, now);
+        }
+        if (!heartbeat.empty() && rtcSendMessage(r->dc, heartbeat.data(), int(heartbeat.size())) < 0) {
+            std::lock_guard lock(inbox->lock);
+            r->failure = "channel";
+        }
+    }
+    // An answerer does not know whether all offers have arrived yet. Let
+    // the initiator end the round if every independent path has failed.
+    if (!pending && !stalled && !offer && !direct() && now - began < round_limit)
+        return;
+    if (!pending || stalled) {
+        retry(stalled ? "stalled" : failed.empty() ? "ice" : failed);
+        return;
+    }
+    if (direct())
+        return;
+    static constexpr const char* stages[] = {"gathering", "signaling", "checking", "channel", "heartbeat"};
+    stage = stages[progress];
+    if (winner >= 0 && (!offer || pending == 1 || now >= choose)) {
+        auto& r = routes[winner];
+        if (offer && rtcSendMessage(r->dc, "u", 1) < 0) {
+            retry("channel");
+            return;
+        }
+        {
+            std::lock_guard lock(inbox->lock);
+            r->confirmed = true;
+            if (offer) {
+                inbox->heartbeat(false);
+                measured_rtt = r->probe.rtt;
+            }
+        }
+        selected = r->dc;
+        healthy = now;
+        stage = "direct";
+        if (pairing_udp)
+            end_pairing("ordinary");
+        if (r->held_socket) {
+            smart_status = "selected";
+            if (paired)
+                paired->selected();
+        } else if (smart_status == "available" || smart_status == "waiting")
+            smart_status = "ordinary";
+        if (options.recent) {
+            try {
+                options.recent->record(peer_device, options, r->path, bool(r->held_socket));
+            } catch (const std::exception&) {
+                // Hints are independent of the confirmed link.
+            }
+        }
+        announce = {};
+        // Retire the losing sockets immediately but keep their coarse probe
+        // results for diagnostics until the next ICE generation.
+        if (reporting)
+            probed = diagnostics()["paths"];
+        retire(r->dc);
+    }
+    if (!direct())
+        try_smart(now, progress);
+    // The field runner owns a bounded deadline starting at candidate release.
+    // Normal calls retain their existing round limits.
+    if (!direct() && (now - began >= max_round ||
+                      (now - began >= round_limit + std::chrono::milliseconds(
+                                                        std::clamp(measured_rtt.load(), 0, 2500) * 4) &&
+                       now - last_candidate >= 5s))) {
+        retry(progress == 4   ? "heartbeat"
+              : progress == 3 ? "channel"
+              : progress == 2 ? (has_candidates ? "ice" : "candidate")
+                              : "signaling");
+    }
+}
+
+void Channel::tick() {
+    if (stopped || !started)
+        return;
+    std::deque<string> incoming;
+    {
+        std::lock_guard guard(inbox->lock);
+        incoming.swap(inbox->signals);
+        inbox->bytes = 0;
+    }
+    for (auto& line : incoming)
+        accept(parse(line, 32768));
+    auto now = Clock::now();
+    if (!peer_ready)
+        return;
+    if (!pairing_udp && offer && now >= next && !peer_disabled)
+        start_round();
+    if (began != Clock::time_point{} && stage != "disabled")
+        poll_routes(now);
+    if (pairing_udp)
+        poll_pairing();
+    if (reporting && now >= announce) {
+        announce = stage == "failed" || stage == "disabled"
+                       ? Clock::time_point::max()
+                       : now + (direct() || stage == "retry" ? 2s : 1s);
+        signal({{"op", "status"}, {"info", diagnostics()}});
+    }
+}
+
+unsigned Channel::poll_ms() const {
+    if (pairing_udp)
+        return 15;
+    if (stopped || !peer_ready || direct() || stage == "retry" || stage == "failed" || stage == "disabled")
+        return 500;
+    // Keep a single UI timer. Only the last round's short coordination
+    // window needs sub-ICE-check timing, including for a mesh peer.
+    for (const auto& r : routes)
+        if (r && r->staged && Clock::now() < r->due)
+            return 15;
+    return reporting ? 90 : 500;
+}
+
+bool Channel::direct() const {
+    return selected >= 0 && !stopped && !stalled;
+}
+
+void Channel::interrupt() {
+    if (selected >= 0)
+        stalled = true;
+}
+
+void Channel::frame_time(int ms, CaptureMethod method) {
+    capture_method = method;
+    frame_ms = ms;
+}
+
+void Channel::viewer_stats(int fps, int kbps, bool hardware) {
+    viewer_fps = fps;
+    viewer_kbps = kbps;
+    hardware_video = hardware;
+    viewer_video = viewer_video || fps > 0;
+}
+
+Json Channel::diagnostics() const {
+    Json stats{{"stage", stage},
+               {"reason", reason},
+               {"lastStage", last_stage},
+               {"round", generation},
+               {"attempt", tries},
+               {"direct", direct()},
+               {"enhanced", held_round()},
+               {"smart", smart_status},
+               {"preferred", preferred_udp},
+               {"dns", options.dns},
+               {"lan", false},
+               {"interface", "system"},
+               {"stun", options.server.empty() || stage == "disabled" ? "off" : "pending"},
+               {"frameMs", frame_ms.load()},
+               {"capture", frame_ms < 0                                   ? ""
+                           : capture_method == CaptureMethod::duplication ? "duplication"
+                           : capture_method == CaptureMethod::tracked     ? "dxgi"
+                                                                          : "gdi"}};
+    if (!offer && viewer_video)
+        stats.update({{"fps", viewer_fps}, {"kbps", viewer_kbps}, {"hardware", hardware_video}});
+    if ((stage == "retry" || stage == "failed") && previous.is_object()) {
+        for (auto key :
+             {"local", "remote", "interface", "stun", "paths", "pairLocal", "pairRemote", "family"})
+            if (previous.contains(key))
+                stats[key] = previous[key];
+    }
+    std::set<string> local, remote;
+    Json paths = Json::array();
+    bool gathered = true, probing = false;
+    for (size_t slot = 0; slot < routes.size(); ++slot) {
+        const auto& r = routes[slot];
+        if (!r)
+            continue;
+        bool chosen = direct() && selected == r->dc;
+        // The library's poll thread can be in a callback taking inbox->lock.
+        // Snapshot its counters first, never under that lock.
+        nl_ice_report report{};
+        const bool observed = reporting && r->pc >= 0 && rtcGetIceReport(r->pc, &report) == 0;
+        {
+            std::lock_guard lock(inbox->lock);
+            local.insert(r->local.begin(), r->local.end());
+            remote.insert(r->remote.begin(), r->remote.end());
+            gathered = gathered && r->gathered;
+            probing = probing || !r->path.stun.empty();
+            paths.push_back(
+                {{"slot", slot},
+                 {"interface", r->path.kind},
+                 {"bound", r->binding_seen},
+                 {"family", r->path.family()},
+                 {"local4", r->local4},
+                 {"local6", r->local6},
+                 {"global6", r->global6},
+                 {"remote4", r->remote4},
+                 {"remote6", r->remote6},
+                 {"skipped", r->skipped},
+                 {"numeric", r->path.stun.starts_with("stun:") &&
+                                 source_address(r->path.stun.substr(5, r->path.stun.rfind(':') - 5))},
+                 {"ice", int(r->ice)},
+                 {"nominated", r->nominated},
+                 {"open", r->opened},
+                 {"generated", r->generated},
+                 {"selected", chosen},
+                 {"stun", !r->path.stun.empty()},
+                 {"mapping", r->mapped_ms},
+                 {"received", r->received},
+                 {"added", r->added},
+                 {"aligned", r->aligned},
+                 {"failure", r->failure},
+                 {"local", r->local},
+                 {"gathered", r->gathered},
+                 {"rtt", r->probe.rtt}});
+            if (observed) {
+                auto& path = paths.back();
+                path.update({{"checks", report.checks},
+                             {"sent", report.sent},
+                             {"toMapped", report.to_mapped},
+                             {"checkFromStun", report.check_from_stun != 0},
+                             {"denied", report.denied},
+                             {"unreachable", report.unreachable},
+                             {"datagrams", report.datagrams},
+                             {"unknown", report.unknown},
+                             {"otherPort", report.other_port},
+                             {"rejected", report.rejected},
+                             {"requests", report.requests},
+                             {"responses", report.responses},
+                             {"succeeded", report.succeeded},
+                             {"sameExit", report.same_exit},
+                             {"nearby", r->nearby},
+                             {"pinned", report.pinned != 0}});
+                if (r->mapped_at_peer_check >= 0 && !report.check_from_stun)
+                    path["afterPeer"] = int(report.to_mapped > r->mapped_at_peer_check);
+                if (r->local_port)
+                    path["socketMatch"] = int(r->local_port == unsigned(report.port));
+                if (report.checks) {
+                    path["firstMs"] = report.first_ms;
+                    path["lastMs"] = report.last_ms;
+                }
+            }
+            if (chosen)
+                r->probe.report(stats);
+        }
+        if (chosen || paths.size() == 1)
+            stats["interface"] = r->path.kind;
+        if (chosen) {
+            char a[2048]{}, b[2048]{};
+            if (rtcGetSelectedCandidatePair(r->pc, a, sizeof(a), b, sizeof(b)) >= 0) {
+                auto from = candidate_address(a), to = candidate_address(b);
+                stats["family"] = ip_family(to);
+                stats["pairLocal"] = candidate_type(a);
+                stats["pairRemote"] = candidate_type(b);
+                if (r->path.bind.empty())
+                    stats["interface"] = options.interface_kind(from);
+                stats["lan"] = candidate_type(a) == "host" &&
+                               (candidate_type(b) == "host" || candidate_type(b) == "prflx") &&
+                               options.on_lan(from, to);
+            }
+        }
+    }
+    if (!paths.empty()) {
+        stats["local"] = local;
+        stats["remote"] = remote;
+        if (direct() && probed.is_array() && probed.size() > paths.size()) {
+            stats["paths"] = probed;
+            for (auto& path : stats["paths"])
+                if (flag(path, "selected"))
+                    path = paths.front();
+        } else
+            stats["paths"] = std::move(paths);
+        if (probing)
+            stats["stun"] = local.contains("srflx") ? "mapped" : gathered ? "none" : "pending";
+        else
+            stats["stun"] = "off";
+    }
+    if (offer) {
+        std::lock_guard lock(inbox->lock);
+        stats["loss"] = inbox->samples ? int(inbox->timeouts.count()) * 1000 / inbox->samples : -1;
+    }
+    return stats;
+}
+
+bool Channel::transmit(int channel, string_view envelope) {
+    auto backlog = rtcGetBufferedAmount(channel);
+#ifdef NL_DIRECT_LOOPBACK
+    if (GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))
+        backlog = -1;
+#endif
+    // A missing queue reading is not a failed send. A real overflow or
+    // rtcSendMessage error still stops the affected stream.
+    if (static_cast<size_t>(std::max(backlog, 0)) + envelope.size() > link_queue_bytes)
+        return false;
+    bool first = true;
+    while (!envelope.empty()) {
+        bool last = envelope.size() <= piece;
+        char mark = first ? (last ? 's' : 'b') : (last ? 'e' : 'c');
+        auto part = mark + string(envelope.substr(0, piece));
+        if (rtcSendMessage(channel, part.data(), static_cast<int>(part.size())) < 0)
+            return false;
+        envelope.remove_prefix(part.size() - 1);
+        first = false;
+    }
+    return true;
+}
+
+bool Channel::write(string_view data, bool required) {
+    if (!direct() || data.empty() || data.size() + 24 > max_frame)
+        return false;
+    try {
+        std::lock_guard lock(writer);
+        if (!direct())
+            return false;
+#ifdef NL_DIRECT_LOOPBACK
+        if (synthetic_wire && !synthetic_wire(data))
+            return true;
+#endif
+        if (transmit(selected.load(), inbox->cipher.seal(data)))
+            return true;
+        if (required)
+            stalled = true;
+    } catch (const std::exception&) {
+        return false;
+    }
+    return false;
+}
+
+void Channel::receive(string_view envelope) {
+    if (!envelope.starts_with("S2") || envelope.size() <= 2 + 24 || envelope.size() > 2 + 24 + 32768)
+        return;
+    std::lock_guard guard(inbox->lock);
+    inbox->deliver(envelope.substr(2), false);
+}
+} // namespace nl::win

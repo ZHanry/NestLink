@@ -1,0 +1,603 @@
+#include "ui.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+namespace nl::win {
+struct ScreenTest {
+    Window app;
+    std::filesystem::path out;
+    Picture example;
+
+    void preview(const char* name, const BITMAPINFO& info, const void* pixels) const {
+        if (out.empty())
+            return;
+        BITMAPFILEHEADER file{};
+        file.bfType = 0x4d42;
+        file.bfOffBits = sizeof(file) + sizeof(BITMAPINFOHEADER);
+        const DWORD bytes = info.bmiHeader.biWidth * -info.bmiHeader.biHeight * 4;
+        file.bfSize = file.bfOffBits + bytes;
+        std::ofstream image(out / (string(name) + ".bmp"), std::ios::binary);
+        image.write(reinterpret_cast<char*>(&file), sizeof(file));
+        image.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
+        image.write(static_cast<const char*>(pixels), bytes);
+        check(image.good(), "preview");
+    }
+
+    void viewer_layout() {
+        Viewer v;
+        const auto dpi = GetDpiForWindow(app.window);
+        const int w = MulDiv(960, dpi, 96), h = MulDiv(608, dpi, 96);
+        v.window = CreateWindowExW(0, L"STATIC", L"Offline", WS_POPUP, 79, 143, w, h, nullptr, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr);
+        check(v.window && !IsWindowVisible(v.window), "hidden viewer");
+        const auto dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* pixels{};
+        const auto dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        auto previous = SelectObject(dc, dib);
+        check(dc && dib && previous, "viewer surface");
+        auto draw = [&](const char* file) {
+            v.paint(dc);
+            GdiFlush();
+            preview(file, info, pixels);
+        };
+        v.name = L"Office-PC";
+        v.sync(false, false, false, L"直连失败", 0, 1, L"传递", "negotiating", "failed");
+        draw("viewer-retry");
+        string action;
+        v.input = [&](Json event) { action = str(event, "kind"); };
+        auto click = [&](Box box) {
+            const auto pos =
+                MAKELPARAM(int((box.x + box.w / 2) * dpi / 96), int((box.y + box.h / 2) * dpi / 96));
+            v.mouse(WM_LBUTTONDOWN, 0, pos);
+            v.mouse(WM_LBUTTONUP, 0, pos);
+        };
+        click(v.tools.retry);
+        check(action == "retry_direct", "retry in viewer");
+        v.sync(true, false, false, L"直连 · 5 ms", 0, 2, L"传递");
+        v.show(std::move(example));
+        draw("viewer-connected");
+        click(v.tools.monitor);
+        check(action == "select", "switch monitor click");
+        click(v.tools.transfer);
+        check(action == "share", "transfer click");
+        click(v.tools.quality);
+        check(action == "quality", "quality click");
+        auto wheel = [&](int x, int y) {
+            POINT at{x, y};
+            check(ClientToScreen(v.window, &at), "wheel position");
+            v.mouse(WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), MAKELPARAM(at.x, at.y));
+        };
+        action.clear();
+        wheel(w / 2, v.header / 2);
+        wheel(w / 2, h + 8);
+        check(action.empty(), "wheel forwarded outside picture");
+        wheel(w / 2, h / 2);
+        check(action == "wheel", "wheel over picture");
+        action.clear();
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(4, 8));
+        v.mouse(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(w / 2, h / 2));
+        v.handle(WM_MOUSELEAVE, 0, 0);
+        v.mouse(WM_LBUTTONUP, 0, MAKELPARAM(w / 2, h / 2));
+        check(action.empty() && !v.tool_down, "local mouse release leaked into remote session");
+        bool ended = false;
+        v.end = [&] { ended = true; };
+        auto stop = v.tools.stop;
+        const auto place =
+            MAKELPARAM(int((stop.x + stop.w / 2) * dpi / 96), int((stop.y + stop.h / 2) * dpi / 96));
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, place);
+        check(!ended, "ended on press");
+        v.mouse(WM_LBUTTONUP, 0, MAKELPARAM(w / 2, h / 2));
+        check(!ended, "ended on drag-out");
+        click(stop);
+        check(ended, "end session click");
+        v.full = v.full_tip = true;
+        const auto start = Clock::now();
+        v.hide_after = start + 2s;
+        v.paint(dc);
+        const auto area = v.content;
+        draw("viewer-fullscreen");
+        v.auto_hide(start + 3s);
+        v.paint(dc);
+        check(!v.header && EqualRect(&v.content, &area) && !v.tools.stop.w, "fullscreen auto-hide");
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w - 2, 0), start + 3100ms);
+        v.auto_hide(start + 3700ms);
+        check(v.hide_bar, "toolbar covered a remote corner");
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, 0), start + 4s);
+        v.auto_hide(start + 4400ms);
+        v.paint(dc);
+        check(v.header && v.tools.stop.w && EqualRect(&v.content, &area), "toolbar changed mapping");
+        v.auto_hide(start + 7s);
+        check(!v.hide_bar, "stationary edge hover lost");
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, h / 2), start + 7500ms);
+        v.auto_hide(start + 8500ms);
+        check(v.hide_bar, "toolbar did not close after leaving");
+        v.sync(true, false, false, L"直连", 0, 2, L"待接收");
+        v.auto_hide(start + 10s);
+        check(!v.hide_bar, "transfer notice hidden");
+        check(v.handle(WM_SYSCHAR, VK_SPACE, 0) == 0, "system menu consumed Alt+Space");
+        SetWindowPos(v.window, nullptr, 0, 0, MulDiv(548, dpi, 96), MulDiv(320, dpi, 96),
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        v.full = false;
+        v.sync(false, false, false, L"直连 · 5 ms", 0, 2, L"传递");
+        v.paint(dc);
+        check(v.tools.monitor.w && v.tools.transfer.x >= 178 + 42 + 8, "mode clipped in a small viewer");
+        v.close();
+        SelectObject(dc, previous);
+        DeleteObject(dib);
+        DeleteDC(dc);
+    }
+
+    void sharing_bar() {
+        const auto dpi = GetDpiForWindow(app.window);
+        int w = MulDiv(610, dpi, 96), h = MulDiv(46, dpi, 96);
+        HWND bar = CreateWindowExW(WS_EX_NOACTIVATE, L"NestLink.Sharing", L"Offline", WS_POPUP, 0, 0, w, h,
+                                   nullptr, nullptr, GetModuleHandleW(nullptr), &app);
+        check(bar && !IsWindowVisible(bar), "hidden sharing toolbar");
+        app.runtime.call = CallState::hosting;
+        auto stop = MAKELPARAM(w - MulDiv(45, dpi, 96), h / 2);
+        SendMessageW(bar, WM_LBUTTONUP, 0, stop);
+        check(app.runtime.call == CallState::hosting, "unrelated release ended session");
+        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, stop);
+        SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(5, h / 2));
+        check(app.runtime.call == CallState::hosting, "drag off ended session");
+        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, stop);
+        SendMessageW(bar, WM_LBUTTONUP, 0, stop);
+        check(app.runtime.call == CallState::idle, "sharing bar did not stop session");
+        DestroyWindow(bar);
+    }
+
+    void viewer_input() {
+        auto& v = app.viewer;
+        std::vector<Json> sent;
+        v.input = [&](Json input) { sent.push_back(std::move(input)); };
+        v.content = {0, 48, 800, 648};
+        v.header = 48;
+        v.picture.width = 800;
+        v.pointer(1);
+        check(v.shape == 1, "text cursor");
+        v.pointer(INT_MAX);
+        check(v.shape == 1, "unrecognized pointer shape");
+        const auto start = Clock::now();
+        for (int i = 0; i < 4000; ++i)
+            v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(i % 800, 647), start);
+        check(sent.size() == 1 && number(sent.front(), "x") == 0, "instant first motion");
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(400, 647), start + 8ms);
+        check(sent.size() == 2 && number(sent.back(), "x") == MulDiv(400, 65535, 799),
+              "continuous motion without timer");
+        sent.clear();
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(799, 647), start + 9ms);
+        check(sent.empty(), "coalesced mouse moves");
+        v.handle(WM_TIMER, 1, 0);
+        check(sent.size() == 1 && number(sent[0], "x") == 65535 && number(sent[0], "y") == 65535,
+              "pointer scaling");
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(0, 48));
+        v.handle(WM_KEYDOWN, 'X', 0);
+        check(sent.size() == 3 && number(sent[1], "x") == 0 && str(sent[2], "kind") == "key",
+              "input order");
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(250, 190));
+        v.handle(WM_KILLFOCUS, 0, 0);
+        v.flush_move();
+        check(sent.size() == 4 && str(sent.back(), "kind") == "reset", "focus release");
+        v.sync(false, false, false, L"直连", 0, 1, L"传递");
+        v.pointer(2);
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(300, 265));
+        check(v.shape == 0 && sent.size() == 4, "view-only pointer does not control host");
+        v.input = {};
+        v.close();
+    }
+
+    void render(const char* name, int w, int h) {
+        auto window = app.window;
+        bool popup = string_view(name) == "visitor";
+        w = MulDiv(w, GetDpiForWindow(window), 96);
+        h = MulDiv(h, GetDpiForWindow(window), 96);
+        RECT outer{0, 0, w, h};
+        AdjustWindowRectExForDpi(&outer, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+                                 static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)),
+                                 GetDpiForWindow(window));
+        SetWindowPos(window, nullptr, 0, 0, outer.right - outer.left, outer.bottom - outer.top,
+                     SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+        RECT area{};
+        GetClientRect(window, &area);
+        if (popup) {
+            w = 480;
+            h = 305;
+        } else {
+            w = area.right;
+            h = area.bottom;
+        }
+        auto dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* pixels{};
+        auto dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        auto previous = SelectObject(dc, dib);
+        if (popup) {
+            Canvas canvas;
+            canvas.begin(dc, RECT{0, 0, w, h}, 120);
+            app.paint_visitor(canvas);
+            canvas.end();
+        } else
+            app.paint(dc);
+        for (int i = 0; !popup && i < 3; i++)
+            if (app.visible[i]) {
+                RECT position{};
+                GetWindowRect(app.edits[i], &position);
+                MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&position), 2);
+                int saved = SaveDC(dc);
+                SetViewportOrgEx(dc, position.left, position.top, nullptr);
+                SendMessageW(app.edits[i], WM_PRINT, reinterpret_cast<WPARAM>(dc),
+                             PRF_CLIENT | PRF_ERASEBKGND);
+                RestoreDC(dc, saved);
+            }
+        GdiFlush();
+        bool inside = true;
+        for (auto& hit : app.hits) {
+            auto r = hit.box;
+            if (r.x < 0 || r.y < 0 || r.right() > app.width + 1 || r.bottom() > app.height + 1 ||
+                r.h <= 0) {
+                inside = false;
+                std::cerr << name << ": " << hit.key << " outside view\n";
+            }
+        }
+        check(inside && !app.hits.empty(), "missing action");
+        preview(name, info, pixels);
+        if (string_view(name) == "remote") {
+            example.width = w;
+            example.height = h;
+            auto bytes = static_cast<BYTE*>(pixels);
+            example.bgra.assign(bytes, bytes + w * h * 4);
+        }
+        SelectObject(dc, previous);
+        DeleteObject(dib);
+        DeleteDC(dc);
+    }
+
+    void run() {
+        viewer_input();
+        auto window = app.create(GetModuleHandleW(nullptr), true);
+        check(window != nullptr, "window");
+        sharing_bar();
+        render("login", 1060, 664);
+        check(GetWindowLongPtrW(app.edits[2], GWL_STYLE) & ES_PASSWORD, "password field");
+        app.command("eye");
+        check(!SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0), "reveal");
+        app.command("eye");
+        check(SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0) != 0, "mask");
+        render("login-small", 772, 536);
+        auto& runtime = app.runtime;
+        runtime.status = Status::online;
+        runtime.profile.user = "alex";
+        runtime.profile.address = "https://home.example.com";
+        runtime.profile.id = "pc1";
+        runtime.profile.token = "test";
+        runtime.state = Json::parse(R"json({
+            "domain":"home.example.com",
+            "devices":[
+             {"id":"pc1","name":"书房电脑","online":true,"allow":true,"network":1,"ip":"100.96.1.2"},
+             {"id":"pc2","name":"Office-PC","online":true,"allow":true,"network":1,"ip":"100.96.1.3"},
+             {"id":"pc3","name":"客厅影音主机","online":true,"allow":false},
+             {"id":"pc4","name":"Travel Laptop","online":true,"allow":true,"locked":true,"desktop":"locked","lockState":"ready"}],
+            "networks":[{"id":1,"name":"家里的电脑","owned":true,"owner":"alex","members":[
+             {"id":"pc1","name":"书房电脑","user":"alex","online":true,"ready":true,"ip":"100.96.1.2"},
+             {"id":"pc2","name":"Office-PC","user":"alex","online":true,"ready":true,"ip":"100.96.1.3"},
+             {"id":"pc3","name":"影音主机","user":"lin","online":false,"ready":false,"ip":"100.96.1.4"}],
+             "services":[{"id":"demo","guest":"lin","device":"pc1","protocol":"tcp","port":8080}]},
+             {"id":2,"name":"工作室","owner":"lin","owned":false,"members":[],"services":[]}],
+            "tunnels":[{"device":"pc1","id":"1234567890abcdef","port":3000,"active":true,"protocol":"https","restricted":false,"health":"http","status":200,"label":"studio"},
+             {"device":"pc2","id":"b","port":8080,"active":false,"protocol":"https","restricted":false,"paused":true,"label":"office"}]
+        })json");
+        runtime.profile.tunnels.push_back({{"id", "1234567890abcdef"},
+                                           {"port", 3000},
+                                           {"host", "192.168.1.25"},
+                                           {"label", "studio"},
+                                           {"protocol", "https"},
+                                           {"revision", "1234567890abcd34"},
+                                           {"originTls", false},
+                                           {"source", ""},
+                                           {"public", true}});
+        app.reset_edits();
+        runtime.temporary = true;
+        runtime.peer = "Office-PC";
+        runtime.peer_user = "alex";
+        runtime.peer_key = "04" + string(128, '1');
+        runtime.profile.identity.public_key = "04" + string(128, '2');
+        runtime.sid = string(16, 'a');
+        app.visitor_deadline = Clock::now() + 32s;
+        render("visitor", 772, 536);
+        runtime.temporary = false;
+        runtime.sid.clear();
+        runtime.peer.clear();
+        runtime.peer_user.clear();
+        runtime.peer_key.clear();
+        render("remote-small", 772, 536);
+        check(std::any_of(app.hits.begin(), app.hits.end(),
+                          [](auto& hit) { return hit.key == "forget:pc2"; }),
+              "remove device action");
+        render("remote", 1060, 664);
+        check(app.max_scroll == 0, "three rows should fit");
+        viewer_layout();
+        runtime.call = CallState::viewing;
+        runtime.peer_id = "pc2";
+        render("remote-active", 772, 536);
+        check(std::any_of(app.hits.begin(), app.hits.end(),
+                          [](const auto& h) { return h.key == "return_viewer"; }),
+              "active viewer shortcut");
+        runtime.peer_id.clear();
+        runtime.call = CallState::idle;
+        app.command("assist");
+        check(app.modal == Modal::assist, "assist button");
+        render("assist", 772, 536);
+        app.cancel();
+        app.command("history");
+        check(app.modal == Modal::history, "history button");
+        app.history.push_back({{"viewer_user", "alex"},
+                               {"viewer_name", "Office-PC"},
+                               {"host_name", "书房电脑"},
+                               {"accepted", 1730000010},
+                               {"requested", 1730000000},
+                               {"ended", 1730000335},
+                               {"temporary", 0},
+                               {"web", 0},
+                               {"reason", "closed"},
+                               {"control", 1}});
+        render("history", 772, 536);
+        app.cancel();
+        runtime.profile.remember = true;
+        app.set_modal(Modal::lock_setup);
+        render("lock-setup", 772, 536);
+        runtime.profile.remember = false;
+        check(!runtime.profile.lock_access, "first login must not silently enable lock access");
+        app.cancel();
+        app.command("tunnels");
+        render("tunnels", 1060, 664);
+        render("tunnels-small", 772, 536);
+        auto& tunnel = runtime.state["tunnels"][0];
+        auto website = tunnel;
+        tunnel.update(
+            {{"protocol", "tcp"}, {"outside", 30005}, {"label", "tcp:30005"}, {"health", "local_timeout"}});
+        for (auto state : {"waiting", "seen", "rejected", "none"}) {
+            tunnel["ingress"] = state;
+            render((string("tcp-") + state).c_str(), 772, 536);
+        }
+        tunnel = std::move(website);
+        app.command("edit_route:1234567890abcdef");
+        check(app.edit(1) == L"studio" && app.share_public && app.edit(0) == L"192.168.1.25:3000",
+              "saved web target");
+        render("edit-route", 772, 536);
+        app.cancel();
+        app.command("new_route");
+        check(app.share_protocol == "https", "HTTPS by default");
+        app.command("protocol:http");
+        check(app.share_protocol == "https", "public HTTP must not be selectable");
+        app.set_edit(0, L"invalid");
+        app.set_edit(1, L"studio");
+        app.primary();
+        check(!app.validation.empty() && !runtime.publishing, "invalid target");
+        app.set_edit(0, L"23062");
+        render("publish", 1060, 664);
+        check(app.edit(0) == L"23062" && app.edit(1) == L"studio", "route fields");
+        check(!app.visible[2] && app.visible[0] && app.visible[1], "field visibility");
+        check(std::none_of(app.hits.begin(), app.hits.end(),
+                           [](auto& hit) {
+                               return hit.key == "protocol:http" || hit.key == "rotate" ||
+                                      hit.key == "copy_access";
+                           }),
+              "retired website options");
+        app.command("protocol:udp");
+        check(!app.share_public && app.edit(1).empty(), "UDP default requires source IP");
+        app.set_edit(1, L"30006");
+        app.set_edit(2, L"192.0.2.10");
+        render("mapping", 772, 536);
+        check(app.visible[2] && !SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0),
+              "source address field");
+        app.cancel();
+        app.command("networks");
+        runtime.network = 1;
+        render("networks", 1060, 664);
+        render("networks-small", 772, 536);
+        app.command("services:1");
+        app.set_edit(0, L"alex");
+        app.primary();
+        check(!app.validation.empty(), "self grant rejected");
+        app.set_edit(0, L"lin");
+        app.set_edit(1, L"8080");
+        render("services", 772, 536);
+        app.cancel();
+        app.command("diagnose:pc2");
+        app.set_edit(0, L"8080");
+        render("diagnostics", 772, 536);
+        app.command("diagnostic_protocol:udp");
+        check(app.application_udp, "UDP observation");
+        render("diagnostics-udp", 772, 536);
+        app.cancel();
+        app.command("settings");
+        render("settings-small", 772, 536);
+        const auto clickable = [&](const string& key) {
+            return std::count_if(app.hits.begin(), app.hits.end(),
+                                 [&](const auto& hit) { return hit.key == key; });
+        };
+        check(clickable("startup") == 1 && clickable("connection") == 1 && clickable("lock_access") == 1,
+              "missing settings control");
+        runtime.profile.allow = false;
+        render("settings-paused", 772, 536);
+        check(!clickable("lock_access"), "enabled unavailable lock option");
+        runtime.profile.lock_access = true;
+        render("settings-revoke", 772, 536);
+        check(clickable("lock_access") == 1, "lock access cannot be revoked");
+        runtime.profile.allow = true;
+        runtime.profile.lock_access = false;
+        app.command("connection");
+        app.cards = {{"w", "192.168.10.2", "wifi", "", L"WLAN", 24},
+                     {"v", "198.18.0.1", "tun", "", L"TUN", 30}};
+        check(app.modal == Modal::connection && app.ice_policy == "auto" && app.paired_connection,
+              "automatic route by default");
+        render("connection", 772, 536);
+        check(!app.visible[0] && !app.advanced_routes, "advanced settings collapsed");
+        app.command("advanced_routes");
+        render("connection-enabled", 772, 536);
+        check(app.visible[0], "STUN field in advanced settings");
+        app.command("ice:system");
+        app.command("paired_udp");
+        check(!app.can_enhance() && app.paired_connection, "system route cannot run extra measurement");
+        render("connection-system", 772, 536);
+        app.command("ice:v");
+        app.command("paired_udp");
+        check(!app.can_enhance() && app.paired_connection,
+              "virtual interface cannot initiate physical probes");
+        app.command("ice:w");
+        check(app.can_enhance(), "pinned wireless");
+        app.command("paired_udp");
+        check(!app.paired_connection && runtime.profile.paired_udp, "unsaved opt-out");
+        render("connection-pinned", 772, 536);
+        app.set_edit(0, L"stun.example.com:3478");
+        app.command("restore_routes");
+        check(app.paired_connection && app.edit(0).empty() && app.ice_policy == "auto", "restore defaults");
+        app.set_edit(0, L"stun:wrong.test");
+        app.command("advanced_routes");
+        app.primary();
+        check(!app.validation.empty() && app.advanced_routes && app.modal == Modal::connection,
+              "invalid STUN expands advanced settings");
+        render("connection-invalid", 772, 536);
+        app.cancel();
+        check(app.modal == Modal::settings && runtime.profile.ice_policy == "auto" &&
+                  runtime.profile.paired_udp,
+              "cancel routing changes");
+        app.cancel();
+        app.command("remote");
+        runtime.call = CallState::viewing;
+        app.command("quality");
+        app.event({{"op", "quality"}});
+        render("quality-native", 772, 536);
+        app.command("details");
+        render("quality-details", 772, 536);
+        auto enhanced = quality_rows({{"enhanced", true}}, Json::object(), false, true, "direct", false);
+        check(enhanced.at(6).second.starts_with(L"智能直连") &&
+                  enhanced.at(8).second.find(L"原端口") != wstring::npos,
+              "verified path is visible even without counters");
+        check(app.modal == Modal::quality &&
+                  std::any_of(app.hits.begin(), app.hits.end(),
+                              [](auto& hit) { return hit.key == "copy_quality"; }),
+              "quality controls");
+        auto rows = quality_rows({{"interface", "wifi"},
+                                  {"rtt", 46},
+                                  {"paths", Json::array({{{"slot", 0},
+                                                          {"added", 2},
+                                                          {"received", 3},
+                                                          {"global6", 1},
+                                                          {"checks", 9},
+                                                          {"sent", 8},
+                                                          {"toMapped", 4},
+                                                          {"socketMatch", 1},
+                                                          {"checkFromStun", true},
+                                                          {"afterPeer", 1},
+                                                          {"firstMs", 120},
+                                                          {"lastMs", 6153},
+                                                          {"otherPort", "secret"},
+                                                          {"sameExit", 1},
+                                                          {"requests", 0},
+                                                          {"responses", 0},
+                                                          {"interface", "secret"},
+                                                          {"candidate", "secret"},
+                                                          {"succeeded", 65535}},
+                                                         {{"added", 1}, {"received", 1}}})},
+                                  {"loss", 14},
+                                  {"local", {"host", "srflx", "secret"}},
+                                  {"reason", "secret"},
+                                  {"pairRemote", "secret"},
+                                  {"dns", "fake"},
+                                  {"stun", "mapped"}},
+                                 {{"interface", "secret"},
+                                  {"fps", 1000000},
+                                  {"paths", Json::array({{{"added", 1}, {"received", 2}}})},
+                                  {"kbps", 2147483647},
+                                  {"hardware", true},
+                                  {"software", false},
+                                  {"local", {"secret"}}},
+                                 true, true, "direct", true);
+        wstring stats;
+        for (auto& [name, value] : rows)
+            stats += name + value;
+        check(stats.find(L"secret") == wstring::npos && stats.find(L"1000000") == wstring::npos &&
+                  stats.find(L"214748") == wstring::npos && stats.find(L"46 ms") != wstring::npos &&
+                  stats.find(L"控制端 1/2") != wstring::npos &&
+                  stats.find(L"被控端 3/4") != wstring::npos && stats.find(L"1.4%") != wstring::npos &&
+                  stats.find(L"WLAN") != wstring::npos && stats.find(L"host / srflx") != wstring::npos &&
+                  stats.find(L"H.264") != wstring::npos && stats.find(L"公网 IPv6") != wstring::npos &&
+                  stats.find(L"本地端口一致") != wstring::npos && stats.find(L"8/4") != wstring::npos &&
+                  stats.find(L"120–6153 ms") != wstring::npos &&
+                  stats.find(L"来自 STUN 服务地址的回复，已忽略") != wstring::npos &&
+                  stats.find(L"获悉对端检查映射后仍向映射发送") != wstring::npos &&
+                  stats.find(L"映射地址相同") != wstring::npos && stats.find(L"9/0/0") != wstring::npos &&
+                  stats.find(L"65535") == wstring::npos,
+              "whitelisted quality export");
+        Json failed_path = {{"round", 3},
+                            {"stun", "mapped"},
+                            {"reason", "ice"},
+                            {"paths", Json::array({{{"toMapped", 5}, {"datagrams", 0}}})}};
+        auto no_udp = [&](Json peer) {
+            auto result = quality_rows(failed_path, peer, false, false, "failed");
+            return std::any_of(result.begin(), result.end(), [](const auto& row) {
+                return row.second.find(L"均未收到对端 UDP") != wstring::npos;
+            });
+        };
+        check(no_udp(failed_path), "both native peers saw no datagrams");
+        auto earlier = failed_path;
+        earlier["round"] = 2;
+        check(!no_udp(earlier), "ignore peer counters from another round");
+        auto active = failed_path;
+        active["paths"][0]["datagrams"] = 1;
+        check(!no_udp(active), "do not report zero when one path saw traffic");
+        app.event({{"op", "call_closed"}});
+        check(app.modal == Modal::none, "close quality panel with session");
+        runtime.call = CallState::idle;
+        runtime.status = Status::offline;
+        runtime.problem = "disconnect";
+        render("reconnect", 772, 536);
+        runtime.state = nullptr;
+        runtime.status = Status::online;
+        render("empty", 772, 536);
+        DestroyWindow(window);
+    }
+};
+} // namespace nl::win
+
+int wmain(int argc, wchar_t** argv) {
+    using namespace nl::win;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    try {
+        // Let EDIT controls paint on a private desktop for screenshots, without
+        // ever displaying the test window on the user's active desktop.
+        std::unique_ptr<std::remove_pointer_t<HDESK>, decltype(&CloseDesktop)> desktop(nullptr,
+                                                                                       CloseDesktop);
+        if (argc == 2) {
+            desktop.reset(CreateDesktopW((L"NestLinkTest" + random_name()).c_str(), nullptr, nullptr, 0,
+                                         GENERIC_ALL, nullptr));
+            check(desktop && SetThreadDesktop(desktop.get()), "preview desktop");
+        }
+        Com com(COINIT_APARTMENTTHREADED);
+        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
+        InitCommonControlsEx(&controls);
+        ScreenTest test;
+        if (argc == 2) {
+            test.out = argv[1];
+            std::filesystem::create_directories(test.out);
+        }
+        test.run();
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

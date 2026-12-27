@@ -1,0 +1,275 @@
+#include "stream.hpp"
+#include "texture.hpp"
+#include "color.hpp"
+#include <deque>
+#include <iostream>
+#include <random>
+
+using namespace nl;
+using namespace nl::win;
+
+namespace {
+void colors() {
+    std::mt19937 random(26);
+    auto fill = [&](std::vector<BYTE>& bytes) {
+        for (auto& b : bytes)
+            b = BYTE(random() & 255);
+    };
+    // The 2x2 path uses the original scalar BT.601 formulas. Compare it
+    // against SIMD and mixed rows including unaligned and padded surfaces.
+    for (unsigned w : {2, 6, 8, 10, 12, 14, 16, 642, 1366, 1920, 2560}) {
+        constexpr unsigned h = 18;
+        const unsigned stride = w + 6, rows = h + 14;
+        Picture source{w, h, std::vector<BYTE>(w * h * 4)}, tile{2, 2, std::vector<BYTE>(16)};
+        std::vector<BYTE> input(stride * rows * 3 / 2), converted(w * h * 3 / 2);
+        fill(source.bgra);
+        fill(input);
+        color::nv12(source, converted.data());
+        auto output = color::bgra(input.data(), stride, rows, w, h);
+        for (unsigned y = 0; y < h; y += 2)
+            for (unsigned x = 0; x < w; x += 2) {
+                const auto offset = y * w + x;
+                BYTE expected[6], decoded[16];
+                for (unsigned row = 0; row < 2; ++row)
+                    memcpy(tile.bgra.data() + row * 8, source.bgra.data() + 4 * (offset + row * w), 8);
+                color::nv12(tile, expected);
+                check(!memcmp(expected, converted.data() + offset, 2) &&
+                          !memcmp(expected + 2, converted.data() + offset + w, 2) &&
+                          !memcmp(expected + 4, converted.data() + w * h + y / 2 * w + x, 2),
+                      "BGRA to NV12 mismatch");
+                color::bgra(input.data() + stride * y + x, stride, rows - y / 2, 2, 2, decoded);
+                check(!memcmp(decoded, output.bgra.data() + offset * 4, 8) &&
+                          !memcmp(decoded + 8, output.bgra.data() + (offset + w) * 4, 8),
+                      "NV12 to BGRA mismatch");
+            }
+    }
+    std::cout << "PASS exact NV12 and BGRA, unaligned rows and scalar tails\n";
+}
+
+void textures(D3D_DRIVER_TYPE driver) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                 D3D11_SDK_VERSION, &device, nullptr, &context))) {
+        check(driver == D3D_DRIVER_TYPE_HARDWARE, "WARP device");
+        return;
+    }
+    // Only memory-backed textures are used. No output duplication or screen DC.
+    TextureReader reader;
+    Picture picture;
+    for (auto [width, height] : {std::pair{1366u, 768u}, {1920u, 1080u}, {3840u, 2160u}}) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Width = width;
+        desc.Height = height;
+        std::vector<unsigned> pixels(width * height);
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x)
+                pixels[y * width + x] =
+                    0xff102030u + (y >= height / 2 ? 96 : 0) + (x >= width / 2 ? 0x6000 : 0);
+        D3D11_SUBRESOURCE_DATA data{pixels.data(), width * 4, 0};
+        ComPtr<ID3D11Texture2D> texture;
+        hr(device->CreateTexture2D(&desc, &data, &texture), "synthetic BGRA");
+        check(reader.read(texture.Get(), picture, 1920, false) == CaptureResult::updated, "read texture");
+        const auto w = std::min(width, 1920u), h = std::min(height, 1080u);
+        check(picture.width == w && picture.height == h && picture.bgra.size() == size_t(w) * h * 4,
+              "video limit");
+        for (unsigned y : {0u, h / 4, 3 * h / 4, h - 1})
+            for (unsigned x : {0u, w / 4, 3 * w / 4, w - 1}) {
+                auto color = &picture.bgra[4 * (y * w + x)];
+                check(color[0] == 48 + (y >= h / 2 ? 96 : 0) && color[1] == 32 + (x >= w / 2 ? 96 : 0) &&
+                          color[2] == 16,
+                      "video orientation, pitch or scaling");
+            }
+        check(reader.read(texture.Get(), picture, 1920, false) == CaptureResult::unchanged,
+              "static texture");
+        auto start = Clock::now();
+        for (int n = 0; n < 30; ++n)
+            check(reader.read(texture.Get(), picture, 1920, true) == CaptureResult::updated,
+                  "refresh texture");
+        auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+        std::cout << "PASS texture " << (driver == D3D_DRIVER_TYPE_HARDWARE ? "GPU " : "WARP ") << width
+                  << "x" << height << " -> " << w << "x" << h << ", mean " << elapsed / 30 << " us\n";
+        D3D11_BOX box{width - 12, height - 12, 0, width, height, 1};
+        const auto first = picture.bgra.front();
+        context->UpdateSubresource(texture.Get(), 0, &box, pixels.data(), width * 4, 0);
+        check(reader.read(texture.Get(), picture, 1920, false) == CaptureResult::updated &&
+                  picture.bgra.front() == first && picture.bgra[picture.bgra.size() - 4] == 48,
+              "late pixel update");
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        texture.Reset();
+        hr(device->CreateTexture2D(&desc, &data, &texture), "unsupported synthetic texture");
+        check(reader.read(texture.Get(), picture, 1920, true) == CaptureResult::fallback &&
+                  picture.bgra.front() == first,
+              "unsupported format fallback");
+    }
+}
+
+void run(bool software, unsigned width, unsigned height) {
+    VideoEncoder encoder(software);
+    VideoDecoder decoder;
+    Picture source{width, height, std::vector<BYTE>(width * height * 4)};
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            auto i = (y * width + x) * 4;
+            source.bgra[i] = BYTE(x / 8);
+            source.bgra[i + 1] = BYTE(y / 6);
+            source.bgra[i + 2] = BYTE(x < width / 2 ? 180 : 40);
+        }
+    }
+    size_t key_size = 0, deltas = 0;
+    unsigned key_count = 0, delta_count = 0;
+    bool hardware = false;
+    auto start = Clock::now();
+    auto steady = start;
+    int frames = software ? 15 : 90;
+    int first_hardware = 0;
+    for (int n = 1; n <= frames; ++n) {
+        for (unsigned y = 20; y < 64; ++y)
+            memset(source.bgra.data() + (y * width + 16 * (n % 70)) * 4, 255, 16 * 4);
+        bool key = n == 1 || n == 9;
+        const bool marked = width == 1280 && height == 720;
+        if (marked)
+            fixture::mark_frame(source, n);
+        const auto before = Clock::now();
+        auto data = encoder.encode(source, n, 0, key);
+        const auto compressed = Clock::now();
+        auto frame = VideoFrame::parse(data);
+        check(frame && frame->serial == n && frame->monitor == 0 && (!key || frame->key),
+              "H.264 frame type");
+        check(!(software || n == 1) || !frame->hardware, "software startup");
+        check(frame->key || hardware == frame->hardware, "encoder change requires an IDR");
+        if (n == 1) {
+            for (int pos : {0, 1, 5, 6, 7, 8, 9, 10}) {
+                auto damaged = data;
+                damaged[pos] = '\xff';
+                check(!VideoFrame::parse(damaged), "invalid video header");
+            }
+            auto damaged = data;
+            damaged[6] = 0;
+            check(!VideoFrame::parse(damaged) && !VideoFrame::parse(data.substr(0, 14)), "invalid IDR");
+        }
+        if (frame->key) {
+            ++key_count;
+            key_size += frame->data.size();
+            hardware = frame->hardware;
+            if (hardware && !first_hardware)
+                first_hardware = n;
+        } else {
+            ++delta_count;
+            deltas += frame->data.size();
+        }
+        if (n == 7)
+            continue;
+        if (n == 8 && !frame->key) {
+            bool refused = false;
+            try {
+                decoder.decode(*frame);
+            } catch (const Failure&) {
+                refused = true;
+            }
+            check(refused, "gap requires IDR");
+            continue;
+        }
+        Picture output;
+        try {
+            output = decoder.decode(*frame);
+        } catch (const Failure&) {
+            const auto ms = [](Clock::duration d) {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
+            };
+            std::cerr << "H.264 " << width << 'x' << height << " frame=" << n << " key=" << frame->key
+                      << " hardware=" << frame->hardware << " bytes=" << frame->data.size()
+                      << " encode/decode ms=" << ms(compressed - before) << '/'
+                      << ms(Clock::now() - compressed) << '\n';
+            throw;
+        }
+        check(output.width == width && output.height == height && output.bgra.size() == source.bgra.size(),
+              "decoded resolution");
+        int worst = 0;
+        for (size_t pos : {width * (height / 4) + width / 4, width * (height * 3 / 4) + width * 3 / 4})
+            for (size_t i = pos * 4; i < pos * 4 + 3; ++i)
+                worst = std::max(worst, std::abs(int(output.bgra[i]) - int(source.bgra[i])));
+        check(worst < 32, "H.264 color or row pitch");
+        if (marked) {
+            check(fixture::frame_matches(output, n), "current picture");
+            check(!fixture::frame_matches(output, n + 1), "stale picture accepted");
+            std::fill(output.bgra.begin(), output.bgra.end(), 0);
+            check(!fixture::frame_matches(output, n), "black picture accepted");
+        }
+        if (n == 1)
+            steady = Clock::now();
+    }
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+    check(delta_count && key_count >= 2, "interframe encoding");
+    std::cout << "PASS: " << width << "x" << height << ", hardware=" << hardware << ", first GPU frame "
+              << first_hardware << ", " << frames << " frames in " << elapsed.count() << "ms (warm: "
+              << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - steady).count()
+              << "ms for " << frames - 1 << "), mean IDR " << key_size / key_count << " bytes, mean P "
+              << deltas / delta_count << " bytes\n";
+    if (software)
+        check(!hardware && deltas / delta_count < key_size / key_count, "predictive coding");
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    Com apartment;
+    try {
+        if (argc == 2 && string_view(argv[1]) == "--repeat") {
+            int errors = 0;
+            for (int i = 0; i < 60; ++i) {
+                try {
+                    run(true, 1920, 1080);
+                } catch (const Failure& e) {
+                    std::cerr << "Iteration " << i << ": " << e.what() << '\n';
+                    ++errors;
+                }
+            }
+            return errors ? 1 : 0;
+        }
+        check(!VideoFrame::parse("invalid"), "frame bounds");
+        colors();
+        textures(D3D_DRIVER_TYPE_HARDWARE);
+        textures(D3D_DRIVER_TYPE_WARP);
+        // Reproduce 760 ms transport RTT and 822 ms frame acknowledgements
+        // under continuous motion. This measures scheduling, not real throughput.
+        FramePacing pacing;
+        std::deque<Clock::time_point> in_flight;
+        auto start = Clock::now(), due = start;
+        int delivered = 0;
+        for (auto t = start; t < start + 12s; t += 1ms) {
+            while (!in_flight.empty() && t >= in_flight.front()) {
+                in_flight.pop_front();
+                pacing.observe(760, 822, t);
+                if (t >= start + 2s)
+                    ++delivered;
+            }
+            if (t >= due && in_flight.size() < pacing.window()) {
+                in_flight.push_back(t + 822ms);
+                due = t + pacing.interval();
+            }
+            check(in_flight.size() <= 16, "unbounded frames in flight");
+        }
+        check(delivered >= 140 && delivered <= 160, "long RTT stalled frame scheduling");
+        FramePacing path;
+        const auto now = Clock::now();
+        path.observe(760, 822, now);
+        check(path.window() == 13 && path.limit == 1280 && path.interval() == 66ms, "long RTT budget");
+        for (int i = 1; i <= 10; ++i)
+            path.observe(760, 1350, now + std::chrono::seconds(i));
+        check(path.window() == 13 && path.bitrate == 400000 && path.limit == 800, "queue pressure");
+        for (int i = 0; i < 500; ++i)
+            path.observe(40, 60, now + 11s + i * 40ms);
+        check(path.window() == 4 && path.limit == 1920 && path.bitrate > 1600000, "rate recovery");
+        path.observe(12000, 15000, now + 45s);
+        check(path.window() <= 16, "window limit");
+        run(true, 1280, 720);
+        run(true, 1920, 1080);
+        run(false, 1920, 1080);
+        run(true, 1366, 768);
+    } catch (const std::exception& e) {
+        std::cerr << "Video error: " << e.what() << '\n';
+        return 1;
+    }
+}

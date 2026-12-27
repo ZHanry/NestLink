@@ -1,0 +1,876 @@
+// Two real Runtime instances against the disposable gateway. Resolve the OS-specific
+// functions here so this test never captures a desktop, sends input or touches the physical console.
+#include "runtime.hpp"
+#include "test_profile.hpp"
+#include <iostream>
+#include <psapi.h>
+#ifdef NL_NATIVE_MOTION
+#include "field/motion.hpp"
+#endif
+
+namespace nl::win {
+bool unlocked = true, secure = false;
+unsigned applied{};
+string last_grant;
+std::atomic<bool> send_video{};
+std::atomic<int> seen_video{};
+#ifdef NL_DIRECT_LOOPBACK
+std::atomic<bool> sustained{};
+std::atomic<int> last_synthetic{};
+#endif
+
+bool accessible_desktop() {
+    return unlocked && !secure;
+}
+
+bool attached = true;
+std::atomic<bool> broker_ok = true;
+int console_inputs{};
+string console_grant;
+
+Station local_station() {
+    return !attached ? Station::offline : unlocked ? Station::normal : Station::locked;
+}
+
+ConsolePermit::ConsolePermit(std::shared_ptr<ConsoleApproval> previous) {
+    check(broker_ok && (previous || local_station() == Station::normal), "service");
+    approval = previous ? std::move(previous) : std::make_shared<ConsoleApproval>();
+    if (!approval->event)
+        approval->event = Handle(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+}
+
+bool ConsolePermit::alive() const {
+    return broker_ok && approval && approval->valid();
+}
+
+void ConsoleView::queue(const Json& event, bool) {
+    ++console_inputs;
+    console_grant = str(event, "grant");
+}
+
+void Control::reset() {}
+
+bool Control::apply(const Json& input, const RECT&) {
+#ifdef NL_NATIVE_MOTION
+    motion::apply(input);
+#endif
+    last_grant = str(input, "grant");
+    ++applied;
+    return true;
+}
+
+#ifndef NL_NATIVE_MOTION
+void Host::select(int index) {
+    selected = index;
+}
+
+int Host::switch_source(bool value, const std::shared_ptr<ConsoleView>& view) {
+    paused = value;
+    source = view;
+    return 1;
+}
+
+void Host::stop() {
+    std::lock_guard lock(mutex);
+    stopped = true;
+    changed.notify_one();
+}
+
+void Host::ack(int frame) {
+    std::lock_guard lock(mutex);
+    acknowledged = frame;
+    seen_video = frame;
+    changed.notify_one();
+}
+
+void Host::keyframe() {
+    std::lock_guard lock(mutex);
+    refresh = true;
+    changed.notify_one();
+}
+
+RECT Host::bounds() {
+    return {0, 0, 1920, 1080};
+}
+
+void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify) {
+    if (!send_video.exchange(false))
+        return;
+    Com com;
+    try {
+        VideoEncoder encoder(true);
+        Picture image{640, 360, std::vector<BYTE>(640 * 360 * 4, 72)};
+        for (int i = 1; i <= 6; ++i) {
+            for (int y = 100; y < 200; ++y)
+                memset(image.bgra.data() + (y * 640 + i * 50) * 4, 189, 50 * 4);
+            auto data = encoder.encode(image, i, 0, i == 1 || i == 5);
+            if (i == 3)
+                continue; // Force the real native receiver to request a new IDR.
+            check(channel->send(data), "synthetic video");
+            std::unique_lock lock(mutex);
+            if (!changed.wait_for(lock, 5s,
+                                  [&] { return stopped || (i == 4 ? refresh : acknowledged == i); })) {
+                std::cerr << "synthetic serial=" << i << " ack=" << acknowledged << " refresh=" << refresh
+                          << std::endl;
+                throw Failure("missing frame acknowledgement or IDR request");
+            }
+            if (stopped)
+                return;
+        }
+#ifdef NL_DIRECT_LOOPBACK
+        if (sustained) {
+            // Keep several frames in flight over the impaired link. All
+            // capture and input here remain synthetic, including after CUT.
+            auto start = Clock::now();
+            int i = 6;
+            while (Clock::now() - start < 61s) {
+                auto due = Clock::now() + 65ms;
+                bool key;
+                {
+                    std::unique_lock lock(mutex);
+                    check(changed.wait_for(lock, 5s,
+                                           [&] { return stopped || refresh || acknowledged + 4 > i; }),
+                          "sustained playback stalled");
+                    if (stopped)
+                        return;
+                    key = std::exchange(refresh, false);
+                }
+                ++i;
+                const int x = (i * 9) % 560;
+                std::fill(image.bgra.begin(), image.bgra.end(), BYTE(72));
+                for (int y = 100; y < 200; ++y)
+                    memset(image.bgra.data() + (y * 640 + x) * 4, 189, 80 * 4);
+                check(channel->send(encoder.encode(image, i, 0, key || i % 60 == 0)), "continuous H.264");
+                std::this_thread::sleep_until(due);
+            }
+            last_synthetic = i;
+        }
+#endif
+    } catch (const std::exception& e) {
+        std::cerr << "synthetic H.264 stream: " << e.what() << '\n';
+        notify({{"op", "host_error"}, {"code", "codec"}});
+    }
+}
+#endif
+} // namespace nl::win
+
+using namespace nl;
+using namespace nl::win;
+
+namespace {
+struct Client {
+    Runtime app;
+    HWND window{};
+    int invites{}, starts{}, resumes{}, connections{}, frames{};
+#ifdef NL_DIRECT_LOOPBACK
+    Clock::time_point first_frame{}, last_frame{};
+    std::chrono::milliseconds worst_gap{};
+#endif
+    string error;
+    bool starting{}, resumed{};
+#ifdef NL_DIRECT_LOOPBACK
+    bool auto_host{};
+
+    void fixture_adapter() const {
+        if (app.profile.ice_policy == "auto")
+            SetEnvironmentVariableA("NESTLINK_FIXTURE_ADAPTER", auto_host ? "b" : "a");
+    }
+#endif
+    Json history;
+
+    explicit Client(const Profile& profile) {
+        window = CreateWindowExW(0, L"STATIC", L"Session", 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr,
+                                 GetModuleHandleW(nullptr), nullptr);
+        check(window && profile.save(), "fixture");
+        app.notify = [&](const Json& event) {
+            auto op = str(event, "op");
+#ifdef NL_NATIVE_MOTION
+            if (op == "pointer") {
+                check(known_pointer(number(event, "shape")) && app.controlling, "invalid cursor");
+                ++motion::shapes;
+            }
+#endif
+            if (op == "welcome")
+                ++connections;
+            if (op == "invite")
+                ++invites;
+            if (op == "start") {
+                starting = true;
+                resumed = flag(event, "resumed");
+            }
+            if (op == "rights" && starting) {
+                starting = false;
+                ++starts;
+                if (resumed)
+                    ++resumes;
+            }
+            if (op == "error")
+                error = str(event, "code");
+            if (op == "history")
+                history = event.at("entries");
+        };
+        app.frame = [&](Picture&& p) {
+#ifdef NL_NATIVE_MOTION
+            motion::show(std::move(p));
+#else
+            check(p.width == 640 && p.height == 360 && p.bgra.size() == 640 * 360 * 4, "native playback");
+#ifdef NL_DIRECT_LOOPBACK
+            if (sustained) {
+                using namespace std::chrono;
+                auto now = Clock::now();
+                if (first_frame == Clock::time_point{})
+                    first_frame = now;
+                else
+                    worst_gap = std::max(worst_gap, duration_cast<milliseconds>(now - last_frame));
+                last_frame = now;
+            }
+#endif
+#endif
+            ++frames;
+        };
+        app.init(window);
+        check(app.profile.id == profile.id, "wrong profile");
+    }
+
+    void pump() {
+#ifdef NL_DIRECT_LOOPBACK
+        fixture_adapter();
+#endif
+        MSG msg{};
+        while (PeekMessageW(&msg, window, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+        app.dispatch();
+        app.tick();
+    }
+
+    ~Client() {
+        app.shutdown();
+        DestroyWindow(window);
+    }
+};
+
+// Observe two signed-in, inactive runtimes at the same 500 ms interval as the tray.
+// No performance threshold is imposed on slower hosts or virtual machines.
+void idle_sample(Client& host, Client& viewer) {
+    auto cpu = [] {
+        FILETIME start{}, stop{}, kernel{}, user{};
+        check(GetProcessTimes(GetCurrentProcess(), &start, &stop, &kernel, &user), "process times");
+        auto ticks = [](FILETIME time) {
+            return (uint64_t(time.dwHighDateTime) << 32) + time.dwLowDateTime;
+        };
+        return ticks(kernel) + ticks(user);
+    };
+    const auto began = Clock::now();
+    const auto initial = cpu();
+    SIZE_T largest = 0;
+    int samples = 0;
+    while (Clock::now() - began < 180s) {
+        host.pump();
+        viewer.pump();
+        check(host.app.online() && viewer.app.online() && host.connections == 1 &&
+                  viewer.connections == 1 && host.app.call == CallState::idle &&
+                  viewer.app.call == CallState::idle,
+              "idle session interruption");
+        PROCESS_MEMORY_COUNTERS memory{};
+        check(GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)), "process memory");
+        largest = std::max(largest, memory.WorkingSetSize);
+        ++samples;
+        std::this_thread::sleep_for(500ms);
+    }
+    std::cout << "PASS: 180 s, two idle runtimes, " << samples << " samples, " << (cpu() - initial) / 10000
+              << " ms process CPU, largest sampled working set " << largest << " bytes" << std::endl;
+}
+
+void run(const string& url, const string& password, bool measure_idle) {
+    auto ep = Endpoint::from(url);
+    check(!ep.tls && ep.host == L"127.0.0.1", "loopback test only");
+    auto enroll = [&](const string& name) {
+        auto p = Profile::device(url, "admin");
+        auto credentials = login(ep, p, password, name);
+        p.bind(str(credentials, "id"));
+        p.remember = true;
+        p.token = str(credentials, "token");
+        return p;
+    };
+    auto a = enroll("Test Host"), b = enroll("Test Viewer");
+    check(a.id != b.id, "independent devices");
+#ifdef NL_DIRECT_LOOPBACK
+    char mode[48]{}, port[8]{};
+    const auto m = GetEnvironmentVariableA("NESTLINK_FIXTURE_MODE", mode, sizeof(mode));
+    const auto p = GetEnvironmentVariableA("NESTLINK_FIXTURE_PRIMARY", port, sizeof(port));
+    check(m && m < sizeof(mode) && p && p < sizeof(port) && nl::port(decimal(port)), "fixture settings");
+    const string scenario(mode);
+    a.ice_policy = scenario == "reverse-host" ? "a" : "b";
+    b.ice_policy = scenario == "reverse-host" ? "b" : "a";
+    if (scenario == "auto" || scenario.starts_with("motion"))
+        a.ice_policy = b.ice_policy = "auto";
+    if (scenario == "outage") {
+        char proxy[8]{};
+        auto size = GetEnvironmentVariableA("NESTLINK_FIXTURE_PROXY", proxy, sizeof(proxy));
+        check(size && size < sizeof(proxy) && nl::port(decimal(proxy)), "fixture proxy");
+        b.address = "http://127.0.0.1:" + string(proxy);
+    }
+    a.stun_server = b.stun_server = "127.0.0.1:" + string(port);
+    if (scenario == "viewer-only")
+        a.paired_udp = false;
+    if (scenario == "host-only")
+        b.paired_udp = false;
+    auto rebound = a;
+    rebound.bind(b.id);
+    check(rebound.paired_udp == a.paired_udp && rebound.ice_policy == a.ice_policy &&
+              rebound.recent != a.recent,
+          "routing preferences on device change");
+#endif
+    Client host(a), viewer(b);
+#ifdef NL_DIRECT_LOOPBACK
+    host.auto_host = true;
+#endif
+    auto& h = host.app;
+    auto& v = viewer.app;
+    auto wait = [&](const char* stage, auto ready) {
+#ifdef NL_DIRECT_LOOPBACK
+        auto limit = Clock::now() + 70s;
+        wstring phase;
+#else
+        auto limit = Clock::now() + 20s;
+#endif
+        while (!ready()) {
+            host.pump();
+            viewer.pump();
+#ifdef NL_DIRECT_LOOPBACK
+            if (phase != h.route_label()) {
+                phase = h.route_label();
+                std::cout << stage << " " << utf8(phase) << std::endl;
+            }
+#endif
+            if (Clock::now() >= limit) {
+                std::cerr << "host=" << int(h.call) << " " << host.error << ", viewer=" << int(v.call)
+                          << " " << viewer.error << std::endl;
+#ifdef NL_DIRECT_LOOPBACK
+                for (auto* side : {&h, &v})
+                    for (const auto& [label, value] : side->quality(true))
+                        if (label.find(L"智能直连") != wstring::npos)
+                            std::cerr << utf8(label) << " " << utf8(value) << std::endl;
+#endif
+                throw Failure(stage);
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+    };
+    auto idle = [&] { return h.call == CallState::idle && v.call == CallState::idle; };
+    wait("online", [&] {
+        if (!v.state.contains("devices"))
+            return false;
+        for (auto& d : v.state["devices"])
+            if (str(d, "id") == a.id)
+                return flag(d, "allow");
+        return false;
+    });
+    if (measure_idle)
+        idle_sample(host, viewer);
+#ifdef NL_DIRECT_LOOPBACK
+    if (scenario != "standard") {
+        check(h.profile.paired_udp == a.paired_udp && v.profile.paired_udp == b.paired_udp,
+              "opt-in not restored");
+#ifdef NL_NATIVE_MOTION
+        ScreenTest surface(v, scenario);
+        const bool drop_first = scenario == "motion-first";
+        const bool late = scenario == "motion-delay";
+        const bool change = scenario == "motion-switch";
+        const bool frozen = scenario == "motion-frozen" || change;
+        const bool drop_ack = scenario == "motion-ack" || late;
+        static std::atomic<bool> hold;
+        hold = frozen;
+        const bool repair =
+            scenario == "motion-repair" || scenario == "motion-lost" || drop_first || drop_ack || frozen;
+        static std::atomic<int> frames_sent{}, requests{}, acknowledgments{}, suppressed{};
+        static std::atomic<Clock::time_point> first_tx, first_seen, second_tx;
+        if (repair) {
+            synthetic_wire = [drop = scenario == "motion-lost", drop_first, drop_ack,
+                              late](string_view& packet) {
+                if (packet.front() == 'V') {
+                    auto frame = ++frames_sent;
+                    if (frame == 1) {
+                        first_tx = Clock::now();
+                        if (drop_first)
+                            return false;
+                        if (!drop_ack && !hold)
+                            packet = "V"; // corrupted first IDR on an otherwise still desktop
+                    } else if (frame == 2)
+                        second_tx = Clock::now();
+                } else if (packet.front() == 'J') {
+                    auto kind = str(parse(packet.substr(1)), "kind");
+                    if (kind == "seen") {
+                        if (++acknowledgments == 1)
+                            first_seen = Clock::now();
+                        if (hold || (drop_ack &&
+                                     (late ? Clock::now() - first_tx.load() < 6s : acknowledgments == 1))) {
+                            ++suppressed;
+                            return false;
+                        }
+                    } else if (kind == "keyframe" && ++requests == 1 && drop)
+                        return false;
+                }
+                return true;
+            };
+        }
+        v.ask(a.id);
+        wait("motion desktop", [&] { return viewer.starts && viewer.frames && h.direct() && v.direct(); });
+        check(h.same_account() && !host.invites && v.controlling, "motion call permission");
+        if (frozen) {
+            // A permanently unresponsive viewer must still trigger the existing
+            // retry. Restore ACKs on the new path and require a fresh picture.
+            auto start = first_tx.load();
+            wait("stalled viewer", [&] {
+                check(Clock::now() - start < 16s, "unbounded retries without an ACK");
+                return !h.direct();
+            });
+            std::cout << "viewer retry ms=" << motion::ms(Clock::now() - start)
+                      << " packets=" << frames_sent.load() << " suppressed=" << suppressed.load()
+                      << std::endl;
+            check(Clock::now() - start >= 10s && suppressed >= 2 && frames_sent <= 7, "video retry budget");
+            if (change)
+                check(SetEnvironmentVariableA("NESTLINK_FIXTURE_LAN", nullptr), "simulate loss of LAN");
+            hold = false;
+            auto retry = Clock::now();
+            auto frames = viewer.frames;
+            wait("reconnected viewer", [&] {
+                return h.direct() && v.direct() && viewer.frames > frames && acknowledgments > suppressed;
+            });
+            std::cout << "recovery ms=" << motion::ms(Clock::now() - retry) << std::endl;
+        } else if (repair) {
+            auto start = first_tx.load();
+            auto online = [&] {
+                check(h.direct() && v.direct() && v.controlling, "lost healthy desktop path");
+            };
+            if (drop_ack) {
+                check(suppressed >= 1, "first frame ACK was not intercepted");
+                if (late) {
+                    wait("slow viewer", [&] {
+                        online();
+                        return Clock::now() - start >= 6100ms;
+                    });
+                }
+                // The next real change should be drawn without waiting for a
+                // separate retransmission of frame one's cumulative ACK.
+                surface.move_once();
+                wait("cumulative ACK", [&] {
+                    online();
+                    surface.paint();
+                    return acknowledgments > suppressed && surface.latest_frame == 1;
+                });
+            }
+            auto elapsed = motion::ms(Clock::now() - start);
+            std::cout << "still recovery ms=" << elapsed << " packets=" << frames_sent.load()
+                      << " requests=" << requests.load() << " acks=" << acknowledgments.load()
+                      << " suppressed=" << suppressed.load()
+                      << " first_seen_ms=" << motion::ms(first_seen.load() - start)
+                      << " second_tx_ms=" << motion::ms(second_tx.load() - start) << std::endl;
+            check(frames_sent >= 2 && acknowledgments > suppressed && viewer.starts == 1,
+                  "incomplete desktop repair");
+            if (!drop_ack)
+                check(elapsed < 2400 && (drop_first || requests >= (scenario == "motion-lost" ? 2 : 1)),
+                      "delayed still frame repair");
+        } else {
+            surface.run(h, v, [&] {
+                host.pump();
+                viewer.pump();
+            });
+        }
+        h.permission(false);
+        wait("motion revoked", [&] { return !v.controlling; });
+        auto before = applied;
+        v.input({{"kind", "move"}, {"x", 100}, {"y", 100}});
+        h.end();
+        wait("motion end", idle);
+        check(applied == before, "revoked pointer");
+#else
+        send_video = true;
+        const bool assist = scenario.starts_with("assist");
+        if (assist) {
+            h.tell({{"op", "assist"}, {"enabled", true}});
+            wait("one-time code", [&] { return !h.assist_code.empty(); });
+            v.ask("", h.assist_code);
+            wait("explicit acceptance", [&] { return h.call == CallState::invited; });
+            check(!h.direct() && !h.same_account() && h.temporary && !viewer.frames, "premature assist");
+            h.answer(scenario != "assist-denied", false);
+        } else
+            v.ask(a.id);
+        if (scenario == "assist-denied") {
+            wait("denied", idle);
+            check(viewer.error == "denied" && !viewer.frames && !applied && host.invites == 1,
+                  "declined assistance opened");
+        } else {
+            wait("authenticated", [&] { return h.hosting() && v.call == CallState::viewing; });
+            const auto call_id = h.sid;
+            auto first = Clock::now();
+            if (scenario == "decline") {
+                wait("ready", [&] { return viewer.starting && host.starting; });
+                check(v.set_ice(b.ice_policy, b.stun_server, false), "disable while negotiating");
+            }
+            if (scenario == "churn" || scenario == "manual" || scenario == "quiet") {
+                wait("measuring", [&] { return v.measuring(); });
+                if (scenario == "churn")
+                    check(SetEnvironmentVariableA("NESTLINK_FIXTURE_IPV6", "1"), "fixture change");
+                else if (scenario == "quiet")
+                    check(SetEnvironmentVariableA("NESTLINK_FIXTURE_UNREADABLE", "1"),
+                          "missing adapter snapshot");
+                else
+                    v.retry_direct();
+            }
+            if (scenario == "mid-decline") {
+                wait("measuring", [&] { return h.measuring() && v.measuring(); });
+                const auto change = Clock::now();
+                wait("control block", [&] { return Clock::now() - change >= 300ms; });
+                check(h.set_ice(a.ice_policy, a.stun_server, false), "stop probing");
+                wait("stopped probing", [&] { return !h.measuring() && !v.measuring(); });
+            }
+            if (scenario == "cancel") {
+                wait("cancel", [&] { return h.measuring(); });
+                h.end();
+                wait("cancelled", idle);
+                check(!host.invites && !viewer.frames && !applied, "media before a verified path");
+            } else {
+                wait("desktop",
+                     [&] { return viewer.starts == 1 && seen_video == 6 && viewer.frames == 4; });
+                auto opened = Clock::now();
+                std::cout << "desktop ms="
+                          << std::chrono::duration_cast<std::chrono::milliseconds>(opened - first).count()
+                          << std::endl;
+                if (scenario == "late-ordinary")
+                    check(!v.measuring() && !h.measuring() && opened - first < 12s,
+                          "ordinary path was delayed");
+                if (scenario == "decline" || scenario == "mid-decline")
+                    check(opened - first < 32s, "peer waited for a cancelled upgrade");
+                const auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
+                check(h.direct() && v.direct(), "direct desktop");
+                if (assist) {
+                    check(!v.controlling && v.temporary && !h.same_account() && host.invites == 1,
+                          "temporary viewer gained control");
+                    v.input(key);
+                    h.permission(true);
+                    wait("explicit grant", [&] { return v.controlling; });
+                    check(!applied, "input before grant");
+                } else
+                    check(v.controlling && h.same_account() && !host.invites, "same account desktop");
+                v.input(key);
+                wait("input", [&] { return applied == 1; });
+                const auto prior = last_grant;
+                check(hex_id(prior), "missing grant");
+                if (scenario == "recovery" || scenario == "rebuild-loss" || scenario == "resume" ||
+                    scenario == "readonly" || scenario == "sustain" || scenario == "outage") {
+                    const bool restricted =
+                        scenario == "readonly" || scenario == "sustain" || scenario == "outage";
+                    if (restricted) {
+                        h.permission(false);
+                        wait("restricted", [&] { return !v.controlling; });
+                    }
+                    seen_video = 0;
+                    sustained = scenario == "sustain";
+                    send_video = true;
+                    auto outage = Clock::now();
+                    if (scenario == "resume") {
+                        std::cout << "RESUME" << std::endl;
+                        v.suspend();
+                    } else if (scenario == "outage") {
+                        std::cout << "OUTAGE" << std::endl;
+                    } else {
+                        std::cout << "CUT" << std::endl;
+                    }
+                    wait("lost", [&] { return !h.direct() && !v.direct(); });
+                    v.input(key);
+                    wait("recovered",
+                         [&] { return h.direct() && v.direct() && viewer.frames >= 8 && seen_video >= 6; });
+                    std::cout << "recovery ms="
+                              << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
+                                                                                       outage)
+                                     .count()
+                              << std::endl;
+                    check(h.sid == call_id && v.sid == call_id && !host.invites && applied == 1,
+                          "call ownership");
+                    if (scenario == "outage")
+                        check(viewer.connections >= 2 && viewer.resumes && host.resumes,
+                              "WSS did not restart");
+                    if (restricted) {
+                        check(!v.controlling, "recovery widened view-only access");
+                        v.input(key);
+                        h.permission(true);
+                        wait("local regrant", [&] { return v.controlling; });
+                        check(applied == 1, "input without regrant");
+                    }
+                    v.input(key);
+                    wait("fresh input", [&] { return applied == 2; });
+                    check(last_grant != prior && hex_id(last_grant), "stale grant");
+                }
+                h.permission(false);
+                wait("revoked", [&] { return !v.controlling; });
+                const auto before = applied;
+                v.input(key);
+                if (sustained) {
+                    wait("sustained playback", [&] {
+                        check(h.direct() && v.direct() && h.sid == call_id && !v.controlling &&
+                                  applied == before,
+                              "interrupted or widened view-only session");
+                        return last_synthetic > 0 && seen_video == last_synthetic;
+                    });
+                    auto span = std::chrono::duration_cast<std::chrono::milliseconds>(viewer.last_frame -
+                                                                                      viewer.first_frame);
+                    std::cout << "post-recovery frames=" << viewer.frames - 4 << " span ms=" << span.count()
+                              << " max gap ms=" << viewer.worst_gap.count() << " latest ack=" << seen_video
+                              << std::endl;
+                    check(span >= 60s && viewer.frames > 400, "sustained native playback");
+                }
+                h.end();
+                wait("end", idle);
+                check(applied == before, "revoked input");
+                if (scenario.starts_with("remember")) {
+                    check(!h.profile.recent->entries.empty() && !v.profile.recent->entries.empty(),
+                          "missing path history");
+                    seen_video = 0;
+                    send_video = true;
+                    const auto again = Clock::now();
+                    v.ask(a.id);
+                    wait("second desktop",
+                         [&] { return viewer.starts == 2 && viewer.frames == 8 && seen_video == 6; });
+                    std::cout << "new call desktop ms="
+                              << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - again)
+                                     .count()
+                              << std::endl;
+                    check(h.sid != call_id && h.direct() && v.direct() && !host.invites,
+                          "new call identity");
+                    v.input(key);
+                    wait("new grant", [&] { return applied == before + 1; });
+                    check(last_grant != prior && hex_id(last_grant), "call reused input grant");
+                    h.end();
+                    wait("second end", idle);
+                }
+            }
+        }
+#endif
+        h.tell({{"op", "revoke"}, {"id", b.id}});
+        wait("removed", [&] { return !v.signed_in(); });
+        h.tell({{"op", "revoke"}, {"id", a.id}});
+        wait("cleanup", [&] { return !h.signed_in(); });
+        std::cout << "PASS native " << scenario << " frames=" << viewer.frames << " input=" << applied
+                  << " prompts=" << host.invites << std::endl;
+        return;
+    }
+#endif
+    h.set_lock_access(true);
+    wait("attach from unlocked session", [&] { return h.console_ready(); });
+    send_video = true;
+    v.ask(a.id);
+    wait("first same-account connection", [&] { return host.starts == 1 && viewer.starts == 1; });
+    check(v.controlling && h.same_account() && !host.invites, "same-account connection prompted");
+    check(!h.fingerprint().empty() && h.fingerprint() == v.fingerprint(), "safety number");
+    h.permission(false);
+    wait("view only", [&] { return !v.controlling; });
+    wait("native H.264 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
+    wait("native direct", [&] { return h.direct() && v.direct(); });
+    auto unchanged = v.sid;
+    check(!v.set_ice("relay", ""), "relay paths are not supported");
+    check(v.set_ice("missing", ""), "switch to unavailable adapter");
+    wait("live opt-out", [&] { return !h.direct() && !v.direct() && !h.can_retry_direct(); });
+#ifdef NL_DIRECT_LOOPBACK
+    check(v.set_ice(b.ice_policy, b.stun_server, true), "enable loopback");
+#else
+    check(v.set_ice("system", ""), "enable direct");
+#endif
+    wait("live opt-in", [&] { return h.direct() && v.direct(); });
+    check(unchanged == v.sid && host.invites == 0 && !v.controlling, "route change widened access");
+    std::cout << "PASS: native H.264 playback, missing frame repair and live route changes\n";
+    auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
+    v.input(key);
+    unlocked = false;
+    h.desktop_changed();
+    wait("same account view-only lock", [&] { return v.locked && v.desktop == "locked"; });
+    check(h.console_ready() && !v.controlling && !console_inputs, "view only reached console");
+    unlocked = true;
+    h.desktop_changed();
+    wait("return to view only", [&] { return !v.locked && !v.controlling; });
+    h.permission(true);
+    wait("control granted", [&] { return v.controlling; });
+    v.input(key);
+    wait("one input", [&] { return applied == 1; });
+    secure = true;
+    h.desktop_changed();
+    wait("secure desktop", [&] { return v.locked && v.desktop == "secure"; });
+    v.input(key);
+    check(console_inputs == 0, "secure desktop granted logon access");
+    secure = false;
+    unlocked = false;
+    h.desktop_changed();
+    wait("lock during same-account session", [&] { return !v.locked && v.desktop == "console"; });
+    v.input(key);
+    wait("lock screen input", [&] { return console_inputs == 1; });
+    check(hex_id(console_grant) && console_grant != last_grant && applied == 1, "lock isolation");
+    auto old_console_grant = console_grant;
+    broker_ok = false;
+    wait("service loss", [&] { return v.locked && v.lock_reason == "service" && !h.console_ready(); });
+    v.input(key);
+    check(console_inputs == 1, "retained permission after service loss");
+    broker_ok = true;
+    wait("restore prior session approval while locked",
+         [&] { return h.console_ready() && !v.locked && v.desktop == "console"; });
+    v.input(key);
+    wait("fresh grant after service recovery", [&] { return console_inputs == 2; });
+    check(!console_grant.empty() && old_console_grant != console_grant, "old grant after service restart");
+    unlocked = true;
+    h.desktop_changed();
+    h.set_lock_access(false);
+    wait("restored control", [&] { return !v.locked && v.desktop.empty(); });
+    h.permission(false);
+    wait("control revoked", [&] { return !v.controlling; });
+    v.input(key);
+    v.end();
+    wait("end", idle);
+    check(applied == 1, "input after revocation");
+
+    v.ask(a.id);
+    wait("auto connect", [&] { return host.starts == 2 && viewer.starts == 2; });
+    check(v.controlling && !host.invites, "new same-account connection");
+    h.permission(false);
+    wait("restrict before reconnect", [&] { return !v.controlling; });
+    auto id = v.sid;
+    v.suspend();
+    wait("same authorized session", [&] { return host.resumes == 1 && viewer.resumes == 1; });
+    check(v.sid == id && !v.controlling && host.invites == 0, "recover without widening");
+    h.allow(false);
+    wait("pause closes the session", idle);
+    check(!Profile::load().allow, "pause not persisted");
+    h.allow(true);
+    wait("enabled again", [&] {
+        for (auto& row : v.state["devices"])
+            if (str(row, "id") == a.id)
+                return flag(row, "allow");
+        return false;
+    });
+    v.ask(a.id);
+    wait("new full grant", [&] { return viewer.starts == 4 && v.controlling; });
+    v.input(key);
+    wait("first input in fresh call", [&] { return applied == 2; });
+    const string old_grant = last_grant;
+    check(hex_id(old_grant), "missing input grant");
+    unlocked = false;
+    h.desktop_changed();
+    wait("paused by lock", [&] { return v.locked; });
+    check(v.desktop == "locked" && !h.console_ready(), "lock access must be opt-in");
+    v.input(key);
+    unlocked = true;
+    h.desktop_changed();
+    wait("continue after lock", [&] { return !v.locked; });
+    check(applied == 2 && v.call == CallState::viewing, "lock preserves call without input");
+    v.input(key);
+    wait("input after unlock", [&] { return applied == 3; });
+    check(hex_id(last_grant) && last_grant != old_grant, "reused input grant after lock");
+    const string unlocked_grant = last_grant, active_call = v.sid;
+    h.suspend();
+    wait("resume with control", [&] { return host.resumes == 2 && viewer.resumes == 2; });
+    check(v.sid == active_call && v.controlling && host.invites == 0, "resume with existing permission");
+    v.input(key);
+    wait("input after resume", [&] { return applied == 4; });
+    check(hex_id(last_grant) && last_grant != unlocked_grant, "reused input grant after interruption");
+    h.suspend();
+    wait("host disconnected", [&] { return v.call == CallState::recovering; });
+    v.end();
+    wait("end on viewer while host was offline", [&] { return h.online() && idle(); });
+    check(host.error == "expired_call", "stale call should close on reconnect");
+    host.error.clear();
+    h.set_lock_access(true);
+    wait("re-attach after unlocking", [&] { return h.console_ready(); });
+    attached = false;
+    h.desktop_changed();
+    check(!h.console_ready(), "permit survived user switch");
+    attached = true;
+    h.desktop_changed();
+    wait("return to signed-in console", [&] { return h.console_ready(); });
+    unlocked = false;
+    h.desktop_changed();
+    auto ready_locked = [&] {
+        for (auto& d : v.state["devices"])
+            if (str(d, "id") == a.id)
+                return flag(d, "online") && flag(d, "locked") && str(d, "lockState") == "ready";
+        return false;
+    };
+    wait("advertised lock", ready_locked);
+    h.suspend();
+    check(!h.online() && h.console_ready(), "transport loss revoked console approval");
+    wait("locked host reconnected", [&] { return h.online() && h.console_ready() && ready_locked(); });
+    v.ask(a.id);
+    wait("trusted locked connection",
+         [&] { return viewer.starts == 6 && !v.locked && v.desktop == "console"; });
+    check(host.invites == 0 && v.controlling, "no unattended grant");
+    h.allow(false);
+    wait("pause all", idle);
+    check(!h.console_ready(), "permit survived disabling remote access");
+    unlocked = true;
+    h.desktop_changed();
+    h.allow(true);
+    h.tell({{"op", "assist"}, {"enabled", true}});
+    wait("assistance code", [&] { return !h.assist_code.empty(); });
+    auto code = h.assist_code;
+    v.ask("", code);
+    wait("temporary consent", [&] { return h.call == CallState::invited; });
+    check(!h.same_account() && h.temporary && h.assist_code.empty(), "one time consent");
+    h.answer(true, false);
+    wait("temporary view", [&] { return viewer.starts == 7; });
+    check(!v.controlling && !h.same_account() && host.invites == 1, "temporary trust");
+    h.permission(true);
+    wait("temporary operator", [&] { return v.controlling && v.temporary; });
+    wait("local permission restored", [&] { return h.console_ready(); });
+    unlocked = false;
+    h.desktop_changed();
+    wait("temporary sessions cannot operate lock", [&] { return v.locked && v.desktop == "locked"; });
+    v.input(key);
+    check(console_inputs == 2, "temporary session reached console");
+    unlocked = true;
+    h.desktop_changed();
+    wait("temporary access resumed", [&] { return !v.locked && v.controlling; });
+    v.suspend();
+    v.end();
+    wait("cancel while offline", [&] { return v.online() && idle(); });
+    check(viewer.resumes == 2, "resurrected ended session");
+    v.ask("", code);
+    wait("spent code", idle);
+    check(viewer.error == "assist", "spent code reused");
+    h.tell({{"op", "assist"}, {"enabled", true}});
+    wait("fresh assistance code", [&] { return !h.assist_code.empty(); });
+    v.ask("", h.assist_code);
+    wait("assistance requires consent", [&] { return h.call == CallState::invited; });
+    h.answer(false);
+    wait("declined", idle);
+    check(viewer.error == "denied", "declined assistance");
+    h.tell({{"op", "history"}});
+    wait("history", [&] { return host.history.size() >= 5; });
+    check(number(host.history[0], "temporary") == 1 && !host.history[0]["ended"].is_null(), "audit");
+    h.tell({{"op", "revoke"}, {"id", b.id}});
+    wait("removed", [&] { return !v.signed_in(); });
+    h.tell({{"op", "revoke"}, {"id", a.id}});
+    wait("cleanup", [&] { return !h.signed_in(); });
+    check(!h.console_ready(), "permit survived sign out");
+    std::cout << "PASS: two Windows runtimes, consent, input grants, recovery, simulated lock, opt-in, "
+                 "one-time assistance, history and removal\n";
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    bool measure_idle = argc == 2 && string_view(argv[1]) == "--idle";
+    if (argc != 1 && !measure_idle)
+        return 2;
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data))
+        return 1;
+    try {
+        Com com;
+        TemporaryUser test;
+        wchar_t url[512]{}, password[512]{};
+        check(GetEnvironmentVariableW(L"NESTLINK_TEST_URL", url, 512) &&
+                  GetEnvironmentVariableW(L"NESTLINK_TEST_PASSWORD", password, 512),
+              "test URL and password required");
+        run(utf8(url), utf8(password), measure_idle);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << std::endl;
+        return 1;
+    }
+    WSACleanup();
+}
