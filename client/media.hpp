@@ -58,6 +58,8 @@ class Host {
     RECT active{};
     std::shared_ptr<ConsoleView> source;
     std::atomic<int> selected{};
+    std::atomic<bool> hevc{};
+    int requested_fps{default_video_rate}, requested_mbps{default_video_mbps};
     std::atomic<bool> paused{}, client_cursor{}, capture_lost{};
 
 public:
@@ -72,6 +74,24 @@ public:
     void draw_client_cursor(bool value) { client_cursor = value; }
 
     void ack(int frame);
+
+    void request_hevc(bool enabled) {
+        if (hevc.exchange(enabled) && !enabled)
+            keyframe();
+    }
+
+    void request_video(int fps, int mbps) {
+        if (!video_rate(fps) || !video_bitrate(mbps))
+            return;
+        std::lock_guard lock(mutex);
+        if (requested_fps == fps && requested_mbps == mbps)
+            return;
+        requested_fps = fps;
+        requested_mbps = mbps;
+        // Coalesce changes and refresh a still desktop at its new quality.
+        repair_pending = true;
+        changed.notify_one();
+    }
 
     void on_input() {
         input_pending = true;

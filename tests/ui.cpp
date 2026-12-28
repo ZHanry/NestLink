@@ -67,6 +67,8 @@ struct ScreenTest {
         check(action == "select", "switch monitor click");
         click(v.tools.transfer);
         check(action == "share", "transfer click");
+        click(v.tools.rate);
+        check(action == "rate_menu", "video settings click");
         click(v.tools.quality);
         check(action == "quality", "quality click");
         auto wheel = [&](int x, int y) {
@@ -127,7 +129,12 @@ struct ScreenTest {
         v.full = false;
         v.sync(false, false, false, L"直连 · 5 ms", 0, 2, L"传递");
         v.paint(dc);
-        check(v.tools.monitor.w && v.tools.transfer.x >= 178 + 42 + 8, "mode clipped in a small viewer");
+        check(v.tools.monitor.w && v.tools.rate.x > v.tools.quality.x + v.tools.quality.w &&
+                  v.tools.transfer.x > v.tools.rate.x + v.tools.rate.w, "toolbar overlap in a small viewer");
+        draw("viewer-narrow");
+        v.sync(false, true, false, L"直连", 0, 1, L"传递", "secure");
+        v.paint(dc);
+        check(!v.tools.rate.w && !v.tools.transfer.w, "media controls on a protected desktop");
         v.close();
         SelectObject(dc, previous);
         DeleteObject(dib);
@@ -426,8 +433,14 @@ struct ScreenTest {
         };
         check(clickable("startup") == 1 && clickable("connection") == 1 && !clickable("lock_access"),
               "unexpected account settings controls");
+        check(clickable("share_clipboard") == 1 && runtime.profile.share_clipboard,
+              "default clipboard preference");
+        app.command("share_clipboard");
+        check(!runtime.profile.share_clipboard, "disable clipboard sharing");
         runtime.profile.allow = false;
         render("settings-paused", 772, 536);
+        app.command("share_clipboard");
+        check(runtime.profile.share_clipboard, "clipboard preference after pause");
         check(!clickable("lock_access"), "unexpected lock setting while paused");
         runtime.profile.allow = true;
         app.command("connection");
@@ -476,7 +489,9 @@ struct ScreenTest {
         render("quality-details", 772, 536);
         auto enhanced = quality_rows({{"enhanced", true}}, Json::object(), false, true, "direct", false);
         check(enhanced.at(6).second.starts_with(L"智能直连") &&
-                  enhanced.at(8).second.find(L"原端口") != wstring::npos,
+                  std::any_of(enhanced.begin(), enhanced.end(), [](const auto& row) {
+                      return row.first == L"STUN 探测" && row.second.find(L"原端口") != wstring::npos;
+                  }),
               "verified path is visible even without counters");
         check(app.modal == Modal::quality &&
                   std::any_of(app.hits.begin(), app.hits.end(),

@@ -244,6 +244,7 @@ def browser(ws):
         send(ws, "answer", sid=sid, accept=True, control=True, nonce=secrets.token_hex(16))
         channel = Channel(identity, host_id, receive(ws, "start"))
         channel.connect(tab, ws)
+        assert (channel.hello["fps"], channel.hello["mbps"]) == (60, 14) and not channel.hello.get("hevc")
         initial_grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False, desktop="console", grant=initial_grant))
         # A real, self-contained Annex B IDR. Native/browser tests separately
@@ -277,14 +278,58 @@ def browser(ws):
         assert channel.event("seen")["frame"] == 1
         assert tab.locator("#transfer").is_disabled() and tab.locator("#monitor").is_hidden()
         assert tab.evaluate("inputGrant") == initial_grant
+        assert tab.locator("#video-quality").is_disabled() and tab.locator("#frame-rate").is_disabled()
         send(ws, "allow", enabled=True, locked=False, desktop="", lockState="ready")
         grant = secrets.token_hex(8)
-        channel.send(dict(kind="rights", control=True, locked=False, grant=grant, first=2))
+        channel.send(dict(kind="rights", control=True, locked=False, grant=grant, first=2, peerIp="203.0.113.71"))
         channel.send(dict(kind="display", count=2, screen=0, first=2))
         channel.send(video(2, 0))
         tab.get_by_text("640 × 360").wait_for()
         assert channel.event("seen")["frame"] == 2
         assert tab.locator("#screen").evaluate("c => getComputedStyle(c).cursor") == "default"
+        quality = tab.locator("#video-quality")
+        fps = tab.locator("#frame-rate")
+        assert quality.input_value() == "14" and fps.input_value() == "60"
+        assert quality.locator("option").all_text_contents() == ["高清（8M）", "超清（14M）", "原画（30M）"]
+        for mbps in [8, 14, 30]:
+            quality.select_option(str(mbps))
+            assert channel.event("video") == {"kind": "video", "fps": 60, "mbps": mbps}
+        for rate in [30, 60, 90, 120, 144]:
+            fps.select_option(str(rate))
+            assert channel.event("video") == {"kind": "video", "fps": rate, "mbps": 30}
+        tab.locator("#quality").click()
+        assert tab.evaluate("""() => {
+            const route = channel.active;
+            const saved = route.remoteIp;
+            route.remoteIp = displayIp("2001:0db8::73");
+            drawQuality();
+            const panel = document.querySelector('#quality-addresses').textContent;
+            // Intercept the copy action itself. Never touch the local system clipboard.
+            let report = "";
+            const original = copy;
+            try {
+              copy = message => { report = message; };
+              document.getElementById('quality-copy').click();
+            } finally {
+              route.remoteIp = saved;
+              copy = original;
+            }
+            return panel.includes("控制端 IP203.0.113.71") && panel.includes("被控端 IP2001:db8::73") &&
+                report.includes("144 FPS") && report.includes("原画 30M") &&
+                !report.includes("203.0.113.71") && !report.includes("2001:db8::73") &&
+                ["", "host.local", "198.18.0.1", "1.2.3.4:99", "127.0.0.1%2", "::", "::ffff:10.0.0.1",
+                 "ff02::1", "01.1.1.1", "0.0.0.0"].every(value => !displayIp(value));
+        }""")
+        for w, h in [(320, 680), (376, 710), (844, 390), (1152, 704)]:
+            tab.set_viewport_size(dict(width=w, height=h))
+            assert tab.locator(".viewer-bar").evaluate("""bar => bar.scrollWidth <= innerWidth &&
+                [...bar.querySelectorAll("select,button")].every(el =>
+                    el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0)""")
+            assert tab.locator("#quality-panel").evaluate("panel => panel.scrollWidth <= panel.clientWidth")
+            if os.getenv("NESTLINK_PREVIEW"):
+                tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-quality-{w}.png", animations="disabled")
+        tab.locator("#quality-close").click()
+        assert not tab.locator("#quality-addresses").text_content()
         tab.locator('[data-action="full"]').click()
         tab.wait_for_function("document.fullscreenElement === document.getElementById('viewer')")
         tab.locator(".viewer-bar").wait_for(state="hidden")
@@ -342,6 +387,27 @@ def browser(ws):
                 break
         assert clear[1:17]==offer["id"].encode() and clear[17:21]==bytes(4) and clear[21:].decode()=="传递测试 123"
         channel.send(dict(kind="receipt",id=offer["id"],offset=offer["size"]))
+        tab.get_by_role("button", name="传递", exact=True).click()
+        tab.locator("textarea").evaluate("""field => {
+          const data = new DataTransfer();
+          data.items.add(new File([new Uint8Array([9, 0, 7, 255])], "粘贴测试.bin"));
+          field.dispatchEvent(new ClipboardEvent("paste", {clipboardData: data, cancelable: true}));
+        }""")
+        assert tab.evaluate("!exchange")
+        tab.get_by_role("button", name="发送文件", exact=True).click()
+        offered = channel.event("offer")
+        assert offered["type"] == "file" and offered["size"] == 4 and offered["name"] == "粘贴测试.bin"
+        channel.send(dict(kind="accept", id=offered["id"]))
+        while True:
+            payload = channel.read()
+            if payload.startswith(b"B"):
+                break
+        assert payload[1:17] == offered["id"].encode() and payload[17:] == bytes([0, 0, 0, 0, 9, 0, 7, 255])
+        channel.send(dict(kind="receipt", id=offered["id"], offset=4))
+        expect(tab.locator("#transfer")).to_have_text("传递")
+        denied = secrets.token_hex(8)
+        channel.send(dict(kind="offer", id=denied, type="file", size=1, name="NUL.txt"))
+        assert channel.event("cancel")["id"] == denied
         data=os.urandom(70400)
         file_id=secrets.token_hex(8)
         channel.send(dict(kind="offer",id=file_id,name="fixture.bin",size=len(data),type="file"))
@@ -370,7 +436,7 @@ def browser(ws):
         assert abs(event["x"] - 32768) < 400 and abs(event["y"] - 32768) < 400
         channel.send(dict(kind="rights", control=True, locked=True, desktop="secure"))
         tab.get_by_text("请在对方电脑完成系统确认", exact=False).wait_for()
-        assert tab.locator("#transfer").is_disabled()
+        assert tab.locator("#transfer").is_disabled() and quality.is_disabled() and fps.is_disabled()
         login_grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False,
                                   desktop="console", grant=login_grant, first=4))
@@ -401,7 +467,9 @@ def browser(ws):
             raise AssertionError("unlock resume")
         # Cut the viewer's control link, keep its tab and host running, then require a fresh
         # encrypted proof and another picture on the original session.
+        tab.locator("#quality").click()
         tab.evaluate("socket.close()")
+        expect(tab.locator("#quality-addresses")).to_be_empty()
         interrupted = receive(ws, "suspended")
         assert interrupted["sid"] == sid
         send(ws, "resume", sid=sid, nonce=secrets.token_hex(16), control=False)
@@ -410,6 +478,7 @@ def browser(ws):
         old = channel
         channel = Channel(identity, host_id, restarted)
         channel.connect(tab, ws)
+        assert (channel.hello["fps"], channel.hello["mbps"]) == (144, 30)
         old.send(dict(kind="rights", control=True, locked=False, grant=grant))
         channel.send(dict(kind="rights", control=False, locked=False))
         channel.send(video(1, 0))

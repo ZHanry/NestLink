@@ -7,11 +7,12 @@ namespace nl::win {
 constexpr int file_limit = 128 * 1024 * 1024;
 constexpr int text_limit = 64 * 1024;
 
-// Exactly one transfer per call. No path is ever taken from the other machine.
-// The caller picks both the source and destination in native dialogs.
+// A transfer carries one manual item or one member of a clipboard batch.
+// Paths always come from the local file dialog or the local staging area.
 class Transfer {
     Handle file;
     wstring partial, destination;
+    std::optional<FILE_BASIC_INFO> original;
     string text;
     int offset{}, confirmed{};
     std::map<int, string> blocks;
@@ -27,7 +28,8 @@ public:
     Clock::time_point deadline{};
     ~Transfer();
     static std::shared_ptr<Transfer> offer(const Json& j);
-    static std::shared_ptr<Transfer> send_file(const wstring& path);
+    static std::shared_ptr<Transfer> send_file(const wstring& path, bool automatic = false);
+    bool unchanged() const;
     static std::shared_ptr<Transfer> send_text(string content);
     bool accept(const wstring& path);
     bool reply(int received, const std::function<bool(string)>& send);

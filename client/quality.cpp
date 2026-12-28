@@ -33,8 +33,8 @@ wstring candidates(const Json& stats, const char* key) {
 }
 } // namespace
 
-// Clipboard and drawing use the same whitelist. The peer may supply arbitrary
-// JSON, including candidate lines, ICE credentials and device identifiers.
+// No addresses here. The peer may supply arbitrary JSON, including candidate
+// lines, ICE credentials and device identifiers.
 QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase,
                          bool copy) {
     static const Labels stages{{"waiting", L"等待对方"},       {"gathering", L"收集候选"},
@@ -70,9 +70,21 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     if (auto round = number(host, "attempt", number(host, "round")); round > 0 && round <= 1000000)
         transport += L"  ·  第 " + std::to_wstring(round) + L" 轮";
     auto kbps = number(viewer, "kbps");
+    const auto width = number(viewer, "width"), height = number(viewer, "height");
+    const auto limit = number(viewer, "targetFps");
+    wstring format = width > 0 && height > 0 && width <= int(max_video_edge) && height <= int(max_video_edge) &&
+                             width * height <= int(max_video_pixels)
+                         ? std::to_wstring(width) + L" × " + std::to_wstring(height)
+                         : L"—";
+    const auto mbps = number(viewer, "mbps");
+    if (video_bitrate(mbps))
+        format += L" · " + video_tier(mbps) + L" " + std::to_wstring(mbps) + L"M";
+    if (video_rate(limit))
+        format += L" · 上限 " + std::to_wstring(limit) + L" FPS";
     wstring codec = L"—";
     if (viewer.contains("hardware") && viewer["hardware"].is_boolean()) {
-        codec = flag(viewer, "hardware") ? L"H.264 硬件编码" : L"H.264 软件编码";
+        codec = !web && flag(viewer, "hevc") ? L"H.265" : L"H.264";
+        codec += flag(viewer, "hardware") ? L" 硬件编码" : L" 软件编码";
         codec += web ? flag(viewer, "software") ? L" / WebCodecs 优先软件" : L" / WebCodecs 自动"
                      : L" / Media Foundation";
     }
@@ -173,8 +185,10 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
         {L"最近失败", failure},
         {L"编码 / 解码", codec},
         {L"屏幕采集", label(capture, str(host, "capture"))}};
-    if (!copy)
+    if (!copy) {
+        rows.emplace(rows.begin() + 7, L"传输画面", format);
         return rows;
+    }
     static const Labels smart{{"off", L"额外探测已关闭或不适用"},
                               {"waiting", L"等待协商"},
                               {"available", L"可用"},
@@ -214,6 +228,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     };
     rows.emplace_back(L"控制端智能直连", strategy(viewer));
     rows.emplace_back(L"被控端智能直连", strategy(host));
+    rows.emplace_back(L"传输画面", format);
     auto describe = [&](const Json& side, const wchar_t* role) {
         auto paths = side.find("paths");
         if (paths == side.end() || !paths->is_array() || paths->size() > 3)
@@ -277,8 +292,20 @@ QualityRows Runtime::quality(bool copy) const {
     auto channel = remote.load();
     auto local = channel ? channel->diagnostics() : Json{};
     const auto& other = channel ? channel->peer_info() : Json{};
-    return quality_rows(as_host ? local : other, as_host ? other : local, web_peer, direct(),
-                        channel ? channel->phase() : "waiting", copy);
+    auto rows = quality_rows(as_host ? local : other, as_host ? other : local, web_peer, direct(),
+                             channel ? channel->phase() : "waiting", copy);
+    if (!copy) {
+        // The address the peer sees can differ from our local candidate behind NAT.
+        // Only render this echo for the current direct path, never for a previous call.
+        const bool live = channel && verified && direct() && channel->direct();
+        auto [mine, peer_ip] = live ? channel->selected_ips() : std::pair<string,string>{};
+        const auto local_ip = live && !observed_ip.empty() ? wide(observed_ip)
+                             : !mine.empty() ? wide(mine) + L"（本地候选）" : L"—";
+        const auto other_ip = peer_ip.empty() ? L"—" : wide(peer_ip);
+        rows.emplace(rows.begin() + 8, L"控制端 IP", as_host ? other_ip : local_ip);
+        rows.emplace(rows.begin() + 9, L"被控端 IP", as_host ? local_ip : other_ip);
+    }
+    return rows;
 }
 
 string Runtime::route_phase() const {

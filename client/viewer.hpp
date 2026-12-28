@@ -10,11 +10,11 @@ class Viewer {
     RECT content{};
     WINDOWPLACEMENT restore{sizeof(WINDOWPLACEMENT)};
     bool full{}, drag{}, pending_move{}, control{true}, locked{}, recovering{};
-    int monitor{}, displays{1};
-    enum class Tool { none, quality, transfer, monitor, fullscreen, stop, retry };
+    int monitor{}, displays{1}, fps{default_video_rate}, mbps{default_video_mbps};
+    enum class Tool { none, quality, rate, transfer, monitor, fullscreen, stop, retry };
 
     struct Toolbar {
-        Box quality, transfer, monitor, fullscreen, stop, retry;
+        Box quality, rate, transfer, monitor, fullscreen, stop, retry;
         Tool at(float x, float y) const;
     } tools;
 
@@ -44,7 +44,8 @@ public:
     void show(Picture&& p);
     void pointer(int index);
     void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
-              const wstring& transfer, const string& state = {}, const string& phase = "direct");
+              const wstring& transfer, const string& state = {}, const string& phase = "direct",
+              int target_fps = default_video_rate, int target_mbps = default_video_mbps);
 
     const wstring& path() const { return route; }
 

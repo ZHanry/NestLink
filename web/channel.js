@@ -44,11 +44,30 @@ function stunAddress(value, endpoint) {
   return "stun:" + value + endpoint.slice(endpoint.lastIndexOf(":"));
 }
 
+// Only literal, selected unicast addresses may appear in the live panel.
+// Drop masked mDNS names, ports and proxy-generated addresses. Never use
+// these strings to connect, resolve DNS or build a diagnostic report.
+function displayIp(value) {
+  if (typeof value !== "string" || !value || value.length > 45 || /[^0-9a-fA-F:.]/.test(value)) return "";
+  if (value.includes(":")) {
+    try {
+      const ip = new URL("https://[" + value + "]/").hostname.slice(1, -1);
+      return ip === "::" || ip.startsWith("::ffff:") || ip.startsWith("ff") && ip.indexOf(":") === 4 ? "" : ip;
+    } catch { return ""; }
+  }
+  const parts = value.split(".");
+  if (parts.length !== 4 || parts.some(x => !/^(0|[1-9][0-9]{0,2})$/.test(x) || +x > 255)) return "";
+  const [a,b] = parts.map(Number);
+  return !a || a >= 224 || a === 198 && (b === 18 || b === 19) ? "" : value;
+}
+
 // The current page holds its own private key. No private key or content key is sent
 // to the server. The transcript includes fresh challenges on every reconnection.
 class SecureChannel {
   constructor(sid, forward, consume, fail, onPath) {
     this.sid = sid;
+    this.targetFps = 60;
+    this.mbps = 14;
     this.forward = forward;
     this.consume = consume;
     this.fail = fail;
@@ -198,7 +217,8 @@ class SecureChannel {
       const network = ["wifi", "ethernet", "vpn", "cellular"].includes(route?.network) ? route.network : "browser";
       this.signal({op: "status", info: {
         interface: network, hardware: this.video?.hardware, software: this.video?.software,
-        fps: Math.round(this.fps || 0),
+        fps: Math.round(this.fps || 0), targetFps: this.targetFps, mbps: this.mbps,
+        width: this.video?.width, height: this.video?.height,
         kbps: this.kbps || 0, local: [...(route?.local || [])].filter(Boolean),
         paths: this.pathStats(),
         stun: !this.stun || this.unsupported || this.stage === "disabled" ? "off"
@@ -263,7 +283,7 @@ class SecureChannel {
     this.direct = true;
     this.reason = "";
     this.update("direct");
-    this.tell({kind: "hello"});
+    this.tell({kind: "hello", fps: this.targetFps, mbps: this.mbps, peerIp: route.remoteIp || ""});
     route.stats();
   }
 
@@ -322,6 +342,7 @@ class SecureChannel {
 
   closeDirect() {
     this.direct = false;
+    this.observedIp = "";
     this.video?.reset();
     this.video = null;
     for (const route of this.routes.values()) route.close();
@@ -512,7 +533,11 @@ class DirectRoute {
       if (["host", "prflx", "srflx"].includes(local) && ["host", "prflx", "srflx"].includes(remote)) {
         this.pairLocal = local;
         this.pairRemote = remote;
-        const address = to?.address || selected?.remote?.address;
+        this.localIp = displayIp(from?.address) || displayIp(selected?.local?.address);
+        const address = displayIp(to?.address) || displayIp(selected?.remote?.address);
+        if (address !== this.remoteIp && this.owner.active === this && this.owner.direct)
+          this.owner.tell({kind: "peerIp", peerIp: address});
+        this.remoteIp = address;
         if (typeof address === "string") {
           if (address.includes(":")) this.family = 6;
           else if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) this.family = 4;

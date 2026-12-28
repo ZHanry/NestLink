@@ -210,6 +210,36 @@ void Window::event(const Json& j) {
                         command("retry_direct");
                     else if (kind == "share")
                         runtime.share_menu(viewer.owner());
+                    else if (kind == "rate_menu") {
+                        auto menu = CreatePopupMenu();
+                        if (!menu)
+                            return;
+                        auto owner = viewer.owner();
+                        const auto call = runtime.sid;
+                        // Keep quality commands distinct from the 30 FPS command.
+                        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"画质上限");
+                        for (int mbps : video_bitrates) {
+                            const auto caption = video_tier(mbps) + L"（" + std::to_wstring(mbps) + L"M）";
+                            AppendMenuW(menu, MF_STRING | (runtime.video_mbps() == mbps ? MF_CHECKED : 0),
+                                        1000 + mbps, caption.c_str());
+                        }
+                        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"帧率上限");
+                        for (int rate : video_rates)
+                            AppendMenuW(menu, MF_STRING | (runtime.video_fps() == rate ? MF_CHECKED : 0),
+                                        rate, (std::to_wstring(rate) + L" FPS").c_str());
+                        POINT pt{};
+                        GetCursorPos(&pt);
+                        const int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y,
+                                                        0, owner, nullptr);
+                        DestroyMenu(menu);
+                        if (viewer.owner() == owner && runtime.sid == call) {
+                            if (video_rate(choice))
+                                runtime.set_video(choice, runtime.video_mbps());
+                            else if (video_bitrate(choice - 1000))
+                                runtime.set_video(runtime.video_fps(), choice - 1000);
+                        }
+                    }
                     else if (kind == "select")
                         runtime.select_screen(number(input, "screen"));
                     else
@@ -217,6 +247,8 @@ void Window::event(const Json& j) {
                 },
                 [this] { runtime.end(); });
         }
+        update_viewer();
+    } else if (op == "clipboard") {
         update_viewer();
     } else if (op == "transfer") {
         auto status = str(j, "status");
@@ -273,7 +305,7 @@ void Window::update_viewer() {
                 : runtime.locked && runtime.desktop == "locked" && !runtime.lock_reason.empty()
                     ? "lock_" + runtime.lock_reason
                     : runtime.desktop,
-                runtime.route_phase());
+                runtime.route_phase(), runtime.video_fps(), runtime.video_mbps());
 }
 
 void Window::cancel() {
@@ -485,6 +517,11 @@ void Window::command(const string& key) {
             notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);
         else
             validation.clear();
+    } else if (action == "share_clipboard" && modal == Modal::settings) {
+        if (testing)
+            runtime.profile.share_clipboard = !runtime.profile.share_clipboard;
+        else
+            runtime.set_clipboard(!runtime.profile.share_clipboard);
     } else if (action == "connection")
         set_modal(Modal::connection);
     else if (action == "interface")

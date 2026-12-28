@@ -3,7 +3,7 @@
 #include "network.hpp"
 #include "mesh.hpp"
 #include "tunnel.hpp"
-#include "transfer.hpp"
+#include "clipboard.hpp"
 
 namespace nl::win {
 bool write_clipboard(HWND owner, const wstring& text);
@@ -26,6 +26,23 @@ class Runtime {
     Control control;
     bool choosing{};
     std::shared_ptr<Transfer> transfer;
+    bool exchange_allowed() const;
+    std::shared_ptr<ClipboardPort> clipboard;
+    std::shared_ptr<ClipboardSync> sync;
+    string clip_grant, clip_local, clip_peer;
+    bool clip_announce{};
+    Clock::time_point clip_retry{};
+    wstring last_share_label;
+    std::deque<Json> paste_input;
+    DWORD paste_sequence{};
+    Clock::time_point paste_deadline{}, paste_notice{};
+    void reset_paste();
+    void pause_clipboard();
+    void stop_clipboard();
+    void update_clipboard();
+    void receive_clipboard(const Json& j);
+    void tick_clipboard();
+    void send_input(Json command);
     void exchange_event(const Json& j);
     void exchange_data(string_view packet);
     void finish_transfer(const string& reason, bool cancel = false);
@@ -60,7 +77,10 @@ class Runtime {
     int last_frame{};
     int received_frames{}, frame_rate{}, kbps{};
     size_t video_bytes{};
-    bool hardware_video{};
+    bool hardware_video{}, hevc_video{}, hevc_available{};
+    int preferred_fps{default_video_rate}, preferred_mbps{default_video_mbps};
+    int video_width{}, video_height{};
+    string observed_ip;
     Clock::time_point sampled{};
     Clock::time_point proof_deadline{}, assist_deadline{};
     void announce();
@@ -69,7 +89,7 @@ class Runtime {
     void remote_data(uint64_t epoch, string data);
     void remote_command(const Json& j);
     void rights();
-    void begin_host(bool pointer_shapes_enabled);
+    void begin_host(const Json& hello);
     void disconnect_call();
     void stop_media();
     void pause_media();
@@ -151,11 +171,17 @@ public:
 
     bool fake_stun() const { return ice.dns == "fake"; }
 
+    void set_clipboard(bool enabled);
+    bool sharing_clipboard() const { return sync && sync->alive(); }
+    void clipboard_changed();
     void share_menu(HWND owner);
     wstring transfer_label() const;
 
     void suspend();
     void select_screen(int index);
+    int video_fps() const { return preferred_fps; }
+    int video_mbps() const { return preferred_mbps; }
+    void set_video(int fps, int mbps);
     int joining{}, network{};
     string address;
     bool publishing{};
@@ -166,7 +192,7 @@ public:
 
     bool signed_in() const { return !profile.token.empty(); }
 
-    void init(HWND owner);
+    void init(HWND owner, std::shared_ptr<ClipboardPort> port = {});
     void shutdown();
     void dispatch();
     unsigned tick();

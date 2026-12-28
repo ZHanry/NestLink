@@ -185,6 +185,7 @@ Profile Profile::device(const string& url, const string& account) {
     profile.device_key = str(record, "proof");
     profile.id = str(record, "id");
     profile.allow = flag(record, "allow");
+    profile.share_clipboard = !record.contains("shareClipboard") || flag(record, "shareClipboard");
     profile.load_routes(record);
     const auto routes = protected_read((device_value(profile.address, account) + L"-Routes").c_str());
     if (str(routes, "id") == profile.id && routes.contains("entries"))
@@ -247,6 +248,7 @@ bool Profile::save() const {
                                                                    {"icePolicy", ice_policy},
                                                                    {"stunServer", stun_server},
                                                                    {"smartDirect", paired_udp},
+                                                                   {"shareClipboard", share_clipboard},
                                                                    {"tunnels", tunnels}}))
             return false;
         if (remember)

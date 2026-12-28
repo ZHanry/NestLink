@@ -1,6 +1,140 @@
 #include "texture.hpp"
 
 namespace nl::win {
+namespace {
+CaptureResult read_pixels(ID3D11DeviceContext* context, ID3D11Texture2D* staging, Picture& picture,
+                          UINT width, UINT height, bool nv12, bool force) {
+    auto& pixels = nv12 ? picture.nv12 : picture.bgra;
+    const size_t pitch = nv12 ? width : size_t(width) * 4;
+    const size_t rows = nv12 ? size_t(height) * 3 / 2 : height;
+    const size_t bytes = pitch * rows;
+    force |= picture.width != width || picture.height != height || pixels.size() != bytes;
+    pixels.reserve(bytes);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)))
+        return CaptureResult::fallback;
+    if (mapped.RowPitch < pitch) {
+        context->Unmap(staging, 0);
+        return CaptureResult::fallback;
+    }
+    pixels.resize(bytes);
+    auto p = static_cast<const BYTE*>(mapped.pData);
+    auto q = pixels.data();
+    bool changed = force;
+    for (size_t y = 0; y < rows; ++y, p += mapped.RowPitch, q += pitch) {
+        if (!changed && memcmp(p, q, pitch) != 0)
+            changed = true;
+        if (changed)
+            memcpy(q, p, pitch);
+    }
+    context->Unmap(staging, 0);
+    picture.width = width;
+    picture.height = height;
+    (nv12 ? picture.bgra : picture.nv12).clear();
+    return changed ? CaptureResult::updated : CaptureResult::unchanged;
+}
+} // namespace
+
+bool VideoProcessor::prepare(ID3D11Device* gpu, UINT w, UINT h, UINT sw, UINT sh) {
+    if (gpu == device.Get() && width == w && height == h && scaled_width == sw && scaled_height == sh)
+        return target != nullptr;
+    *this = {};
+    device = gpu;
+    width = w;
+    height = h;
+    scaled_width = sw;
+    scaled_height = sh;
+    device->GetImmediateContext(&context);
+    if (FAILED(device.As(&video)) || FAILED(context.As(&commands)))
+        return false;
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
+    content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+    content.InputWidth = w;
+    content.InputHeight = h;
+    content.OutputWidth = sw;
+    content.OutputHeight = sh;
+    content.InputFrameRate = content.OutputFrameRate = {60, 1};
+    content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+    UINT in{}, out{};
+    if (FAILED(video->CreateVideoProcessorEnumerator(&content, &formats)) ||
+        FAILED(formats->CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM, &in)) ||
+        !(in & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT) ||
+        FAILED(formats->CheckVideoProcessorFormat(DXGI_FORMAT_NV12, &out)) ||
+        !(out & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT) ||
+        FAILED(video->CreateVideoProcessor(formats.Get(), 0, &processor)))
+        return false;
+    CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_NV12, sw, sh, 1, 1, D3D11_BIND_RENDER_TARGET);
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &output)))
+        return false;
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging)))
+        return false;
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view{};
+    view.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+    if (FAILED(video->CreateVideoProcessorOutputView(output.Get(), formats.Get(), &view, &target)))
+        return false;
+    const RECT source{0, 0, LONG(w), LONG(h)}, dest{0, 0, LONG(sw), LONG(sh)};
+    auto vp = processor.Get();
+    commands->VideoProcessorSetStreamFrameFormat(vp, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+    commands->VideoProcessorSetStreamAutoProcessingMode(vp, 0, FALSE);
+    commands->VideoProcessorSetStreamSourceRect(vp, 0, TRUE, &source);
+    commands->VideoProcessorSetStreamDestRect(vp, 0, TRUE, &dest);
+    commands->VideoProcessorSetOutputTargetRect(vp, TRUE, &dest);
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{}, yuv{};
+    rgb.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+    yuv.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    yuv.YCbCr_Matrix = 0; // BT.601, matching color::nv12
+    commands->VideoProcessorSetStreamColorSpace(vp, 0, &rgb);
+    commands->VideoProcessorSetOutputColorSpace(vp, &yuv);
+    return true;
+}
+
+CaptureResult VideoProcessor::read(ID3D11Texture2D* texture, Picture& picture, int limit, bool force) {
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || desc.SampleDesc.Count != 1 ||
+        desc.MipLevels != 1 || desc.ArraySize != 1)
+        return CaptureResult::fallback;
+    ComPtr<ID3D11Device> gpu;
+    texture->GetDevice(&gpu);
+    const auto size = capture_size(desc.Width, desc.Height, limit);
+    if (!prepare(gpu.Get(), desc.Width, desc.Height, size.cx, size.cy))
+        return CaptureResult::fallback;
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};
+    view.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+    ComPtr<ID3D11VideoProcessorInputView> input;
+    // Some DXGI drivers expose a shader-only duplication surface, which
+    // cannot be a processor input. Reuse one compatible texture in that case.
+    if (!reusable && FAILED(video->CreateVideoProcessorInputView(texture, formats.Get(), &view, &input))) {
+        CD3D11_TEXTURE2D_DESC copy(desc.Format, desc.Width, desc.Height, 1, 1, 0);
+        if (FAILED(device->CreateTexture2D(&copy, nullptr, &input_frame)) ||
+            FAILED(video->CreateVideoProcessorInputView(input_frame.Get(), formats.Get(), &view, &reusable))) {
+            target.Reset();
+            return CaptureResult::fallback;
+        }
+    }
+    if (reusable) {
+        context->CopyResource(input_frame.Get(), texture);
+        input = reusable;
+    }
+    D3D11_VIDEO_PROCESSOR_STREAM stream{};
+    stream.Enable = TRUE;
+    stream.pInputSurface = input.Get();
+    if (FAILED(commands->VideoProcessorBlt(processor.Get(), target.Get(), 0, 1, &stream))) {
+        target.Reset();
+        return CaptureResult::fallback;
+    }
+    context->CopyResource(staging.Get(), output.Get());
+    return read_pixels(context.Get(), staging.Get(), picture, scaled_width, scaled_height, true, force);
+}
+
+CaptureResult TextureReader::video(ID3D11Texture2D* texture, Picture& picture, int limit, bool force) {
+    const auto result = processor.read(texture, picture, limit, force);
+    return result != CaptureResult::fallback ? result : read(texture, picture, limit, force);
+}
+
 bool TextureReader::prepare(ID3D11Device* gpu, UINT w, UINT h, UINT sw, UINT sh) {
     if (gpu == device.Get() && width == w && height == h && scaled_width == sw && scaled_height == sh)
         return true;
@@ -74,29 +208,6 @@ CaptureResult TextureReader::read(ID3D11Texture2D* texture, Picture& picture, in
         texture = output.Get();
     }
     context->CopyResource(staging.Get(), texture);
-    const size_t pitch = size_t(scaled_width) * 4;
-    const size_t bytes = pitch * scaled_height;
-    force |=
-        picture.width != scaled_width || picture.height != scaled_height || picture.bgra.size() != bytes;
-    // Do not change the previous frame on a failed map. It is still used
-    // for duplicate detection by the GDI fallback.
-    picture.bgra.reserve(bytes);
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
-        return CaptureResult::fallback;
-    picture.bgra.resize(bytes);
-    auto p = static_cast<const BYTE*>(mapped.pData);
-    auto q = picture.bgra.data();
-    bool changed = force;
-    for (UINT y = 0; y < scaled_height; ++y, p += mapped.RowPitch, q += pitch) {
-        if (!changed && memcmp(p, q, pitch) != 0)
-            changed = true;
-        if (changed)
-            memcpy(q, p, pitch);
-    }
-    context->Unmap(staging.Get(), 0);
-    picture.width = scaled_width;
-    picture.height = scaled_height;
-    return changed ? CaptureResult::updated : CaptureResult::unchanged;
+    return read_pixels(context.Get(), staging.Get(), picture, scaled_width, scaled_height, false, force);
 }
 } // namespace nl::win

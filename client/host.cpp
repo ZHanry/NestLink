@@ -69,20 +69,25 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             Clock::time_point captured, transmitted;
             size_t bytes;
             CaptureMethod method;
+            bool key;
         };
 
         std::deque<Flight> pending;
         FramePacing pacing;
+        pacing.start(channel->transport_rtt(), Clock::now());
         int retried_ack = -1;
+        // A repair invalidates references, not bytes already in the ordered link.
+        size_t carried_bytes{};
+        int carried_until{};
         auto sent = Clock::now() - 10s;
         int previous_screen = -1;
         int last_pointer = -1;
-        int& limit = pacing.limit;
         size_t previous_count = 0;
         auto monitors = screens();
         auto checked = Clock::now();
         RECT area{};
-        auto interval = 33ms;
+        auto interval = pacing.interval();
+        auto due = Clock::now();
         std::shared_ptr<ConsoleView> view;
         for (;;) {
             auto start = Clock::now();
@@ -95,14 +100,19 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     return;
                 if (source != view) {
                     view = source;
+                    errors = 0;
+                    capture_lost = false;
+                    // Destroying an encoder may wait on an asynchronous
+                    // driver activation. Never hold up stop, input or ACKs.
+                    lock.unlock();
                     surface.reset();
                     encoder.reset();
                     previous = {};
-                    errors = 0;
-                    capture_lost = false;
-                    pacing = {};
+                    continue;
                 }
                 if (repair_pending && (refresh || start >= request_after)) {
+                    pacing.requested = requested_fps;
+                    pacing.mbps = requested_mbps;
                     repair_pending = false;
                     refresh = true;
                     request_after = start + 500ms;
@@ -117,7 +127,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                                                   received_at - pending.front().captured)
                                                   .count());
                         channel->frame_time(last_delay, pending.front().method);
-                        if (!key && acknowledged > 1) {
+                        if (!key && !pending.front().key && acknowledged > 1) {
                             const auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 received_at - pending.front().transmitted);
                             pacing.observe(channel->transport_rtt(), int(delay.count()), start);
@@ -127,9 +137,18 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 }
                 if (!pending.empty()) {
                     const auto age = start - pending.front().transmitted;
+                    // Recovery and resize IDRs are much larger than the normal
+                    // delta stream. A resize in response creates another IDR.
+                    if (acknowledged && !pending.front().key &&
+                        age > std::chrono::milliseconds(pacing.baseline * 2 + 200))
+                        pacing.slow(start);
                     // A completely missed first IDR leaves no decoder error
                     // and no further frames on a still desktop. Repeat it once.
-                    if (serial == 1 && age >= 1s &&
+                    // Allow for fragmentation and retransmission when the
+                    // first IDR alone fills the window on a long path.
+                    const auto first_wait =
+                        pacing.baseline > 55 && pending.front().bytes >= pacing.byte_window() ? 1600ms : 1000ms;
+                    if (serial == 1 && age >= first_wait &&
                         age >= 2 * std::chrono::milliseconds(channel->transport_rtt()))
                         key = true;
                     // The ordered channel may still be healthy while a viewer
@@ -144,16 +163,23 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                         key = true;
                     }
                 }
-                if (key)
+                if (acknowledged >= carried_until)
+                    carried_bytes = 0;
+                if (key) {
+                    for (const auto& item : pending)
+                        carried_bytes = std::min(link_queue_bytes, carried_bytes + item.bytes);
+                    carried_until = serial;
                     pending.clear();
+                }
                 // Bounded pipelining avoids a one-frame-per-RTT limit. Never
                 // build an unbounded video backlog on a slow or paused viewer.
-                size_t bytes = 0;
+                size_t bytes = carried_bytes;
                 for (const auto& sent_frame : pending)
                     bytes += sent_frame.bytes;
                 // Reserve room for a maximum-size IDR and control traffic on
                 // the existing link. Acknowledgements release both budgets.
-                if (pending.size() >= pacing.window() || bytes >= link_queue_bytes / 4) {
+                if (!key && !pending.empty() &&
+                    (pending.size() >= pacing.window() || bytes >= pacing.byte_window())) {
                     changed.wait_for(lock, 33ms, [&] {
                         return stopped || refresh || acknowledged >= pending.front().serial;
                     });
@@ -203,8 +229,9 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             bool force = key || start - sent >= 4s;
             const bool interaction = input_pending.exchange(false);
             if (interaction)
-                interval = 33ms;
+                interval = pacing.interval();
             auto delay = interval;
+            const int limit = pacing.edge();
             bool captured = false;
             auto method = CaptureMethod::gdi;
             try {
@@ -226,7 +253,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     } else
                         last_pointer = -1;
                     if (surface->tracked())
-                        delay = 33ms;
+                        delay = pacing.interval();
                     errors = 0;
                 }
             } catch (const Failure&) {
@@ -247,9 +274,11 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 active = {};
                 if (!paused && accessible_desktop() && ++errors >= 5) {
                     capture_lost = true;
+                    lock.unlock();
                     encoder.reset();
                     previous = {};
                     pending.clear();
+                    lock.lock();
                 }
                 changed.wait_for(lock, capture_lost ? 1000ms : 350ms, [&] { return stopped || refresh; });
                 continue;
@@ -260,11 +289,12 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 check(serial < INT_MAX, "frame");
                 string payload;
                 try {
-                    payload = encoder->encode(previous, serial + 1, monitor, key, pacing.bitrate);
+                    payload = encoder->encode(previous, serial + 1, monitor, key, view ? 3500000u : pacing.budget(),
+                                              view ? 10 : pacing.requested, !view && hevc);
                 } catch (const Failure&) {
                     if (limit <= 960)
                         throw Failure("codec");
-                    limit -= 320;
+                    pacing.limit = limit - 320;
                     previous_screen = -1;
                     continue;
                 }
@@ -285,13 +315,18 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     channel->interrupt();
                     return;
                 }
-                pending.push_back({serial, start, Clock::now(), payload.size(), method});
+                pending.push_back({serial, start, Clock::now(), payload.size(), method, bool(payload[6] & 1)});
                 sent = start;
                 interval = pacing.interval();
             } else
-                interval = std::min(160ms, interval + 16ms);
+                interval = std::min(160000us, interval + 16ms);
             if (captured) {
-                video_wait_until(start + (view ? 100ms : pacing.interval()));
+                const auto period = view ? 100ms : pacing.interval();
+                // Account for timer jitter without trying to replay a long stall.
+                if (due + period <= start || due > start)
+                    due = start;
+                due += period;
+                video_wait_until(due);
             } else {
                 std::unique_lock lock(mutex);
                 // Wake an idle capture loop for an actual accepted input.

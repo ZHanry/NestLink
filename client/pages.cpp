@@ -395,9 +395,9 @@ void Window::draw_modal() {
               : modal == Modal::history    ? 442.f
               : modal == Modal::publish    ? 462.f
               : modal == Modal::create     ? 300.f
-              : modal == Modal::quality    ? (show_diagnostics ? 500.f : 288.f)
+              : modal == Modal::quality    ? (show_diagnostics ? 516.f : 358.f)
               : modal == Modal::connection ? (advanced_routes ? 510.f : 312.f)
-              : modal == Modal::settings   ? 424.f
+              : modal == Modal::settings   ? 488.f
                                            : 254.f;
     float w = modal == Modal::quality ? 546.f
               : modal == Modal::publish || modal == Modal::services || modal == Modal::diagnose ||
@@ -430,15 +430,15 @@ void Window::draw_modal() {
                 rows[6].second = runtime.direct() ? L"已连接 · 点对点直连" : runtime.route_label();
             }
             canvas.rect({x + 30, y + 68, w - 60, 108}, backdrop, 10);
-            for (size_t i = 0; i < rows.size() && (show_diagnostics || i < 7); ++i) {
+            for (size_t i = 0; i < rows.size() && (show_diagnostics || i < 10); ++i) {
                 const auto& [name, value] = rows[i];
                 if (i < 6) {
                     float left = x + 30 + (i % 3) * 162.f, top = y + 73 + (i / 3) * 50.f;
                     canvas.text({left, top, 162, 20}, name, 12, mid, false, Align::center);
                     canvas.text({left, top + 20, 162, 25}, value, 16, ink, true, Align::center);
                 } else {
-                    float top = y + 184 + (i - 6) * 18.f + 12.f * ((i >= 11) + (i >= 16));
-                    if (i == 11 || i == 16)
+                    float top = y + 181 + (i - 6) * (show_diagnostics ? 16.5f : 24.f) + 8.f * (i >= 10);
+                    if (i == 10)
                         canvas.rect({x + 30, top - 5, w - 60, 1}, palette::line);
                     canvas.text({x + 32, top, 136, 22}, name, 13, mid);
                     canvas.text({x + 166, top, w - 198, 22}, value, 13, i == 6 ? purple_dark : ink, i == 6,
@@ -552,9 +552,12 @@ void Window::draw_modal() {
             const auto link = row(276, "connection", Icon::network, L"直连设置");
             canvas.text({link.x + 140, link.y, link.w - 170, link.h}, mode, 13, purple, true, Align::right);
             canvas.icon(Icon::chevron, link.right() - 22, link.y + 14, 16, purple);
-            canvas.rect({x + 30, y + 337, w - 60, 1}, palette::line);
-            canvas.text({x + 30, y + 354, 252, 40}, build_label(), 12.5f, muted);
-            button({x + w - 148, y + 356, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);
+            const auto share = row(324, "share_clipboard", Icon::copy, L"共享剪贴板");
+            switch_track(canvas, {share.right() - 50, share.y + 10, 42, 24}, runtime.profile.share_clipboard);
+            canvas.text({x + 30, y + 368, w - 60, 24}, L"同账号 Windows 获准操作后，双向同步新复制的文字和文件。", 12.5f, muted);
+            canvas.rect({x + 30, y + 401, w - 60, 1}, palette::line);
+            canvas.text({x + 30, y + 418, 252, 40}, build_label(), 12.5f, muted);
+            button({x + w - 148, y + 420, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);
             break;
         }
         case Modal::connection:

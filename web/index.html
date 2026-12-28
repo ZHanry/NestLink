@@ -66,6 +66,18 @@
     <div class="viewer-bar">
       <strong id="peer"></strong><span id="access"></span>
       <span id="frame-status" role="status"></span>
+      <select id="video-quality" aria-label="画质" title="选择画质档位，数字表示视频码率上限（Mbps）" disabled>
+        <option value="8">高清（8M）</option>
+        <option value="14" selected>超清（14M）</option>
+        <option value="30">原画（30M）</option>
+      </select>
+      <select id="frame-rate" aria-label="目标帧率" title="选择帧率上限，实际帧率随桌面变化、设备与网络调整" disabled>
+        <option value="30">30 FPS</option>
+        <option value="60" selected>60 FPS</option>
+        <option value="90">90 FPS</option>
+        <option value="120">120 FPS</option>
+        <option value="144">144 FPS</option>
+      </select>
       <button id="quality" aria-controls="quality-panel" aria-expanded="false">连接质量</button>
       <button id="monitor" data-action="monitor" hidden>切换屏幕</button>
       <button id="transfer" disabled>传递</button>
@@ -81,6 +93,7 @@
         </div>
         <div id="quality-path"></div>
         <div id="quality-metrics"></div>
+        <dl id="quality-addresses"></dl>
         <details id="technical"><summary>详细诊断</summary>
           <dl id="quality-details"></dl>
         <p>帧延时从采集算到画面回执。丢失率按最近 30 次心跳超时统计，抖动按往返时间变化估算。</p>

@@ -1,7 +1,14 @@
 #include "runtime.hpp"
+#include "clipboard_cache.hpp"
 
 namespace nl::win {
-void Runtime::init(HWND owner) {
+void Runtime::init(HWND owner, std::shared_ptr<ClipboardPort> port) {
+    clipboard = std::move(port);
+    if (clipboard)
+        tasks.start([source = clipboard] {
+            Com apartment;
+            clean_clipboard_cache(source->root());
+        });
     window = owner;
     profile = Profile::load();
     if (signed_in())
@@ -207,11 +214,12 @@ unsigned Runtime::tick() {
             update_ice(IceChange::network);
     }
     tick_call();
+    tick_clipboard();
     probe_routes();
-    unsigned interval = 500;
+    unsigned interval = !paste_input.empty() ? 15 : sync ? 100 : 500;
     if (auto active = mesh.load()) {
         auto poll = active->tick();
-        interval = poll.interval;
+        interval = std::min(interval, poll.interval);
         if (poll.changed)
             notify({{"op", "connectivity"}});
     }

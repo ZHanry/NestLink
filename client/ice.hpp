@@ -72,6 +72,7 @@ std::vector<Interface> network_interfaces();
 std::optional<IcePath> answer_path(const std::vector<IcePath>& paths, unsigned slot, unsigned round,
                                    int family);
 int ip_family(const string& address);
+string display_ip(const string& address);
 bool global_ipv6(const string& address);
 bool same_address(const string& left, const string& right);
 string stun_resolution(const string& endpoint);

@@ -36,7 +36,7 @@ void Viewer::open(const wstring& peer, std::function<void(Json)> send, std::func
 }
 
 void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
-                  const wstring& transfer, const string& state, const string& stage) {
+                  const wstring& transfer, const string& state, const string& stage, int target_fps, int target_mbps) {
     const bool switched = desktop != state;
     if (switched)
         picture = {};
@@ -48,6 +48,8 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     recovering = offline;
     route = path;
     displays = count;
+    fps = target_fps;
+    mbps = target_mbps;
     if (locked || recovering || monitor != selected)
         picture = {};
     if (switched || !control || locked || recovering || monitor != selected) {
@@ -210,6 +212,8 @@ void Viewer::paint(HDC dc) {
 Viewer::Tool Viewer::Toolbar::at(float x, float y) const {
     if (quality.contains(x, y))
         return Tool::quality;
+    if (rate.contains(x, y))
+        return Tool::rate;
     if (transfer.contains(x, y))
         return Tool::transfer;
     if (monitor.contains(x, y))
@@ -224,7 +228,8 @@ Viewer::Tool Viewer::Toolbar::at(float x, float y) const {
 }
 
 void Viewer::draw_toolbar(float width) {
-    const bool narrow = width < 720.f;
+    const bool narrow = width < 800.f;
+    const bool compact = width < 625.f;
     float right = width - 12;
     auto take = [&](float w) {
         Box b{right - w, 8, w, 32};
@@ -240,10 +245,11 @@ void Viewer::draw_toolbar(float width) {
     const bool failed = phase == "failed" || phase == "disabled";
     const auto dot = failed ? 0xff8695 : recovering || phase != "direct" ? 0xf1bf69 : 0x64dbb6;
     canvas.circle(18, 24, 4, dot);
-    tools.quality = {32, 8, 132, 32};
+    tools.quality = {32, 8, compact ? 102.f : 132.f, 32};
     paint(tools.quality, Tool::quality, L"");
-    canvas.icon(Icon::network, 42, 17, 14, dot);
-    canvas.text({60, 8, 99, 32}, route, 13, white, true, Align::center);
+    if (!compact)
+        canvas.icon(Icon::network, 42, 17, 14, dot);
+    canvas.text({compact ? 34.f : 60.f, 8, 99, 32}, route, 13, white, true, Align::center);
     tools.stop = take(86);
     paint(tools.stop, Tool::stop, L"结束远控", 0xbc3e55);
     tools.fullscreen = take(narrow ? 36.f : full ? 104.f : 78.f);
@@ -258,9 +264,12 @@ void Viewer::draw_toolbar(float width) {
               (narrow ? L"" : L"屏幕 ") + std::to_wstring(monitor + 1) + L"/" + std::to_wstring(displays));
     }
     if (desktop != "console" && desktop != "negotiating" && !locked && !recovering) {
-        tools.transfer = take(80);
+        tools.transfer = take(compact ? 62.f : 80.f);
         paint(tools.transfer, Tool::transfer, share == L"传递" ? L"传输" : share,
               share == L"待接收" ? purple : 0x403e58);
+        tools.rate = take(narrow ? 113.f : 145.f);
+        paint(tools.rate, Tool::rate, video_tier(mbps) + L" · " + std::to_wstring(fps) +
+                                          (narrow ? L" FPS" : L" FPS  ▾"));
     }
     const auto state = wstring(desktop == "negotiating" ? L"未连接"
                                : desktop == "console"   ? L"Windows 登录"
@@ -377,6 +386,8 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
             else if (input && !recovering) {
                 if (tool == Tool::quality)
                     input({{"kind", "quality"}});
+                else if (tool == Tool::rate && !locked && desktop.empty())
+                    input({{"kind", "rate_menu"}});
                 else if (tool == Tool::retry && phase == "failed")
                     input({{"kind", "retry_direct"}});
                 else if (tool == Tool::transfer && desktop != "console" && desktop != "negotiating" &&
@@ -542,8 +553,13 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             flush_move();
+            const bool paste = down && ((wp == 'V' && GetKeyState(VK_CONTROL) < 0) ||
+                                        (wp == VK_INSERT && GetKeyState(VK_SHIFT) < 0));
+            if (paste && (lp & (1 << 30)))
+                return 0;
             if (picture.width && input && control && !recovering && !locked)
                 input({{"kind", "key"},
+                       {"paste", paste},
                        {"key", static_cast<unsigned>(wp)},
                        {"down", down},
                        {"extended", bool(lp & (1 << 24))}});

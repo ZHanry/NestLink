@@ -37,6 +37,10 @@ public:
 
     bool send(string_view data) { return write(data, true); }
 
+    // Clipboard synchronization has its own cancellation path. A busy
+    // clipboard must never turn a healthy remote session into a reconnect.
+    bool try_send(string_view data) { return write(data, false); }
+
     // Optional statistics may be skipped when the direct send queue is full.
     void send_stats(string_view data) { write(data, false); }
 
@@ -49,8 +53,10 @@ public:
     bool authenticated() const { return peer_ready; }
 
     void stop();
+    // Display only. These addresses must stay out of diagnostics and path reports.
+    std::pair<string, string> selected_ips() const;
     Json diagnostics() const;
-    void viewer_stats(int fps, int kbps, bool hardware);
+    void viewer_stats(int fps, int kbps, bool hardware, bool hevc, int width, int height, int requested, int mbps);
 
     const Json& peer_info() const { return peer_report; }
 
@@ -83,8 +89,8 @@ private:
     int generation{}, tries{}, peer_count{1}, peer_family{}, peer_alternate{};
     string stage{"waiting"}, reason, last_stage;
     Json previous, peer_report, probed;
-    int viewer_fps{}, viewer_kbps{};
-    bool hardware_video{}, viewer_video{};
+    int viewer_fps{}, viewer_kbps{}, video_width{}, video_height{}, target_fps{}, target_mbps{};
+    bool hardware_video{}, hevc_video{}, viewer_video{};
     Clock::time_point began{}, last_candidate{}, next{}, choose{}, announce{}, last_request{}, healthy{};
     void retire(int keep = -1);
     bool new_source() const;
@@ -105,6 +111,6 @@ private:
     void create(int slot, const IcePath& path, std::shared_ptr<paired_udp::VerifiedSocket> held = {});
     void poll_routes(Clock::time_point now);
     bool write(string_view data, bool required);
-    bool transmit(int channel, string_view envelope);
+    bool transmit(int channel, string_view envelope, size_t limit);
 };
 } // namespace nl::win

@@ -66,7 +66,7 @@ void Window::setup() {
     runtime.notify = [this](const Json& j) { event(j); };
     runtime.frame = [this](Picture&& p) { viewer.show(std::move(p)); };
     if (!testing) {
-        runtime.init(window);
+        runtime.init(window, system_clipboard(window));
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
         tray(true);
@@ -406,6 +406,9 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_CLIPBOARDUPDATE:
+            runtime.clipboard_changed();
+            return 0;
         case WM_WTSSESSION_CHANGE:
             if (wp == WTS_SESSION_LOGOFF)
                 runtime.shutdown();

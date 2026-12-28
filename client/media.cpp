@@ -91,7 +91,7 @@ public:
         frame->GetDesc(&desc);
         if (desc.Width != UINT(area.right - area.left) || desc.Height != UINT(area.bottom - area.top))
             return CaptureResult::fallback;
-        auto status = reader.read(frame.Get(), picture, limit, force);
+        auto status = reader.video(frame.Get(), picture, limit, force);
         if (status == CaptureResult::fallback)
             readable = false;
         else
@@ -191,11 +191,12 @@ struct Surface {
             cursor(w, h, area);
         GdiFlush();
         size_t bytes = size_t(width) * height * 4;
-        if (!force && picture.width == width && picture.height == height &&
+        if (!force && picture.width == width && picture.height == height && picture.bgra.size() == bytes &&
             memcmp(picture.bgra.data(), pixels, bytes) == 0)
             return false;
         picture.width = width;
         picture.height = height;
+        picture.nv12.clear();
         picture.bgra.assign(pixels, pixels + bytes);
         return true;
     }

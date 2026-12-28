@@ -9,20 +9,54 @@ namespace {
 bool valid_name(string_view name) {
     if (name.empty() || name.size() > 192 || name.front() == ' ' || name.back() == ' ' ||
         name.back() == '.' || name.find_first_of("\\/:*?\"<>|") != string_view::npos ||
-        name.find("\xe2\x80") != string_view::npos || name.find("\xe2\x81") != string_view::npos ||
         std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; }))
         return false;
-    auto bare = wide(name.substr(0, name.find('.')));
+    const auto decoded = wide(name);
+    if (decoded.empty() || std::any_of(decoded.begin(), decoded.end(), [](wchar_t ch) {
+            return (ch >= 0x200b && ch <= 0x200f) || (ch >= 0x2028 && ch <= 0x202e) ||
+                   (ch >= 0x2060 && ch <= 0x206f) || ch == 0xfeff;
+        }))
+        return false;
+    auto bare = decoded.substr(0, decoded.find(L'.'));
+    while (!bare.empty() && bare.back() == L' ')
+        bare.pop_back();
     CharUpperBuffW(bare.data(), static_cast<DWORD>(bare.size()));
-    return bare != L"CON" && bare != L"PRN" && bare != L"AUX" && bare != L"NUL" &&
+    return bare != L"CONIN$" && bare != L"CONOUT$" && bare != L"CON" && bare != L"PRN" && bare != L"AUX" && bare != L"NUL" &&
            !(bare.size() == 4 && (bare.starts_with(L"COM") || bare.starts_with(L"LPT")) &&
-             iswdigit(bare[3]));
+             (iswdigit(bare[3]) || wstring_view(L"\u00b9\u00b2\u00b3").find(bare[3]) != wstring_view::npos));
 }
 
 bool selected_file(const wstring& path) {
     return path.size() >= 4 && iswalpha(path[0]) && path[1] == L':' && path[2] == L'\\' &&
            path.find(L':', 2) == wstring::npos && path.find(L'\0') == wstring::npos &&
            valid_name(utf8(std::filesystem::path(path).filename().wstring()));
+}
+
+// A clipboard can be populated by another app. Never let it trigger a
+// network login, a directory traversal or downloads of cloud placeholders.
+bool local_file(const wstring& path) {
+    if (path.size() >= 32767 || path.find(L'/') != wstring::npos)
+        return false;
+    auto drive = GetDriveTypeW(path.substr(0, 3).c_str());
+    if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE)
+        return false;
+    size_t start = 3;
+    for (;;) {
+        const auto end = path.find(L'\\', start);
+        const auto part = path.substr(start, end - start);
+        if (part.empty() || part.back() == L'.' || part.back() == L' ')
+            return false;
+        const auto attrs = GetFileAttributesW(path.substr(0, end).c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES ||
+            (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
+                     FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)))
+            return false;
+        if (end == wstring::npos)
+            return !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+        if (!(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            return false;
+        start = end + 1;
+    }
 }
 
 bool mark_internet(const wstring& path) {
@@ -82,21 +116,51 @@ std::shared_ptr<Transfer> Transfer::offer(const Json& j) {
     return result;
 }
 
-std::shared_ptr<Transfer> Transfer::send_file(const wstring& path) {
-    if (!selected_file(path))
+std::shared_ptr<Transfer> Transfer::send_file(const wstring& path, bool automatic) {
+    if (!selected_file(path) || (automatic && !local_file(path)))
         return {};
     auto result = std::make_shared<Transfer>();
-    result->file = Handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                      FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    const auto sharing = automatic ? FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : FILE_SHARE_READ;
+    const auto flags = FILE_FLAG_SEQUENTIAL_SCAN |
+                       (automatic ? FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL : 0);
+    result->file = Handle(CreateFileW(path.c_str(), GENERIC_READ, sharing, nullptr, OPEN_EXISTING, flags, nullptr));
     LARGE_INTEGER length{};
     if (!result->file || GetFileType(result->file.value) != FILE_TYPE_DISK ||
         !GetFileSizeEx(result->file.value, &length) || length.QuadPart < 0 || length.QuadPart > file_limit)
         return {};
     result->id = utf8(random_name()).substr(0, 16);
+    if (automatic) {
+        // Keep the same handle (and hence the same file identity) without
+        // denying local saves, moves or deletes. Recheck before committing.
+        auto& info = result->original.emplace();
+        if (!GetFileInformationByHandleEx(result->file.value, FileBasicInfo, &info, sizeof(info)) ||
+            (info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY |
+                                    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN |
+                                    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)))
+            return {};
+        wstring resolved(32768, L'\0');
+        auto chars = GetFinalPathNameByHandleW(result->file.value, resolved.data(),
+                                                static_cast<DWORD>(resolved.size()), FILE_NAME_NORMALIZED);
+        if (!chars || chars >= resolved.size() || !resolved.starts_with(L"\\\\?\\") ||
+            _wcsicmp(resolved.c_str() + 4, path.c_str()) != 0)
+            return {};
+    }
     result->name = utf8(std::filesystem::path(path).filename().wstring());
     result->size = static_cast<int>(length.QuadPart);
     result->deadline = Clock::now() + 90s;
     return result;
+}
+
+bool Transfer::unchanged() const {
+    if (!original)
+        return true;
+    FILE_STANDARD_INFO status{};
+    FILE_BASIC_INFO current{};
+    return GetFileInformationByHandleEx(file.value, FileStandardInfo, &status, sizeof(status)) &&
+           !status.DeletePending && status.EndOfFile.QuadPart == size &&
+           GetFileInformationByHandleEx(file.value, FileBasicInfo, &current, sizeof(current)) &&
+           original->LastWriteTime.QuadPart == current.LastWriteTime.QuadPart &&
+           original->ChangeTime.QuadPart == current.ChangeTime.QuadPart;
 }
 
 std::shared_ptr<Transfer> Transfer::send_text(string content) {
@@ -126,7 +190,7 @@ bool Transfer::accept(const wstring& path) {
     if (!clipboard) {
         if (!selected_file(path) || GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
             return false;
-        auto tmp = path + L".nestlink-" + random_name() + L".part";
+        auto tmp = path.substr(0, path.find_last_of(L'\\') + 1) + L".nestlink-" + random_name() + L".part";
         file = Handle(CreateFileW(tmp.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
                                   FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!file)
@@ -140,6 +204,8 @@ bool Transfer::accept(const wstring& path) {
 }
 
 bool Transfer::advance(const std::function<bool(string)>& send) {
+    if (!unchanged())
+        return false;
     // Bound the in-flight window to 128 KiB even for large files and slow disks.
     while ((offset < size && offset - confirmed < 4 * static_cast<int>(chunk)) || (!size && !empty_sent)) {
         int count = std::min(size - offset, static_cast<int>(chunk));

@@ -61,8 +61,22 @@ bool write_clipboard(HWND owner, const wstring& text) {
 }
 
 wstring Runtime::transfer_label() const {
-    if (!transfer)
-        return L"传递";
+    if (!transfer) {
+        if (clip_grant.empty())
+            return L"传递";
+        if (!sharing_clipboard())
+            return L"剪贴板关";
+        if (Clock::now() < paste_notice)
+            return L"未粘贴";
+        auto stage = sync->status();
+        if (stage == ClipboardSync::Status::sending || stage == ClipboardSync::Status::receiving)
+            return std::to_wstring(sync->progress()) + L"%";
+        if (stage == ClipboardSync::Status::ready)
+            return L"可粘贴";
+        if (stage == ClipboardSync::Status::skipped || stage == ClipboardSync::Status::failed)
+            return L"未同步";
+        return L"剪贴板开";
+    }
     if (transfer->waiting())
         return transfer->incoming ? L"待接收" : L"等待接收";
     return std::to_wstring(transfer->percent()) + L"%";
@@ -80,7 +94,7 @@ void Runtime::finish_transfer(const string& reason, bool cancel) {
 
 void Runtime::offer(std::shared_ptr<Transfer> pending) {
     auto channel = remote.load();
-    if (!channel || !pending || transfer || !channel->tell(pending->description())) {
+    if (!channel || !exchange_allowed() || !pending || transfer || !channel->tell(pending->description())) {
         error("transfer");
         return;
     }
@@ -89,16 +103,14 @@ void Runtime::offer(std::shared_ptr<Transfer> pending) {
 }
 
 void Runtime::share_menu(HWND owner) {
-    if (choosing || !verified || !direct_path || locked || blocked() || desktop == "console" ||
-        !accessible_desktop())
+    if (choosing || !exchange_allowed())
         return;
     auto current = transfer;
     auto channel = remote.load();
     if (!channel)
         return;
     auto valid = [&] {
-        return remote.load() == channel && current == transfer && verified && direct_path && !locked &&
-               !blocked() && desktop != "console" && accessible_desktop();
+        return remote.load() == channel && current == transfer && exchange_allowed();
     };
     choosing = true;
     control.reset();
@@ -112,6 +124,17 @@ void Runtime::share_menu(HWND owner) {
     auto menu = CreatePopupMenu();
     if (!menu)
         return;
+    const auto grant = clip_grant;
+    const auto active = sync;
+    if (!grant.empty()) {
+        AppendMenuW(menu, MF_STRING | (profile.share_clipboard ? MF_CHECKED : 0), 5, L"共享剪贴板（文字和文件）");
+        if (profile.share_clipboard && !sharing_clipboard())
+            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, clip_peer.empty() ? L"对方未开启共享" : L"本机剪贴板不可用");
+        if (active && (active->status() == ClipboardSync::Status::sending ||
+                       active->status() == ClipboardSync::Status::receiving))
+            AppendMenuW(menu, MF_STRING, 6, L"取消本次复制");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
     if (!current) {
         AppendMenuW(menu, MF_STRING, 1, L"发送剪贴板文字");
         AppendMenuW(menu, MF_STRING, 2, L"发送文件…");
@@ -129,6 +152,11 @@ void Runtime::share_menu(HWND owner) {
     auto choice =
         TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, nullptr);
     DestroyMenu(menu);
+    // A transfer finishing while the menu is open cannot veto a local opt-out.
+    if (choice == 5 && (profile.share_clipboard || (grant == clip_grant && !grant.empty() && exchange_allowed()))) {
+        set_clipboard(!profile.share_clipboard);
+        return;
+    }
     if (!choice || !valid())
         return;
     if (choice == 1) {
@@ -156,6 +184,8 @@ void Runtime::share_menu(HWND owner) {
             notify({{"op", "transfer"}, {"status", "progress"}});
     } else if (choice == 4)
         finish_transfer("cancel", true);
+    else if (choice == 6 && active && active == sync)
+        active->cancel();
 }
 
 void Runtime::exchange_event(const Json& j) {
@@ -163,9 +193,15 @@ void Runtime::exchange_event(const Json& j) {
     auto channel = remote.load();
     if (!channel || !hex_id(id))
         return;
+    if (!exchange_allowed()) {
+        if (transfer)
+            finish_transfer("cancel", true);
+        if (kind == "offer")
+            channel->tell({{"kind", "cancel"}, {"id", id}});
+        return;
+    }
     if (kind == "offer") {
-        if (transfer || choosing || locked || blocked() || desktop == "console" ||
-            !(transfer = Transfer::offer(j))) {
+        if (transfer || choosing || !(transfer = Transfer::offer(j))) {
             channel->tell({{"kind", "cancel"}, {"id", id}});
             return;
         }
@@ -191,11 +227,15 @@ void Runtime::exchange_event(const Json& j) {
 void Runtime::exchange_data(string_view packet) {
     if (!transfer || !transfer->incoming || packet.substr(1, 16) != transfer->id)
         return;
+    if (!exchange_allowed()) {
+        finish_transfer("cancel", true);
+        return;
+    }
     auto channel = remote.load();
     auto percent = transfer->percent();
     int n = transfer->receive(packet.substr(17));
     if (n < 0 || !channel ||
-        (transfer->done() && transfer->clipboard && !write_clipboard(window, wide(transfer->contents())))) {
+        (transfer->done() && transfer->clipboard && (!exchange_allowed() || !write_clipboard(window, wide(transfer->contents()))))) {
         finish_transfer("failed", true);
         return;
     }

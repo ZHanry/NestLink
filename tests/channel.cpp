@@ -496,6 +496,11 @@ static void check_path_scope(const IceOptions& loop) {
 }
 
 int main(int argc, char** argv) {
+    check(display_ip("192.168.0.12") == "192.168.0.12" && display_ip("2001:db8::2") == "2001:db8::2",
+          "numeric IP display");
+    for(const auto& bad : {"10.1.1.1:999", "x.local", "0.0.0.0", "224.0.0.1", "198.18.1.1",
+                            "::", "::ffff:192.168.1.1", "ff02::1", "fe80::1%1", "127.0.0.1\\n"})
+        check(display_ip(bad).empty(), "invalid display address");
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa))
         return 1;

@@ -152,6 +152,23 @@ int ip_family(const string& address) {
     return InetPtonA(AF_INET6, address.c_str(), &v6) == 1 ? 6 : 0;
 }
 
+string display_ip(const string& address) {
+    if (address.empty() || address.size() >= INET6_ADDRSTRLEN ||
+        address.find_first_not_of("0123456789abcdefABCDEF.:") != string::npos || fake_ip(address))
+        return {};
+    char text[INET6_ADDRSTRLEN]{};
+    IN_ADDR v4{};
+    IN6_ADDR v6{};
+    if (InetPtonA(AF_INET, address.c_str(), &v4) == 1 && v4.S_un.S_un_b.s_b1 > 0 &&
+        v4.S_un.S_un_b.s_b1 < 224 && InetNtopA(AF_INET, &v4, text, sizeof(text)))
+        return text;
+    if (InetPtonA(AF_INET6, address.c_str(), &v6) == 1 && !IN6_IS_ADDR_UNSPECIFIED(&v6) &&
+        !IN6_IS_ADDR_MULTICAST(&v6) && !IN6_IS_ADDR_V4MAPPED(&v6) &&
+        InetNtopA(AF_INET6, &v6, text, sizeof(text)))
+        return text;
+    return {};
+}
+
 bool global_ipv6(const string& address) {
     IN6_ADDR ip{};
     return InetPtonA(AF_INET6, address.c_str(), &ip) == 1 && (ip.s6_addr[0] & 0xe0) == 0x20;

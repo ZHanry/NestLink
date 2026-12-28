@@ -84,6 +84,22 @@ void textures(D3D_DRIVER_TYPE driver) {
             }
         check(reader.read(texture.Get(), picture, 1920, false) == CaptureResult::unchanged,
               "static texture");
+        Picture encoded;
+        check(reader.video(texture.Get(), encoded, 1920, false) == CaptureResult::updated &&
+                  encoded.width == w && encoded.height == h, "video conversion");
+        if (!encoded.nv12.empty()) {
+            check(encoded.bgra.empty() && encoded.nv12.size() == size_t(w)*h*3/2, "NV12 layout");
+            auto decoded = color::bgra(encoded.nv12.data(), w, h, w, h);
+            for (unsigned y : {h/4, 3*h/4})
+                for (unsigned x : {w/4, 3*w/4})
+                    for (unsigned c : {0u, 1u, 2u}) {
+                        auto p = (size_t(y)*w+x)*4+c;
+                        check(std::abs(int(picture.bgra[p])-int(decoded.bgra[p])) <= 4, "GPU NV12 colors");
+                    }
+            std::cout << "PASS GPU NV12 colors " << w << "x" << h << "\n";
+        } else
+            check(encoded.bgra == picture.bgra, "BGRA video fallback");
+        check(reader.video(texture.Get(), encoded, 1920, false) == CaptureResult::unchanged, "static video");
         auto start = Clock::now();
         for (int n = 0; n < 30; ++n)
             check(reader.read(texture.Get(), picture, 1920, true) == CaptureResult::updated,
@@ -255,15 +271,53 @@ int main(int argc, char** argv) {
         FramePacing path;
         const auto now = Clock::now();
         path.observe(760, 822, now);
-        check(path.window() == 13 && path.limit == 1280 && path.interval() == 66ms, "long RTT budget");
+        check(path.window() == 13 && path.limit == 1280 && path.fps() == 15, "long RTT budget");
         for (int i = 1; i <= 10; ++i)
             path.observe(760, 1350, now + std::chrono::seconds(i));
-        check(path.window() == 13 && path.bitrate == 400000 && path.limit == 800, "queue pressure");
-        for (int i = 0; i < 500; ++i)
+        check(path.window() == 11 && path.bitrate == 400000 && path.limit == 800, "queue pressure");
+        for (int i = 0; i < 1050; ++i)
             path.observe(40, 60, now + 11s + i * 40ms);
-        check(path.window() == 4 && path.limit == 1920 && path.bitrate > 1600000, "rate recovery");
-        path.observe(12000, 15000, now + 45s);
+        check(path.window() == 5 && path.edge() == 2560 && path.bitrate > 1600000, "rate recovery");
+        path.observe(12000, 15000, now + 58s);
         check(path.window() <= 16, "window limit");
+        FramePacing wan;
+        wan.start(74, now);
+        check(wan.limit == 1920 && wan.fps() == 30 && wan.bitrate == 9000000 &&
+                  wan.byte_window() < link_queue_bytes / 4, "WAN start");
+        for (int i = 1; i <= 4; ++i)
+            wan.observe(500, 1500, now + i * 1200ms);
+        check(wan.bitrate < 4500000 && wan.baseline == 74 && wan.window() <= 4,
+              "sparse slow ACKs must reduce the budget");
+        for(int i=0;i<240;++i)
+            wan.observe(74, i%20 ? 90 : 220, now + 5s + i*40ms);
+        check(wan.fps() == 60 && wan.limit == 1920, "recovery despite isolated loss");
+        for (int rate : video_rates) {
+            FramePacing high;
+            high.requested = rate;
+            high.observe(6, 25, now);
+            check(high.fps() == rate && high.interval() == 1000000us / rate,
+                  "selected frame rate on a responsive path");
+            check(high.window() >= 4 && high.window() <= 16, "bounded frame pipeline");
+            for (auto t = 1000us; t < 4s; t += high.interval())
+                high.observe(6, 280, now + t);
+            check(high.bitrate < 28000000, "congestion response");
+        }
+        for (const auto mbps : video_bitrates) {
+            FramePacing quality;
+            quality.mbps = mbps;
+            quality.start(6, now);
+            check(quality.edge() == (mbps == 8 ? 1920 : mbps == 14 ? 2560 : 3840) &&
+                      quality.budget() == unsigned(mbps) * 1000000 && !video_tier(mbps).empty(), "video tier");
+            quality.slow(now);
+            check(quality.budget() <= unsigned(mbps) * 1000000, "quality ceiling");
+        }
+        check(!video_bitrate(-1) && !video_bitrate(16) && !video_bitrate(31), "invalid quality");
+        check(!video_rate(0) && !video_rate(59) && !video_rate(145), "invalid video rate");
+        for (auto [w,h] : {std::pair{3840,2160},{2160,3840},{3000,3000},{2560,1920},{1920,1200}}) {
+            const auto size = capture_size(w,h,2560);
+            check(!(size.cx % 2 || size.cy % 2) && size.cx * size.cy <= 2560 * 1440 &&
+                      size.cx <= w && size.cy <= h, "capture pixel budget");
+        }
         run(true, 1280, 720);
         run(true, 1920, 1080);
         run(false, 1920, 1080);

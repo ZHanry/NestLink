@@ -102,7 +102,7 @@ class Channel:
                 break
             else:
                 assert event["op"] == "status", event["op"]
-        self.event("hello")
+        self.hello = self.event("hello")
 
     def send(self, message):
         packet = self.seal(message)

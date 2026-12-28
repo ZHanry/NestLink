@@ -34,7 +34,7 @@ struct Profile {
     string device_key;
     bool remember{}, allow{true};
     string ice_policy{"auto"}, stun_server;
-    bool paired_udp{true};
+    bool paired_udp{true}, share_clipboard{true};
     std::shared_ptr<RouteHistory> recent = std::make_shared<RouteHistory>();
     void load_routes(const Json& record);
     void save_routes() const;

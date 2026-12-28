@@ -4,11 +4,21 @@ const blockSize = 32768;
 const fileLimit = 128 * 1024 * 1024;
 let exchange, transferTimeout, activeDialog, downloadUrl;
 
+function transferAllowed() {
+  return channel?.direct && !locked && !desktopState && !recovering;
+}
+
+function safeFileName(name) {
+  return typeof name === "string" && name.length > 0 && name.trim() === name && !name.endsWith(".") &&
+    utf.encode(name).length <= 192 && !/[\\/:*?"<>|\u0000-\u001f\u007f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(name) &&
+    !/^(con(in\$|out\$)?|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(name);
+}
+
 function updateTransfer() {
   clearTimeout(transferTimeout);
   const t = exchange;
   const b = $("transfer");
-  b.disabled = !channel?.direct || locked || desktopState === "console" || recovering;
+  b.disabled = !transferAllowed();
   b.textContent = !t ? "传递" : !t.accepted ? (t.incoming ? "待接收" : "等待接收") :
     Math.floor(100 * t.confirmed / Math.max(1, t.size)) + "%";
   b.classList.toggle("primary", !!t?.incoming && !t.accepted);
@@ -31,7 +41,7 @@ function clearTransfer() {
 }
 
 function transferMenu() {
-  if (!channel?.direct || locked || desktopState === "console" || recovering) return;
+  if (!transferAllowed()) return;
   releaseInput();
   const box = activeDialog = element("div");
   const t = exchange;
@@ -40,7 +50,7 @@ function transferMenu() {
     const actions = [button("关闭", hideModal), button(t.incoming && !t.accepted ? "拒绝" : "取消传递",
       () => stopTransfer("已取消", true))];
     if (t.incoming && !t.accepted) actions.push(button("接收", () => {
-      if (exchange !== t || !channel?.direct || locked || desktopState === "console" || recovering) return;
+      if (exchange !== t || !transferAllowed()) return;
       t.accepted = true;
       t.blocks = [];
       t.pending = new Map();
@@ -52,16 +62,16 @@ function transferMenu() {
     return;
   }
   const field = element("textarea");
-  field.placeholder = "粘贴或输入文字，最多 64 KB";
+  field.placeholder = "在这里粘贴文字或一个文件，也可以直接输入文字";
   field.setAttribute("aria-label", "要传递的文字");
   field.rows = 4;
   const file = element("input");
   file.type = "file";
   file.hidden = true;
   const submit = (type, blob, name = "") => {
-    if (!channel?.direct || locked || desktopState === "console" || recovering || exchange) return;
+    if (!box.isConnected || !transferAllowed() || exchange) return;
     if (!blob || blob.size > (type === "text" ? 65536 : fileLimit) ||
-        (type === "text" && !blob.size) || utf.encode(name).length > 192) {
+        (type === "text" ? !blob.size || field.value.includes("\0") : !safeFileName(name))) {
       toast("文字限 64 KB，文件限 128 MB，请检查内容和文件名。");
       return;
     }
@@ -75,18 +85,36 @@ function transferMenu() {
     const selected = file.files[0];
     if (selected && file.isConnected) submit("file", selected, selected.name);
   };
-  box.append(element("p", "对方确认后才会接收。请勿发送密码等敏感信息。"), field, file);
+  const info = element("p", "对方确认后才会接收。文字限 64 KB，单个文件限 128 MB。请勿发送密码等敏感信息。");
+  // The browser supplies files only for a user paste inside this dialog.
+  // Show the exact file and require an explicit send before making an offer.
+  field.onpaste = event => {
+    const files = event.clipboardData?.files;
+    if (!files?.length) return;
+    event.preventDefault();
+    const chosen = files[0];
+    if (files.length !== 1 || !safeFileName(chosen.name) || chosen.size > fileLimit ||
+        [...event.clipboardData.items].some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+      info.textContent = "一次只能发送一个普通文件，最大 128 MB。请检查文件名或点击“选择文件”。";
+      return;
+    }
+    box.replaceChildren(element("p", chosen.name + " · " + chosen.size.toLocaleString() + " 字节"),
+      element("p", "确认发送这个文件？对方接收后可以自行保存。"));
+    modal("传递文件", box, [button("取消", hideModal),
+      button("发送文件", () => submit("file", chosen, chosen.name), "primary")]);
+  };
+  box.append(info, field, file);
   modal("传递文字或文件", box, [button("取消", hideModal), button("选择文件", () => file.click()),
     button("发送文字", () => submit("text", new Blob([field.value])), "primary")]);
+  field.focus();
 }
 
 async function transferEvent(j) {
   if (!/^[a-f0-9]{16}$/.test(j.id)) return;
   if (j.kind === "offer") {
-    if (locked || desktopState === "console" || recovering || exchange || !Number.isInteger(j.size) || j.size < 0 || j.size > fileLimit ||
+    if (!transferAllowed() || exchange || !Number.isInteger(j.size) || j.size < 0 || j.size > fileLimit ||
         !["text", "file"].includes(j.type) || (j.type === "text" && (!j.size || j.size > 65536)) ||
-        (j.type === "file" && (typeof j.name !== "string" || !j.name || utf.encode(j.name).length > 192 ||
-         /[\\/:*?"<>|\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(j.name)))) {
+        (j.type === "file" && !safeFileName(j.name))) {
       channel.tell({kind: "cancel", id: j.id});
       return;
     }
@@ -111,7 +139,7 @@ async function transferEvent(j) {
   try {
     while ((t.offset < t.size && t.offset - t.confirmed < blockSize * 4) || (!t.size && !t.empty)) {
       const data = await t.blob.slice(t.offset, t.offset + blockSize).arrayBuffer();
-      if (t !== exchange || !channel?.direct) return;
+      if (t !== exchange || !transferAllowed()) return;
       if (data.byteLength !== Math.min(blockSize, t.size - t.offset)) throw new Error("size");
       const position = new Uint8Array(4);
       new DataView(position.buffer).setUint32(0, t.offset);
@@ -123,7 +151,7 @@ async function transferEvent(j) {
     }
     clearTimeout(t.retry);
     t.retry = setTimeout(() => {
-      if (t === exchange && channel)
+      if (t === exchange && transferAllowed())
         for (const packet of t.pending.values()) channel.send(packet);
     }, 3000);
   } catch { stopTransfer("文件读取失败", true); }
@@ -131,7 +159,7 @@ async function transferEvent(j) {
 
 function receiveBlock(data) {
   const t = exchange;
-  if (!t?.incoming || !t.accepted || decode.decode(data.subarray(1,17)) !== t.id) return;
+  if (!transferAllowed() || !t?.incoming || !t.accepted || decode.decode(data.subarray(1,17)) !== t.id) return;
   if (data.length < 21) { stopTransfer("数据不完整", true); return; }
   const position = new DataView(data.buffer, data.byteOffset + 17, 4).getUint32(0);
   const part = data.subarray(21);

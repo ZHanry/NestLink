@@ -1390,11 +1390,29 @@ void Channel::frame_time(int ms, CaptureMethod method) {
     frame_ms = ms;
 }
 
-void Channel::viewer_stats(int fps, int kbps, bool hardware) {
+void Channel::viewer_stats(int fps, int kbps, bool hardware, bool hevc, int width, int height, int requested, int mbps) {
     viewer_fps = fps;
     viewer_kbps = kbps;
     hardware_video = hardware;
+    hevc_video = hevc;
+    video_width = width;
+    video_height = height;
+    target_fps = requested;
+    target_mbps = mbps;
     viewer_video = viewer_video || fps > 0;
+}
+
+std::pair<string, string> Channel::selected_ips() const {
+    if (!direct())
+        return {};
+    for (const auto& r : routes) {
+        if (!r || !r->nominated || r->pc < 0 || selected != r->dc)
+            continue;
+        char local[2048]{}, peer[2048]{};
+        if (rtcGetSelectedCandidatePair(r->pc, local, sizeof(local), peer, sizeof(peer)) >= 0)
+            return {display_ip(candidate_address(local)), display_ip(candidate_address(peer))};
+    }
+    return {};
 }
 
 Json Channel::diagnostics() const {
@@ -1418,7 +1436,8 @@ Json Channel::diagnostics() const {
                            : capture_method == CaptureMethod::tracked     ? "dxgi"
                                                                           : "gdi"}};
     if (!offer && viewer_video)
-        stats.update({{"fps", viewer_fps}, {"kbps", viewer_kbps}, {"hardware", hardware_video}});
+        stats.update({{"fps", viewer_fps}, {"kbps", viewer_kbps}, {"hardware", hardware_video}, {"hevc", hevc_video},
+                      {"width",video_width}, {"height",video_height}, {"targetFps",target_fps}, {"mbps", target_mbps}});
     if ((stage == "retry" || stage == "failed") && previous.is_object()) {
         for (auto key :
              {"local", "remote", "interface", "stun", "paths", "pairLocal", "pairRemote", "family"})
@@ -1539,7 +1558,7 @@ Json Channel::diagnostics() const {
     return stats;
 }
 
-bool Channel::transmit(int channel, string_view envelope) {
+bool Channel::transmit(int channel, string_view envelope, size_t limit) {
     auto backlog = rtcGetBufferedAmount(channel);
 #ifdef NL_DIRECT_LOOPBACK
     if (GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))
@@ -1547,7 +1566,7 @@ bool Channel::transmit(int channel, string_view envelope) {
 #endif
     // A missing queue reading is not a failed send. A real overflow or
     // rtcSendMessage error still stops the affected stream.
-    if (static_cast<size_t>(std::max(backlog, 0)) + envelope.size() > link_queue_bytes)
+    if (static_cast<size_t>(std::max(backlog, 0)) + envelope.size() > limit)
         return false;
     bool first = true;
     while (!envelope.empty()) {
@@ -1573,7 +1592,10 @@ bool Channel::write(string_view data, bool required) {
         if (synthetic_wire && !synthetic_wire(data))
             return true;
 #endif
-        if (transmit(selected.load(), inbox->cipher.seal(data)))
+        // Leave room for video, input, grants and heartbeats. Clipboard
+        // traffic retries on its own worker, without stalling the call.
+        const auto limit = !required && data.front() == 'C' ? link_queue_bytes / 8 : link_queue_bytes;
+        if (transmit(selected.load(), inbox->cipher.seal(data), limit))
             return true;
         if (required)
             stalled = true;

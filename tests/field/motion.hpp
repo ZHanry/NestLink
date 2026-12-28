@@ -17,7 +17,10 @@ inline std::function<void(Picture&&)> show;
 inline Time capture_start, capture_end;
 inline std::mutex samples_mutex;
 inline std::vector<int> readback_ms, encode_ms;
-inline size_t compressed_bytes{}, keys{}, hardware{};
+inline size_t compressed_bytes{}, keys{}, hardware{}, hevc{}, fallback{};
+inline std::atomic<size_t> nv12{};
+inline int damage{};
+inline bool avc{}, injected{};
 
 inline int ms(Clock::duration d) {
     return int(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
@@ -38,6 +41,27 @@ inline int percentile(std::vector<int> values, size_t percent) {
 }
 
 inline bool record(string_view& packet) {
+    static thread_local string damaged;
+    if (avc && packet.starts_with('J') && packet.find("\"hevc\":true") != string_view::npos) {
+        auto message = parse(packet.substr(1));
+        message["hevc"] = false;
+        damaged = "J" + message.dump();
+        packet = damaged;
+    }
+    static const bool trace = GetEnvironmentVariableA("NL_TRACE_MOTION", nullptr, 0);
+    static const auto began = Clock::now();
+    if (trace && (packet.starts_with('V') ||
+                  (packet.starts_with('J') && (packet.find("\"seen\"") != string_view::npos ||
+                                                packet.find("\"keyframe\"") != string_view::npos)))) {
+        std::lock_guard lock(samples_mutex);
+        std::cout << "media +" << ms(Clock::now() - began);
+        if (const auto frame = VideoFrame::parse(packet))
+            std::cout << " frame " << frame->serial << " w=" << frame->width << " key=" << frame->key
+                      << " gpu=" << frame->hardware << " bytes=" << packet.size();
+        else
+            std::cout << (packet.find("\"seen\"") != string_view::npos ? " ack" : " repair");
+        std::cout << std::endl;
+    }
     if (packet.starts_with('V') && packet.size() > 11) {
         const auto sent_at = Clock::now();
         std::lock_guard lock(samples_mutex);
@@ -46,6 +70,16 @@ inline bool record(string_view& packet) {
         compressed_bytes += packet.size();
         keys += packet[6] & 1;
         hardware += bool(packet[6] & 2);
+        hevc += bool(packet[6] & 4);
+        if (injected && !(packet[6] & 4))
+            ++fallback;
+        if (!injected && damage && (packet[6] & 4) && ((packet[6] & 1) == (damage == 1))) {
+            // Preserve the outer packet and HEVC flag. Fail validation of
+            // just this access unit, through the actual encrypted path.
+            damaged = string(packet.substr(0, 11)) + "invalid";
+            packet = damaged;
+            injected = true;
+        }
     }
     return true;
 }
@@ -124,9 +158,11 @@ bool DesktopSurface::capture(Picture& pic, const RECT&, int limit, bool force, b
     D3D11_BOX box{0, 0, 0, w, 160, 1};
     impl->context->UpdateSubresource(impl->texture.Get(), 0, &box, pixels.data(), w * 4, 0);
     motion::capture_start = Clock::now();
-    check(impl->reader.read(impl->texture.Get(), pic, limit, true) == CaptureResult::updated,
+    check(impl->reader.video(impl->texture.Get(), pic, limit, true) == CaptureResult::updated,
           "motion readback");
     motion::capture_end = Clock::now();
+    if (!pic.nv12.empty())
+        ++motion::nv12;
     return true;
 }
 
@@ -134,7 +170,7 @@ struct ScreenTest {
     Viewer viewer;
     std::vector<int> visual_ms, gaps;
     Clock::time_point previous{};
-    bool pending{}, pause{};
+    bool pending{}, pause{}, rates{}, levels{}, extended{};
     unsigned latest_frame{};
 
     ScreenTest(Runtime& runtime, const string& mode) {
@@ -145,6 +181,15 @@ struct ScreenTest {
             motion::width = 2560;
             motion::height = 1440;
         }
+        rates = mode == "motion-5ms-rates";
+        if (rates) {
+            motion::width = 960;
+            motion::height = 540;
+        }
+        extended = mode == "motion-long-4k";
+        levels = mode == "motion-5ms-levels-4k";
+        motion::damage = mode == "motion-5ms-fallback" ? 1 : mode == "motion-5ms-fallback-p" ? 2 : 0;
+        motion::avc = mode.starts_with("motion-5ms-avc");
         pause = mode == "motion-pause";
         viewer.window = CreateWindowExW(0, L"STATIC", L"Motion", WS_POPUP, 0, 0, 1600, 948, nullptr,
                                         nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -201,18 +246,50 @@ struct ScreenTest {
         paint();
         auto start = Clock::now(), next = start, timer = start;
         bool paused{};
-        int moves{};
+        int moves{}, stage{-1}, updates{};
+        auto changed = start;
+        auto verify = [&](Clock::time_point now) {
+            if (stage < 0)
+                return;
+            const int rate = rates ? video_rates.at(stage) : 30;
+            const int mbps = levels ? video_bitrates.at(stage) : 14;
+            const auto elapsed = motion::ms(now - changed);
+            const int count = int(visual_ms.size()) - updates;
+            std::cout << "selected " << rate << " fps " << mbps << " Mbps, " << count << " pictures in "
+                      << elapsed << " ms, received " << viewer.picture.width << "x" << viewer.picture.height
+                      << std::endl;
+            check(remote.video_fps() == rate && remote.video_mbps() == mbps && count > 2 &&
+                      count <= rate * elapsed / 1000 + 5, "selected frame ceiling");
+            if (levels)
+                check(viewer.picture.width == (stage == 0 ? 1920u : stage == 1 ? 2560u : 3840u),
+                      "tier did not change the actual resolution");
+        };
+        if (rates || levels) {
+            remote.set_video(59, 14);
+            remote.set_video(144, 9);
+            check(remote.video_fps() == 60 && remote.video_mbps() == 14, "illegal video settings");
+        }
         for (;;) {
             auto now = Clock::now();
-            if (now - start >= 12s)
+            if (now - start >= (extended ? 60s : 12s))
                 break;
+            const int desired = (rates || levels) ? motion::ms(now - start) / (rates ? 2400 : 4000) : -1;
+            if (desired != stage) {
+                verify(now);
+                stage = desired;
+                changed = now;
+                updates = int(visual_ms.size());
+                remote.set_video(rates ? video_rates.at(stage) : 30, levels ? video_bitrates.at(stage) : 14);
+            }
             if (pause && !paused && now - start >= 5s) {
                 paused = true;
                 std::this_thread::sleep_for(300ms);
             }
             if (now >= next) {
                 viewer.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(260 + (++moves * 7) % 1024, 435));
-                next = now + 8ms;
+                if (rates)
+                    viewer.flush_move(now); // Supply more than 144 distinct inputs/s for this sweep.
+                next = now + (rates ? 3ms : 8ms);
             }
             if (now >= timer) {
                 viewer.handle(WM_TIMER, 1, 0);
@@ -223,6 +300,7 @@ struct ScreenTest {
             paint();
             video_wait_until(now + 1ms);
         }
+        verify(Clock::now());
         viewer.flush_move();
         auto end = Clock::now();
         while (latest_frame + 1 < motion::sent.size() && Clock::now() - end < 3s) {
@@ -234,6 +312,10 @@ struct ScreenTest {
                   motion::input_ms.size() == latest_frame && visual_ms.size() > 12,
               "incomplete motion stream");
         std::lock_guard lock(motion::samples_mutex);
+        if (motion::avc)
+            check(!motion::hevc, "sent HEVC without current capability");
+        if (motion::damage && motion::hevc)
+            check(motion::injected && motion::fallback >= 4, "unable to fall back to AVC");
         std::cout << "motion " << motion::width << "x" << motion::height
                   << " network_rtt=" << utf8(host.quality().at(0).second)
                   << " elapsed_ms=" << motion::ms(end - start) << " submitted=" << visual_ms.size()
@@ -245,7 +327,7 @@ struct ScreenTest {
                   << "/" << motion::percentile(gaps, 100)
                   << " received=" << viewer.picture.width << "x" << viewer.picture.height
                   << " frames=" << motion::encode_ms.size() << " keys=" << motion::keys
-                  << " gpu=" << motion::hardware << " bytes=" << motion::compressed_bytes
+                  << " gpu=" << motion::hardware << " hevc=" << motion::hevc << " nv12=" << motion::nv12.load() << " recovered=" << motion::fallback << " bytes=" << motion::compressed_bytes
                   << " readback_ms=" << motion::percentile(motion::readback_ms, 50) << "/"
                   << motion::percentile(motion::readback_ms, 95)
                   << " encode_ms=" << motion::percentile(motion::encode_ms, 50) << "/"

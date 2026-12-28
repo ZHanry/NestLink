@@ -3,6 +3,19 @@
 
 let identity, channel, host, challenge, stun = "", recovering = false, resumeDeadline, proofDeadline;
 let stunHint = "", desktopState = "";
+const qualityNames = new Map([[8, "高清"], [14, "超清"], [30, "原画"]]);
+let preferredFps = 60, preferredMbps = 14;
+$("frame-rate").onchange = $("video-quality").onchange = () => {
+  const fps = Number($("frame-rate").value), mbps = Number($("video-quality").value);
+  if (channel?.direct && !recovering && !locked && !desktopState &&
+      [30, 60, 90, 120, 144].includes(fps) && qualityNames.has(mbps)) {
+    channel.targetFps = preferredFps = fps;
+    channel.mbps = preferredMbps = mbps;
+    channel.tell({kind: "video", fps, mbps});
+    screenCanvas.focus();
+  }
+  access();
+};
 let inputGrant = "", inputSequence = 0;
 let firstFrame = false, moveHandle = 0, nextMove, control = false, locked = false, screens = 1, monitor = 0, lastFrame = 0;
 const screenCanvas = $("screen");
@@ -108,7 +121,7 @@ function access() {
     inputGrant = desktopState = "";
     control = locked = false;
     screens = 1;
-    if (exchange || downloadUrl) clearTransfer();
+    if (exchange || downloadUrl || activeDialog?.isConnected) clearTransfer();
     $("transfer").disabled = true;
     const path = channel.lastPath;
     const noReply = path?.local.has("srflx") && channel.info.stun === "mapped" &&
@@ -126,6 +139,9 @@ function access() {
     locked ? (desktopState === "secure" ? "等待系统确认" : desktopState === "display" ? "恢复显示" : "等待解锁") :
     (control ? "可操作" : "仅查看") + " · " + state;
   $("access").classList.toggle("direct", Boolean(channel?.direct));
+  $("frame-rate").value = String(preferredFps);
+  $("video-quality").value = String(preferredMbps);
+  $("video-quality").disabled = $("frame-rate").disabled = !channel?.direct || recovering || locked || Boolean(desktopState);
   $("quality").disabled = !channel || recovering;
   if (!$("quality-panel").hidden) drawQuality();
   $("monitor").hidden = screens < 2 || locked || recovering || desktopState === "console";
@@ -181,6 +197,8 @@ function startViewer(j) {
   }, data => remoteData(current, data), fail, access);
   proofDeadline = setTimeout(fail, 12000);
   current.start(identity, state.me, j, stun, stunHint).catch(fail);
+  current.targetFps = preferredFps;
+  current.mbps = preferredMbps;
   access();
 }
 
@@ -197,6 +215,7 @@ async function remoteData(current, data) {
     const j = JSON.parse(decode.decode(data.subarray(1)));
     if (["offer","accept","cancel","receipt"].includes(j.kind)) return transferEvent(j);
     if (j.kind === "rights") {
+      current.observedIp = displayIp(j.peerIp);
       clearTimeout(proofDeadline);
       control = j.control === true;
       locked = j.locked === true;
@@ -218,7 +237,7 @@ async function remoteData(current, data) {
       }
       if (Number.isSafeInteger(j.first) && j.first > lastFrame && j.first <= 2147483647)
         lastFrame = j.first - 1;
-      if (locked || desktopState === "console") clearTransfer();
+      if (locked || desktopState) clearTransfer();
       else updateTransfer();
       if (locked || !firstFrame) cover(!locked ? (desktopState === "console" ? "正在连接 Windows 登录界面…" : "等待画面…") :
         desktopState === "secure" ? "请在对方电脑完成系统确认，随后自动继续" :
@@ -293,10 +312,10 @@ class RemoteVideo {
     const serial = header.getUint32(1), screen = packet[5], key = Boolean(packet[6] & 1);
     const w = header.getUint16(7), h = header.getUint16(9);
     if (!serial || serial > 2147483647 || screen >= 16 || packet[6] > 3 || !w || !h ||
-        w % 2 || h % 2 || w > 2560 || h > 2560 || w * h > 3686400) return this.repair(true);
+        w % 2 || h % 2 || w > 3840 || h > 3840 || w * h > 8294400) return this.repair(true);
     if (serial <= lastFrame || serial <= this.serial) return;
     const gap = serial !== this.serial + 1 || this.screen !== screen || this.width !== w || this.height !== h;
-    if (!key && (gap || !this.decoder || this.decoder.decodeQueueSize >= 4)) return this.repair();
+    if (!key && (gap || !this.decoder || this.decoder.decodeQueueSize >= 16)) return this.repair();
     const bytes = packet.subarray(11);
     let codec;
     if (key) {
@@ -510,6 +529,9 @@ function connectionQuality(link) {
     ).join(" · ") || "—"],
     ["控制端候选", types(local)], ["被控端候选", types(host)],
     ["选中候选对", pair], ["最近失败", failure],
+    ["传输画面", (link.video?.width ? link.video.width + " × " + link.video.height + " · " : "") +
+      (qualityNames.has(link.mbps) ? qualityNames.get(link.mbps) + " " + link.mbps + "M · " : "") +
+      "上限 " + number(link.targetFps, " FPS", 144)],
     ["视频编码", link.video ? (link.video.hardware ? "H.264 · 硬件" : "H.264 · 软件") : "—"],
     ["视频解码", link.video ? (link.video.software ? "WebCodecs · 优先软件" : "WebCodecs · 自动") : "—"],
     ["屏幕采集", info.capture === "duplication" ? "DXGI 桌面复制" :
@@ -556,17 +578,22 @@ function drawQuality() {
     item.append(element("small", label), element("b", value));
     return item;
   }));
-  $("quality-details").replaceChildren(...data.details.map(([label, value]) => {
+  const route = channel.direct && channel.active;
+  const mine = route && (channel.observedIp || (route.localIp && route.localIp + "（本地候选）"));
+  const rows = entries => entries.map(([label, value]) => {
     const row = element("div");
     row.append(element("dt", label), element("dd", value));
     return row;
-  }));
+  });
+  $("quality-addresses").replaceChildren(...rows([["控制端 IP", mine || "—"], ["被控端 IP", route?.remoteIp || "—"]]));
+  $("quality-details").replaceChildren(...rows(data.details));
   $("quality-retry").hidden = channel.direct || channel.unsupported || channel.stage === "disabled";
   $("quality-retry").disabled = performance.now() - channel.lastRetry < 5000;
 }
 
 function toggleQuality(show) {
   $("quality-panel").hidden = !show;
+  if (!show) $("quality-addresses").replaceChildren();
   $("quality").setAttribute("aria-expanded", String(show));
   if (show) {
     drawQuality();

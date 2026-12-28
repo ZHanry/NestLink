@@ -2,6 +2,7 @@
 // functions here so this test never captures a desktop, sends input or touches the physical console.
 #include "runtime.hpp"
 #include "test_profile.hpp"
+#include "test_clipboard.hpp"
 #include <iostream>
 #include <psapi.h>
 #ifdef NL_NATIVE_MOTION
@@ -10,9 +11,11 @@
 
 namespace nl::win {
 std::atomic<bool> unlocked = true;
-bool secure = false;
+std::atomic<bool> secure = false;
 unsigned applied{};
 string last_grant;
+std::vector<int> paste_keys;
+bool record_paste{};
 std::atomic<bool> send_video{};
 std::atomic<bool> fail_console_capture{};
 std::atomic<int> seen_video{};
@@ -58,6 +61,11 @@ bool Control::apply(const Json& input, const RECT&) {
 #ifdef NL_NATIVE_MOTION
     motion::apply(input);
 #endif
+    if (record_paste) {
+        auto key = number(input, "key", 0);
+        paste_keys.push_back(flag(input, "down") ? key : -key);
+        return true;
+    }
     last_grant = str(input, "grant");
     ++applied;
     return true;
@@ -168,6 +176,7 @@ using namespace nl::win;
 namespace {
 struct Client {
     Runtime app;
+    std::shared_ptr<test::TestClipboard> port;
     HWND window{};
     int invites{}, starts{}, resumes{}, connections{}, frames{}, service_failures{}, approvals{};
 #ifdef NL_DIRECT_LOOPBACK
@@ -186,7 +195,7 @@ struct Client {
 #endif
     Json history;
 
-    explicit Client(const Profile& profile) {
+    explicit Client(const Profile& profile, bool clipboard) {
         window = CreateWindowExW(0, L"STATIC", L"Session", 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr,
                                  GetModuleHandleW(nullptr), nullptr);
         check(window && profile.save(), "fixture");
@@ -240,7 +249,9 @@ struct Client {
 #endif
             ++frames;
         };
-        app.init(window);
+        if (clipboard)
+            port = std::make_shared<test::TestClipboard>();
+        app.init(window, port);
         check(app.profile.id == profile.id, "wrong profile");
     }
 
@@ -338,7 +349,12 @@ void run(const string& url, const string& password, bool measure_idle) {
 #else
     broker_ok = false;
 #endif
-    Client host(a), viewer(b);
+#ifdef NL_DIRECT_LOOPBACK
+    const bool clipboard = scenario == "standard";
+#else
+    const bool clipboard = true;
+#endif
+    Client host(a, clipboard), viewer(b, clipboard);
 #ifdef NL_DIRECT_LOOPBACK
     host.ethernet = !wlan_host;
     viewer.ethernet = !host.ethernet;
@@ -437,6 +453,17 @@ void run(const string& url, const string& password, bool measure_idle) {
         v.ask(a.id);
         wait("motion desktop", [&] { return viewer.starts && viewer.frames && h.direct() && v.direct(); });
         check(h.same_account() && !host.invites && v.controlling, "motion call permission");
+        for (auto side : {&h, &v}) {
+            const auto panel = side->quality();
+            for (const auto& name : {L"控制端 IP", L"被控端 IP"}) {
+                const auto it = std::find_if(panel.begin(), panel.end(),
+                                             [&](const auto& row) { return row.first == name; });
+                check(it != panel.end() && it->second.starts_with(L"127."), "live direct IP missing");
+            }
+            for (const auto& [name, value] : side->quality(true))
+                check(name != L"控制端 IP" && name != L"被控端 IP" && value.find(L"127.0.") == wstring::npos,
+                      "IP leaked into copied diagnostics");
+        }
         if (frozen) {
             // A permanently unresponsive viewer must still trigger the existing
             // retry. Restore ACKs on the new path and require a fresh picture.
@@ -504,6 +531,10 @@ void run(const string& url, const string& password, bool measure_idle) {
         h.end();
         wait("motion end", idle);
         check(applied == before, "revoked pointer");
+        for(auto side : {&h,&v})
+            for (const auto& [name, value] : side->quality())
+                if(name == L"控制端 IP" || name == L"被控端 IP")
+                    check(value == L"—", "stale IP after session");
 #else
         send_video = true;
         const bool assist = scenario.starts_with("assist");
@@ -710,8 +741,68 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("first same-account connection", [&] { return host.starts == 1 && viewer.starts == 1; });
     check(v.controlling && h.same_account() && !host.invites, "same-account connection prompted");
     check(!h.fingerprint().empty() && h.fingerprint() == v.fingerprint(), "safety number");
+    auto sharing = [&] { return v.sharing_clipboard() && h.sharing_clipboard() &&
+                               host.port->listening && viewer.port->listening; };
+    auto private_clipboards = [&] { return !v.sharing_clipboard() && !h.sharing_clipboard() &&
+                                          !host.port->listening && !viewer.port->listening; };
+    wait("default clipboard sharing after mutual consent", sharing);
+    check(!host.port->reads && !viewer.port->reads, "read clipboard before new copy");
+    host.port->copy({"来自被控端"});
+    h.clipboard_changed();
+    wait("host to viewer", [&] { return viewer.port->value().text == "来自被控端"; });
+    v.set_clipboard(false);
+    check(!v.sharing_clipboard() && !Profile::load().share_clipboard, "viewer opt-out not persisted");
+    wait("viewer stopped both ends", private_clipboards);
+    host.port->copy({"while disabled"});
+    h.clipboard_changed();
+    v.set_clipboard(true);
+    wait("viewer opt-in", sharing);
+    h.set_clipboard(false);
+    wait("host opt-out", private_clipboards);
+    check(!Profile::load().share_clipboard, "host opt-out not persisted");
+    viewer.port->copy({"private while disabled"});
+    h.set_clipboard(true);
+    wait("host opt-in", sharing);
+    check(host.port->reads == 1 && !viewer.port->reads && !host.port->writes && viewer.port->writes == 1,
+          "old clipboard published on re-enable");
+
+    record_paste = true;
+    const auto down = [](int key, bool pressed, bool paste = false) {
+        return Json{{"kind", "key"}, {"key", key}, {"down", pressed}, {"paste", paste}};
+    };
+    host.port->busy_writes = 10;
+    viewer.port->copy({"paste now"}, ClipResult::ok, true);
+    v.input(down(VK_CONTROL, true));
+    v.input(down('V', true, true)); // Before WM_CLIPBOARDUPDATE.
+    v.input(down('V', false));
+    v.input(down(VK_CONTROL, false));
+    wait("paste was held", [&] { return host.port->busy_writes < 10 && !paste_keys.empty(); });
+    check(paste_keys == std::vector<int>{VK_CONTROL} && !host.port->writes, "pasted an old clipboard");
+    wait("paste after destination commit", [&] { return paste_keys.size() == 4; });
+    check(paste_keys == std::vector<int>{VK_CONTROL, 'V', -'V', -VK_CONTROL} &&
+              host.port->value().text == "paste now", "paste order or contents");
+    viewer.port->copy({"not transferable"}, ClipResult::ignored);
+    v.input(down(VK_CONTROL, true));
+    v.input(down('V', true, true));
+    v.input(down('V', false));
+    v.input(down(VK_CONTROL, false));
+    wait("reset on failed paste", [&] { return paste_keys.size() >= 6; });
+    check(paste_keys.size() == 6 && paste_keys.back() == 0 && host.port->writes == 1, "stale paste after exclusion");
+    record_paste = false;
+    auto first_files = test::documents(*viewer.port);
+    viewer.port->copy(first_files);
+    v.clipboard_changed();
+    wait("viewer to host files", [&] { return host.port->writes == 2; });
+    test::verify_documents(first_files, *host.port);
+    auto more_files = test::documents(*host.port);
+    host.port->copy(more_files);
+    h.clipboard_changed();
+    wait("host to viewer files", [&] { return viewer.port->writes == 2; });
+    test::verify_documents(more_files, *viewer.port);
+    std::cout << "PASS: default sharing, both opt-outs, paste order and bidirectional multi-file clipboard\n";
     h.permission(false);
     wait("view only", [&] { return !v.controlling; });
+    check(private_clipboards(), "view-only clipboard access");
     wait("native H.264 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
     wait("native direct", [&] { return h.direct() && v.direct(); });
     check(!h.console_ready() && host.service_failures == 1, "desktop depends on console service");
@@ -766,18 +857,21 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.desktop_changed();
     wait("return to view only", [&] { return !v.locked && !v.controlling; });
     h.permission(true);
-    wait("control granted", [&] { return v.controlling; });
+    wait("control granted", [&] { return v.controlling && sharing(); });
     v.input(key);
     wait("one input", [&] { return applied == 1; });
     secure = true;
     h.desktop_changed();
     wait("secure desktop", [&] { return v.locked && v.desktop == "secure"; });
+    check(private_clipboards(), "secure desktop shared clipboard");
     v.input(key);
     check(console_inputs == 0, "secure desktop granted logon access");
     secure = false;
     unlocked = false;
     h.desktop_changed();
     wait("lock during same-account session", [&] { return !v.locked && v.desktop == "console"; });
+    check(private_clipboards(), "console clipboard access");
+    host.port->copy({"private while locked"});
     v.input(key);
     wait("lock screen input", [&] { return console_inputs == 1; });
     check(hex_id(console_grant) && console_grant != last_grant && applied == 1, "lock isolation");
@@ -801,9 +895,11 @@ void run(const string& url, const string& password, bool measure_idle) {
     broker_ok = true;
     unlocked = true;
     h.desktop_changed();
-    wait("restored control", [&] { return h.console_ready() && !v.locked && v.desktop.empty(); });
+    wait("restored control", [&] { return h.console_ready() && !v.locked && v.desktop.empty() && sharing(); });
+    check(viewer.port->writes == 2, "published clipboard from a locked session");
     h.permission(false);
     wait("control revoked", [&] { return !v.controlling; });
+    check(private_clipboards(), "clipboard retained after revocation");
     v.input(key);
     v.end();
     wait("end", idle);
@@ -861,7 +957,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(hex_id(last_grant) && last_grant != old_grant, "reused input grant after lock");
     const string unlocked_grant = last_grant, active_call = v.sid;
     h.suspend();
-    wait("resume with control", [&] { return host.resumes == 2 && viewer.resumes == 2; });
+    check(!h.sharing_clipboard() && !host.port->listening, "clipboard live after suspend");
+    wait("resume with control", [&] { return host.resumes == 2 && viewer.resumes == 2 && sharing(); });
     check(v.sid == active_call && v.controlling && host.invites == 0, "resume with existing permission");
     v.input(key);
     wait("input after resume", [&] { return applied == 4; });
@@ -917,6 +1014,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(!v.controlling && !h.same_account() && host.invites == 1, "temporary trust");
     h.permission(true);
     wait("temporary operator", [&] { return v.controlling && v.temporary; });
+    check(private_clipboards(), "automatic clipboard access for temporary control");
     wait("local permission restored", [&] { return h.console_ready(); });
     unlocked = false;
     h.desktop_changed();

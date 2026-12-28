@@ -20,7 +20,8 @@ RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage
 DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion-delay",
            "motion-frozen"}
 MOTION = {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
-          "motion-switch"}
+          "motion-switch", "motion-5ms-rates", "motion-5ms-levels-4k", "motion-5ms-fallback",
+          "motion-5ms-fallback-p", "motion-5ms-avc", "motion-5ms-avc-4k", "motion-long-4k"}
 WAN_LOSS = {"wan-loss", "wan-stall"}
 SWAP = {"swap", "swap-busy"}
 WLAN_DNS = {"dns-zero": 0, "dns-three": 3000, "dns-six": 6000, "dns-wlan": 8300, "dns-full": 10800}
