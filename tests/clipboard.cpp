@@ -423,6 +423,29 @@ void cancel_batch() {
     pair.copy_text(false, "new copy after cancellation");
 }
 
+void locked_batch() {
+    TestClipboard port;
+    const auto root = port.root();
+    const auto item = Transfer::offer({{"id", first}, {"type", "file"}, {"name", "held.txt"}, {"size", 4}});
+    Handle busy;
+    fs::path path;
+    {
+        ClipboardStage stage;
+        check(item && stage.create(root, {item}, 4), "create blocked batch");
+        path = stage.path;
+        std::ofstream(path / "held.txt") << "data";
+        stage.complete = 1;
+        busy = Handle(CreateFileW(stage.content.files.front().c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        check(bool(busy), "hold completed file");
+    }
+    check(fs::exists(path / "held.txt"), "open file unexpectedly removed");
+    busy.reset();
+    fs::last_write_time(path, fs::file_time_type::clock::now() - 30h);
+    clean_clipboard_cache(root);
+    check(fs::is_empty(root), "canceled file lost its cache index");
+}
+
 void revoke() {
     Pair pair;
     pair.b->busy_writes = 50;
@@ -464,6 +487,7 @@ int main() {
     run("short paths and resolved file names", short_paths);
     run("cache retention and quota", cache);
     run("cancel staged batch", cancel_batch);
+    run("clean a canceled batch after a file unlocks", locked_batch);
     run("revoke while busy", revoke);
     return failures ? 1 : 0;
 }

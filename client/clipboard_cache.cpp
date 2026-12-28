@@ -167,11 +167,25 @@ bool ClipboardStage::create(const fs::path& root, const std::vector<std::shared_
 ClipboardStage::~ClipboardStage() {
     if (published || path.empty())
         return;
+    // A newly closed file or its directory may still be briefly in use.
+    // Share one retry budget across the entire canceled batch on the worker.
+    const auto limit = Clock::now() + 30ms;
+    auto remove = [&](auto op, const wchar_t* name) {
+        while (!op(name)) {
+            const auto error = GetLastError();
+            if (error != ERROR_SHARING_VIOLATION || Clock::now() >= limit)
+                return error == ERROR_FILE_NOT_FOUND;
+            std::this_thread::sleep_for(1ms);
+        }
+        return true;
+    };
+    bool clean = true;
     for (size_t i = 0; i < complete; ++i)
-        DeleteFileW(content.files[i].c_str());
-    if (indexed)
-        DeleteFileW(index_path(path).c_str());
+        clean &= remove(DeleteFileW, content.files[i].c_str());
+    // Keep blocked content indexed for normal quota checks and expiry.
+    if (indexed && (!clean || !remove(DeleteFileW, index_path(path).c_str())))
+        return;
     folder.reset();
-    RemoveDirectoryW(path.c_str());
+    remove(RemoveDirectoryW, path.c_str());
 }
 } // namespace nl::win
