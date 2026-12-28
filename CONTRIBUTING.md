@@ -51,13 +51,13 @@ $gateway = "build/NestLink-$version-server/bin/amd64"
 $lab = @("-B", "tests/field/overlap_lab.py", "--native", "--server", $gateway, "--bin", $bin)
 python @lab standard ordinary host-only viewer-only decline mid-decline late-ordinary
 python @lab wan wan-loss wan-stall wan-basic auto remember remember-change competition disturbed
-python @lab stable one-site both-vary irregular repeat-first partial-control late-survey
+python @lab stable one-site both-vary both-vary-repeat irregular repeat-first partial-control late-survey
 python @lab --media-link --signaling-ms 320 auto-wlan swap swap-busy anchor-loss busy-control busy-live
 python @lab --media-link --signaling-ms 320 dns-zero dns-three dns-six dns-wlan dns-full
 python @lab assist assist-denied mesh mesh-preempt mesh-wait cancel mismatch silent
 python @lab unit reverse-host auth-source loss recovery rebuild-loss resume outage readonly churn manual quiet
 python @lab --media-link --signaling-ms 320 sustain
-python @lab motion-5ms motion-5ms-4k motion-pause motion-repair motion-lost
+python @lab motion-5ms motion-5ms-1440p motion-5ms-4k motion-pause motion-repair motion-lost
 python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
 ~~~
 
@@ -65,13 +65,13 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
 
 `auto-wlan` 模拟自动选路下有线控制端映射变化、WLAN 被控端映射稳定。`swap` 把两端的映射行为对调。`busy-control` 和 `busy-live` 分别干扰对照和配对阶段，后者还延迟送达旧端口的认证包。`auto-wlan` 和 `swap-busy` 同时施加这两种干扰。`anchor-loss` 让一端收不到第二站回复。`one-site` 让两个站点指向同一端点，检查两端均只使用两次实测的端口，并明确提示「第二站不可用」。
 
-`late-survey` 验证首轮常规 ICE 先结束时仍可复测。`stable` 检查双方映射稳定时只运行首组对照。`irregular` 只允许通过真实认证来源找到不规则端口。`repeat-first` 在首组及其重测中都插入一次其他分配。`partial-control` 在两次完整测量中都丢弃同一位置的对照回复，要求只互证实测端口。`both-vary` 模拟两端映射均随目标变化且实测端口不可达，验证无额外推算、无越权数据，并保留常规 ICE 重试。
+`late-survey` 验证首轮常规 ICE 先结束时仍可复测。`stable` 检查双方映射稳定时只运行首组对照。`irregular` 只允许通过真实认证来源找到不规则端口。`repeat-first` 在首组及其重测中都插入一次其他分配。`partial-control` 在两次完整测量中都丢弃同一位置的对照回复，要求只互证实测端口。`both-vary` 模拟两端映射均随目标变化且实测端口不可达，验证无额外推算、无越权数据，并保留常规 ICE 重试。`both-vary-repeat` 在对照端的第一轮映射中显式插入一次额外分配，验证复测后仍只使用互证过的地址。
 
 五项 `dns-*` 用例沿用 `auto-wlan` 的双重干扰，只让 WLAN 端模拟第二站解析不可用，按上面的顺序分别等待 0、3、6、8.3 和 10.8 秒。测试验证仍能完成端口复核、双向认证、视频传输、输入和撤权。常规 ICE 仍与测量并行。单次增强测量默认限时 24 秒，只有确认一端端口随目标变化、需要继续测量时，才为超过 4 秒的准备阶段补回最多 8 秒。此上限针对每次测量，不含后续 ICE 和画面启动时间。
 
 `outage` 同时阻断查看端信令和媒体 20 秒。`quiet` 模拟网卡枚举、候选回调和队列读数缺失。`sustain` 在断流恢复后继续发送一分钟合成画面并检查权限。网关退出前会核对临时设备和未结束通话已清零。测试程序、模拟网络和调试开关均不进入 Windows 安装包。
 
-[动画和虚拟输入](tests/field/motion.hpp)使用真实的采集调度、编码、数据通道、解码和隐藏查看窗口。`motion-5ms` 和 `motion-5ms-4k` 分别对 1080p 和 4K 源模拟单向 2.5 毫秒传输，记录输入到达、对应画面提交和画面间隔的分位值。它们不测物理屏幕或实际桌面复制耗时。`motion-pause` 暂停 UI 绘制 300 毫秒。`motion-repair` 损坏静止画面首帧，`motion-lost` 还会丢弃首次补帧请求。
+[动画和虚拟输入](tests/field/motion.hpp)使用真实的采集调度、编码、数据通道、解码和隐藏查看窗口。`motion-5ms` 、`motion-5ms-1440p` 和 `motion-5ms-4k` 分别对 1080p、1440p 和 4K 源模拟单向 2.5 毫秒传输，记录输入到达、对应画面提交、画面间隔、纹理读取和编码耗时的分位值，同时报告实际接收尺寸、硬编帧数、关键帧数与视频字节数。它们不测物理屏幕或实际桌面复制耗时。`motion-pause` 暂停 UI 绘制 300 毫秒。`motion-repair` 损坏静止画面首帧，`motion-lost` 还会丢弃首次补帧请求。
 
 `motion-first` 在应用层丢弃整张首帧，`motion-ack` 仅丢弃首次画面回执。两者使用静止合成桌面，后者再模拟一次鼠标移动。`motion-delay` 保持心跳并暂扣 6 秒画面回执，验证原路径能继续使用。`motion-frozen` 一直丢弃回执直到重连，验证重试有上限、局域网恢复无需额外测量。`motion-switch` 在同样的重连期间撤掉模拟局域网路径，检查能否自动恢复增强直连。这些故障由测试程序主动注入，不能用来估计实际发生率。
 

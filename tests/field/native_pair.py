@@ -19,7 +19,8 @@ from sequence_pair import SequenceLab, SEED, FIRST_LIVE, SENDER, LOCAL, COOKIE
 RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage"}
 DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion-delay",
            "motion-frozen"}
-MOTION = {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-4k", "motion-switch"}
+MOTION = {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
+          "motion-switch"}
 WAN_LOSS = {"wan-loss", "wan-stall"}
 SWAP = {"swap", "swap-busy"}
 WLAN_DNS = {"dns-zero": 0, "dns-three": 3000, "dns-six": 6000, "dns-wlan": 8300, "dns-full": 10800}
@@ -36,7 +37,7 @@ SUCCESS = {"unit", "reverse-host", "auth-source", "loss", "churn", "quiet", "aut
 SINGLE = set()
 NO_EXTRA = {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied"} | DAMAGED
 ORDINARY_WINS = {"late-ordinary", "mid-decline"}
-PAIRED = SUCCESS | NO_EXTRA | {"mismatch", "silent", "cancel", "both-vary"} | ORDINARY_WINS
+PAIRED = SUCCESS | NO_EXTRA | {"mismatch", "silent", "cancel", "both-vary", "both-vary-repeat"} | ORDINARY_WINS
 
 
 class SilentViewer(socketserver.BaseRequestHandler):
@@ -65,6 +66,9 @@ class SilentViewer(socketserver.BaseRequestHandler):
 
 class NativeLab(SequenceLab):
     def __init__(self, stack, case, media=False):
+        self.repeat_anchor = case == "both-vary-repeat"
+        if self.repeat_anchor:
+            case = "both-vary"
         self.case = case
         self.anchor_address = "127.0.0.2" if case in SWAP else LOCAL
         self.anchor_probes = {}
@@ -193,14 +197,20 @@ class NativeLab(SequenceLab):
         # A four-socket comparison on the stable side races the other NAT.
         # Keep these bindings separate from the seed and the peer path.
         if src not in self.anchor_probes:
-            self.anchor_probes[src] = self.bind()
+            if self.case == "both-vary":
+                # OS-assigned ports can accidentally trigger an extra comparison.
+                # Exercise both the regular sequence and a deliberate interruption.
+                slots = (0, 1, 4, 6, 16, 17, 19, 21) if self.repeat_anchor else (0, 1, 3, 5)
+                self.anchor_probes[src] = self.bind(self.block_base + 112 + slots[len(self.anchor_probes)])
+            else:
+                self.anchor_probes[src] = self.bind()
         if service == self.services[1]:
             self.anchor_auxiliary += 1
             if self.case == "anchor-loss":
                 return
             if self.case == "both-vary":
                 if src not in self.secondary_ports:
-                    self.secondary_ports[src] = self.bind()
+                    self.secondary_ports[src] = self.bind(self.anchor_probes[src].getsockname()[1] + 1)
                 return self.reply_mapping(service, data, src, self.secondary_ports[src])
         self.reply_mapping(service, data, src, self.anchor_probes[src])
 
@@ -309,7 +319,7 @@ class NativeLab(SequenceLab):
                         fast = (self.case in {"stable", "both-vary"} or
                                 (self.case in IRREGULAR | {"remember"} and self.generation == 2))
                         if (fast and len(self.sockets["B"]) == first_slots and src not in self.anchor_probes and
-                                len(self.anchor_probes) == 4 * self.generation):
+                                len(self.anchor_probes) == (8 if self.repeat_anchor else 4 * self.generation)):
                             self.sockets["B"].extend([None] * (SEED - first_slots))
                         if (self.case in {"late-survey", "partial-control"} and self.generation == 1 and
                                 len(self.sockets["B"]) == SEED):
@@ -428,7 +438,8 @@ class NativeLab(SequenceLab):
         elif self.case in ORDINARY_WINS:
             assert 0 < self.auxiliary < 24 and not self.tx and not self.a_targets
         elif self.case == "both-vary":
-            assert not self.ice and not self.winners and self.auxiliary == self.anchor_auxiliary == 4
+            assert not self.ice and not self.winners and self.auxiliary == 4
+            assert self.anchor_auxiliary == (8 if self.repeat_anchor else 4)
             assert self.tx["A", "marker"] == self.tx["B", "marker"] == 3
         elif self.case in {"mismatch", "silent", "cancel"}:
             assert not self.ice and not self.winners
@@ -489,7 +500,7 @@ class NativeLab(SequenceLab):
             if self.case == "sustain" and self.media_link:
                 print("deliberate channel drops", dict(self.loss), flush=True)
                 assert all(self.loss[side] > 0 for side in "AB")
-        print("PASS transport", self.case, flush=True)
+        print("PASS transport", "both-vary-repeat" if self.repeat_anchor else self.case, flush=True)
 
 
 if __name__ == "__main__":

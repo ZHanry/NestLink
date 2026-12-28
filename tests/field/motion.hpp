@@ -14,6 +14,10 @@ inline int shapes{};
 inline std::vector<Time> sent{Time{}};
 inline std::vector<int> input_ms;
 inline std::function<void(Picture&&)> show;
+inline Time capture_start, capture_end;
+inline std::mutex samples_mutex;
+inline std::vector<int> readback_ms, encode_ms;
+inline size_t compressed_bytes{}, keys{}, hardware{};
 
 inline int ms(Clock::duration d) {
     return int(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
@@ -31,6 +35,19 @@ inline int percentile(std::vector<int> values, size_t percent) {
     check(!values.empty(), "missing motion measurement");
     std::sort(values.begin(), values.end());
     return values[(values.size() - 1) * percent / 100];
+}
+
+inline bool record(string_view& packet) {
+    if (packet.starts_with('V') && packet.size() > 11) {
+        const auto sent_at = Clock::now();
+        std::lock_guard lock(samples_mutex);
+        readback_ms.push_back(ms(capture_end - capture_start));
+        encode_ms.push_back(ms(sent_at - capture_end));
+        compressed_bytes += packet.size();
+        keys += packet[6] & 1;
+        hardware += bool(packet[6] & 2);
+    }
+    return true;
 }
 } // namespace motion
 
@@ -106,8 +123,10 @@ bool DesktopSurface::capture(Picture& pic, const RECT&, int limit, bool force, b
     }
     D3D11_BOX box{0, 0, 0, w, 160, 1};
     impl->context->UpdateSubresource(impl->texture.Get(), 0, &box, pixels.data(), w * 4, 0);
+    motion::capture_start = Clock::now();
     check(impl->reader.read(impl->texture.Get(), pic, limit, true) == CaptureResult::updated,
           "motion readback");
+    motion::capture_end = Clock::now();
     return true;
 }
 
@@ -122,6 +141,9 @@ struct ScreenTest {
         if (mode.ends_with("-4k")) {
             motion::width = 3840;
             motion::height = 2160;
+        } else if (mode.ends_with("-1440p")) {
+            motion::width = 2560;
+            motion::height = 1440;
         }
         pause = mode == "motion-pause";
         viewer.window = CreateWindowExW(0, L"STATIC", L"Motion", WS_POPUP, 0, 0, 1600, 948, nullptr,
@@ -211,6 +233,7 @@ struct ScreenTest {
         check(motion::captured_local && motion::shapes >= 2 && latest_frame + 1 == motion::sent.size() &&
                   motion::input_ms.size() == latest_frame && visual_ms.size() > 12,
               "incomplete motion stream");
+        std::lock_guard lock(motion::samples_mutex);
         std::cout << "motion " << motion::width << "x" << motion::height
                   << " network_rtt=" << utf8(host.quality().at(0).second)
                   << " elapsed_ms=" << motion::ms(end - start) << " submitted=" << visual_ms.size()
@@ -219,7 +242,14 @@ struct ScreenTest {
                   << motion::percentile(motion::input_ms, 95)
                   << " marker_p50_p95_ms=" << motion::percentile(visual_ms, 50) << "/"
                   << motion::percentile(visual_ms, 95) << " gap_p95_max_ms=" << motion::percentile(gaps, 95)
-                  << "/" << motion::percentile(gaps, 100) << std::endl;
+                  << "/" << motion::percentile(gaps, 100)
+                  << " received=" << viewer.picture.width << "x" << viewer.picture.height
+                  << " frames=" << motion::encode_ms.size() << " keys=" << motion::keys
+                  << " gpu=" << motion::hardware << " bytes=" << motion::compressed_bytes
+                  << " readback_ms=" << motion::percentile(motion::readback_ms, 50) << "/"
+                  << motion::percentile(motion::readback_ms, 95)
+                  << " encode_ms=" << motion::percentile(motion::encode_ms, 50) << "/"
+                  << motion::percentile(motion::encode_ms, 95) << std::endl;
     }
 };
 } // namespace nl::win

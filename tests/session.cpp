@@ -403,6 +403,8 @@ void run(const string& url, const string& password, bool measure_idle) {
             scenario == "motion-repair" || scenario == "motion-lost" || drop_first || drop_ack || frozen;
         static std::atomic<int> frames_sent{}, requests{}, acknowledgments{}, suppressed{};
         static std::atomic<Clock::time_point> first_tx, first_seen, second_tx;
+        if (!repair)
+            synthetic_wire = motion::record;
         if (repair) {
             synthetic_wire = [drop = scenario == "motion-lost", drop_first, drop_ack,
                               late](string_view& packet) {
