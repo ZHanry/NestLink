@@ -23,7 +23,7 @@ struct Pair {
     std::mutex mutex;
     std::deque<std::pair<bool, string>> network;
     std::atomic<int> sent{}, texts{}, blocks{};
-    bool hold{}, duplicate{};
+    bool hold{}, duplicate{}, synthesize{};
     string refuse;
     ClipboardSync viewer{a, first, second, true, [&](string_view p) { return send(true, p); }, [&] { return a->allowed.load(); }};
     ClipboardSync host{b, second, first, false, [&](string_view p) { return send(false, p); }, [&] { return b->allowed.load(); }};
@@ -47,6 +47,11 @@ struct Pair {
 
     bool send(bool from_viewer, string_view p) {
         std::lock_guard lock(mutex);
+        if (synthesize && from_viewer && p[37] == 'A' && static_cast<unsigned char>(p[54]) != 255) {
+            synthesize = false;
+            a->synthesize_format();
+            return false;
+        }
         auto fault = refuse.find(p[37]);
         if (fault != string::npos) {
             refuse.erase(fault, 1);
@@ -167,6 +172,33 @@ void synthetic_format() {
     check(pair.sent == before && pair.can_paste(pair.viewer), "own clipboard blocked paste or displaced an update");
     pair.copy_text(false, "next copy");
     pair.copy_text(true, "still bidirectional");
+}
+
+void format_during_transfer() {
+    Pair pair;
+    pair.synthesize = true;
+    pair.start();
+    pair.copy_text(false, "host text");
+    auto next = documents(*pair.b);
+    pair.b->copy(next);
+    pair.host.changed();
+    until([&] { return !pair.waiting(pair.host); }, "batch stuck after format change");
+    check(pair.a->writes == 2 && pair.can_paste(pair.host), "format change canceled incoming batch");
+    verify_documents(next, *pair.a);
+}
+
+void format_while_busy() {
+    Pair pair;
+    pair.start();
+    pair.copy_text(false, "host text");
+    const auto original = pair.a->sequence();
+    int before = pair.sent;
+    pair.a->busy_reads = 60;
+    pair.a->synthesize_format();
+    pair.viewer.changed();
+    until([&] { return !pair.waiting(pair.viewer); }, "busy clipboard did not settle");
+    check(pair.sent == before && pair.can_paste(pair.viewer) &&
+              pair.viewer.paste(original) == ClipboardSync::Paste::ready, "busy format change blocked paste");
 }
 
 void files(bool duplicate) {
@@ -344,6 +376,8 @@ int main() {
     run("simultaneous copies", simultaneous);
     run("missed change after publish", after_write);
     run("late synthesized formats", synthetic_format);
+    run("synthesized format during receipt", format_during_transfer);
+    run("synthesized format while busy", format_while_busy);
     run("multi-file batch", [] { files(false); });
     run("duplicate final blocks", [] { files(true); });
     run("source mutation and cleanup", changed_source);

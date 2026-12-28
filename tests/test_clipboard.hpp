@@ -11,7 +11,8 @@ class TestClipboard final : public ClipboardPort {
     std::atomic<DWORD> seq{1};
     ClipboardContent content{"before consent"};
     ClipResult disposition = ClipResult::ok;
-    bool render{}, owns{};
+    bool render{};
+    std::atomic<bool> owns{};
 
 public:
     const fs::path dir = fs::temp_directory_path() / (L"NestLink-Test-" + random_name());
@@ -39,6 +40,7 @@ public:
     }
 
     DWORD sequence() const override { return seq; }
+    bool owns_copy() const override { return owns; }
 
     ClipboardContent value() const {
         std::lock_guard guard(lock);
@@ -66,10 +68,8 @@ public:
             --busy_reads;
             return ClipResult::busy;
         }
-        if (expected != seq)
+        if (expected != seq || owns)
             return ClipResult::ignored;
-        if (owns)
-            return ClipResult::reflected;
         if (std::exchange(render, false))
             expected = ++seq;
         result = content;

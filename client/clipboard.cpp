@@ -93,8 +93,16 @@ struct ClipboardSync::Impl {
         return !stopped;
     }
 
-    bool current() const {
-        return !stopped && !canceled && observed == port->sequence();
+    bool same_copy(DWORD seq) {
+        // A paste can synthesize another format on our own clipboard even
+        // during a transfer. Keep the original sequence valid for Ctrl+V.
+        if (seq != observed && seq && port->owns_copy())
+            observed = seq;
+        return seq == observed;
+    }
+
+    bool current() {
+        return !stopped && !canceled && same_copy(port->sequence());
     }
 
     // Ordered reliable channel. A refusal means this message wasn't queued.
@@ -150,11 +158,11 @@ struct ClipboardSync::Impl {
     }
 
     bool publish() {
-        auto expected = observed;
         for (int retry = 0; retry < 50 && current(); ++retry) {
             if (!live(true))
                 return false;
-            const auto result = port->write(batch->stage.content, expected, [&] { return current(); });
+            auto expected = observed;
+            const auto result = port->write(batch->stage.content, expected, [&] { return !stopped && !canceled; });
             if (result == ClipResult::ok) {
                 batch->stage.published = true;
                 paste_ready = true;
@@ -163,6 +171,8 @@ struct ClipboardSync::Impl {
                 finish(Status::ready);
                 return true;
             }
+            if (result == ClipResult::ignored && current() && expected != observed)
+                continue;
             if (result != ClipResult::busy)
                 break;
             std::this_thread::sleep_for(20ms);
@@ -263,7 +273,7 @@ struct ClipboardSync::Impl {
 
     void local_copy() {
         auto seq = port->sequence();
-        if (seq == observed)
+        if (same_copy(seq))
             return;
         origin = observed = seq;
         ClipboardContent content;
@@ -278,10 +288,6 @@ struct ClipboardSync::Impl {
                 break;
             std::this_thread::sleep_for(20ms);
         }
-        // Windows can synthesize additional formats after our own write.
-        // They don't replace a copy or invalidate a paste or a pending batch.
-        if (result == ClipResult::reflected)
-            return;
         paste_ready = false;
         if (batch)
             finish(Status::idle, true);

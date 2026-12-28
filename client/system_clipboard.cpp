@@ -104,6 +104,10 @@ public:
 
     DWORD sequence() const override { return GetClipboardSequenceNumber(); }
 
+    bool owns_copy() const override {
+        return GetClipboardOwner() == window && IsClipboardFormatAvailable(marker);
+    }
+
     ClipResult read(ClipboardContent& content, DWORD& expected) override {
         Open clip(window);
         if (!clip.ok)
@@ -114,10 +118,7 @@ public:
             DWORD& at;
             ~Rendered() { at = GetClipboardSequenceNumber(); }
         } settle{expected};
-        const bool ours = GetClipboardOwner() == window;
-        if (ours && IsClipboardFormatAvailable(marker))
-            return ClipResult::reflected;
-        if (ours || IsClipboardFormatAvailable(marker) ||
+        if (GetClipboardOwner() == window || IsClipboardFormatAvailable(marker) ||
             IsClipboardFormatAvailable(excluded) || IsClipboardFormatAvailable(ignore) || declines(history) ||
             declines(cloud))
             return ClipResult::ignored;

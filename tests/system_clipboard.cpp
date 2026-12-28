@@ -121,7 +121,7 @@ void run() {
             check(port->write(content, at, [] { return true; }) == ClipResult::ok && at == port->sequence(),
                   "Win32 write");
             ClipboardContent echo;
-            check(port->read(echo, at) == ClipResult::reflected, "reflected write");
+            check(port->owns_copy() && port->read(echo, at) == ClipResult::ignored, "reflected write");
             check(OpenClipboard(source) && IsClipboardFormatAvailable(RegisterClipboardFormatW(
                       L"ExcludeClipboardContentFromMonitorProcessing")), "history exclusion");
             if (format == CF_HDROP) {
@@ -152,7 +152,7 @@ void run() {
         copy(source, cut ? CF_HDROP : CF_UNICODETEXT, false, marker, cut ? DROPEFFECT_MOVE : 0);
         auto at = port->sequence();
         ClipboardContent content;
-        check(port->read(content, at) == ClipResult::ignored && content.text.empty() && content.files.empty(),
+        check(!port->owns_copy() && port->read(content, at) == ClipResult::ignored && content.text.empty() && content.files.empty(),
               "privacy marker or cut");
     }
     MSG msg{};

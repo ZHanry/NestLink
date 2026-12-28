@@ -11,7 +11,7 @@ struct ClipboardContent {
     std::vector<wstring> files;
 };
 
-enum class ClipResult { ok, busy, reflected, ignored, failed };
+enum class ClipResult { ok, busy, ignored, failed };
 
 // The application installs the Win32 port on its real window. Headless
 // runtimes don't subscribe to a clipboard. Tests supply independent ports.
@@ -19,6 +19,7 @@ struct ClipboardPort {
     virtual ~ClipboardPort() = default;
     virtual bool listen(bool enable) = 0;
     virtual DWORD sequence() const = 0;
+    virtual bool owns_copy() const = 0;
     // expected is checked under the clipboard lock. Return the final sequence
     // of the read (delayed rendering) or of our own write, never a later copy.
     virtual ClipResult read(ClipboardContent& content, DWORD& expected) = 0;
