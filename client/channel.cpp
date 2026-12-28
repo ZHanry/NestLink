@@ -320,7 +320,7 @@ void Channel::send_ready(const IceOptions& settings) {
     Json ready{{"op", "ready"}, {"family", settings.single_family()}};
     if (paired) {
         ready["pairedUdp"] = int(paired->mode(settings));
-        ready["smart"] = 1;
+        ready["smart"] = paired_udp::wire_version;
     }
     signal(std::move(ready));
 }
@@ -646,23 +646,29 @@ bool Channel::send_pairing(Json item) {
 
 void Channel::end_pairing(const string& why, bool notify) {
     smart_status = why;
+    bool deferred = false;
     if (pairing_udp && notify)
         send_pairing({{"verified", false}, {"why", why}});
     if (pairing_udp && paired && paired->can_defer()) {
         const bool busy = why == "busy";
-        if (busy ||
-            (pairing_id && tries == 1 && (why == "mapping" || why == "stun" || why == "interface"))) {
+        if (busy || (pairing_id && tries == 1 &&
+                     (paired_udp::mapping_failure(why) || why == "stun" || why == "interface"))) {
             // A busy or preempted member may queue again, even when round
             // one has expired. If ICE disturbed an early control, allow one
             // quiet measurement after retiring those agents, never after
             // contact with a peer endpoint.
             paired->restart();
             smart_tried = false;
+            deferred = !busy && offer && began == Clock::time_point{} && stage == "checking";
             next_survey = busy ? Clock::now() + 750ms + std::chrono::milliseconds(GetTickCount64() % 350)
                                : Clock::time_point::max();
         }
     }
     cancel_pairing(false);
+    // The ordinary agents may already have retired while the first survey
+    // finished. Enter the same single quiet retry as an earlier failure.
+    if (deferred)
+        retry(reason);
 }
 
 void Channel::remember_first_mapping() {
@@ -737,7 +743,8 @@ void Channel::retry(string why, bool immediate) {
     }
     if (stage != "retry" && stage != "failed")
         last_stage = stage;
-    previous = diagnostics();
+    if (began != Clock::time_point{} || !previous.is_object())
+        previous = diagnostics();
     reason = why;
     auto now = Clock::now();
     remember_first_mapping();
@@ -810,7 +817,7 @@ void Channel::accept(const Json& event) {
         peer_ready = true;
         peer_family = offered_family;
         const int mode = number(event, "pairedUdp");
-        smart_peer = paired && number(event, "smart") == 1;
+        smart_peer = paired && number(event, "smart") == paired_udp::wire_version;
         if (paired)
             smart_status = smart_peer ? "available" : "peer";
         if (offer) {
@@ -848,9 +855,9 @@ void Channel::accept(const Json& event) {
         if (pairing_udp && paired && n == pairing_id) {
             if (event.contains("verified") && !flag(event, "verified")) {
                 const auto why = str(event, "why");
-                const bool known = why == "busy" || why == "stun" || why == "mapping" || why == "proof" ||
-                                   why == "interface" || why == "timeout" || why == "ordinary" ||
-                                   why == "network" || why == "unavailable";
+                const bool known = why == "busy" || why == "stun" || paired_udp::mapping_failure(why) ||
+                                   why == "proof" || why == "interface" || why == "timeout" ||
+                                   why == "ordinary" || why == "network" || why == "unavailable";
                 end_pairing(known ? why : "peer", false);
                 return;
             }
@@ -1067,7 +1074,7 @@ void Channel::accept(const Json& event) {
         r->remote_set = true;
         // Mesh has no call-ready handshake. Advertise this optional feature
         // inside the authenticated offer and answer instead.
-        if (!reporting && paired && number(event, "smart") == 1)
+        if (!reporting && paired && number(event, "smart") == paired_udp::wire_version)
             smart_peer = true;
         if (auto& path = r->held_socket) {
             r->incoming.emplace_back("candidate:nlp 1 UDP 1686052607 " + path->remote + " " +
@@ -1235,7 +1242,7 @@ void Channel::poll_routes(Clock::time_point now) {
             if (r->physical_pair)
                 description["physical"] = true;
             if (!reporting && paired)
-                description["smart"] = 1;
+                description["smart"] = paired_udp::wire_version;
             if (r->held_socket)
                 description["pairedUdp"] = true;
             signal(std::move(description));
@@ -1399,6 +1406,7 @@ Json Channel::diagnostics() const {
                {"direct", direct()},
                {"enhanced", held_round()},
                {"smart", smart_status},
+               {"comparison", paired ? paired->comparison() : ""},
                {"preferred", preferred_udp},
                {"dns", options.dns},
                {"lan", false},

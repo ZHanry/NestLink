@@ -39,7 +39,12 @@ void Window::draw_remote(Box b) {
     auto allow = runtime.profile.allow;
     canvas.rect({tx - 18, mid_y - 26, 1, 52}, 0xd2ceef);
     canvas.text({tx + 2, mid_y - 27, 150, 25}, L"允许远程控制本机", 13.5f, ink, true);
-    canvas.text({tx + 2, mid_y + 3, 156, 22}, allow ? L"同账号可直接操作" : L"已暂停接收连接", 12, mid);
+    const auto access = !allow                              ? L"已暂停接收连接"
+                        : !runtime.online()                 ? L"等待重新上线"
+                        : runtime.console_ready()           ? L"同账号可连接，含锁屏"
+                        : runtime.lock_state() == "service" ? L"同账号可用，锁屏未就绪"
+                                                            : L"同账号可直接操作";
+    canvas.text({tx + 2, mid_y + 3, 156, 22}, access, 12, mid);
     Box toggle{b.right() - 65, mid_y - 12, 42, 24};
     switch_track(canvas, toggle, allow);
     add(toggle.inset(-5), "toggle");
@@ -89,7 +94,7 @@ void Window::draw_remote(Box b) {
                         : locked && lock == "service"       ? L"锁屏服务准备中"
                         : locked && lock == "authorization" ? L"当前会话未授权"
                         : locked && lock == "system"        ? L"等待本机确认"
-                        : locked                            ? L"已锁屏，未开启锁屏连接"
+                        : locked                            ? L"已锁屏，等待本机解锁"
                                                             : L"在线";
         const bool active = id == runtime.peer_id && !runtime.hosting() &&
                             (runtime.call == CallState::viewing || runtime.call == CallState::recovering);
@@ -391,9 +396,8 @@ void Window::draw_modal() {
               : modal == Modal::publish    ? 462.f
               : modal == Modal::create     ? 300.f
               : modal == Modal::quality    ? (show_diagnostics ? 500.f : 288.f)
-              : modal == Modal::lock_setup ? 342.f
               : modal == Modal::connection ? (advanced_routes ? 510.f : 312.f)
-              : modal == Modal::settings   ? 474.f
+              : modal == Modal::settings   ? 424.f
                                            : 254.f;
     float w = modal == Modal::quality ? 546.f
               : modal == Modal::publish || modal == Modal::services || modal == Modal::diagnose ||
@@ -410,7 +414,7 @@ void Window::draw_modal() {
         (runtime.publishing && modal == Modal::publish) || (runtime.joining && modal == Modal::create);
     if (!busy)
         action_icon({x + w - 48, y + 15, 32, 32}, "cancel", Icon::close);
-    wstring title, body, accept = L"确认", back = L"取消";
+    wstring title, body, accept = L"确认";
     Box controls{x + 30, y + mh - 68, w - 60, 40};
     switch (modal) {
         case Modal::quality: {
@@ -518,18 +522,6 @@ void Window::draw_modal() {
             field(0, {x + 30, y + 134, w - 60, 42}, L"网络名称", L"例如  家里的电脑");
             accept = busy ? L"正在创建…" : L"创建并加入";
             break;
-        case Modal::lock_setup:
-            title = L"允许锁屏后连接这台电脑？";
-            body = L"同一账号的设备可在锁屏后连接这台电脑，仍须通过 Windows "
-                   L"身份验证。仅建议在自己的电脑上开启。\n\n"
-                   L"切换用户、注销、退出 NestLink 或暂停远控后停止授权。系统提权仍需在本机确认。\n\n";
-            if (runtime.profile.remember && !starts_at_login())
-                body += L"同时开启随 Windows 登录启动，可在账号设置中单独关闭。";
-            else
-                body += L"可随时在「账号设置 → 锁屏连接」中更改。";
-            accept = L"允许锁屏连接";
-            back = L"暂不开启";
-            break;
         case Modal::settings: {
             title = runtime.administrator ? L"账号设置 · 管理员模式" : L"账号设置";
             auto user = wide(runtime.profile.user);
@@ -538,45 +530,31 @@ void Window::draw_modal() {
             button({x + 30, y + 144, w - 60, 42}, "console", L"打开网页控制台", Style::quiet, Icon::globe);
             canvas.text({x + 30, y + 189, w - 60, 26}, L"在控制台修改密码、管理设备和登录权限。", 12.5f,
                         muted);
-            auto row = [&](float offset, const string& key, Icon icon, wstring_view label, bool enabled) {
+            auto row = [&](float offset, const string& key, Icon icon, wstring_view label) {
                 Box area{x + 30, y + offset, w - 60, 44};
-                const bool over = enabled && (hover == key || pressed == key);
+                const bool over = hover == key || pressed == key;
                 if (over)
                     canvas.rect(area, backdrop, 8);
-                canvas.icon(icon, area.x + 8, area.y + 13, 18, over ? purple : enabled ? mid : muted);
-                canvas.text({area.x + 36, area.y, 174, area.h}, label, 13.5f, enabled ? ink : muted, true);
-                if (enabled) {
-                    add(area, key);
-                    focus(area, key);
-                }
+                canvas.icon(icon, area.x + 8, area.y + 13, 18, over ? purple : mid);
+                canvas.text({area.x + 36, area.y, 174, area.h}, label, 13.5f, ink, true);
+                add(area, key);
+                focus(area, key);
                 return area;
             };
             auto startup = !testing && starts_at_login();
-            const auto boot = row(226, "startup", Icon::power, L"随 Windows 登录启动", true);
+            const auto boot = row(226, "startup", Icon::power, L"随 Windows 登录启动");
             switch_track(canvas, {boot.right() - 8 - 42, boot.y + 10, 42, 24}, startup);
-            const bool locked = runtime.profile.lock_access;
-            const bool can_set_lock =
-                locked || (runtime.profile.allow && runtime.online() && runtime.call == CallState::idle);
-            const auto access = row(276, "lock_access", Icon::lock, L"锁屏连接", can_set_lock);
-            const auto detail = !runtime.profile.allow               ? L"远控已暂停"
-                                : locked && !runtime.console_ready() ? L"等待本机服务"
-                                : !can_set_lock && !runtime.online() ? L"当前离线"
-                                : !can_set_lock                      ? L"远控结束后可开启"
-                                                                     : L"";
-            canvas.text({access.x + 146, access.y, access.w - 212, access.h}, detail, 12.5f,
-                        locked ? amber : muted, false, Align::right);
-            switch_track(canvas, {access.right() - 8 - 42, access.y + 10, 42, 24}, locked, can_set_lock);
             const auto& policy = runtime.profile.ice_policy;
             auto mode = policy == "system"           ? L"跟随系统路由"
                         : policy != "auto"           ? L"指定网卡"
                         : runtime.profile.paired_udp ? L"智能直连（推荐）"
                                                      : L"智能直连 · 仅常规探测";
-            const auto link = row(326, "connection", Icon::network, L"直连设置", true);
+            const auto link = row(276, "connection", Icon::network, L"直连设置");
             canvas.text({link.x + 140, link.y, link.w - 170, link.h}, mode, 13, purple, true, Align::right);
             canvas.icon(Icon::chevron, link.right() - 22, link.y + 14, 16, purple);
-            canvas.rect({x + 30, y + 387, w - 60, 1}, palette::line);
-            canvas.text({x + 30, y + 404, 252, 40}, build_label(), 12.5f, muted);
-            button({x + w - 148, y + 406, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);
+            canvas.rect({x + 30, y + 337, w - 60, 1}, palette::line);
+            canvas.text({x + 30, y + 354, 252, 40}, build_label(), 12.5f, muted);
+            button({x + w - 148, y + 356, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);
             break;
         }
         case Modal::connection:
@@ -652,7 +630,7 @@ void Window::draw_modal() {
         button({controls.right() - 108, controls.y, 108, 40}, "cancel", L"取消请求");
         return;
     }
-    button({controls.right() - 228, controls.y, 94, 40}, "cancel", back, Style::normal, {}, !busy);
+    button({controls.right() - 228, controls.y, 94, 40}, "cancel", L"取消", Style::normal, {}, !busy);
     button({controls.right() - 122, controls.y, 122, 40}, "confirm", accept,
            critical ? Style::danger : Style::primary, {}, !busy);
 }

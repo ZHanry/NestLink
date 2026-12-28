@@ -2,7 +2,7 @@
 
 **自建远程控制、虚拟组网和内网穿透服务。** 在 Windows 上接入设备，在另一台电脑或浏览器里打开远程桌面。账号、设备和授权由自己的 Ubuntu 服务器管理。
 
-[English](README.en.md) · [下载 1.0.0](https://github.com/ZHanry/NestLink/releases/tag/v1.0.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [下载 1.0.1](https://github.com/ZHanry/NestLink/releases/tag/v1.0.1) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 客户端的远程控制页，设备与账号为演示数据](docs/images/remote.png)
 
@@ -16,11 +16,11 @@
 
 ## 下载与安装
 
-| 平台 | 1.0.0 正式版 |
+| 平台 | 1.0.1 正式版 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-ubuntu-server.tar.gz) |
-| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.0.0/NestLink-1.0.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
+| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.0.1/NestLink-1.0.1-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.0.1/NestLink-1.0.1-ubuntu-server.tar.gz) |
+| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.0.1/NestLink-1.0.1-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
 
 已有配套服务器域名和账号时，只需安装 Windows 客户端。自行搭建请先部署服务端。
 
@@ -32,7 +32,7 @@ Windows 安装程序未做发行者签名。请从本页下载，安装前核对
 2. 在 Ubuntu 的空目录中运行下方命令。需要 curl、Python 3 和可用的软件源。脚本从 GitHub 下载并校验服务端包，选择架构，安装 systemd 服务，接入系统 Caddy。已有自管反向代理时，请先看[自有网关](docs/guide.md#自有网关)。
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.0.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.0.1' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. 在服务器执行 `sudo cat /var/lib/nestlink/initial-password`。打开 `https://console.example.com`，用 `admin` 和初始密码登录，在「账号设置」改密。给其他使用者创建独立账号。
@@ -41,7 +41,7 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/
 
 1. 在被控电脑安装并打开 NestLink，填入服务器域名和账号，确认「允许远程控制本机」已开启。个人电脑可选保持登录和随 Windows 登录启动。
 2. 在另一台 Windows 电脑或支持 H.264 WebCodecs 的新版 Edge、Chrome 登录同一账号。点击目标设备旁的「连接」。获准操作后，鼠标在本地即时显示。Windows 用 F11 切换全屏，把鼠标移到顶部中央可唤出工具栏。
-3. 被控端可以随时收回键鼠或结束连接。需要锁屏后访问时，先在本机启用[锁屏连接](docs/guide.md#锁屏与身份验证)，连接后仍需通过 Windows 身份验证。开机未登录或已注销时设备离线，UAC 安全桌面需要本机确认。
+3. 被控端可以随时收回键鼠或结束连接。允许远控时，同账号默认支持[锁屏连接](docs/guide.md#锁屏与身份验证)，仍需通过 Windows 身份验证。开机未登录或已注销时设备离线，UAC 安全桌面需要本机确认。
 
 仅帮别人处理一次问题时，使用[临时协助](docs/guide.md#临时协助与传递)。双方登录同一服务器上的各自账号。协助码 5 分钟内有效，双方核对安全码后，由被协助者在本机选择权限。无需共享账号密码。
 
@@ -83,7 +83,7 @@ HTTPS 网站由 Caddy 终止 TLS，按启用的域名申请证书，支持 WebSo
 
 | 现象 | 检查方法 |
 | --- | --- |
-| 设备能登录却连不上 | 检查目标是否暂停、忙碌或未授权锁屏。再看「连接质量」的实际选路和失败原因。仅取得 STUN 映射无法证明双方可互通。 |
+| 设备能登录却连不上 | 检查目标是否暂停、忙碌，锁屏时看本机服务是否就绪。再看「连接质量」的实际选路和失败原因。仅取得 STUN 映射无法证明双方可互通。 |
 | 鼠标能动但画面更新慢 | 拖动窗口时比较网络往返、帧往返和帧率，再看详细诊断中的采集、编码和解码。静止桌面会主动降低帧率。Windows N 版需安装媒体功能包。 |
 | 服务显示在线却访问不了 | HTTPS 先检查内网地址、通配 DNS 和证书。组网检查应用监听的虚拟地址、服务授权和防火墙。 |
 

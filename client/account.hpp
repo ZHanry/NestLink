@@ -32,7 +32,7 @@ struct Profile {
     string address, user, token, id;
     Identity identity;
     string device_key;
-    bool remember{}, allow{true}, lock_access{}, lock_prompted{};
+    bool remember{}, allow{true};
     string ice_policy{"auto"}, stun_server;
     bool paired_udp{true};
     std::shared_ptr<RouteHistory> recent = std::make_shared<RouteHistory>();

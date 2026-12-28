@@ -15,7 +15,6 @@ enum class Page { remote, tunnels, networks };
 enum class Modal {
     none,
     settings,
-    lock_setup,
     connection,
     quality,
     publish,

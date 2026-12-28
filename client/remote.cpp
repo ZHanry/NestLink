@@ -159,7 +159,13 @@ void Runtime::pause_media() {
     if (console)
         console->stop();
     console.reset();
-    console_retry = {};
+    if (console_retry != Clock::time_point{}) {
+        // The active capture published "system". Once it has stopped no
+        // retry timer remains to update the device list for the next call.
+        console_retry = {};
+        if (online() && profile.allow && !quitting)
+            announce();
+    }
     console_failures = 0;
     if (host)
         host->stop();
@@ -263,10 +269,11 @@ void Runtime::tick_call() {
         notify({{"op", "assist"}});
     }
     if (online()) {
-        if (local_desktop != desktop_status() || (permit && !permit->alive()))
+        if (local_desktop != desktop_status() || (permit && !permit->alive()) ||
+            (prior_approval && !prior_approval->valid()))
             desktop_changed();
-        else if (!permit && !attaching && profile.allow && profile.lock_access &&
-                 (!blocked() || prior_approval) && Clock::now() >= permit_retry)
+        else if (!permit && !attaching && profile.allow && (!blocked() || prior_approval) &&
+                 Clock::now() >= permit_retry)
             refresh_console();
         if (host && console_retry != Clock::time_point{} && Clock::now() >= console_retry) {
             console_retry = {};
@@ -372,7 +379,7 @@ void Runtime::tick_call() {
 
 void Runtime::allow(bool enabled) {
     profile.allow = enabled;
-    persist();
+    const bool saved = profile.save();
     if (!enabled) {
         assist_code.clear();
         if (hosting())
@@ -380,6 +387,8 @@ void Runtime::allow(bool enabled) {
     }
     refresh_console();
     announce();
+    if (!saved)
+        error("save_access");
 }
 
 void Runtime::ask(const string& id, const string& code) {
@@ -757,17 +766,19 @@ void Runtime::remote_command(const Json& j) {
 }
 
 bool Runtime::console_ready() const {
-    return signed_in() && profile.allow && profile.lock_access && permit && permit->alive();
+    return signed_in() && profile.allow && permit && permit->alive();
 }
 
 string Runtime::lock_state() const {
     if (local_desktop == "secure" || console_retry != Clock::time_point{})
         return "system";
-    if (!profile.lock_access || !profile.allow)
+    if (!profile.allow)
         return "off";
     if (console_ready())
         return "ready";
-    if (attaching || service_problem || prior_approval)
+    // A first approval cannot be retried while locked. Only a previously
+    // authorized Windows session can recover if the service restarts.
+    if (prior_approval || (local_desktop != "locked" && (attaching || service_problem)))
         return "service";
     return "authorization";
 }
@@ -784,7 +795,7 @@ void Runtime::drop_console() {
 }
 
 void Runtime::refresh_console() {
-    if (!signed_in() || !profile.allow || !profile.lock_access || local_desktop == "offline") {
+    if (!signed_in() || !profile.allow || local_desktop == "offline") {
         drop_console();
         return;
     }
@@ -812,8 +823,7 @@ void Runtime::refresh_console() {
             if (ticket != permit_ticket)
                 return;
             attaching = false;
-            if (!signed_in() || !profile.allow || !profile.lock_access ||
-                local_station() == Station::offline) {
+            if (!signed_in() || !profile.allow || local_station() == Station::offline) {
                 drop_console();
                 return;
             }
@@ -824,13 +834,14 @@ void Runtime::refresh_console() {
                 permit_retry = {};
                 console_retry = {};
                 notify({{"op", "console_ready"}});
-                // Locking can race the service reply. Publish the current
-                // desktop and permit together, including after reconnection.
+                // A desktop transition can race the service reply. Process
+                // both entering and leaving a blocked desktop, without
+                // replacing an active input grant on an unchanged desktop.
                 if (online()) {
-                    local_desktop = desktop_status();
-                    announce();
-                    if (host && blocked())
-                        rights();
+                    if (blocked() || !desktop_status().empty())
+                        desktop_changed();
+                    else
+                        announce();
                 }
             } else {
                 permit_retry = Clock::now() + 3s;
@@ -841,17 +852,5 @@ void Runtime::refresh_console() {
             }
         });
     });
-}
-
-void Runtime::set_lock_access(bool enabled) {
-    if (enabled && (!online() || call != CallState::idle || !profile.allow || !desktop_status().empty()))
-        return;
-    profile.lock_prompted = true;
-    profile.lock_access = enabled;
-    if (!profile.save()) {
-        profile.lock_access = false;
-        error("save");
-    }
-    desktop_changed();
 }
 } // namespace nl::win

@@ -189,13 +189,25 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                               {"signaling", L"协商中断"},
                               {"recovering", L"正在复核原路径"},
                               {"mapping", L"映射变化，回退常规直连"},
+                              {"pattern", L"无法确认端口分配规律，回退常规直连"},
+                              {"live", L"配对时端口复核未通过，回退常规直连"},
+                              {"unstable", L"复测时公网地址或端口变化，回退常规直连"},
+                              {"same_exit", L"双方公网出口相同，使用常规直连"},
+                              {"both_vary", L"两端映射都随目标变化，实测端口未互通"},
                               {"stun", L"映射复核未通过，回退常规直连"},
                               {"proof", L"端点互证未通过，回退常规直连"},
                               {"timeout", L"复核超时，回退常规直连"},
                               {"interface", L"网卡绑定不可用"},
                               {"ice", L"增强路径未接通，回退常规直连"}};
+    static const Labels comparisons{{"stable", L"两站端口相同"},
+                                    {"varying", L"两站端口不同"},
+                                    {"incomplete", L"两站回复不全"},
+                                    {"unavailable", L"第二站不可用"}};
     auto strategy = [&](const Json& side) {
         auto status = label(smart, str(side, "smart"));
+        auto comparison = label(comparisons, str(side, "comparison"), L"");
+        if (!comparison.empty())
+            status += L" · " + comparison;
         if (flag(side, "preferred"))
             status += L" · 优先尝试近期成功路径";
         return status;

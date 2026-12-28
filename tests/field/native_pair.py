@@ -14,20 +14,29 @@ from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sequence_pair import SequenceLab, SEED, SENDER, LOCAL, COOKIE
+from sequence_pair import SequenceLab, SEED, FIRST_LIVE, SENDER, LOCAL, COOKIE
 
 RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage"}
 DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion-delay",
            "motion-frozen"}
 MOTION = {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-4k", "motion-switch"}
 WAN_LOSS = {"wan-loss", "wan-stall"}
-WAN = {"wan", "wan-basic"} | MOTION | WAN_LOSS
+SWAP = {"swap", "swap-busy"}
+WLAN_DNS = {"dns-zero": 0, "dns-three": 3000, "dns-six": 6000, "dns-wlan": 8300, "dns-full": 10800}
+BUSY_LIVE = {"busy-live", "swap-busy", "auto-wlan"} | set(WLAN_DNS)
+BUSY_CONTROL = {"busy-control", "swap-busy", "auto-wlan"} | set(WLAN_DNS)
+IRREGULAR = {"irregular", "repeat-first"}
+AUTH_SEED = {"partial-control"} | IRREGULAR
+SEED_PROOF = {"stable", "one-site", "both-vary"} | AUTH_SEED
+WAN = ({"wan", "wan-basic", "anchor-loss", "late-survey", "stable", "auto-wlan", "one-site"}
+       | SWAP | MOTION | WAN_LOSS | set(WLAN_DNS))
 SUCCESS = {"unit", "reverse-host", "auth-source", "loss", "churn", "quiet", "auto", "manual",
-           "assist", "mesh", "remember", "remember-change", "competition", "disturbed", "mesh-wait", "mesh-preempt"} | RECOVERY | WAN
+           "busy-live", "busy-control",
+           "assist", "mesh", "remember", "remember-change", "competition", "disturbed", "mesh-wait", "mesh-preempt"} | RECOVERY | WAN | AUTH_SEED
 SINGLE = set()
 NO_EXTRA = {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied"} | DAMAGED
 ORDINARY_WINS = {"late-ordinary", "mid-decline"}
-PAIRED = SUCCESS | NO_EXTRA | {"mismatch", "silent", "cancel"} | ORDINARY_WINS
+PAIRED = SUCCESS | NO_EXTRA | {"mismatch", "silent", "cancel", "both-vary"} | ORDINARY_WINS
 
 
 class SilentViewer(socketserver.BaseRequestHandler):
@@ -57,6 +66,11 @@ class SilentViewer(socketserver.BaseRequestHandler):
 class NativeLab(SequenceLab):
     def __init__(self, stack, case, media=False):
         self.case = case
+        self.anchor_address = "127.0.0.2" if case in SWAP else LOCAL
+        self.anchor_probes = {}
+        self.anchor_auxiliary = 0
+        self.secondary_ports = {}
+        self.measured_asks = 0
         if case.startswith("motion-5ms"):
             self.peer_delay, self.drop_every, media = .0025, 0, True
         self.blocked = {}
@@ -71,6 +85,7 @@ class NativeLab(SequenceLab):
         self.allocations = []
         self.binding_trace = []
         self.generation = 1
+        self.late_marker = None
         self.outage = self.silenced = 0
         self.proxy = None
         if case == "outage":
@@ -79,13 +94,45 @@ class NativeLab(SequenceLab):
             self.proxy = stack.enter_context(socketserver.ThreadingTCPServer((LOCAL, 0), SilentViewer))
             self.proxy.lab, self.proxy.target = self, url.port
         model = case if case in {"auth-source", "loss", "rebuild-loss", "mismatch", "silent"} else "unit"
+        if case in BUSY_LIVE:
+            model = "mismatch"
+        if case in AUTH_SEED:
+            model = "auth-source"
         super().__init__(stack, model, media)
         if self.proxy:
             threading.Thread(target=self.proxy.serve_forever, daemon=True).start()
             stack.callback(self.proxy.shutdown)
 
     def mapping(self, src, dst):
-        if self.case == "disturbed" and self.generation == 1 and self.tags[src] == "B":
+        if self.tags[src] == "B" and self.case in SEED_PROOF:
+            i = self.sockets["B"].index(src)
+            if i == SEED:
+                self.b_sender = src
+                self.expected = self.mapped(src, 4)
+                self.direct = self.mapped(src, 21) if self.case in AUTH_SEED else self.expected
+                return self.expected if dst in self.services else self.direct
+            if self.case == "repeat-first":
+                # One extra allocation during both the initial block and
+                # its independent repeat, even after ordinary ICE retires.
+                group, slot = divmod(i, 4)
+                assert group < 2 and dst in self.services
+                label = 24 + 32 * group + (0, 1, 4, 6)[slot] + self.services.index(dst)
+                return self.mapped(src, label)
+            if self.case == "stable":
+                assert i < 4 and dst in self.services
+                return self.mapped(src, 48 + i)
+        if self.case == "late-survey" and self.generation == 1 and self.tags[src] == "B":
+            i = self.sockets["B"].index(src)
+            if i == SEED - 2:
+                return self.mapped(src, 198 + self.services.index(dst))
+        if self.case in BUSY_CONTROL and self.generation == 1 and self.tags[src] == "B":
+            # An unrelated allocation shifts the last two sockets forward.
+            # Their order, direction and step are otherwise unchanged.
+            i = self.sockets["B"].index(src)
+            if i in (6, 7):
+                return self.mapped(src, (60 if i == 6 else 62) + self.services.index(dst))
+        if self.tags[src] == "B" and (self.case == "irregular" or
+                                     (self.case == "disturbed" and self.generation == 1)):
             # An unrelated allocation interrupts the first control. The next
             # survey should wait for ordinary ICE to retire.
             i = self.sockets["B"].index(src)
@@ -135,12 +182,32 @@ class NativeLab(SequenceLab):
                 self.blocked[src] = self.bind(self.block_base + self.allocated)
             else:
                 self.blocked[src] = self.bind()
-        port = self.blocked[src].getsockname()[1]
+        self.reply_mapping(service, data, src, self.blocked[src])
+
+    def reply_mapping(self, service, data, src, binding):
+        port = binding.getsockname()[1]
         mapped = struct.pack("!HHHHI", 0x20, 8, 1, port ^ 0x2112, 0x7f000001 ^ 0x2112a442)
         self.stun_reply(service, struct.pack("!HH", 0x101, len(mapped)) + data[4:20] + mapped, src)
 
+    def anchor_probe(self, service, data, src):
+        # A four-socket comparison on the stable side races the other NAT.
+        # Keep these bindings separate from the seed and the peer path.
+        if src not in self.anchor_probes:
+            self.anchor_probes[src] = self.bind()
+        if service == self.services[1]:
+            self.anchor_auxiliary += 1
+            if self.case == "anchor-loss":
+                return
+            if self.case == "both-vary":
+                if src not in self.secondary_ports:
+                    self.secondary_ports[src] = self.bind()
+                return self.reply_mapping(service, data, src, self.secondary_ports[src])
+        self.reply_mapping(service, data, src, self.anchor_probes[src])
+
     def binding(self, sock, packet, src):
         if len(packet) == 20 and packet[8:] in self.transactions:
+            if self.case in {"late-survey", "partial-control"}:
+                return
             assert self.case in WAN_LOSS and not self.retried_binding
             assert self.dropped_binding == (sock, src, packet[8:])
             self.retried_binding = True
@@ -157,6 +224,11 @@ class NativeLab(SequenceLab):
             raise
 
     def stun_reply(self, sock, reply, src):
+        if (self.case == "partial-control" and sock == self.services[1] and self.tags.get(src) == "B"
+                and self.sockets["B"].index(src) in (8, 20)):
+            # Lose a confirmation at the same rotation of each sweep.
+            # The remaining allocations agree but do not justify prediction.
+            return
         if self.case not in WAN:
             return super().stun_reply(sock, reply, src)
         # Hold replies, never the receiving loop. The order in which the NAT
@@ -164,6 +236,9 @@ class NativeLab(SequenceLab):
         delay = (.106, .098, .212)[self.responses % 3]
         if sock == self.services[1]:
             delay = .25
+            if self.case == "late-survey" and self.generation == 1 and self.tags.get(src) == "B":
+                # Delay each transaction beyond its first retransmission.
+                delay = 1.10
             if self.case == "wan-basic":
                 # A plain RFC 8489 mapping response without RFC 5780 extras.
                 reply = reply[:2] + b"\x00\x0c" + reply[4:32]
@@ -173,6 +248,29 @@ class NativeLab(SequenceLab):
                 return
         self.responses += 1
         heapq.heappush(self.pending, (time.monotonic() + delay, self.responses, sock, reply, src))
+
+    def peer(self, sock, packet, src):
+        if self.case in AUTH_SEED and self.tags[src] == "A":
+            if sock is self.expected:
+                # Only an authenticated source can replace the measured port.
+                assert packet.startswith(b"NLP3") and self.measured_asks < 3
+                self.measured_asks += 1
+                return
+            assert self.tx["B", "marker"] and sock is self.direct
+        if self.case == "both-vary":
+            # No packets reach either advertised seed. No unmeasured
+            # destination or business data may be used for this attempt.
+            assert packet.startswith(b"NLP3") and len(packet) == 64
+            assert sock in self.announced and self.tags[src] != self.tags[self.outside[sock]]
+            assert sock == self.public_map[4 if self.tags[src] == "A" else 2]
+            self.tx[self.tags[src], "marker"] += 1
+            return
+        # Deliver an authentic marker from the discarded binding during
+        # the next attempt. It must not steer the anchor to the stale port.
+        if self.case in BUSY_LIVE and not self.late_marker:
+            assert packet.startswith(b"NLP3") and not self.late_marker
+            self.late_marker = (self.mapping(src, sock), packet, self.outside[sock])
+        super().peer(sock, packet, src)
 
     def loop(self):
         try:
@@ -205,20 +303,54 @@ class NativeLab(SequenceLab):
                         continue
                     if src not in self.inside:
                         assert sock in self.services
-                        if (self.case in {"disturbed", "mesh-preempt"} and self.generation == 1 and
-                                len(self.sockets["B"]) == 4):
+                        # A validated cached model and the measured-only path
+                        # both go directly from block zero to the two seeds.
+                        first_slots = 8 if self.case == "repeat-first" else 4
+                        fast = (self.case in {"stable", "both-vary"} or
+                                (self.case in IRREGULAR | {"remember"} and self.generation == 2))
+                        if (fast and len(self.sockets["B"]) == first_slots and src not in self.anchor_probes and
+                                len(self.anchor_probes) == 4 * self.generation):
+                            self.sockets["B"].extend([None] * (SEED - first_slots))
+                        if (self.case in {"late-survey", "partial-control"} and self.generation == 1 and
+                                len(self.sockets["B"]) == SEED):
+                            assert not self.tx and self.auxiliary == 24
+                            self.generation = 2
+                            self.block_base += 256
+                            self.sockets["B"].clear()
+                            self.public_map.clear()
+                        if src[0] == self.anchor_address and len(self.sockets["B"]) < SEED:
+                            self.anchor_probe(sock, data, src)
+                            continue
+                        if (self.case in IRREGULAR | {"disturbed", "mesh-preempt"} and
+                                self.generation == 1 and len(self.sockets["B"]) == first_slots):
                             assert not self.tx and not self.sockets["A"]
                             self.generation = 2
                             self.block_base += 256
                             self.sockets["B"].clear()
                             self.public_map.clear()
-                        if self.generation == 2 and self.case == "remember" and len(self.sockets["B"]) == 4:
-                            # The unchanged model has one new complete block
-                            # instead of six. Keep the subsequent slot IDs.
-                            self.sockets["B"].extend([None] * (SEED - 4))
+                        if self.case in BUSY_CONTROL and self.generation == 1 and len(self.sockets["B"]) == 8:
+                            assert not self.tx and not self.sockets["A"]
+                            # Repeating just the second block must keep the
+                            # first rotation, unlike restarting the survey.
+                            del self.sockets["B"][4:]
+                            self.generation = 2
+                            self.block_base += 256
+                            self.public_map.clear()
+                        if self.case in BUSY_LIVE | {"mismatch"} and len(self.sockets["B"]) == FIRST_LIVE + 4:
+                            assert not self.a_targets and self.tx["B", "marker"] == 1
+                            self.generation += 1
+                            self.block_base += 256
+                            del self.sockets["B"][FIRST_LIVE:]
+                            # Only the measured side allocates new sockets.
+                            # The peer's seed must keep its original mapping.
+                            self.public_map = {2: self.public_map[2]}
+                            if self.case in BUSY_LIVE:
+                                self.mode = "unit"
+                                sender, old, target = self.late_marker
+                                sender.sendto(old, target)
                         if len(self.sockets["B"]) == SEED:
                             self.got_code = True
-                        self.create(src, "A" if src[0] == LOCAL else "B")
+                        self.create(src, "A" if src[0] == self.anchor_address else "B")
                     if sock in self.services:
                         self.binding(sock, data, src)
                         continue
@@ -237,9 +369,19 @@ class NativeLab(SequenceLab):
             exe = exe.with_name("native_motion_test.exe").resolve(strict=True)
         if self.case.startswith("mesh"):
             exe = exe.with_name("native_mesh_test.exe").resolve(strict=True)
-        env["NESTLINK_FIXTURE_MODE"] = "auto" if self.case in WAN - MOTION else self.case
+        env["NESTLINK_FIXTURE_MODE"] = "auto" if self.case in WAN - MOTION - {"auto-wlan", "one-site"} else self.case
+        if self.case in SWAP:
+            env["NESTLINK_FIXTURE_MODE"] = "reverse-host"  # WLAN host, Ethernet viewer
         env["NESTLINK_FIXTURE_PRIMARY"] = str(self.services[0].getsockname()[1])
         env["NESTLINK_FIXTURE_SECONDARY"] = str(self.services[1].getsockname()[1])
+        if self.case in WLAN_DNS:
+            env["NESTLINK_FIXTURE_MODE"] = "dns-wlan"
+            env["NESTLINK_FIXTURE_WLAN_DNS"] = str(WLAN_DNS[self.case])
+        if self.case == "one-site":
+            # A second name resolving to the same endpoint cannot supply
+            # an independent comparison. Both peers must start at the seed.
+            env["NESTLINK_FIXTURE_SECONDARY"] = env["NESTLINK_FIXTURE_PRIMARY"]
+            self.sockets["B"].extend([None] * SEED)
         if self.case in {"ordinary", "standard", "motion-switch"} | DAMAGED:
             env["NESTLINK_FIXTURE_LAN"] = "1"
         if self.case == "wan-stall":
@@ -272,7 +414,8 @@ class NativeLab(SequenceLab):
                     child.kill()
                     child.wait()
         print("ordinary emitters", len(self.normal), "paired bindings", len(self.sockets["A"]),
-              len(self.sockets["B"]), "secondary", self.auxiliary, "traffic", dict(self.tx), flush=True)
+              len(self.sockets["B"]), "secondary", self.auxiliary, self.anchor_auxiliary,
+              "traffic", dict(self.tx), flush=True)
         if not self.events.empty():
             raise self.events.get()[1]
         if status and self.allocations:
@@ -281,17 +424,36 @@ class NativeLab(SequenceLab):
         if self.case not in {"ordinary", "standard", "assist-denied"} | DAMAGED:
             assert self.normal == {LOCAL, "127.0.0.2"}
         if self.case in NO_EXTRA:
-            assert not self.tx and not self.auxiliary and not self.transactions
+            assert not self.tx and not self.auxiliary and not self.anchor_probes and not self.transactions
         elif self.case in ORDINARY_WINS:
             assert 0 < self.auxiliary < 24 and not self.tx and not self.a_targets
+        elif self.case == "both-vary":
+            assert not self.ice and not self.winners and self.auxiliary == self.anchor_auxiliary == 4
+            assert self.tx["A", "marker"] == self.tx["B", "marker"] == 3
         elif self.case in {"mismatch", "silent", "cancel"}:
             assert not self.ice and not self.winners
             if self.case == "silent":
                 assert self.tx["A", "marker"] == 3 and len(self.a_targets) == 1
             else:
                 assert not self.a_targets
+            if self.case == "mismatch":
+                assert self.generation == 2 and self.tx["B", "marker"] == 2
         else:
-            assert self.auxiliary and self.ice == {("A", 0), ("B", SENDER)}
+            sender = SEED if self.case in SEED_PROOF else SENDER
+            assert self.ice == {("A", 0), ("B", sender)}
+            if self.case == "one-site":
+                assert not self.auxiliary and not self.anchor_probes
+                assert self.requests == {("A", 0, 0): 2, ("B", SEED, 0): 2}
+            else:
+                assert self.auxiliary
+            if self.case == "stable":
+                assert self.auxiliary == self.anchor_auxiliary == 4
+            if self.case == "late-survey":
+                assert self.generation == 2 and self.auxiliary == 50
+            if self.case in AUTH_SEED:
+                assert self.generation == 2 and self.anchor_auxiliary == 8
+                assert self.auxiliary == {"irregular": 8, "repeat-first": 16, "partial-control": 48}[self.case]
+                assert self.direct != self.expected and self.a_targets == {self.direct}
             assert len(self.winners) == 2 and len(self.a_targets) == 1
             if self.case in RECOVERY:
                 assert before and not self.cut and (self.case == "resume" or self.lost)
@@ -310,8 +472,16 @@ class NativeLab(SequenceLab):
                 assert self.generation == 2 and self.auxiliary == 32
             if self.case == "remember-change":
                 assert self.generation == 2 and self.auxiliary == 52
-            if self.case == "disturbed":
+            if self.case in {"disturbed", "busy-control"}:
                 assert self.generation == 2 and self.auxiliary == 30
+            if self.case in BUSY_LIVE:
+                assert self.generation == (3 if self.case in BUSY_CONTROL else 2)
+                assert self.auxiliary == (32 if self.case in BUSY_CONTROL else 28) and self.late_marker
+            if self.case in SWAP | {"anchor-loss", "auto-wlan"}:
+                assert len(self.anchor_probes) == 4
+                assert self.anchor_auxiliary == (8 if self.case == "anchor-loss" else 4)
+            if self.case in WLAN_DNS:
+                assert not self.anchor_probes
             if self.case == "mesh-preempt":
                 assert self.generation == 2 and 26 < self.auxiliary < 30
             if self.case == "competition":

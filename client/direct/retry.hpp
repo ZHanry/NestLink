@@ -4,6 +4,13 @@
 #include "nl_ice.h"
 
 namespace nl::win::paired_udp {
+inline constexpr int wire_version = 2;
+
+inline bool mapping_failure(string_view reason) {
+    return reason == "mapping" || reason == "pattern" || reason == "live" || reason == "unstable" ||
+           reason == "same_exit" || reason == "both_vary";
+}
+
 // One owner in the session and at most one outstanding borrow in RTC.
 // Retirement may finish asynchronously after Channel drops the RTC handle.
 struct VerifiedSocket final : nl_ice_socket {
@@ -43,6 +50,7 @@ public:
     virtual bool keeps_binding(const IceOptions&) const = 0;
     virtual bool start(Mode mode, const IceOptions&, bool offerer, int generation, int attempt = 0) = 0;
     virtual string reason() const = 0;
+    virtual string comparison() const = 0;
     virtual bool can_defer() const = 0;
     virtual void selected() = 0;
     virtual void input(const Json&) = 0;

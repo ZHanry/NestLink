@@ -19,6 +19,7 @@ class SequenceLab:
     """Record the endpoints used by both runtimes, including retries."""
     peer_delay = .037
     drop_every = 197
+    anchor_address = LOCAL
 
     def __init__(self, stack, mode, media_link=False):
         self.mode = mode
@@ -107,7 +108,7 @@ class SequenceLab:
             assert not self.wire.is_alive()
 
     def create(self, src, tag):
-        assert src[0] == (LOCAL if tag == "A" else "127.0.0.2")
+        assert src[0] in (LOCAL, "127.0.0.2") and (src[0] == self.anchor_address) == (tag == "A")
         self.tags[src] = tag
         self.inside[src] = []
         self.exits[src] = {}

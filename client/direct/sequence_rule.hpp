@@ -151,6 +151,39 @@ inline Row summarize(const Labels& r, const Labels& s, bool live, int block) {
 
 enum class Model { none, measured, unit, even };
 
+// A control has six confirmed allocations in send order. Four equal
+// steps and one wider step in the same direction can be caused by another
+// flow. This is only a reason to repeat the control, never to predict a port.
+inline int interrupted_step(const Labels& r, const Labels& s, int block) {
+    if (block < 0 || block >= max_controls)
+        return 0;
+    std::array<int, slots + 2> ports{};
+    int n = 0;
+    for (int i = 0; i < slots; ++i) {
+        ports[n++] = r[i];
+        if (i < gaps && layout(false, block, i) == Kind::service)
+            ports[n++] = s[i];
+    }
+    if (std::any_of(ports.begin(), ports.end(), [](int p) { return p < min_label; }))
+        return 0;
+    for (int step : {1, -1, 2, -2}) {
+        int wider = 0;
+        for (int i = 1; i < n; ++i) {
+            int delta = ports[i] - ports[i - 1];
+            if (delta == step)
+                continue;
+            if (delta % step || delta / step < 2) {
+                wider = -1;
+                break;
+            }
+            ++wider;
+        }
+        if (wider == 1)
+            return step;
+    }
+    return 0;
+}
+
 struct Evidence {
     int exact{}, complete{}, blanks{}, positions{}, conflicts{}, missing{}, late{}, boundaries{};
     int direction{}, measured{}, repeated{}, compared{}, faults{};
@@ -218,9 +251,8 @@ inline Model classify(std::span<const Row> rows) {
     return Model::none;
 }
 
-// A single new block after pairing. The blank and the service check in
-// that very block are both compulsory. The actual authenticated source
-// takes precedence over this expectation.
+// Each live block must stand on its own, including the blank and service
+// checks. An authenticated source takes precedence over this expectation.
 inline bool matches(Model model, int direction, const Row& row) {
     // A scheduler pause alone cannot contradict a complete, exact live
     // sequence. Any extra allocation that changes a gap still fails below.

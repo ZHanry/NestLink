@@ -9,10 +9,12 @@
 #endif
 
 namespace nl::win {
-bool unlocked = true, secure = false;
+std::atomic<bool> unlocked = true;
+bool secure = false;
 unsigned applied{};
 string last_grant;
 std::atomic<bool> send_video{};
+std::atomic<bool> fail_console_capture{};
 std::atomic<int> seen_video{};
 #ifdef NL_DIRECT_LOOPBACK
 std::atomic<bool> sustained{};
@@ -23,10 +25,11 @@ bool accessible_desktop() {
     return unlocked && !secure;
 }
 
-bool attached = true;
+std::atomic<bool> attached = true;
 std::atomic<bool> broker_ok = true;
 int console_inputs{};
 string console_grant;
+std::weak_ptr<ConsoleApproval> console_approval;
 
 Station local_station() {
     return !attached ? Station::offline : unlocked ? Station::normal : Station::locked;
@@ -46,6 +49,7 @@ bool ConsolePermit::alive() const {
 void ConsoleView::queue(const Json& event, bool) {
     ++console_inputs;
     console_grant = str(event, "grant");
+    console_approval = permit->approval;
 }
 
 void Control::reset() {}
@@ -94,6 +98,10 @@ RECT Host::bounds() {
 }
 
 void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify) {
+    if (fail_console_capture.exchange(false)) {
+        notify({{"op", "console_lost"}});
+        return;
+    }
     if (!send_video.exchange(false))
         return;
     Com com;
@@ -161,7 +169,7 @@ namespace {
 struct Client {
     Runtime app;
     HWND window{};
-    int invites{}, starts{}, resumes{}, connections{}, frames{};
+    int invites{}, starts{}, resumes{}, connections{}, frames{}, service_failures{}, approvals{};
 #ifdef NL_DIRECT_LOOPBACK
     Clock::time_point first_frame{}, last_frame{};
     std::chrono::milliseconds worst_gap{};
@@ -169,11 +177,11 @@ struct Client {
     string error;
     bool starting{}, resumed{};
 #ifdef NL_DIRECT_LOOPBACK
-    bool auto_host{};
+    bool ethernet{};
 
     void fixture_adapter() const {
         if (app.profile.ice_policy == "auto")
-            SetEnvironmentVariableA("NESTLINK_FIXTURE_ADAPTER", auto_host ? "b" : "a");
+            SetEnvironmentVariableA("NESTLINK_FIXTURE_ADAPTER", ethernet ? "b" : "a");
     }
 #endif
     Json history;
@@ -192,6 +200,10 @@ struct Client {
 #endif
             if (op == "welcome")
                 ++connections;
+            if (op == "console_unavailable")
+                ++service_failures;
+            if (op == "console_ready")
+                ++approvals;
             if (op == "invite")
                 ++invites;
             if (op == "start") {
@@ -302,7 +314,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     const string scenario(mode);
     a.ice_policy = scenario == "reverse-host" ? "a" : "b";
     b.ice_policy = scenario == "reverse-host" ? "b" : "a";
-    if (scenario == "auto" || scenario.starts_with("motion"))
+    const bool wlan_host = scenario == "auto-wlan" || scenario == "one-site" || scenario == "dns-wlan";
+    if (scenario == "auto" || wlan_host || scenario.starts_with("motion"))
         a.ice_policy = b.ice_policy = "auto";
     if (scenario == "outage") {
         char proxy[8]{};
@@ -320,10 +333,15 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(rebound.paired_udp == a.paired_udp && rebound.ice_policy == a.ice_policy &&
               rebound.recent != a.recent,
           "routing preferences on device change");
+    // The desktop must work even while the Windows service is starting.
+    broker_ok = scenario != "standard";
+#else
+    broker_ok = false;
 #endif
     Client host(a), viewer(b);
 #ifdef NL_DIRECT_LOOPBACK
-    host.auto_host = true;
+    host.ethernet = !wlan_host;
+    viewer.ethernet = !host.ethernet;
 #endif
     auto& h = host.app;
     auto& v = viewer.app;
@@ -544,6 +562,33 @@ void run(const string& url, const string& password, bool measure_idle) {
                     check(opened - first < 32s, "peer waited for a cancelled upgrade");
                 const auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
                 check(h.direct() && v.direct(), "direct desktop");
+                if (scenario == "one-site")
+                    check(h.quality(true).at(19).second.ends_with(L"第二站不可用") &&
+                              v.quality(true).at(18).second.ends_with(L"第二站不可用"),
+                          "one STUN site is not evidence of a stable mapping");
+                if (scenario == "auto-wlan" || scenario == "dns-wlan") {
+                    auto host_rows = h.quality(true), viewer_rows = v.quality(true);
+                    check(host_rows.at(19).second.ends_with(scenario == "dns-wlan" ? L"第二站不可用"
+                                                                                   : L"两站端口相同") &&
+                              viewer_rows.at(18).second.ends_with(L"两站端口不同") &&
+                              host_rows.at(7).second.ends_with(L"WLAN") &&
+                              viewer_rows.at(7).second.starts_with(L"有线"),
+                          "automatic WLAN host and Ethernet controller");
+                }
+                if (scenario == "mismatch" || scenario == "both-vary" || scenario == "irregular" ||
+                    scenario == "repeat-first") {
+                    const auto local = h.quality(true).at(19).second;
+                    const auto peer = v.quality(true).at(18).second;
+                    check(local.find(L"两站端口不同") != wstring::npos, "missing host comparison");
+                    if (scenario == "both-vary")
+                        check(local.starts_with(L"两端映射都随目标变化") &&
+                                  peer.find(L"两站端口不同") != wstring::npos,
+                              "both sides changed ports");
+                    else
+                        check(peer.find(L"两站端口相同") != wstring::npos, "missing viewer comparison");
+                    if (scenario == "mismatch")
+                        check(local.starts_with(L"配对时端口复核未通过"), "missing live failure");
+                }
                 if (assist) {
                     check(!v.controlling && v.temporary && !h.same_account() && host.invites == 1,
                           "temporary viewer gained control");
@@ -656,8 +701,8 @@ void run(const string& url, const string& password, bool measure_idle) {
         return;
     }
 #endif
-    h.set_lock_access(true);
-    wait("attach from unlocked session", [&] { return h.console_ready(); });
+    wait("service starting", [&] { return host.service_failures && viewer.service_failures; });
+    check(!h.console_ready() && h.lock_state() == "service", "premature console access");
     send_video = true;
     v.ask(a.id);
     wait("first same-account connection", [&] { return host.starts == 1 && viewer.starts == 1; });
@@ -667,6 +712,36 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("view only", [&] { return !v.controlling; });
     wait("native H.264 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
     wait("native direct", [&] { return h.direct() && v.direct(); });
+    check(!h.console_ready() && host.service_failures == 1, "desktop depends on console service");
+    unlocked = false;
+    h.desktop_changed();
+    check(h.lock_state() == "authorization", "locked without a permit advertised service recovery");
+    broker_ok = true;
+    const auto locked_at = Clock::now();
+    wait("broker restored before first approval", [&] {
+        check(!h.console_ready() && h.lock_state() == "authorization", "first approval while locked");
+        return v.locked && Clock::now() - locked_at >= 3200ms;
+    });
+    // The secure desktop can close while the permit reply is dispatched,
+    // without a separate Windows session notification.
+    auto receive = h.notify;
+    bool resumed_desktop = false;
+    h.notify = [&](const Json& event) {
+        receive(event);
+        if (str(event, "op") == "console_ready")
+            secure = false;
+        if (str(event, "op") == "rights" && h.console_ready() && !secure)
+            resumed_desktop = true;
+    };
+    unlocked = true;
+    h.desktop_changed();
+    secure = true;
+    h.desktop_changed();
+    wait("automatic approval from unlocked session", [&] { return h.console_ready(); });
+    h.notify = std::move(receive);
+    check(resumed_desktop, "service reply swallowed the secure desktop transition");
+    wait("desktop after service reply", [&] { return !v.locked; });
+    check(!v.controlling && h.direct() && host.service_failures == 1, "service changed access");
     auto unchanged = v.sid;
     check(!v.set_ice("relay", ""), "relay paths are not supported");
     check(v.set_ice("missing", ""), "switch to unavailable adapter");
@@ -715,10 +790,16 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.input(key);
     wait("fresh grant after service recovery", [&] { return console_inputs == 2; });
     check(!console_grant.empty() && old_console_grant != console_grant, "old grant after service restart");
+    broker_ok = false;
+    wait("service interrupted again", [&] { return v.locked && v.lock_reason == "service"; });
+    auto stale = console_approval.lock();
+    check(stale && SetEvent(stale->event.value), "revoke interrupted console approval");
+    wait("viewer notified of lost approval",
+         [&] { return v.locked && v.lock_reason == "authorization" && !h.console_ready(); });
+    broker_ok = true;
     unlocked = true;
     h.desktop_changed();
-    h.set_lock_access(false);
-    wait("restored control", [&] { return !v.locked && v.desktop.empty(); });
+    wait("restored control", [&] { return h.console_ready() && !v.locked && v.desktop.empty(); });
     h.permission(false);
     wait("control revoked", [&] { return !v.controlling; });
     v.input(key);
@@ -735,11 +816,21 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.suspend();
     wait("same authorized session", [&] { return host.resumes == 1 && viewer.resumes == 1; });
     check(v.sid == id && !v.controlling && host.invites == 0, "recover without widening");
+    h.suspend();
+    check(h.call == CallState::recovering, "host was not recovering");
     h.allow(false);
-    wait("pause closes the session", idle);
-    check(!Profile::load().allow, "pause not persisted");
+    wait("pause closes the interrupted session", [&] { return h.online() && idle(); });
+    check(host.resumes == 1 && viewer.resumes == 1, "paused host resumed a call");
+    check(!Profile::load().allow && !h.console_ready(), "pause did not persist or revoke approval");
+    // No UI dispatch between toggles. Even if the first service request
+    // succeeds, its reply must not authorize the next remote-control grant.
+    const int before = host.approvals;
+    h.allow(true);
+    h.allow(false);
     h.allow(true);
     wait("enabled again", [&] {
+        if (!h.console_ready())
+            return false;
         for (auto& row : v.state["devices"])
             if (str(row, "id") == a.id)
                 return flag(row, "allow");
@@ -753,12 +844,15 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(hex_id(old_grant), "missing input grant");
     unlocked = false;
     h.desktop_changed();
-    wait("paused by lock", [&] { return v.locked; });
-    check(v.desktop == "locked" && !h.console_ready(), "lock access must be opt-in");
+    wait("lock after re-enabling remote control", [&] { return !v.locked && v.desktop == "console"; });
+    check(h.console_ready() && v.controlling && host.approvals == before + 1,
+          "remote access did not restore only the latest approval");
     v.input(key);
+    wait("console input after re-enabling", [&] { return console_inputs == 3; });
+    check(console_grant != old_grant, "desktop input grant survived lock");
     unlocked = true;
     h.desktop_changed();
-    wait("continue after lock", [&] { return !v.locked; });
+    wait("continue after lock", [&] { return !v.locked && v.desktop.empty(); });
     check(applied == 2 && v.call == CallState::viewing, "lock preserves call without input");
     v.input(key);
     wait("input after unlock", [&] { return applied == 3; });
@@ -776,22 +870,26 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("end on viewer while host was offline", [&] { return h.online() && idle(); });
     check(host.error == "expired_call", "stale call should close on reconnect");
     host.error.clear();
-    h.set_lock_access(true);
-    wait("re-attach after unlocking", [&] { return h.console_ready(); });
+    wait("still authorized after reconnect", [&] { return h.console_ready(); });
     attached = false;
     h.desktop_changed();
     check(!h.console_ready(), "permit survived user switch");
     attached = true;
+    unlocked = false;
+    h.desktop_changed();
+    check(!h.console_ready() && h.lock_state() == "authorization", "first approval while locked");
+    unlocked = true;
     h.desktop_changed();
     wait("return to signed-in console", [&] { return h.console_ready(); });
     unlocked = false;
     h.desktop_changed();
-    auto ready_locked = [&] {
+    auto advertised = [&](string_view expected) {
         for (auto& d : v.state["devices"])
             if (str(d, "id") == a.id)
-                return flag(d, "online") && flag(d, "locked") && str(d, "lockState") == "ready";
+                return flag(d, "online") && flag(d, "locked") && str(d, "lockState") == expected;
         return false;
     };
+    auto ready_locked = [&] { return advertised("ready"); };
     wait("advertised lock", ready_locked);
     h.suspend();
     check(!h.online() && h.console_ready(), "transport loss revoked console approval");
@@ -822,7 +920,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.desktop_changed();
     wait("temporary sessions cannot operate lock", [&] { return v.locked && v.desktop == "locked"; });
     v.input(key);
-    check(console_inputs == 2, "temporary session reached console");
+    check(console_inputs == 3, "temporary session reached console");
     unlocked = true;
     h.desktop_changed();
     wait("temporary access resumed", [&] { return !v.locked && v.controlling; });
@@ -843,12 +941,21 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.tell({{"op", "history"}});
     wait("history", [&] { return host.history.size() >= 5; });
     check(number(host.history[0], "temporary") == 1 && !host.history[0]["ended"].is_null(), "audit");
+    unlocked = false;
+    h.desktop_changed();
+    wait("ready for locked reconnect", ready_locked);
+    fail_console_capture = true;
+    v.ask(a.id);
+    wait("login window temporarily unavailable",
+         [&] { return v.locked && v.lock_reason == "system" && advertised("system"); });
+    h.end();
+    wait("clear capture retry on call end", [&] { return idle() && ready_locked(); });
     h.tell({{"op", "revoke"}, {"id", b.id}});
     wait("removed", [&] { return !v.signed_in(); });
     h.tell({{"op", "revoke"}, {"id", a.id}});
     wait("cleanup", [&] { return !h.signed_in(); });
     check(!h.console_ready(), "permit survived sign out");
-    std::cout << "PASS: two Windows runtimes, consent, input grants, recovery, simulated lock, opt-in, "
+    std::cout << "PASS: two Windows runtimes, consent, input grants, recovery, automatic lock access, "
                  "one-time assistance, history and removal\n";
 }
 } // namespace

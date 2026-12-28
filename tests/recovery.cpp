@@ -189,9 +189,10 @@ void user_profile() {
               restored.token.empty() && !restored.allow,
           "stable identity without remembered login");
     check(Profile::device("https://other.example", p.user).device_key != p.device_key, "origin isolation");
-    restored.lock_access = true;
+    restored.network = 3;
     restored.bind("0123456789abcdef");
-    check(!restored.lock_access && restored.tunnels.empty(), "removed device inherited permissions");
+    check(!restored.allow && !restored.network && restored.tunnels.empty(),
+          "device grants or pause changed");
     check(restored.recent->entries.empty(), "removed device inherited route history");
     check(restored.ice_policy == "auto" && restored.stun_server == p.stun_server && !restored.paired_udp,
           "device change lost local preferences");

@@ -226,7 +226,7 @@ async function remoteData(current, data) {
         desktopState === "offline" ? "对方已切换用户，等待原会话恢复" :
         j.lockState === "service" ? "锁屏服务暂不可用，正在自动恢复…" :
         j.lockState === "system" ? "等待 Windows 登录界面，系统确认需在本机完成" :
-        j.lockState === "off" ? "被控电脑未开启锁屏连接，解锁后自动继续" :
+        j.lockState === "off" ? "被控电脑已锁屏，本机解锁后自动继续" :
         j.lockState === "authorization" ? "当前 Windows 会话未授权，需在本机解锁" :
         "对方电脑已锁屏，解锁后自动继续");
       access();

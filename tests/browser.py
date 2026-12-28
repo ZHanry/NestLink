@@ -232,7 +232,7 @@ def browser(ws):
                 rule.wait_for(state="detached")
         studio = tab.locator(".row:not(.off)").filter(has_text="Studio-PC")
         start = studio.get_by_role("button", name="连接", exact=True)
-        for code, caption in (("off", "被控端未开启锁屏连接"), ("authorization", "当前 Windows 会话未授权"),
+        for code, caption in (("off", "已锁屏，等待本机解锁"), ("authorization", "当前 Windows 会话未授权"),
                               ("service", "锁屏服务准备中"), ("system", "等待本机确认"),
                               ("ready", "已锁屏 · 可登录 Windows")):
             send(ws, "allow", enabled=True, locked=True, desktop="locked", lockState=code)

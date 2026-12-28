@@ -37,7 +37,7 @@ void configure(SC_HANDLE service) {
     SERVICE_REQUIRED_PRIVILEGES_INFOW required{privileges};
     SC_ACTION actions[] = {{SC_ACTION_RESTART, 5000}, {SC_ACTION_RESTART, 30000}, {SC_ACTION_NONE, 0}};
     SERVICE_FAILURE_ACTIONSW recovery{86400, nullptr, nullptr, 3, actions};
-    wchar_t description[] = L"仅在本机登录 NestLink 并授权后，为同一账号提供当前控制台的锁屏连接。";
+    wchar_t description[] = L"在本机登录 NestLink 并允许远程控制后，为同一账号提供当前控制台的锁屏连接。";
     SERVICE_DESCRIPTIONW detail{description};
     check(ChangeServiceConfig2W(service, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, &required) &&
               ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS, &recovery) &&

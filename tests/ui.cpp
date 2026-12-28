@@ -354,12 +354,8 @@ struct ScreenTest {
                                {"control", 1}});
         render("history", 772, 536);
         app.cancel();
-        runtime.profile.remember = true;
-        app.set_modal(Modal::lock_setup);
-        render("lock-setup", 772, 536);
-        runtime.profile.remember = false;
-        check(!runtime.profile.lock_access, "first login must not silently enable lock access");
-        app.cancel();
+        app.event({{"op", "welcome"}});
+        check(app.modal == Modal::none, "unexpected setup dialog after login");
         app.command("tunnels");
         render("tunnels", 1060, 664);
         render("tunnels-small", 772, 536);
@@ -428,16 +424,12 @@ struct ScreenTest {
             return std::count_if(app.hits.begin(), app.hits.end(),
                                  [&](const auto& hit) { return hit.key == key; });
         };
-        check(clickable("startup") == 1 && clickable("connection") == 1 && clickable("lock_access") == 1,
-              "missing settings control");
+        check(clickable("startup") == 1 && clickable("connection") == 1 && !clickable("lock_access"),
+              "unexpected account settings controls");
         runtime.profile.allow = false;
         render("settings-paused", 772, 536);
-        check(!clickable("lock_access"), "enabled unavailable lock option");
-        runtime.profile.lock_access = true;
-        render("settings-revoke", 772, 536);
-        check(clickable("lock_access") == 1, "lock access cannot be revoked");
+        check(!clickable("lock_access"), "unexpected lock setting while paused");
         runtime.profile.allow = true;
-        runtime.profile.lock_access = false;
         app.command("connection");
         app.cards = {{"w", "192.168.10.2", "wifi", "", L"WLAN", 24},
                      {"v", "198.18.0.1", "tun", "", L"TUN", 30}};
@@ -553,6 +545,20 @@ struct ScreenTest {
             });
         };
         check(no_udp(failed_path), "both native peers saw no datagrams");
+        auto smart_report = [&](const string& code) {
+            auto result =
+                quality_rows({{"smart", code}, {"comparison", "varying"}},
+                             {{"smart", "secret"}, {"comparison", "secret"}}, false, false, "failed", true);
+            check(result.at(18).second == L"—", "unknown smart status leaked");
+            check(result.at(19).second.ends_with(L"两站端口不同"), "local mapping evidence missing");
+            return result.at(19).second;
+        };
+        check(smart_report("pattern").starts_with(L"无法确认端口分配规律") &&
+                  smart_report("live").starts_with(L"配对时端口复核未通过") &&
+                  smart_report("unstable").starts_with(L"复测时公网地址或端口变化") &&
+                  smart_report("both_vary").starts_with(L"两端映射都随目标变化") &&
+                  smart_report("same_exit").starts_with(L"双方公网出口相同"),
+              "specific mapping failure missing from redacted report");
         auto earlier = failed_path;
         earlier["round"] = 2;
         check(!no_udp(earlier), "ignore peer counters from another round");

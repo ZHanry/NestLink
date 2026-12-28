@@ -147,7 +147,6 @@ public:
     void desktop_changed();
     bool console_ready() const;
     string lock_state() const;
-    void set_lock_access(bool enabled);
     bool set_ice(const string& policy, const string& server, std::optional<bool> paired = {});
 
     bool fake_stun() const { return ice.dns == "fake"; }

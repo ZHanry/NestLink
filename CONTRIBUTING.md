@@ -46,10 +46,14 @@ $bin = "build/win/client/Release"
 
 ~~~powershell
 cmake --build build/win --config Release --target native_pair_test native_mesh_test native_motion_test
-$gateway = "build/NestLink-1.0.0-server/bin/amd64"
+$version = (Get-Content -Raw VERSION).Trim()
+$gateway = "build/NestLink-$version-server/bin/amd64"
 $lab = @("-B", "tests/field/overlap_lab.py", "--native", "--server", $gateway, "--bin", $bin)
 python @lab standard ordinary host-only viewer-only decline mid-decline late-ordinary
 python @lab wan wan-loss wan-stall wan-basic auto remember remember-change competition disturbed
+python @lab stable one-site both-vary irregular repeat-first partial-control late-survey
+python @lab --media-link --signaling-ms 320 auto-wlan swap swap-busy anchor-loss busy-control busy-live
+python @lab --media-link --signaling-ms 320 dns-zero dns-three dns-six dns-wlan dns-full
 python @lab assist assist-denied mesh mesh-preempt mesh-wait cancel mismatch silent
 python @lab unit reverse-host auth-source loss recovery rebuild-loss resume outage readonly churn manual quiet
 python @lab --media-link --signaling-ms 320 sustain
@@ -58,6 +62,12 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
 ~~~
 
 开发时可只执行受影响的场景。`wan-stall` 丢弃一次额外 STUN 回复，在已配对的复核阶段叠加 65 毫秒调度延迟，核对原事务补发和同一条真实通道。`standard` 验证同账号、锁屏、撤权和临时协助。`late-ordinary` 与 `mid-decline` 核实常规路径先接通或用户中途关闭增强探测时会停止额外测量。`remember` 更换全部端口再次连接，`remember-change` 同时改变端口分配规律。`competition` 让常规 ICE 和增强测量共享同一个模拟出口。`mesh-preempt` 验证桌面优先和组网重新排队。
+
+`auto-wlan` 模拟自动选路下有线控制端映射变化、WLAN 被控端映射稳定。`swap` 把两端的映射行为对调。`busy-control` 和 `busy-live` 分别干扰对照和配对阶段，后者还延迟送达旧端口的认证包。`auto-wlan` 和 `swap-busy` 同时施加这两种干扰。`anchor-loss` 让一端收不到第二站回复。`one-site` 让两个站点指向同一端点，检查两端均只使用两次实测的端口，并明确提示「第二站不可用」。
+
+`late-survey` 验证首轮常规 ICE 先结束时仍可复测。`stable` 检查双方映射稳定时只运行首组对照。`irregular` 只允许通过真实认证来源找到不规则端口。`repeat-first` 在首组及其重测中都插入一次其他分配。`partial-control` 在两次完整测量中都丢弃同一位置的对照回复，要求只互证实测端口。`both-vary` 模拟两端映射均随目标变化且实测端口不可达，验证无额外推算、无越权数据，并保留常规 ICE 重试。
+
+五项 `dns-*` 用例沿用 `auto-wlan` 的双重干扰，只让 WLAN 端模拟第二站解析不可用，按上面的顺序分别等待 0、3、6、8.3 和 10.8 秒。测试验证仍能完成端口复核、双向认证、视频传输、输入和撤权。常规 ICE 仍与测量并行。单次增强测量默认限时 24 秒，只有确认一端端口随目标变化、需要继续测量时，才为超过 4 秒的准备阶段补回最多 8 秒。此上限针对每次测量，不含后续 ICE 和画面启动时间。
 
 `outage` 同时阻断查看端信令和媒体 20 秒。`quiet` 模拟网卡枚举、候选回调和队列读数缺失。`sustain` 在断流恢复后继续发送一分钟合成画面并检查权限。网关退出前会核对临时设备和未结束通话已清零。测试程序、模拟网络和调试开关均不进入 Windows 安装包。
 

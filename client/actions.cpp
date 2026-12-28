@@ -21,15 +21,16 @@ wstring explain(const string& code) {
         {"identity", L"本机设备密钥不可用。请检查 Windows 用户配置。"},
         {"crypto", L"无法建立端到端加密连接，请检查两端版本。"},
         {"save", L"无法保存登录信息，下次需要重新登录。"},
+        {"save_access", L"远控设置仅本次生效，重新启动后请检查「允许远程控制本机」。"},
         {"disabled", L"对方已暂停远程控制。"},
         {"busy", L"设备已有远控会话，请稍后重试。"},
         {"denied", L"请求被拒绝或已取消。"},
         {"timeout", L"等待响应超时，请重试。"},
         {"locked", L"锁屏时不能使用临时协助。"},
-        {"lock_off", L"请在被控电脑的「账号设置」中开启锁屏连接。"},
+        {"lock_off", L"被控电脑暂时无法在锁屏时连接，请先在本机解锁。"},
         {"lock_service", L"被控电脑的锁屏服务尚未就绪，正在自动重试。"},
         {"lock_system", L"Windows 要求在被控电脑上确认，完成后可继续。"},
-        {"lock_authorization", L"当前 Windows 会话未授权，请在被控电脑解锁后确认锁屏连接已就绪。"},
+        {"lock_authorization", L"当前 Windows 会话未授权，请在被控电脑解锁并等待服务就绪。"},
         {"assist", L"协助码无效、已用过或已过期。请对方重新生成。"},
         {"revoked", L"对方已撤销访问授权。"},
         {"expired_call", L"上一次远控已经结束。如需继续，请重新连接。"},
@@ -182,14 +183,6 @@ void Window::event(const Json& j) {
         validation.clear();
         set_edit(2, L"");
         SetFocus(window);
-    } else if (op == "welcome" && !testing && runtime.profile.allow && !runtime.profile.lock_prompted &&
-               runtime.call == CallState::idle && modal == Modal::none && IsWindowVisible(window) &&
-               local_station() == Station::normal && accessible_desktop()) {
-        set_modal(Modal::lock_setup);
-    } else if (op == "console_ready") {
-        notice(L"锁屏连接已就绪，同账号可在锁屏后连接");
-    } else if (op == "console_unavailable") {
-        notice(L"锁屏服务未就绪，正在重试。若持续失败，请用安装包修复。", true);
     } else if (op == "invite") {
         show_visitor(true);
     } else if (op == "waiting") {
@@ -201,7 +194,7 @@ void Window::event(const Json& j) {
             history.push_back(row);
     } else if (op == "start") {
         show_visitor(false);
-        if (modal == Modal::assist || modal == Modal::waiting || modal == Modal::lock_setup)
+        if (modal == Modal::assist || modal == Modal::waiting)
             set_modal(Modal::none);
         if (runtime.call == CallState::hosting) {
             if (!strip)
@@ -284,8 +277,6 @@ void Window::update_viewer() {
 }
 
 void Window::cancel() {
-    if (modal == Modal::lock_setup && !testing && local_input() && !runtime.profile.lock_access)
-        runtime.set_lock_access(false);
     if (modal == Modal::quality && viewer.owner())
         SetForegroundWindow(viewer.owner());
     if (modal == Modal::connection) {
@@ -319,18 +310,6 @@ void Window::primary() {
         return;
     }
     switch (modal) {
-        case Modal::lock_setup: {
-            if (testing || !local_input() || runtime.call != CallState::idle || !runtime.online())
-                return;
-            const bool startup = runtime.profile.remember && !starts_at_login();
-            set_modal(Modal::none);
-            runtime.set_lock_access(true);
-            if (startup && runtime.profile.lock_access && !set_start_at_login(true))
-                notice(L"未能随 Windows 登录启动，请检查 Windows 启动应用设置。", true);
-            else if (runtime.profile.lock_access)
-                notice(L"正在检查锁屏服务…");
-            return;
-        }
         case Modal::connection: {
             auto server = utf8(edit(0));
             std::transform(server.begin(), server.end(), server.begin(),
@@ -501,14 +480,7 @@ void Window::command(const string& key) {
         runtime.reconnect();
     else if (action == "toggle")
         runtime.allow(!runtime.profile.allow);
-    else if (action == "lock_access") {
-        if (testing || (!runtime.profile.lock_access && runtime.call != CallState::idle))
-            return;
-        if (runtime.profile.lock_access)
-            runtime.set_lock_access(false);
-        else if (local_input())
-            set_modal(Modal::lock_setup);
-    } else if (action == "startup") {
+    else if (action == "startup") {
         if (!testing && !set_start_at_login(!starts_at_login()))
             notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);
         else
@@ -710,9 +682,8 @@ void Window::key(WPARAM code) {
     } else if (code == VK_RETURN || code == VK_SPACE) {
         if (!focused.empty())
             command(string(focused));
-        else if (code == VK_RETURN && modal != Modal::lock_setup && modal != Modal::logout &&
-                 modal != Modal::remove_network && modal != Modal::remove_device &&
-                 modal != Modal::remove_route)
+        else if (code == VK_RETURN && modal != Modal::logout && modal != Modal::remove_network &&
+                 modal != Modal::remove_device && modal != Modal::remove_route)
             primary();
     }
 }

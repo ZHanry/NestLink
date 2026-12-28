@@ -195,7 +195,7 @@ void Viewer::paint(HDC dc) {
                     : desktop == "display"      ? L"暂时无法获取显示画面，正在重试"
                     : desktop == "lock_service" ? L"锁屏服务暂不可用，正在自动恢复…"
                     : desktop == "lock_system"  ? L"等待 Windows 登录界面，系统确认需在本机完成"
-                    : desktop == "lock_off"     ? L"被控电脑未开启锁屏连接，解锁后自动继续"
+                    : desktop == "lock_off"     ? L"被控电脑已锁屏，本机解锁后自动继续"
                     : desktop == "lock_authorization" ? L"当前 Windows 会话未授权，需在本机解锁"
                     : locked                          ? L"对方电脑已锁屏，解锁后自动继续"
                                                       : L"正在等待对方的画面…",

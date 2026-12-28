@@ -164,6 +164,44 @@ void contiguous_ports() {
     }
 }
 
+void interrupted_controls() {
+    for (int step : {1, -1, 2, -2}) {
+        for (int k = 0; k < max_controls; ++k) {
+            Samples sample(k, step, 12286);
+            assert(!interrupted_step(sample.r, sample.s, k));
+            for (int split = 1; split < slots + 2; ++split) {
+                auto shifted = [&](int extra) {
+                    auto changed = sample;
+                    int n = 0;
+                    for (int i = 0; i < slots; ++i) {
+                        for (auto p : {&changed.r[i], &changed.s[i]})
+                            if (*p && n++ >= split)
+                                *p = std::uint16_t(int(*p) + extra);
+                    }
+                    return changed;
+                };
+                for (int extra : {step, 2 * step, 3 * step}) {
+                    auto gap = shifted(extra);
+                    assert(interrupted_step(gap.r, gap.s, k) == step);
+                    auto controls = profile(step, 12286);
+                    controls[k] = gap.row();
+                    assert(classify(controls) == Model::none); // Never predict using the disturbed row.
+                    gap.r[0] = 0;
+                    assert(!interrupted_step(gap.r, gap.s, k));
+                }
+                for (int extra : {-step, -2 * step, -4 * step}) {
+                    auto bad = shifted(extra);
+                    assert(!interrupted_step(bad.r, bad.s, k));
+                }
+                if (step == 2 || step == -2) {
+                    auto odd = shifted(step / 2);
+                    assert(!interrupted_step(odd.r, odd.s, k));
+                }
+            }
+        }
+    }
+}
+
 void validation() {
     Samples bad(1, 1, 3000);
     bad.s[1] = 3003;
@@ -186,6 +224,7 @@ void validation() {
 int main() {
     contiguous_ports();
     fixed_blocks();
+    interrupted_controls();
     partial_evidence();
     validation();
 }

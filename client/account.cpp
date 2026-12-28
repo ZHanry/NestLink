@@ -185,8 +185,6 @@ Profile Profile::device(const string& url, const string& account) {
     profile.device_key = str(record, "proof");
     profile.id = str(record, "id");
     profile.allow = flag(record, "allow");
-    profile.lock_access = flag(record, "lockAccess");
-    profile.lock_prompted = profile.lock_access || flag(record, "lockPrompted");
     profile.load_routes(record);
     const auto routes = protected_read((device_value(profile.address, account) + L"-Routes").c_str());
     if (str(routes, "id") == profile.id && routes.contains("entries"))
@@ -206,8 +204,7 @@ void Profile::load_routes(const Json& record) {
 
 void Profile::bind(const string& new_id) {
     if (new_id != id) {
-        // Never inherit another device’s lock access or published services.
-        lock_access = lock_prompted = false;
+        // Never inherit another device's published services or network.
         tunnels = Json::array();
         network = 0;
         // Local routing preferences survive re-enrolment, unlike grants
@@ -247,8 +244,6 @@ bool Profile::save() const {
                                                                    {"proof", device_key},
                                                                    {"secret", identity.secret},
                                                                    {"allow", allow},
-                                                                   {"lockAccess", lock_access},
-                                                                   {"lockPrompted", lock_prompted},
                                                                    {"icePolicy", ice_policy},
                                                                    {"stunServer", stun_server},
                                                                    {"smartDirect", paired_udp},

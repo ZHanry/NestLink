@@ -46,9 +46,9 @@ const errors = {
   identity: "无法建立端到端加密，请检查浏览器或更新客户端。",
   assist: "协助码已过期、已使用或输入有误。",
   revoked: "设备授权已撤销。", locked: "锁屏时不能使用临时协助。",
-  lock_off: "请在被控电脑的「账号设置」中开启锁屏连接。",
+  lock_off: "被控电脑暂时无法在锁屏时连接，请先在本机解锁。",
   lock_service: "锁屏服务尚未就绪，正在自动恢复。",
-  lock_authorization: "当前 Windows 会话未授权，请在被控电脑解锁后确认锁屏连接已就绪。",
+  lock_authorization: "当前 Windows 会话未授权，请在被控电脑解锁并等待服务就绪。",
   lock_system: "Windows 要求在被控电脑上确认，完成后可继续。",
   unauthorized: "账号或密码不正确，请重新输入。",
   limit: "操作频繁，请稍后再试。",
@@ -296,7 +296,7 @@ function render() {
       const status = !ready ? "状态未知" : !online ? "离线" : !d.allow ? "已暂停远控" : d.busy ? "正在使用" :
         !d.locked ? "在线" : d.desktop === "offline" ? "等待用户登录" : d.desktop === "secure" ? "等待本机确认" : d.desktop === "display" ? "正在恢复显示" : d.lockState === "ready" ? "已锁屏 · 可登录 Windows" :
           d.lockState === "service" ? "锁屏服务准备中" : d.lockState === "system" ? "等待本机确认" :
-          d.lockState === "authorization" ? "当前 Windows 会话未授权" : "被控端未开启锁屏连接";
+          d.lockState === "authorization" ? "当前 Windows 会话未授权" : "已锁屏，等待本机解锁";
       const { item, actions } = row(icon, d.name, status, online);
       const start = button("连接", () => ask(d), "primary");
       start.disabled = !online || !d.allow || d.busy || (d.locked && (d.desktop !== "locked" || d.lockState !== "ready"));

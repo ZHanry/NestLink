@@ -77,7 +77,7 @@ struct Work {
     std::shared_ptr<const Calibration> prior, calibrated;
     Interface card;
     std::atomic<bool> peer_verified{};
-    bool offerer{};
+    bool offerer{}, quiet{};
     std::deque<Json> inbox, outbox;
     std::shared_ptr<VerifiedSocket> path;
     bool proven{}, done{};
@@ -86,7 +86,19 @@ struct Work {
 
     void stop() { cancel.request_stop(); }
 
-    void check_time() const { check(!cancel.stop_requested() && Clock::now() < until, "cancel"); }
+    void check_time(Time now = Clock::now()) const {
+        check(!cancel.stop_requested() && now < until, "cancel");
+    }
+
+    void begin_controls() {
+        // A slow second-site lookup on either end can consume the other
+        // end's live recheck. Reserve 20 s after comparison, at most once
+        // per survey. The usual 24 s limit grows by no more than 8 s.
+        std::lock_guard lock(mutex);
+        const auto now = Clock::now();
+        check_time(now);
+        until = std::clamp(now + 20s, until, until + 8s);
+    }
 
     void poll(milliseconds wait) {
         if (wait.count() > 0) {
@@ -155,8 +167,7 @@ Endpoint second_site() {
 #else
     FieldResolution resolution;
     auto host = field_behavior_v4(resolution);
-    check(!host.empty(), "stun");
-    return service(host + ":3478");
+    return host.empty() ? Endpoint{} : service(host + ":3478");
 #endif
 }
 
@@ -227,7 +238,7 @@ Endpoint mapped(Work& work, SOCKET fd, Endpoint server, Time& next) {
     throw Failure("stun");
 }
 
-std::optional<uint16_t> first_source(Work& work, SOCKET fd, Endpoint paired, Cipher& cipher) {
+std::optional<uint16_t> first_source(Work& work, SOCKET fd, Endpoint paired, Cipher& cipher, int attempt) {
     const auto deadline = Clock::now() + 450ms;
     for (int n = 0; n < 48 && Clock::now() < deadline;) {
         work.check_time();
@@ -250,7 +261,7 @@ std::optional<uint16_t> first_source(Work& work, SOCKET fd, Endpoint paired, Cip
         auto plain = cipher.open(string_view(wire.data() + 4, 60));
         auto msg = plain ? proof::decode(*plain) : std::nullopt;
         if (msg && msg->kind == proof::Kind::ask && msg->from == proof::Side::wide &&
-            msg->slot == seq::marker(seq::max_controls) && !msg->sequence)
+            msg->slot == seq::marker(seq::max_controls) && msg->sequence == attempt)
             return source.port;
     }
     return {};
@@ -322,23 +333,106 @@ uint16_t prove(Work& work, SOCKET fd, Endpoint peer, bool anchor, bool exact, Ci
     return state.ready_port().value_or(0);
 }
 
+seq::Row control_block(seq::Survey& survey, int k, Endpoint& base, int& repeats) {
+    auto validate = [](seq::Fault fault) {
+        check(fault != seq::Fault::changed && fault != seq::Fault::exit, "unstable");
+        check(fault != seq::Fault::bind && fault != seq::Fault::card, "interface");
+        check(fault == seq::Fault::none || fault == seq::Fault::order, "stun");
+    };
+    seq::Burst run;
+    run.run(survey, k, base);
+    validate(run.row.fault);
+    const auto step = seq::interrupted_step(run.r, run.s, k);
+    if (!step || repeats == 2)
+        return run.row;
+
+    // Recheck the same rotation while the first sockets are still held.
+    // A conflicting direction, stride, or missing reply cannot be ignored.
+    ++repeats;
+    seq::Burst fresh;
+    fresh.run(survey, k, base);
+    validate(fresh.row.fault);
+    const int sign = step > 0 ? 1 : -1;
+    if (fresh.row.fault == seq::Fault::none && fresh.row.complete(false) && !fresh.row.late() &&
+        fresh.row.direction == sign && !fresh.row.same &&
+        !(fresh.row.contradicted & (step == sign ? 1 : 2)))
+        return fresh.row;
+    // The interrupted block still identifies a varying mapping, but its
+    // contradicted order cannot be used to infer a port.
+    return run.row;
+}
+
+using Controls = std::vector<seq::Row>;
+
+// Both peers run block zero concurrently. Only a confirmed difference
+// between the two destinations takes priority over a stable mapping.
+string compare_sites(seq::Survey& survey, Endpoint& base, seq::Row& first, int& repeats) {
+#ifdef NL_DIRECT_LOOPBACK
+    // Only the simulated Wi-Fi peer has a slow, unsuccessful DNS lookup.
+    char delay[8]{};
+    const auto n = GetEnvironmentVariableA("NESTLINK_FIXTURE_WLAN_DNS", delay, sizeof(delay));
+    if (survey.card.kind == "wifi" && n && n < sizeof(delay)) {
+        survey.poll(milliseconds(std::clamp(decimal(delay), 0, 11000)));
+        return "unavailable";
+    }
+#endif
+    survey.secondary = second_site();
+    if (!survey.secondary.port || survey.primary == survey.secondary)
+        return "unavailable";
+#ifndef NL_DIRECT_LOOPBACK
+    if (survey.primary.ip == survey.secondary.ip)
+        return "unavailable";
+#endif
+    first = control_block(survey, 0, base, repeats);
+    const auto compared = first.primary & first.service;
+    if (compared != first.same)
+        return "varying";
+    return compared && first.fault == seq::Fault::none ? "stable" : "incomplete";
+}
+
+Controls sample_controls(Work& work, seq::Survey& survey, Endpoint& base, const seq::Row& first,
+                         int repeats) {
+    Controls controls;
+    for (int k = 0; k < seq::max_controls; ++k) {
+        const auto row = k ? control_block(survey, k, base, repeats) : first;
+        controls.push_back(row);
+        const auto score = seq::score(controls);
+        if (score.faults ||
+            (score.compared != score.repeated && score.conflicts && seq::score(controls, true).conflicts)) {
+            // Let ordinary ICE retire before repeating a disturbed survey.
+            // If even that fails, try the actual mappings without predicting.
+            check(work.quiet, "pattern");
+            return {};
+        }
+        // Recent success still needs a complete fresh control. A changed
+        // model falls through to all six blocks before any peer contact.
+        if (!k && work.prior && Clock::now() < work.prior->until && row.complete(false) && !row.late()) {
+            auto rechecked = work.prior->rows;
+            rechecked.front() = row;
+            const auto model = seq::classify(rechecked);
+            if (model != seq::Model::none && model == seq::classify(work.prior->rows)) {
+                work.calibrated = work.prior;
+                return rechecked;
+            }
+        }
+    }
+    // Missing confirmations can also leave all six controls inconclusive.
+    // Once the quiet retry is spent, use only the verified seed mappings.
+    if (work.quiet && seq::classify(controls) == seq::Model::none)
+        return {};
+    return controls;
+}
+
 std::shared_ptr<VerifiedSocket> measure_path(Work& work, const Interface& card, const string& server,
                                              bool offerer, Keys& keys) {
     const auto numeric = resolve_stun_v4(server);
     const auto primary = service(numeric);
-    // The IPv4-only side is preferred for the destination-dependent check.
-    // A tie is resolved identically by both peers, independent of screen direction.
-    const int rank = int(!card.ipv6.empty()) * 2 + int(card.kind == "wifi");
     const auto tag = sha256(keys.context + "/primary/" + numeric);
     const auto nonce = utf8(random_name());
-    const auto config = work.meet("plan", Json::array({rank, tag, nonce}));
-    check(config.is_array() && config.size() == 3 && config[0].is_number_integer() && config[0] >= 0 &&
-              config[0] <= 3 && config[1] == tag,
-          "protocol");
-    keys.refresh(nonce, config[2], offerer);
-    const int other_rank = config[0].get<int>();
-    const bool anchor = rank != other_rank ? rank > other_rank : !offerer;
-    Endpoint secondary{}, base{};
+    const auto config = work.meet("plan", Json::array({tag, nonce}));
+    check(config.is_array() && config.size() == 2 && config[0] == tag, "protocol");
+    keys.refresh(nonce, config[1], offerer);
+    Endpoint base{};
     std::array<Time, 2> next{};
     std::set<uint16_t> used;
     // A missing adapter inventory snapshot is not a failed binding. Each
@@ -352,103 +446,126 @@ std::shared_ptr<VerifiedSocket> measure_path(Work& work, const Interface& card, 
                        [] { return true; },
                        work.cancel.get_token(),
                        true};
-    std::vector<seq::Row> controls;
-    Json mine = Json::array();
-    if (!anchor) {
-        secondary = survey.secondary = second_site();
-        work.check_time();
-        check(primary != secondary, "stun");
-#ifndef NL_DIRECT_LOOPBACK
-        check(primary.ip != secondary.ip, "stun");
-#endif
-        for (int k = 0; k < seq::max_controls; ++k) {
-            seq::Burst run;
-            run.run(survey, k, base);
-            check(run.row.fault == seq::Fault::none, "stun");
-            controls.push_back(run.row);
-            // No later sample can erase a contradiction. Do not make the
-            // user wait through the remaining blocks if no model can fit.
-            const auto score = seq::score(controls);
-            if (score.compared != score.repeated && score.conflicts && seq::score(controls, true).conflicts)
-                throw Failure("mapping");
-            // Same device on the same network, shortly after a proven call.
-            // Require a fresh complete control. A changed model falls through
-            // to all six blocks, before even the first authenticated marker.
-            if (!k && work.prior && Clock::now() < work.prior->until && run.row.complete(false) &&
-                !run.row.late()) {
-                auto rechecked = work.prior->rows;
-                rechecked.front() = run.row;
-                if (seq::classify(rechecked) == seq::classify(work.prior->rows)) {
-                    controls = std::move(rechecked);
-                    work.calibrated = work.prior;
-                    break;
-                }
-            }
+    seq::Row first;
+    int repeats = 0;
+    const auto comparison = compare_sites(survey, base, first, repeats);
+    const auto peer = work.meet("comparison", comparison);
+    check(peer == "stable" || peer == "varying" || peer == "incomplete" || peer == "unavailable",
+          "protocol");
+    const bool varying = comparison == "varying";
+    const bool peer_varies = peer == "varying";
+    const bool anchor = varying == peer_varies ? !offerer : peer_varies;
+    Controls controls;
+    if (varying != peer_varies) {
+        work.begin_controls();
+        Json mine = Json::array();
+        if (varying) {
+            controls = sample_controls(work, survey, base, first, repeats);
+            for (const auto& row : controls)
+                mine.push_back(seq::encode(row));
         }
-        for (const auto& row : controls)
-            mine.push_back(seq::encode(row));
+        auto rows = work.meet("controls", std::move(mine));
+        check(
+            rows.is_array() &&
+                (varying ? rows.empty() : rows.size() == seq::max_controls || (work.quiet && rows.empty())),
+            "protocol");
+        if (peer_varies)
+            for (int k = 0; k < int(rows.size()); ++k)
+                controls.push_back(seq::read(rows[k], k));
     }
-    auto rows = work.meet("controls", std::move(mine));
-    check(rows.is_array() && rows.size() == (anchor ? seq::max_controls : 0), "protocol");
-    if (anchor)
-        for (int k = 0; k < seq::max_controls; ++k)
-            controls.push_back(seq::read(rows[k], k));
-    auto model = seq::classify(controls);
-    check(model != seq::Model::none, "stun");
-    if (!anchor && !work.calibrated && !work.fingerprint.empty())
-        work.calibrated =
-            std::make_shared<Calibration>(Calibration{work.fingerprint, Clock::now() + 5min, controls});
+    const auto model = seq::classify(controls);
+    if (!controls.empty()) {
+        check(model == seq::Model::unit || model == seq::Model::even, "stun");
+        if (varying && !work.calibrated && !work.fingerprint.empty())
+            work.calibrated =
+                std::make_shared<Calibration>(Calibration{work.fingerprint, Clock::now() + 5min, controls});
+    }
 
+    const auto secondary = survey.secondary;
     Socket seed;
     check(survey.open_fresh(seed), "interface");
     const auto local = mapped(work, seed.fd, primary, next[0]);
-    check((anchor || local.ip == base.ip) && mapped(work, seed.fd, primary, next[0]) == local, "mapping");
-    const auto remote = parse_endpoint(work.meet("endpoints", encode_endpoint(local)));
+    check((!base.port || local.ip == base.ip) && mapped(work, seed.fd, primary, next[0]) == local,
+          "unstable");
+    const auto remote =
+        parse_endpoint(work.meet(controls.empty() ? "binding" : "endpoints", encode_endpoint(local)));
+#ifndef NL_DIRECT_LOOPBACK
+    check(local.ip != remote.ip, "same_exit");
+#endif
     check(different(local, remote, primary, secondary), "mapping");
+
+    auto verify = [&](Socket& socket, Endpoint target, bool exact, const char* reason) {
+        auto cipher = keys.derive("proof");
+        const auto port = prove(work, socket.fd, target, anchor, exact, cipher);
+        check(port, reason);
+        check(socket.matches(card), "interface");
+        return VerifiedSocket::own(std::exchange(socket.fd, INVALID_SOCKET), card, socket.port, target.ip,
+                                   port, anchor);
+    };
+    if (controls.empty()) {
+        // No one-sided prediction applies. Try only the exchanged mappings.
+        // A different source on that IP must authenticate before we reply.
+        const char* reason = varying && peer_varies   ? "both_vary"
+                             : varying || peer_varies ? "pattern"
+                                                      : "proof";
+        return verify(seed, remote, false, reason);
+    }
 
     auto marker = keys.derive("marker");
     constexpr int slot = seq::marker(seq::max_controls);
-    seq::Burst burst;
-    auto message = Json::array();
-    if (!anchor) {
-        const proof::Probe opener{proof::Side::wide, proof::Kind::ask, slot, 0, utf8(random_name())};
-        burst.run(survey, seq::max_controls, base, "NLP3" + marker.seal(proof::encode(opener)), remote,
-                  controls);
-        check(burst.submitted, "stun");
-        message = seq::encode(burst.row);
-    }
-    auto answer = work.meet("live", std::move(message));
-    auto row = anchor ? seq::read(answer, seq::max_controls) : burst.row;
-    auto actual = anchor ? first_source(work, seed.fd, remote, marker) : std::optional<uint16_t>{};
-    const auto observed = work.meet("observed", bool(actual));
-    check(observed.is_boolean() && (!anchor || observed == false), "protocol");
-    const bool seen = anchor ? bool(actual) : observed == true;
     const int direction = seq::score(controls, model == seq::Model::even).direction;
-    check(seen || seq::matches(model, direction, row), "mapping");
+    std::array<seq::Burst, 2> bursts;
+    std::optional<uint16_t> actual;
+    bool seen = false;
+    size_t attempt = 0;
+    for (;;) {
+        auto& burst = bursts[attempt];
+        auto message = Json::array();
+        if (!anchor) {
+            const proof::Probe opener{proof::Side::wide, proof::Kind::ask, slot, uint8_t(attempt),
+                                      utf8(random_name())};
+            burst.run(survey, seq::max_controls, base, "NLP3" + marker.seal(proof::encode(opener)), remote,
+                      controls);
+            check(burst.submitted, "stun");
+            message = seq::encode(burst.row);
+        }
+        auto answer = work.meet("live", std::move(message));
+        auto row = anchor ? seq::read(answer, seq::max_controls) : burst.row;
+        if (anchor)
+            actual = first_source(work, seed.fd, remote, marker, int(attempt));
+        const auto observed = work.meet("observed", bool(actual));
+        check(observed.is_boolean() && (!anchor || observed == false), "protocol");
+        seen = anchor ? bool(actual) : observed == true;
+        if (seen || seq::matches(model, direction, row))
+            break;
+        // No inferred port has been contacted. One fresh group may retry
+        // the same seed, with the old sockets held and a distinct marker.
+        check(attempt + 1 < bursts.size() && row.fault == seq::Fault::none &&
+                  Clock::now() + 5s < work.until,
+              "live");
+        ++attempt;
+    }
 
-    auto& live = anchor ? seed : burst.at(slot).socket;
+    auto& sample = bursts[attempt].at(slot);
+    auto& live = anchor ? seed : sample.socket;
     check(live.matches(card), "interface");
     const auto current = mapped(work, live.fd, primary, next[0]);
-    const auto before = anchor ? local : burst.at(slot).replies[0].mapping;
-    check(current.ip == local.ip && (before.port ? before == current : seen), "mapping");
+    const auto before = anchor ? local : sample.replies[0].mapping;
+    check(current.ip == local.ip && (before.port ? before == current : seen), "unstable");
     auto target = parse_endpoint(work.meet("binding", encode_endpoint(current)));
     check(target.ip == remote.ip && (anchor || target == remote) &&
               different(current, target, primary, secondary),
-          "mapping");
+          "unstable");
     if (anchor && actual)
         target.port = *actual;
-    else if (anchor && model != seq::Model::measured) {
+    else if (anchor) {
         const int step = direction * (model == seq::Model::even ? 2 : 1);
         const int end = int(target.port) + 2 * step;
         check(end >= seq::min_label && end <= 65535, "mapping");
         target.port = uint16_t(int(target.port) + step);
     }
     check(different(current, target, primary, secondary), "mapping");
-    auto cipher = keys.derive("proof");
-    const auto port = prove(work, live.fd, target, anchor, !anchor || seen, cipher);
-    check(port && live.matches(card), "proof");
-    return VerifiedSocket::own(std::exchange(live.fd, INVALID_SOCKET), card, live.port, target.ip, port,
-                               anchor);
+    return verify(live, target, !anchor || seen, "proof");
 }
 
 std::shared_ptr<VerifiedSocket> recover(Work& work, const Interface& card, Keys& keys,
@@ -472,7 +589,7 @@ class NativeRetry final : public Retry {
     Keys keys;
     std::shared_ptr<Work> work;
     bool sent{}, attempted{}, returned{}, approved{};
-    string failure_reason;
+    string failure_reason, local_comparison;
     std::weak_ptr<RouteHistory> history;
     std::shared_ptr<const Calibration> calibrated;
 
@@ -516,6 +633,8 @@ public:
 
     string reason() const override { return failure_reason; }
 
+    string comparison() const override { return local_comparison; }
+
     bool can_defer() const override {
         // Before exchanging seed endpoints, neither peer can send even the
         // first marker. A quiet second survey can never try a second target.
@@ -549,6 +668,8 @@ public:
             options.recent->survey = current->survey;
         }
         failure_reason.clear();
+        if (request == measure)
+            local_comparison.clear();
         work = current;
         current->card = *adapter(options, path);
         history = options.recent;
@@ -565,10 +686,11 @@ public:
             }
         }
         current->offerer = offerer;
+        current->quiet = attempt == 0;
         sent = returned = approved = false;
         current->until = Clock::now() + (path ? 9s : 24s);
         auto fresh = keys;
-        fresh.context += "/paired-udp/1/" + std::to_string(generation);
+        fresh.context += "/paired-udp/" + std::to_string(wire_version) + "/" + std::to_string(generation);
         if (attempt)
             fresh.context += "/" + std::to_string(attempt);
         try {
@@ -582,7 +704,7 @@ public:
                 } catch (const std::exception& e) {
                     // Only local, enumerated reason codes may enter signaling.
                     const string_view why = e.what();
-                    failure = why == "mapping" || why == "proof" || why == "interface" || why == "stun"
+                    failure = mapping_failure(why) || why == "proof" || why == "interface" || why == "stun"
                                   ? string(why)
                               : why == "cancel" ? "timeout"
                                                 : "unavailable";
@@ -616,7 +738,7 @@ public:
         }
         session->binding_exchanged |= str(item, "step") == "binding";
         returned |= str(item, "step") == "return";
-        if (str(item, "step") == "endpoints" && work->survey)
+        if (work->survey && (str(item, "step") == "endpoints" || session->binding_exchanged))
             work->survey->committed = true;
         work->inbox.push_back(item);
         work->changed.notify_one();
@@ -626,24 +748,27 @@ public:
         if (!work || work->cancel.stop_requested())
             return failure();
         std::deque<Json> outgoing;
-        bool done, proven;
+        bool done, proven, expired;
         std::shared_ptr<VerifiedSocket> path;
         {
             std::lock_guard lock(work->mutex);
             outgoing.swap(work->outbox);
             done = work->done;
             proven = work->proven;
+            expired = Clock::now() >= work->until;
             path = work->path;
         }
         for (auto& item : outgoing) {
             const auto step = str(item, "step");
+            if (step == "comparison")
+                local_comparison = str(item, "value");
             if (!send(std::move(item)))
                 return failure();
             session->binding_exchanged |= step == "binding";
-            if (step == "endpoints" && work->survey)
+            if (work->survey && (step == "endpoints" || session->binding_exchanged))
                 work->survey->committed = true;
         }
-        if ((done && !path) || ((!path || !work->peer_verified) && Clock::now() >= work->until))
+        if ((done && !path) || ((!path || !work->peer_verified) && expired))
             return failure();
         if (!sent && (path || proven)) {
             sent = send({{"verified", true}});
