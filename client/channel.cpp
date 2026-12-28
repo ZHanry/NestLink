@@ -633,6 +633,12 @@ void Channel::create(int slot, const IcePath& path, std::shared_ptr<paired_udp::
 }
 
 void Channel::start_round() {
+    // A concurrent survey can outlive the final ordinary ICE checks.
+    // Let it finish, but do not create a fourth round when it fails.
+    if (tries >= attempt_limit) {
+        retry(reason);
+        return;
+    }
     auto paths = options.paths(2 * tries, peer_family);
     if (paths.empty() && peer_family)
         paths = options.paths(2 * tries); // report an incompatible peer explicitly
@@ -716,12 +722,12 @@ void Channel::end_pairing(const string& why, bool notify) {
         send_pairing({{"verified", false}, {"why", why}});
     if (pairing_udp && paired && paired->can_defer()) {
         const bool busy = why == "busy";
-        if (busy || (pairing_id && tries == 1 &&
+        if (busy || (pairing_id && tries < attempt_limit &&
                      (paired_udp::mapping_failure(why) || why == "stun" || why == "interface"))) {
-            // A busy or preempted member may queue again, even when round
-            // one has expired. If ICE disturbed an early control, allow one
-            // quiet measurement after retiring those agents, never after
-            // contact with a peer endpoint.
+            // Contention can postpone the first survey until round two.
+            // Only a parallel survey has a pairing_id. A disturbed control
+            // can get one quiet recheck before peer contact, never a chain
+            // of rechecks. Keep the normal ICE attempt limit.
             paired->restart();
             smart_tried = false;
             deferred = !busy && offer && began == Clock::time_point{} && stage == "checking";
@@ -861,11 +867,19 @@ void Channel::retry(string why, bool immediate) {
                    {"final", stage == "failed"}};
         if (paired && smart_peer && stage == "retry" && !peer_disabled) {
             auto mode = paired->mode(options);
+            // A deferred survey is held until the ordinary agents retire.
+            const bool deferred = next_survey == Clock::time_point::max();
             const bool measure_now = mode == paired_udp::Retry::measure && !immediate &&
-                                     !restoring_ordinary && tries == 1 && !smart_tried;
+                                     !restoring_ordinary && (tries == 1 || deferred) && !smart_tried;
             if (mode == paired_udp::Retry::reuse || measure_now) {
                 if (paired->start(mode, options, offer, generation)) {
                     pairing_udp = true;
+                    // Consume the recheck now. If the peer fails first, its
+                    // cancellation will not mark our worker as attempted.
+                    if (measure_now) {
+                        smart_tried = true;
+                        next_survey = {};
+                    }
                     smart_status = mode == paired_udp::Retry::reuse ? "recovering" : "measuring";
                     pause["pairedUdp"] = int(mode);
                 } else if (paired->reason() == "busy") {
@@ -1052,8 +1066,11 @@ void Channel::accept(const Json& event) {
             if (!pairing_udp) {
                 auto why = paired ? paired->reason() : "off";
                 signal({{"op", "pairedUdp"}, {"verified", false}, {"why", why}});
-            } else
+            } else {
+                if (mode == paired_udp::Retry::measure)
+                    smart_tried = true;
                 smart_status = mode == paired_udp::Retry::reuse ? "recovering" : "measuring";
+            }
         }
         return;
     }

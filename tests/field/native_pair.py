@@ -35,7 +35,8 @@ WAN = ({"wan", "wan-basic", "anchor-loss", "late-survey", "stable", "auto-wlan",
        | SWAP | MOTION | WAN_LOSS | set(WLAN_DNS))
 SUCCESS = {"unit", "reverse-host", "auth-source", "loss", "churn", "quiet", "auto", "manual",
            "busy-live", "busy-control",
-           "assist", "mesh", "remember", "remember-change", "competition", "disturbed", "mesh-wait", "mesh-preempt"} | RECOVERY | WAN | AUTH_SEED
+           "assist", "mesh", "remember", "remember-change", "competition", "disturbed",
+           "mesh-wait", "mesh-wait-recheck", "mesh-preempt"} | RECOVERY | WAN | AUTH_SEED
 SINGLE = set()
 NO_EXTRA = {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied"} | DAMAGED
 ORDINARY_WINS = {"late-ordinary", "mid-decline"}
@@ -85,6 +86,7 @@ class NativeLab(SequenceLab):
         self.responses = 0
         self.dropped_binding = None
         self.retried_binding = False
+        self.mapping_changed = False
         self.cut = self.lost = False
         self.normal = set()
         self.ordinary_destinations = set()
@@ -237,6 +239,14 @@ class NativeLab(SequenceLab):
             raise
 
     def stun_reply(self, sock, reply, src):
+        if (self.case == "mesh-wait-recheck" and self.generation == 1 and sock == self.services[0]
+                and self.tags.get(src) == "B" and self.sockets["B"].index(src) == 19
+                and self.requests["B", 19, 0] == 2):
+            # An independent confirmation of block five reports a different
+            # external port. No peer address has been exchanged at this point.
+            assert not self.mapping_changed and not self.tx
+            self.mapping_changed = True
+            reply = reply[:27] + bytes([reply[27] ^ 1]) + reply[28:]
         if (self.case == "partial-control" and sock == self.services[1] and self.tags.get(src) == "B"
                 and self.sockets["B"].index(src) in (8, 20)):
             # Lose a confirmation at the same rotation of each sweep.
@@ -335,9 +345,11 @@ class NativeLab(SequenceLab):
                         if (fast and len(self.sockets["B"]) == first_slots and src not in self.anchor_probes and
                                 len(self.anchor_probes) == (8 if self.repeat_anchor else 4 * self.generation)):
                             self.sockets["B"].extend([None] * (SEED - first_slots))
-                        if (self.case in {"late-survey", "partial-control"} and self.generation == 1 and
-                                len(self.sockets["B"]) == SEED):
-                            assert not self.tx and self.auxiliary == 24
+                        incomplete = self.case in {"late-survey", "partial-control"} and len(self.sockets["B"]) == SEED
+                        if self.generation == 1 and (self.mapping_changed or incomplete):
+                            expected = 20 if self.mapping_changed else 24
+                            assert not self.tx and not self.sockets["A"] and self.auxiliary == expected
+                            assert len(self.sockets["B"]) == expected
                             self.generation = 2
                             self.block_base += 256
                             self.sockets["B"].clear()
@@ -509,6 +521,9 @@ class NativeLab(SequenceLab):
                 assert self.anchor_auxiliary == (8 if self.case == "anchor-loss" else 4)
             if self.case in WLAN_DNS:
                 assert not self.anchor_probes
+            if self.case == "mesh-wait-recheck":
+                assert self.mapping_changed and self.generation == 2
+                assert self.anchor_auxiliary == 8 and self.auxiliary == 20 + 26
             if self.case == "mesh-preempt":
                 assert self.generation == 2 and 26 < self.auxiliary < 30
             if self.case == "competition":

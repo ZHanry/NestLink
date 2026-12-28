@@ -54,7 +54,7 @@ python @lab wan wan-loss wan-stall wan-basic auto remember remember-change compe
 python @lab stable one-site both-vary both-vary-repeat irregular repeat-first partial-control late-survey
 python @lab --media-link --signaling-ms 320 auto-wlan swap swap-busy anchor-loss busy-control busy-live
 python @lab --media-link --signaling-ms 320 dns-zero dns-three dns-six dns-wlan dns-full
-python @lab assist assist-denied mesh mesh-preempt mesh-wait cancel mismatch silent
+python @lab assist assist-denied mesh mesh-preempt mesh-wait mesh-wait-recheck cancel mismatch silent
 python @lab unit reverse-host auth-source loss recovery rebuild-loss resume outage readonly churn manual quiet
 python @lab --media-link --signaling-ms 320 sustain
 python @lab motion-5ms motion-5ms-1440p motion-5ms-4k motion-pause motion-repair motion-lost motion-broken
@@ -65,7 +65,7 @@ python @lab motion-5ms-repair motion-5ms-repair-p
 python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
 ~~~
 
-开发时可只执行受影响的场景。`wan-stall` 丢弃一次额外 STUN 回复，在已配对的复核阶段叠加 65 毫秒调度延迟，核对原事务补发和同一条真实通道。`standard` 验证同账号、锁屏、撤权和临时协助。`late-ordinary` 与 `mid-decline` 核实常规路径先接通或用户中途关闭增强探测时会停止额外测量。`remember` 更换全部端口再次连接，`remember-change` 同时改变端口分配规律。`competition` 让常规 ICE 和增强测量共享同一个模拟出口。`mesh-preempt` 验证桌面优先和组网重新排队。
+开发时可只执行受影响的场景。`wan-stall` 丢弃一次额外 STUN 回复，在已配对的复核阶段叠加 65 毫秒调度延迟，核对原事务补发和同一条真实通道。`standard` 验证同账号、锁屏、撤权和临时协助。`late-ordinary` 与 `mid-decline` 核实常规路径先接通或用户中途关闭增强探测时会停止额外测量。`remember` 更换全部端口再次连接，`remember-change` 同时改变端口分配规律。`competition` 让常规 ICE 和增强测量共享同一个模拟出口。`mesh-preempt` 验证桌面优先和组网重新排队。`mesh-wait-recheck` 将组网的首次测量推迟到第二轮，并让第五组端口的确认结果发生变化。核对两端重新测量一次，只接触复核后的对端，随后验证服务授权和撤权。
 
 `auto-wlan` 模拟自动选路下有线控制端映射变化、WLAN 被控端映射稳定。`swap` 把两端的映射行为对调。`busy-control` 和 `busy-live` 分别干扰对照和配对阶段，后者还延迟送达旧端口的认证包。`auto-wlan` 和 `swap-busy` 同时施加这两种干扰。`anchor-loss` 让一端收不到第二站回复。`one-site` 让两个站点指向同一端点，检查两端均只使用两次实测的端口，并明确提示「第二站不可用」。
 

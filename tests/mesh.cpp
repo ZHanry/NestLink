@@ -126,6 +126,7 @@ void check_mesh(bool observe_timeouts) {
     char type[48]{};
     GetEnvironmentVariableA("NESTLINK_FIXTURE_MODE", type, sizeof(type));
     const string mode(type);
+    const bool waiting = mode == "mesh-wait" || mode == "mesh-wait-recheck";
     auto reserve = [&](const string& context) {
         // Exercise the production arbitration code up to the plan exchange.
         // No other endpoint is contacted or supplied to this competing peer.
@@ -136,7 +137,7 @@ void check_mesh(bool observe_timeouts) {
     };
     const auto queue_start = Clock::now();
     std::unique_ptr<paired_udp::Retry> contender;
-    if (mode == "mesh-wait")
+    if (waiting)
         contender = reserve("network/first");
     bool interrupted = false;
     auto measuring = Clock::time_point{};
@@ -151,7 +152,7 @@ void check_mesh(bool observe_timeouts) {
     string opaque;
     auto pump = [&] {
 #ifdef NL_DIRECT_LOOPBACK
-        if (mode == "mesh-wait" && contender && Clock::now() - queue_start >= 17s)
+        if (waiting && contender && Clock::now() - queue_start >= 17s)
             contender.reset();
         if (mode == "mesh-preempt" && !interrupted && !first_ice.recent->survey.expired()) {
             if (measuring == Clock::time_point{})
@@ -177,6 +178,11 @@ void check_mesh(bool observe_timeouts) {
         std::this_thread::sleep_for(20ms);
     };
     auto deadline = Clock::now() + (first_ice.smart ? 35s : 12s);
+#ifdef NL_DIRECT_LOOPBACK
+    // Only this case forces a full extra measurement after round two ends.
+    if (mode == "mesh-wait-recheck")
+        deadline += 12s;
+#endif
     while (Clock::now() < deadline &&
            (!host.status(guest).direct || !visitor.status(provider).direct ||
             !host.status(guest).reachable || !visitor.status(provider).reachable))
@@ -185,7 +191,7 @@ void check_mesh(bool observe_timeouts) {
     check(host.status(guest).direct && visitor.status(provider).direct, "direct path");
 #ifdef NL_DIRECT_LOOPBACK
     check(mode != "mesh-preempt" || interrupted, "mesh interruption did not occur");
-    check(mode != "mesh-wait" || Clock::now() - queue_start >= 17s, "concurrent allocation");
+    check(!waiting || Clock::now() - queue_start >= 17s, "concurrent allocation");
     check(first_ice.recent->prefer(guest + "/" + v.public_key, first_ice) &&
               second_ice.recent->prefer(provider + "/" + h.public_key, second_ice),
           "mesh must learn its selected enhanced path");
