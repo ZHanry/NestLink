@@ -804,13 +804,27 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("paste after destination commit", [&] { return paste_keys.size() == 4; });
     check(paste_keys == std::vector<int>{VK_CONTROL, 'V', -'V', -VK_CONTROL} &&
               host.port->value().text == "paste now", "paste order or contents");
+    paste_keys.clear();
+    viewer.port->copy({"protected while Ctrl is held"}, ClipResult::ignored);
+    v.input(down(VK_CONTROL, true));
+    v.input(down('V', true, true));
+    v.input(down('V', false));
+    wait("protected paste blocked", [&] { return v.transfer_label() == L"未粘贴"; });
+    v.input(down('C', true));
+    v.input(down('C', false));
+    v.input(down(VK_CONTROL, false));
+    wait("next shortcut", [&] { return !paste_keys.empty() && paste_keys.back() == -VK_CONTROL; });
+    check(paste_keys == std::vector<int>{VK_CONTROL, -'V', 'C', -'C', -VK_CONTROL},
+          "failed paste released Ctrl before the next shortcut");
+    paste_keys.clear();
     viewer.port->copy({"not transferable"}, ClipResult::ignored);
     v.input(down(VK_CONTROL, true));
     v.input(down('V', true, true));
     v.input(down('V', false));
     v.input(down(VK_CONTROL, false));
-    wait("reset on failed paste", [&] { return paste_keys.size() >= 6; });
-    check(paste_keys.size() == 6 && paste_keys.back() == 0 && host.port->writes == 1, "stale paste after exclusion");
+    wait("release on failed paste", [&] { return paste_keys.size() >= 3; });
+    check(paste_keys == std::vector<int>{VK_CONTROL, -'V', -VK_CONTROL} && host.port->writes == 1,
+          "stale paste or stuck key after exclusion");
     record_paste = false;
     auto first_files = test::documents(*viewer.port);
     viewer.port->copy(first_files);

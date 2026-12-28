@@ -148,13 +148,21 @@ void Runtime::tick_clipboard() {
         update_clipboard();
     if (!paste_input.empty()) {
         const auto result = sync ? sync->paste(paste_sequence) : ClipboardSync::Paste::blocked;
-        if (result == ClipboardSync::Paste::blocked || !exchange_allowed() || Clock::now() >= paste_deadline) {
+        const bool expired = Clock::now() >= paste_deadline;
+        if (!sync || !exchange_allowed()) {
             reset_paste();
-            paste_notice = Clock::now() + 2200ms;
-        } else if (result == ClipboardSync::Paste::ready) {
+        } else if (result != ClipboardSync::Paste::pending || expired) {
+            const bool deliver = result == ClipboardSync::Paste::ready && !expired;
+            if (!deliver)
+                paste_notice = Clock::now() + 2200ms;
             auto queue = std::exchange(paste_input, {});
-            for (auto& event : queue)
-                send_input(std::move(event));
+            for (auto& event : queue) {
+                // On a failed paste, release only keys and buttons the user
+                // actually released. A held Ctrl still belongs to the next shortcut.
+                const auto kind = str(event, "kind");
+                if (deliver || ((kind == "key" || kind == "button") && !flag(event, "down")))
+                    send_input(std::move(event));
+            }
         }
     }
     if (call == CallState::hosting || call == CallState::viewing) {
