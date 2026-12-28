@@ -192,6 +192,20 @@ struct ScreenTest {
         v.handle(WM_KILLFOCUS, 0, 0);
         v.flush_move();
         check(sent.size() == 4 && str(sent.back(), "kind") == "reset", "focus release");
+        // SetKeyboardState only affects this test thread's input queue.
+        // No key is posted or injected into another window.
+        for (int key : {'V', char(VK_INSERT)}) {
+            BYTE state[256]{};
+            state[key == 'V' ? VK_CONTROL : VK_SHIFT] = 0x80;
+            check(SetKeyboardState(state), "test thread modifiers");
+            for (int i = 0; i <= 10; ++i)
+                v.handle(WM_KEYDOWN, key, i ? (1L << 30) : 0);
+            BYTE clear[256]{};
+            check(SetKeyboardState(clear), "clear test modifiers");
+            check(sent.size() == 15 && flag(sent[4], "paste") && !flag(sent[4], "repeat") &&
+                      flag(sent.back(), "paste") && flag(sent.back(), "repeat"), "paste repeats missing");
+            sent.resize(4);
+        }
         v.sync(false, false, false, L"直连", 0, 1, L"传递");
         v.pointer(2);
         v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(300, 265));

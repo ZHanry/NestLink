@@ -555,14 +555,17 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             flush_move();
             const bool paste = down && ((wp == 'V' && GetKeyState(VK_CONTROL) < 0) ||
                                         (wp == VK_INSERT && GetKeyState(VK_SHIFT) < 0));
-            if (paste && (lp & (1 << 30)))
-                return 0;
-            if (picture.width && input && control && !recovering && !locked)
-                input({{"kind", "key"},
-                       {"paste", paste},
-                       {"key", static_cast<unsigned>(wp)},
-                       {"down", down},
-                       {"extended", bool(lp & (1 << 24))}});
+            if (picture.width && input && control && !recovering && !locked) {
+                Json event{{"kind", "key"},
+                           {"key", static_cast<unsigned>(wp)},
+                           {"down", down},
+                           {"extended", bool(lp & (1 << 24))}};
+                if (paste) {
+                    event["paste"] = true;
+                    event["repeat"] = bool(lp & (1 << 30));
+                }
+                input(std::move(event));
+            }
             return 0;
         }
         case WM_DPICHANGED: {

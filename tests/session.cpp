@@ -770,6 +770,29 @@ void run(const string& url, const string& password, bool measure_idle) {
     const auto down = [](int key, bool pressed, bool paste = false) {
         return Json{{"kind", "key"}, {"key", key}, {"down", pressed}, {"paste", paste}};
     };
+    auto repeat_paste = [&](bool share) {
+        for (int key : {'V', char(VK_INSERT)}) {
+            const int modifier = key == 'V' ? VK_CONTROL : VK_SHIFT;
+            v.input(down(modifier, true));
+            v.input(down(key, true, true));
+            auto repeat = down(key, true, true);
+            repeat["repeat"] = true;
+            for (int i = 0; i < 10; ++i)
+                v.input(repeat);
+            v.input(down(key, false));
+            v.input(down(modifier, false));
+            wait("repeated paste", [&] { return !paste_keys.empty() && paste_keys.back() == -modifier; });
+            check(std::count(paste_keys.begin(), paste_keys.end(), key) == (share ? 1 : 11),
+                  "paste repeats and sharing");
+            paste_keys.clear();
+        }
+    };
+    repeat_paste(true);
+    v.set_clipboard(false);
+    wait("disable for repeats", private_clipboards);
+    repeat_paste(false);
+    v.set_clipboard(true);
+    wait("resume after repeats", sharing);
     host.port->busy_writes = 10;
     viewer.port->copy({"paste now"}, ClipResult::ok, true);
     v.input(down(VK_CONTROL, true));

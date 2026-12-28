@@ -116,7 +116,16 @@ void Runtime::input(Json command) {
         reset_paste();
         return;
     }
-    if (paste_input.empty() && sync && flag(command, "paste")) {
+    const bool paste = flag(command, "paste");
+    if (paste) {
+        // Repeat suppression belongs only to a synchronized clipboard.
+        // An ordinary remote key chord retains the keyboard's repeat rate.
+        if (sync && flag(command, "repeat"))
+            return;
+        command.erase("paste");
+        command.erase("repeat");
+    }
+    if (paste_input.empty() && sync && paste) {
         paste_sequence = clipboard->sequence();
         sync->changed();
         if (sync->paste(paste_sequence) != ClipboardSync::Paste::ready) {
