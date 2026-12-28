@@ -15,7 +15,7 @@ Handle directory(const fs::path& path) {
     wchar_t full[MAX_PATH + 5]{};
     auto n = h ? GetFinalPathNameByHandleW(h.value, full, static_cast<DWORD>(std::size(full)), FILE_NAME_NORMALIZED) : 0;
     if (!n || n >= std::size(full) || !wstring_view(full).starts_with(L"\\\\?\\") ||
-        _wcsicmp(full + 4, path.c_str()) ||
+        !same_local_path(full + 4, path.c_str()) ||
         !GetFileInformationByHandleEx(h.value, FileAttributeTagInfo, &info, sizeof(info)) ||
         !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
         return Handle{};

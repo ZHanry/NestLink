@@ -86,6 +86,15 @@ bool publish(HANDLE file, const wstring& partial, const wstring& destination) {
 }
 } // namespace
 
+bool same_local_path(const wchar_t* resolved, const wchar_t* supplied) {
+    if (!_wcsicmp(resolved, supplied))
+        return true;
+    // Expand 8.3 names without following a junction to a different path.
+    wstring expanded(32768, L'\0');
+    const auto n = GetLongPathNameW(supplied, expanded.data(), static_cast<DWORD>(expanded.size()));
+    return n && n < expanded.size() && !_wcsicmp(resolved, expanded.c_str());
+}
+
 Transfer::~Transfer() {
     if (file && !partial.empty()) {
         FILE_DISPOSITION_INFO discard{TRUE};
@@ -142,10 +151,13 @@ std::shared_ptr<Transfer> Transfer::send_file(const wstring& path, bool automati
         auto chars = GetFinalPathNameByHandleW(result->file.value, resolved.data(),
                                                 static_cast<DWORD>(resolved.size()), FILE_NAME_NORMALIZED);
         if (!chars || chars >= resolved.size() || !resolved.starts_with(L"\\\\?\\") ||
-            _wcsicmp(resolved.c_str() + 4, path.c_str()) != 0)
+            !same_local_path(resolved.c_str() + 4, path.c_str()))
             return {};
-    }
-    result->name = utf8(std::filesystem::path(path).filename().wstring());
+        result->name = utf8(std::filesystem::path(resolved.c_str() + 4).filename().wstring());
+        if (!valid_name(result->name))
+            return {};
+    } else
+        result->name = utf8(std::filesystem::path(path).filename().wstring());
     result->size = static_cast<int>(length.QuadPart);
     result->deadline = Clock::now() + 90s;
     return result;

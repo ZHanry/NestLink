@@ -7,6 +7,8 @@ namespace nl::win {
 constexpr int file_limit = 128 * 1024 * 1024;
 constexpr int text_limit = 64 * 1024;
 
+bool same_local_path(const wchar_t* resolved, const wchar_t* supplied);
+
 // A transfer carries one manual item or one member of a clipboard batch.
 // Paths always come from the local file dialog or the local staging area.
 class Transfer {

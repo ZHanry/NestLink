@@ -330,6 +330,34 @@ void invalid() {
     pair.copy_text(true, "after invalid data");
 }
 
+void short_paths() {
+    TestClipboard port;
+    const auto source = port.dir / L"Long report name.html";
+    std::ofstream(source) << "test";
+    wchar_t alias[MAX_PATH]{};
+    auto length = GetShortPathNameW(source.c_str(), alias, MAX_PATH);
+    check(length && length < MAX_PATH, "get short path");
+    if (!_wcsicmp(alias, source.c_str())) {
+        std::cout << "8.3 names unavailable on this volume\n";
+        return;
+    }
+    auto item = Transfer::send_file(alias, true);
+    check(item && item->name == "Long report name.html", "short path did not preserve the real name");
+    auto root = fs::path(alias).parent_path() / port.root().filename();
+    {
+        ClipboardStage stage;
+        check(stage.create(root, {item}, item->size), "short cache root");
+        stage.published = true;
+        fs::last_write_time(stage.path, fs::file_time_type::clock::now() - 30h);
+    }
+    clean_clipboard_cache(root);
+    check(fs::is_empty(root), "short cache root cleanup");
+    const auto hidden = port.dir / L"Long report \u202ename.html";
+    std::ofstream(hidden) << "test";
+    length = GetShortPathNameW(hidden.c_str(), alias, MAX_PATH);
+    check(length && length < MAX_PATH && !Transfer::send_file(alias, true), "short path hid a rejected name");
+}
+
 void cache() {
     TestClipboard port;
     const auto root = port.root();
@@ -433,6 +461,7 @@ int main() {
     run("source mutation and cleanup", changed_source);
     run("busy data channel and paste recovery", busy_network);
     run("invalid content", invalid);
+    run("short paths and resolved file names", short_paths);
     run("cache retention and quota", cache);
     run("cancel staged batch", cancel_batch);
     run("revoke while busy", revoke);
