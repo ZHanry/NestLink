@@ -8,7 +8,7 @@
 
 | 目录 | 责任 |
 | --- | --- |
-| [client](client) | Win32、Direct2D、WinHTTP、Media Foundation H.264 和 HEVC、Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 处理加密信令与 WebRTC 直连，`Mesh` 负责网内设备互通。 |
+| [client](client) | Win32、Direct2D、WinHTTP、Media Foundation HEVC、Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 处理加密信令与 WebRTC 直连，`Mesh` 负责网内设备互通。 |
 | [server](server) | Boost.Asio / Beast / SQLite / OpenSSL。`Store` 管理持久数据，`Hub` 管理在线状态、会话、授权和路由，密码派生使用独立执行线程。 |
 | [web](web) | 原生浏览器界面，Web Crypto、WebCodecs、WebRTC 和 WebSocket。安装包直接包含这些静态资源。 |
 | [packaging](packaging) | Windows 单安装程序、双架构 Ubuntu 归档及 systemd 和 Caddy 接入脚本。 |
@@ -57,9 +57,9 @@ python @lab --media-link --signaling-ms 320 dns-zero dns-three dns-six dns-wlan 
 python @lab assist assist-denied mesh mesh-preempt mesh-wait cancel mismatch silent
 python @lab unit reverse-host auth-source loss recovery rebuild-loss resume outage readonly churn manual quiet
 python @lab --media-link --signaling-ms 320 sustain
-python @lab motion-5ms motion-5ms-1440p motion-5ms-4k motion-pause motion-repair motion-lost
-python @lab motion-5ms-rates motion-5ms-levels-4k motion-5ms-avc motion-5ms-avc-4k
-python @lab motion-5ms-fallback motion-5ms-fallback-p
+python @lab motion-5ms motion-5ms-1440p motion-5ms-4k motion-pause motion-repair motion-lost motion-broken
+python @lab motion-5ms-rates motion-5ms-levels-4k motion-5ms-busy motion-5ms-slow motion-5ms-cut motion-5ms-files
+python @lab motion-5ms-repair motion-5ms-repair-p
 & "$bin/video_quality_test.exe"
 & "$bin/video_quality_test.exe" --switch
 python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
@@ -75,9 +75,11 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
 
 `outage` 同时阻断查看端信令和媒体 20 秒。`quiet` 模拟网卡枚举、候选回调和队列读数缺失。`sustain` 在断流恢复后继续发送一分钟合成画面并检查权限。网关退出前会核对临时设备和未结束通话已清零。测试程序、模拟网络和调试开关均不进入 Windows 安装包。
 
-[动画和虚拟输入](tests/field/motion.hpp)使用真实的采集调度、编码、数据通道、解码和隐藏查看窗口。`motion-5ms` 、`motion-5ms-1440p` 和 `motion-5ms-4k` 分别对 1080p、1440p 和 4K 源模拟单向 2.5 毫秒传输，记录输入到达、对应画面提交、画面间隔、纹理读取和编码耗时的分位值，同时报告实际接收尺寸、硬编帧数、关键帧数与视频字节数。它们不测物理屏幕或实际桌面复制耗时。`motion-pause` 暂停 UI 绘制 300 毫秒。`motion-repair` 损坏静止画面首帧，`motion-lost` 还会丢弃首次补帧请求。
+[动画和虚拟输入](tests/field/motion.hpp)使用真实的采集调度、编码、数据通道、解码和隐藏查看窗口。`motion-5ms` 、`motion-5ms-1440p` 和 `motion-5ms-4k` 分别对 1080p、1440p 和 4K 源模拟单向 2.5 毫秒传输，记录输入到达、对应画面提交、画面间隔、纹理读取和编码耗时的分位值，同时报告实际接收尺寸、硬编帧数、关键帧数与视频字节数。它们不测物理屏幕或实际桌面复制耗时。`motion-pause` 暂停 UI 绘制 300 毫秒。`motion-repair` 损坏静止画面首帧，`motion-lost` 还会丢弃首次补帧请求。`motion-broken` 持续损坏视频，检查双方都收到明确的 HEVC 解码失败提示。
 
-`motion-5ms-rates` 在 960 × 540 画面中逐档切换五个帧率上限，`motion-5ms-levels-4k` 在同一 4K 来源中核对各档实际收到的宽高。`motion-5ms-avc` 和 `motion-5ms-avc-4k` 限定 H.264。两项 `fallback` 分别模拟 HEVC 关键帧与预测帧损坏，检查原会话是否恢复 H.264。请结合测试机的编解码支持解读结果。
+`motion-5ms-rates` 在 960 × 540 画面中逐档切换五个帧率上限，`motion-5ms-levels-4k` 在同一 4K 来源中核对各档实际收到的宽高。`motion-5ms-repair` 和 `motion-5ms-repair-p` 分别模拟 HEVC 关键帧与预测帧损坏，检查恢复后所有帧仍使用 HEVC。`motion-5ms-busy` 模拟一秒满队列，检查沿用原视频路径，并切换授权验证静止画面上的指针。`motion-5ms-slow` 在限速的回环链路上验证大关键帧传输期间仍可维持心跳。`motion-5ms-cut` 在首帧中途切断链路，检查超时且没有显示半帧。`motion-5ms-files` 在剪贴板文件仍在传输时持续扣留视频回执，验证重试和重新出图。
+
+`hevc_roundtrip` 使用实际可用的 Windows HEVC 编解码器。没有这对系统组件的测试机返回跳过码 77，`video` 仍需验证帧头、参数集、尺寸和组件缺失时的错误。浏览器集成测试先验证缺少支持时无法发起远控。无 HEVC 的 Linux 测试环境可通过 `NESTLINK_TEST_UI_ONLY=1` 继续验证权限、信令和界面，日志明确标记跳过真实解码。发布前还需用支持 HEVC 的 Edge 或 Chrome 验证真实画面。
 
 [编码质量测试](tests/field/codec.cpp)使用相同的合成文字和运动区域，逐帧编码、解码，输出实际码流、编码时间、硬编帧数和文字区域亮度 PSNR。`--switch` 记录同一编码器连续切换码率的结果。性能对比需固定设备、输入尺寸、网络模拟、编译配置与后台负载，记录多轮结果和失败样本。避免将单独的编码耗时换算成端到端帧率。
 
@@ -175,7 +177,8 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 | `--multipath --interrupt --full-size` | 允许本机物理接口与系统路由同时协商，断开选中的通道，检查新一轮直连、输入授权换新和完整文件。 |
 | `--pinned --interrupt` | 固定本机第一张可用物理网卡，检查实际选中地址以及中断后的恢复。 |
 | `--multipath --late-offer` | 第一条路径失败后延迟送达第二份连接描述，验证同一轮内仍能直连。 |
-| `--motion --interrupt` | 连续 H.264 视频漏发参考帧，验证 WebCodecs 请求关键帧。关闭数据通道，检查恢复前后绘制帧数和过期画面。 |
+| `--slow-idr` | 每个方向限速 135000 字节/秒，在同一轮直连中接收大尺寸 HEVC 首帧，测试两个方向连续小包排队，并核对双向文件内容。 |
+| `--motion --interrupt` | 连续 H.265 视频漏发参考帧，验证 WebCodecs 请求关键帧。关闭数据通道，检查恢复前后绘制帧数和过期画面。 |
 | `--mapped --late --motion` | 仅交换端口转换后的反射候选，双方发包后才允许 UDP 通过，候选延迟 4.7 秒后验证连接和连续画面。 |
 | `--mapped --interrupt` | 令既有 UDP 映射静默失效，验证新端口上的再次直连和授权更新。 |
 | `--late` | 两端增量候选延迟 4.7 秒，仍能建立直连。 |
@@ -229,7 +232,7 @@ python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 
 延迟测试只在发布端到测试网关的回环路径上加延迟。省略 `--faults` 时，记录首个请求及后续六次 POST 的中位数。用同一网关对照两份相同协议版本的构建。`--faults` 另测空连接被关闭、四秒过期、不同 Cookie 隔离以及一次提交。请单独安排静默断网用例，避免前面多次设备登录触发测试服限流。
 
-长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.264 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
+长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.265 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
 
 [剪贴板测试](tests/clipboard.cpp)用两个独立端口和临时目录验证复制、取消和权限变化。[系统剪贴板测试](tests/system_clipboard.cpp)仅在隔离窗口站运行，无法创建时标为跳过。普通界面测试只用合成按键。[系统快捷键测试](tests/shortcuts.cpp)只在手动调度的 GitHub 托管一次性 Windows 测试机上运行。使用合成桌面、系统输入和进程内接收端，不连接真实被控电脑。确认日志实际包含快捷键顺序与授权切换的两条通过记录。
 

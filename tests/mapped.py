@@ -5,7 +5,8 @@ by a Binding request. The opener may first send to such a registration,
 from a new loopback binding. No destination is taken from any packet body.
 """
 import contextlib
-from collections import deque
+import heapq
+import itertools
 import time
 import select
 import socket
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None, echo=(),
                      first_sockets=4, no_map=False, remap_role=None, strict=False, limit=16, initial_pair=None,
                      allow_first=False, secondary=False, probes_only=False, last_held=False, qualification=None,
-                     field_arm=None, service_ports=(0, 0)):
+                     field_arm=None, service_ports=(0, 0), bytes_per_second=0):
     # `remap_role` names the one peer whose every socket has another port towards
     # its peer than towards STUN: True is ICE-CONTROLLING (the host), False is
     # ICE-CONTROLLED (the viewer). Unlike `changed`, STUN order does not matter.
@@ -110,15 +111,21 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
         stop = threading.Event()
 
         def translate():
-            due = deque()
+            due, paced, order = [], {}, itertools.count()
 
             def deliver(sock, packet, peer):
-                if delay:
-                    # A STUN request and reply both traverse the simulated path.
-                    # A peer datagram crosses it once each way.
-                    due.append((time.monotonic() + (2 * delay if sock is stun else delay), sock, packet, peer))
-                else:
+                if not (bytes_per_second or delay):
                     sock.sendto(packet, peer)
+                    return
+                # Pace each direction independently, preserving datagram order
+                # within a flow, including small fragments and control traffic.
+                when = time.monotonic()
+                if bytes_per_second:
+                    flow = (sock, peer)
+                    when = max(paced.get(flow, 0), when) + len(packet) / bytes_per_second
+                    paced[flow] = when
+                when += 2 * delay if sock is stun else delay
+                heapq.heappush(due, (when, next(order), sock, packet, peer))
 
             def reply(transaction, sender, service=stun):
                 mapping = inside[sender] if service is stun else outgoing[sender]
@@ -194,6 +201,7 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
             while not stop.is_set():
                 if result.expire.is_set():
                     due.clear()
+                    paced.clear()
                     # Keep old sockets open and silently drop packets to them.
                     expired.update(outside)
                     inside.clear()
@@ -204,7 +212,7 @@ def translated_ports(changed=0, delay=0, noise=False, crossing=False, pair=None,
                     result.passed.clear()
                     result.expire.clear()
                 while due and due[0][0] <= time.monotonic():
-                    _, sock, data, peer = due.popleft()
+                    _, _, sock, data, peer = heapq.heappop(due)
                     sock.sendto(data, peer)
                 timeout = max(0, due[0][0] - time.monotonic()) if due else .1
                 for incoming in select.select([*responders, *outside], [], [], timeout)[0]:

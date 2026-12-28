@@ -44,6 +44,8 @@ function button(label, action, cls = "", icon = "") {
 
 const errors = {
   identity: "无法建立端到端加密，请检查浏览器或更新客户端。",
+  hevc_encoder: "被控电脑无法编码 H.265。请在被控电脑安装 HEVC 视频扩展或更新显卡驱动。",
+  hevc_decoder: "此浏览器无法解码 H.265。请检查系统 HEVC 支持和浏览器硬件加速，或改用支持 H.265 的 Windows 客户端。",
   assist: "协助码已过期、已使用或输入有误。",
   revoked: "设备授权已撤销。", locked: "锁屏时不能使用临时协助。",
   lock_off: "被控电脑暂时无法在锁屏时连接，请先在本机解锁。",

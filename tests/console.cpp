@@ -2,6 +2,7 @@
 #include "network.hpp"
 #include "media.hpp"
 #include "hosted.hpp"
+#include "hevc.hpp"
 #include <iostream>
 #include <shlobj.h>
 
@@ -48,12 +49,19 @@ int hosted_console(int argc, wchar_t** argv) {
     std::cout << "PASS: Windows reported a locked console, prior authorization preserved" << std::endl;
     // The runner is discarded in the locked state. Do not attempt an unlock.
     Com com;
+    const test::HevcSupport support;
     bool frame = false;
     for (int i = 0; i < 4 && permit->alive() && !frame; ++i) {
         Sleep(750);
         try {
             ConsoleView view(permit);
             Picture picture;
+
+            struct Clear {
+                Picture& picture;
+
+                ~Clear() { SecureZeroMemory(picture.bgra.data(), picture.bgra.size()); }
+            } clear{picture};
             check(view.capture(picture, 640, true, false) && console_size(picture.width, picture.height),
                   "frame size");
             bool varied = false;
@@ -63,8 +71,8 @@ int hosted_console(int argc, wchar_t** argv) {
                     break;
                 }
             }
-            if (varied) {
-                VideoEncoder encoder(true);
+            if (varied && support.available()) {
+                VideoEncoder encoder;
                 auto payload = encoder.encode(picture, 1, 0, true);
                 auto video = VideoFrame::parse(payload);
                 check(video && video->key, "console IDR");
@@ -73,16 +81,18 @@ int hosted_console(int argc, wchar_t** argv) {
                 frame = decoded.width == picture.width && decoded.height == picture.height;
                 SecureZeroMemory(decoded.bgra.data(), decoded.bgra.size());
                 SecureZeroMemory(payload.data(), payload.size());
+            } else if (varied) {
+                frame = true;
             }
-            SecureZeroMemory(picture.bgra.data(), picture.bgra.size());
             view.stop();
         } catch (const Failure& e) {
             std::cout << "Waiting for Windows sign-in UI (" << e.what() << ")\n";
         }
     }
     check(frame, "login screen unavailable on locked CI console");
-    std::cout << "PASS: job-bound helper, non-uniform login frame and H.264 round trip, no input or saved "
-                 "pixels\n";
+    std::cout << "PASS: job-bound helper and non-uniform login frame, no input or saved pixels\n";
+    std::cout << (support.available() ? "PASS: login HEVC round trip\n"
+                                      : "SKIP: login codec test, no Windows HEVC transform pair\n");
     check(service_setup(L"--install-service") == 0 && !permit->alive(), "restart invalidates permit");
     bool issued = false;
     try {

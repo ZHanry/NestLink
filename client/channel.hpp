@@ -8,6 +8,7 @@ enum class CaptureMethod { gdi, tracked, duplication };
 #ifdef NL_DIRECT_LOOPBACK
 // Fault injection for synthetic video only. The production build has no hook.
 inline std::function<bool(string_view&)> synthetic_wire;
+inline std::function<bool()> synthetic_video_busy;
 #endif
 
 // Signaling and the direct data channel share one cipher and replay window.
@@ -35,20 +36,31 @@ public:
     void tick();
     unsigned poll_ms() const;
 
-    bool send(string_view data) { return write(data, true); }
+    enum class Delivery { sent, busy, lost };
+
+    bool send(string_view data) { return write(data, true) == Delivery::sent; }
+
+    // A media worker can outlive its selected ICE round while a driver is busy.
+    int active_round() const { return live_round; }
+
+    Delivery send_video(string_view data, int round) { return write(data, true, round); }
 
     // Clipboard synchronization has its own cancellation path. A busy
     // clipboard must never turn a healthy remote session into a reconnect.
-    bool try_send(string_view data) { return write(data, false); }
+    bool try_send(string_view data) { return write(data, false) == Delivery::sent; }
 
     // Optional statistics may be skipped when the direct send queue is full.
-    void send_stats(string_view data) { write(data, false); }
+    bool send_stats(string_view data, int round) { return write(data, false, round) == Delivery::sent; }
 
-    bool tell(const Json& event) { return send("J" + event.dump()); }
+    void delivery_progress(Clock::time_point transmitted, Clock::time_point& progress, bool& arrived) const;
+
+    bool tell(const Json& event, int round = 0) {
+        return write("J" + event.dump(), true, round) == Delivery::sent;
+    }
 
     void receive(string_view envelope);
     bool direct() const;
-    void interrupt();
+    void interrupt(int round = 0);
 
     bool authenticated() const { return peer_ready; }
 
@@ -56,7 +68,7 @@ public:
     // Display only. These addresses must stay out of diagnostics and path reports.
     std::pair<string, string> selected_ips() const;
     Json diagnostics() const;
-    void viewer_stats(int fps, int kbps, bool hardware, bool hevc, int width, int height, int requested, int mbps);
+    void viewer_stats(int fps, int kbps, bool hardware, int width, int height, int requested, int mbps);
 
     const Json& peer_info() const { return peer_report; }
 
@@ -70,8 +82,9 @@ private:
     Signaler forward, forward_report;
     std::shared_ptr<Inbox> inbox;
     std::mutex writer;
-    std::atomic<int> selected{-1};
-    std::atomic<bool> stopped{}, stalled{};
+    std::atomic<int> selected{-1}, live_round{};
+    std::atomic<bool> stopped{};
+    std::atomic<const char*> stalled{};
     std::atomic<int> frame_ms{-1}, measured_rtt{-1};
     std::atomic<CaptureMethod> capture_method{};
     IceOptions options;
@@ -90,7 +103,7 @@ private:
     string stage{"waiting"}, reason, last_stage;
     Json previous, peer_report, probed;
     int viewer_fps{}, viewer_kbps{}, video_width{}, video_height{}, target_fps{}, target_mbps{};
-    bool hardware_video{}, hevc_video{}, viewer_video{};
+    bool hardware_video{}, viewer_video{};
     Clock::time_point began{}, last_candidate{}, next{}, choose{}, announce{}, last_request{}, healthy{};
     void retire(int keep = -1);
     bool new_source() const;
@@ -110,7 +123,7 @@ private:
     void release(Route& r, bool synced, Clock::time_point now);
     void create(int slot, const IcePath& path, std::shared_ptr<paired_udp::VerifiedSocket> held = {});
     void poll_routes(Clock::time_point now);
-    bool write(string_view data, bool required);
-    bool transmit(int channel, string_view envelope, size_t limit);
+    Delivery write(string_view data, bool required, int round = 0);
+    bool transmit(int channel, string_view envelope);
 };
 } // namespace nl::win

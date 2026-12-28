@@ -33,7 +33,7 @@ RECT Host::bounds() {
     return active;
 }
 
-int Host::switch_source(bool pause, const std::shared_ptr<ConsoleView>& view) {
+int Host::switch_source(bool pause, const std::shared_ptr<ConsoleView>& view, bool local_pointer) {
     std::lock_guard lock(mutex);
     if (source != view) {
         if (source)
@@ -43,6 +43,7 @@ int Host::switch_source(bool pause, const std::shared_ptr<ConsoleView>& view) {
     }
     active = {};
     paused = pause;
+    client_cursor = local_pointer;
     refresh = true;
     changed.notify_all();
     return serial < INT_MAX ? serial + 1 : INT_MAX;
@@ -70,6 +71,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             size_t bytes;
             CaptureMethod method;
             bool key;
+            Clock::time_point progress{};
+            bool arrived{};
         };
 
         std::deque<Flight> pending;
@@ -80,6 +83,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         size_t carried_bytes{};
         int carried_until{};
         auto sent = Clock::now() - 10s;
+        Clock::time_point encoder_fault{};
         int previous_screen = -1;
         int last_pointer = -1;
         size_t previous_count = 0;
@@ -91,9 +95,9 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         std::shared_ptr<ConsoleView> view;
         for (;;) {
             auto start = Clock::now();
-            if (!channel->direct())
+            if (!channel->direct() || channel->active_round() != round)
                 return;
-            bool key = false;
+            bool key = false, local_pointer = false;
             {
                 std::unique_lock lock(mutex);
                 if (stopped)
@@ -101,15 +105,18 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 if (source != view) {
                     view = source;
                     errors = 0;
+                    encoder_fault = {};
+                    pacing.codec_limit = max_video_edge;
                     capture_lost = false;
-                    // Destroying an encoder may wait on an asynchronous
-                    // driver activation. Never hold up stop, input or ACKs.
+                    // A codec driver may block during shutdown. Never hold
+                    // up stop, input or ACKs while releasing it.
                     lock.unlock();
                     surface.reset();
                     encoder.reset();
                     previous = {};
                     continue;
                 }
+                local_pointer = client_cursor;
                 if (repair_pending && (refresh || start >= request_after)) {
                     repair_pending = false;
                     refresh = true;
@@ -148,15 +155,19 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     // first IDR alone fills the window on a long path.
                     const auto first_wait =
                         pacing.baseline > 55 && pending.front().bytes >= pacing.byte_window() ? 1600ms : 1000ms;
-                    if (serial == 1 && age >= first_wait &&
+                    auto& first = pending.front();
+                    channel->delivery_progress(first.transmitted, first.progress, first.arrived);
+                    const auto silence = start - first.progress;
+                    if (serial == 1 && silence >= first_wait &&
                         age >= 2 * std::chrono::milliseconds(channel->transport_rtt()))
                         key = true;
                     // The ordered channel may still be healthy while a viewer
                     // is slow to decode or present. Try one fresh IDR before
                     // renegotiating. Do not invalidate an older frame in flight.
-                    if (age > 5s) {
+                    if (silence > 5s) {
                         if (retried_ack == acknowledged) {
-                            channel->interrupt();
+                            lock.unlock();
+                            channel->interrupt(round);
                             return;
                         }
                         retried_ack = acknowledged;
@@ -221,7 +232,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 channel->tell({{"kind", "display"},
                                {"screen", monitor},
                                {"count", monitors.size()},
-                               {"first", serial + 1LL}});
+                               {"first", serial + 1LL}},
+                              round);
                 previous_count = monitors.size();
             }
             previous_screen = monitor;
@@ -236,19 +248,20 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             auto method = CaptureMethod::gdi;
             try {
                 if (view) {
-                    captured = view->capture(previous, limit, force, !client_cursor);
+                    captured = view->capture(previous, limit, force, !local_pointer);
                     delay = 100ms;
                 } else {
                     if (!surface)
                         surface.emplace();
-                    captured = surface->capture(previous, area, limit, force, client_cursor, method);
-                    if (pointer_shapes_enabled && client_cursor && !paused) {
+                    captured = surface->capture(previous, area, limit, force, local_pointer, method);
+                    if (pointer_shapes_enabled && local_pointer && !paused) {
                         const auto shape = surface->pointer(area);
-                        if (shape != last_pointer || key) {
-                            channel->send_stats(
-                                "J" +
-                                Json{{"kind", "pointer"}, {"shape", shape}, {"screen", monitor}}.dump());
-                            last_pointer = shape;
+                        if (shape != last_pointer || force) {
+                            if (channel->send_stats(
+                                    "J" + Json{{"kind", "pointer"}, {"shape", shape}, {"screen", monitor}}
+                                              .dump(),
+                                    round))
+                                last_pointer = shape;
                         }
                     } else
                         last_pointer = -1;
@@ -289,32 +302,57 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 check(serial < INT_MAX, "frame");
                 string payload;
                 try {
-                    payload = encoder->encode(previous, serial + 1, monitor, key, view ? 3500000u : pacing.budget(),
-                                              view ? 10 : pacing.requested, !view && hevc);
-                } catch (const Failure&) {
-                    if (limit <= 960)
-                        throw Failure("codec");
-                    pacing.limit = limit - 320;
+                    payload =
+                        encoder->encode(previous, serial + 1, monitor, key,
+                                        view ? 3500000u : pacing.budget(), view ? 10 : pacing.requested);
+                } catch (const Failure& e) {
+                    // A device reset can temporarily remove a working MFT.
+                    // Recheck the desktop and permissions before trying again.
+                    if (serial && encoder_fault == Clock::time_point{})
+                        encoder_fault = Clock::now();
+                    if (serial && Clock::now() - encoder_fault < 3s) {
+                        std::unique_lock lock(mutex);
+                        changed.wait_for(lock, 400ms, [&] { return stopped || refresh || paused; });
+                    } else if (string_view(e.what()) != "hevc_mode" ||
+                               !pacing.smaller_mode(previous.width, previous.height))
+                        throw Failure("hevc_encoder");
                     previous_screen = -1;
                     continue;
                 }
-                {
-                    std::lock_guard lock(mutex);
+                encoder_fault = {};
+                bool reserved = false, delivered = false;
+                for (;;) {
+                    std::unique_lock lock(mutex);
+                    if (reserved)
+                        changed.wait_for(lock, 15ms, [&] { return stopped || refresh || paused; });
                     if (stopped)
                         return;
                     if (refresh || paused || source != view || selected != monitor ||
                         (view ? local_station() != Station::locked : !accessible_desktop())) {
                         previous_screen = -1;
-                        continue;
+                        break;
                     }
-                    capture_lost = false;
-                    active = area;
-                    ++serial;
+                    // Reserve just one serial, so a new rights.first also
+                    // excludes a picture waiting for the queue to drain.
+                    if (!reserved) {
+                        capture_lost = false;
+                        active = area;
+                        ++serial;
+                        reserved = true;
+                    }
+                    lock.unlock();
+                    auto result = channel->send_video(payload, round);
+                    if (result == Channel::Delivery::lost)
+                        return;
+                    if (result == Channel::Delivery::sent) {
+                        delivered = true;
+                        break;
+                    }
+                    // No fragment has left yet. Keep the encoder reference
+                    // chain intact and recheck permissions before retrying.
                 }
-                if (!channel->send(payload)) {
-                    channel->interrupt();
-                    return;
-                }
+                if (!delivered)
+                    continue;
                 pending.push_back({serial, start, Clock::now(), payload.size(), method, bool(payload[6] & 1)});
                 sent = start;
                 interval = pacing.interval();

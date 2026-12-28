@@ -78,7 +78,7 @@ void Host::select(int index) {
     selected = index;
 }
 
-int Host::switch_source(bool value, const std::shared_ptr<ConsoleView>& view) {
+int Host::switch_source(bool value, const std::shared_ptr<ConsoleView>& view, bool) {
     paused = value;
     source = view;
     if (!paused && !view) {
@@ -162,15 +162,15 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 std::fill(image.bgra.begin(), image.bgra.end(), BYTE(72));
                 for (int y = 100; y < 200; ++y)
                     memset(image.bgra.data() + (y * 640 + x) * 4, 189, 80 * 4);
-                check(channel->send(encoder.encode(image, i, 0, key || i % 60 == 0)), "continuous H.264");
+                check(channel->send(encoder.encode(image, i, 0, key || i % 60 == 0)), "continuous H.265");
                 std::this_thread::sleep_until(due);
             }
             last_synthetic = i;
         }
 #endif
     } catch (const std::exception& e) {
-        std::cerr << "synthetic H.264 stream: " << e.what() << '\n';
-        notify({{"op", "host_error"}, {"code", "codec"}});
+        std::cerr << "synthetic H.265 stream: " << e.what() << '\n';
+        notify({{"op", "host_error"}, {"code", "hevc_encoder"}});
     }
 }
 #endif
@@ -356,7 +356,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     broker_ok = false;
 #endif
 #ifdef NL_DIRECT_LOOPBACK
-    const bool clipboard = scenario == "standard";
+    const bool clipboard = scenario == "standard" || scenario == "motion-5ms-files";
 #else
     const bool clipboard = true;
 #endif
@@ -414,22 +414,54 @@ void run(const string& url, const string& password, bool measure_idle) {
               "opt-in not restored");
 #ifdef NL_NATIVE_MOTION
         ScreenTest surface(v, scenario);
+        const bool broken = scenario == "motion-broken";
         const bool drop_first = scenario == "motion-first";
         const bool late = scenario == "motion-delay";
+        const bool busy = scenario == "motion-5ms-busy";
+        const bool cut = scenario == "motion-5ms-cut";
+        const bool slow = scenario == "motion-5ms-slow" || cut;
+        static std::atomic<unsigned> blocked{};
+        static std::atomic<bool> hold_video{};
+        if (busy) {
+            synthetic_video_busy = [] {
+                static const auto start = Clock::now();
+                if (!hold_video && (Clock::now() - start < 1s || Clock::now() - start >= 2s))
+                    return false;
+                ++blocked;
+                return true;
+            };
+        }
         const bool change = scenario == "motion-switch";
-        const bool frozen = scenario == "motion-frozen" || change;
+        const bool files = scenario == "motion-5ms-files";
+        const bool frozen = scenario == "motion-frozen" || change || files;
         const bool drop_ack = scenario == "motion-ack" || late;
         static std::atomic<bool> hold;
         hold = frozen;
-        const bool repair =
-            scenario == "motion-repair" || scenario == "motion-lost" || drop_first || drop_ack || frozen;
-        static std::atomic<int> frames_sent{}, requests{}, acknowledgments{}, suppressed{};
+        const bool repair = scenario == "motion-repair" || scenario == "motion-lost" || broken ||
+                            drop_first || drop_ack || frozen;
+        static std::atomic<int> frames_sent{}, requests{}, acknowledgments{}, suppressed{}, file_packets{};
         static std::atomic<Clock::time_point> first_tx, first_seen, second_tx;
         if (!repair)
             synthetic_wire = motion::record;
+        if (slow) {
+            synthetic_wire = [](string_view& packet) {
+                if (packet.starts_with('V') && packet.size() > 6 && (packet[6] & 1) && ++frames_sent == 1) {
+                    static string frame;
+                    first_tx = Clock::now();
+                    // Expand a real IDR with an HEVC filler_data NAL.
+                    frame = string(packet) + string("\0\0\1\x4c\1", 5);
+                    frame.append(980000, '\xff');
+                    frame += '\x80';
+                    packet = frame;
+                }
+                return true;
+            };
+        }
         if (repair) {
-            synthetic_wire = [drop = scenario == "motion-lost", drop_first, drop_ack,
-                              late](string_view& packet) {
+            synthetic_wire = [drop = scenario == "motion-lost", drop_first, drop_ack, late, broken,
+                              files](string_view& packet) {
+                if (files)
+                    motion::record(packet);
                 if (packet.front() == 'V') {
                     auto frame = ++frames_sent;
                     if (frame == 1) {
@@ -440,6 +472,10 @@ void run(const string& url, const string& password, bool measure_idle) {
                             packet = "V"; // corrupted first IDR on an otherwise still desktop
                     } else if (frame == 2)
                         second_tx = Clock::now();
+                    if (broken)
+                        packet = "V";
+                } else if (packet.front() == 'C' && packet.size() >= chunk) {
+                    ++file_packets;
                 } else if (packet.front() == 'J') {
                     auto kind = str(parse(packet.substr(1)), "kind");
                     if (kind == "seen") {
@@ -457,95 +493,181 @@ void run(const string& url, const string& password, bool measure_idle) {
             };
         }
         v.ask(a.id);
-        wait("motion desktop", [&] { return viewer.starts && viewer.frames && h.direct() && v.direct(); });
-        check(h.same_account() && !host.invites && v.controlling, "motion call permission");
-        for (auto side : {&h, &v}) {
-            const auto panel = side->quality();
-            for (const auto& name : {L"控制端 IP", L"被控端 IP"}) {
-                const auto it = std::find_if(panel.begin(), panel.end(),
-                                             [&](const auto& row) { return row.first == name; });
-                check(it != panel.end() && it->second.starts_with(L"127."), "live direct IP missing");
+        Clock::time_point cut_at{};
+        wait("motion desktop", [&] {
+            if (broken)
+                return frames_sent && idle();
+            if (cut && frames_sent && cut_at == Clock::time_point{} &&
+                Clock::now() - first_tx.load() >= 3s) {
+                cut_at = Clock::now();
+                std::cout << "CUT" << std::endl;
             }
-            for (const auto& [name, value] : side->quality(true))
-                check(name != L"控制端 IP" && name != L"被控端 IP" && value.find(L"127.0.") == wstring::npos,
-                      "IP leaked into copied diagnostics");
-        }
-        if (frozen) {
-            // A permanently unresponsive viewer must still trigger the existing
-            // retry. Restore ACKs on the new path and require a fresh picture.
-            auto start = first_tx.load();
-            wait("stalled viewer", [&] {
-                check(Clock::now() - start < 16s, "unbounded retries without an ACK");
+            if (cut_at != Clock::time_point{}) {
+                check(!viewer.frames && Clock::now() - cut_at < 12s, "interrupted IDR did not expire");
                 return !h.direct();
-            });
-            std::cout << "viewer retry ms=" << motion::ms(Clock::now() - start)
-                      << " packets=" << frames_sent.load() << " suppressed=" << suppressed.load()
-                      << std::endl;
-            check(Clock::now() - start >= 10s && suppressed >= 2 && frames_sent <= 7, "video retry budget");
-            if (change)
-                check(SetEnvironmentVariableA("NESTLINK_FIXTURE_LAN", nullptr), "simulate loss of LAN");
-            hold = false;
-            auto retry = Clock::now();
-            auto frames = viewer.frames;
-            wait("reconnected viewer", [&] {
-                return h.direct() && v.direct() && viewer.frames > frames && acknowledgments > suppressed;
-            });
-            std::cout << "recovery ms=" << motion::ms(Clock::now() - retry) << std::endl;
-        } else if (repair) {
-            auto start = first_tx.load();
-            auto online = [&] {
-                check(h.direct() && v.direct() && v.controlling, "lost healthy desktop path");
-            };
-            if (drop_ack) {
-                check(suppressed >= 1, "first frame ACK was not intercepted");
-                if (late) {
-                    wait("slow viewer", [&] {
+            }
+            if (slow && frames_sent && (!h.direct() || !v.direct()))
+                throw Failure("retired while the first IDR was still in transit");
+            return viewer.starts && viewer.frames && h.direct() && v.direct();
+        });
+        check((broken || h.same_account()) && !host.invites, "motion call permission");
+        if (broken) {
+            check(host.error == "hevc_decoder" && viewer.error == host.error && !viewer.frames &&
+                      frames_sent >= 3 && requests >= 2 && !acknowledgments,
+                  "missing HEVC failure");
+            std::cout << "PASS: repeated decoder failure reported to both peers" << std::endl;
+        } else if (cut) {
+            check(cut_at != Clock::time_point{} && !viewer.frames, "incomplete IDR was presented");
+            std::cout << "PASS: progress expired after interrupted IDR in "
+                      << motion::ms(Clock::now() - cut_at) << " ms" << std::endl;
+        } else {
+            check(v.controlling, "motion input grant");
+            for (auto side : {&h, &v}) {
+                const auto panel = side->quality();
+                for (const auto& name : {L"控制端 IP", L"被控端 IP"}) {
+                    const auto it = std::find_if(panel.begin(), panel.end(),
+                                                 [&](const auto& row) { return row.first == name; });
+                    check(it != panel.end() && it->second.starts_with(L"127."), "live direct IP missing");
+                }
+                for (const auto& [name, value] : side->quality(true))
+                    check(name != L"控制端 IP" && name != L"被控端 IP" &&
+                              value.find(L"127.0.") == wstring::npos,
+                          "IP leaked into copied diagnostics");
+            }
+            if (slow) {
+                const auto elapsed = Clock::now() - first_tx.load();
+                check(elapsed > 6s && viewer.starts == 1 && frames_sent == 1, "slow first IDR");
+                std::cout << "PASS: slow IDR over live connection in " << motion::ms(elapsed) << " ms"
+                          << std::endl;
+            } else if (frozen) {
+                if (files) {
+                    wait("clipboard during stalled video",
+                         [&] { return h.sharing_clipboard() && v.sharing_clipboard(); });
+                    auto batch = test::documents(*host.port);
+                    std::filesystem::resize_file(batch.files.front(), 3 * 1024 * 1024);
+                    host.port->copy(batch);
+                    h.clipboard_changed();
+                }
+                // A permanently unresponsive viewer must still trigger the existing
+                // retry. Restore ACKs on the new path and require a fresh picture.
+                auto start = first_tx.load();
+                wait("stalled viewer", [&] {
+                    // At 135 kB/s each repair IDR must clear both the file
+                    // window and its own fragments before the ACK deadline.
+                    check(Clock::now() - start < (files ? 24s : 16s), "unbounded retries without an ACK");
+                    return !h.direct();
+                });
+                std::cout << "viewer retry ms=" << motion::ms(Clock::now() - start)
+                          << " packets=" << frames_sent.load() << " suppressed=" << suppressed.load()
+                          << std::endl;
+                check(Clock::now() - start >= 10s && suppressed >= 2 && frames_sent <= 7,
+                      "video retry budget");
+                if (files) {
+                    check(file_packets > 8 && !viewer.port->writes,
+                          "file traffic did not overlap ACK timeout");
+                    const auto report = h.quality(true);
+                    check(std::any_of(report.begin(), report.end(),
+                                      [](const auto& row) {
+                                          return row.first == L"最近失败" &&
+                                                 row.second.find(L"视频帧回执超时") != wstring::npos;
+                                      }),
+                          "file traffic triggered the wrong retry cause");
+                    std::cout << "PASS: frame ACK timeout with active transfer of " << file_packets.load()
+                              << " blocks" << std::endl;
+                }
+                if (change)
+                    check(SetEnvironmentVariableA("NESTLINK_FIXTURE_LAN", nullptr), "simulate loss of LAN");
+                hold = false;
+                auto retry = Clock::now();
+                auto frames = viewer.frames;
+                wait("reconnected viewer", [&] {
+                    return h.direct() && v.direct() && viewer.frames > frames &&
+                           acknowledgments > suppressed;
+                });
+                std::cout << "recovery ms=" << motion::ms(Clock::now() - retry) << std::endl;
+            } else if (repair) {
+                auto start = first_tx.load();
+                auto online = [&] {
+                    check(h.direct() && v.direct() && v.controlling, "lost healthy desktop path");
+                };
+                if (drop_ack) {
+                    check(suppressed >= 1, "first frame ACK was not intercepted");
+                    if (late) {
+                        wait("slow viewer", [&] {
+                            online();
+                            return Clock::now() - start >= 6100ms;
+                        });
+                    }
+                    // The next real change should be drawn without waiting for a
+                    // separate retransmission of frame one's cumulative ACK.
+                    surface.move_once();
+                    wait("cumulative ACK", [&] {
                         online();
-                        return Clock::now() - start >= 6100ms;
+                        surface.paint();
+                        return acknowledgments > suppressed && surface.latest_frame == 1;
                     });
                 }
-                // The next real change should be drawn without waiting for a
-                // separate retransmission of frame one's cumulative ACK.
-                surface.move_once();
-                wait("cumulative ACK", [&] {
-                    online();
-                    surface.paint();
-                    return acknowledgments > suppressed && surface.latest_frame == 1;
+                auto elapsed = motion::ms(Clock::now() - start);
+                std::cout << "still recovery ms=" << elapsed << " packets=" << frames_sent.load()
+                          << " requests=" << requests.load() << " acks=" << acknowledgments.load()
+                          << " suppressed=" << suppressed.load()
+                          << " first_seen_ms=" << motion::ms(first_seen.load() - start)
+                          << " second_tx_ms=" << motion::ms(second_tx.load() - start) << std::endl;
+                check(frames_sent >= 2 && acknowledgments > suppressed && viewer.starts == 1,
+                      "incomplete desktop repair");
+                if (!drop_ack)
+                    check(elapsed < 2400 && (drop_first || requests >= (scenario == "motion-lost" ? 2 : 1)),
+                          "delayed still frame repair");
+            } else {
+                surface.run(h, v, [&] {
+                    host.pump();
+                    viewer.pump();
                 });
+                if (busy) {
+                    check(blocked >= 10 && viewer.starts == 1 && motion::keys <= 2, "video queue recovery");
+                    std::cout << "PASS: transient full video queue, retries=" << blocked.load()
+                              << std::endl;
+                }
+                if (surface.levels) {
+                    // The real Host has just sent 4K. Change to HD before the
+                    // viewer learns about suspension, then resume a still screen.
+                    secure = true;
+                    h.desktop_changed();
+                    v.set_video(30, 8);
+                    wait("hold picture on secure desktop", [&] { return v.locked; });
+                    const auto before = viewer.frames;
+                    secure = false;
+                    h.desktop_changed();
+                    wait("first resumed picture", [&] { return !v.locked && viewer.frames > before; });
+                    check(surface.received_width() == 1920, "resumed picture ignored requested quality");
+                    std::cout << "PASS: first resumed picture reflects the new HD preference\n";
+                }
             }
-            auto elapsed = motion::ms(Clock::now() - start);
-            std::cout << "still recovery ms=" << elapsed << " packets=" << frames_sent.load()
-                      << " requests=" << requests.load() << " acks=" << acknowledgments.load()
-                      << " suppressed=" << suppressed.load()
-                      << " first_seen_ms=" << motion::ms(first_seen.load() - start)
-                      << " second_tx_ms=" << motion::ms(second_tx.load() - start) << std::endl;
-            check(frames_sent >= 2 && acknowledgments > suppressed && viewer.starts == 1,
-                  "incomplete desktop repair");
-            if (!drop_ack)
-                check(elapsed < 2400 && (drop_first || requests >= (scenario == "motion-lost" ? 2 : 1)),
-                      "delayed still frame repair");
-        } else {
-            surface.run(h, v, [&] {
-                host.pump();
-                viewer.pump();
-            });
-            if (surface.levels) {
-                // The real Host has just sent 4K. Change to HD before the
-                // viewer learns about suspension, then resume a still screen.
-                secure = true;
-                h.desktop_changed();
-                v.set_video(30, 8);
-                wait("hold picture on secure desktop", [&] { return v.locked; });
-                const auto before = viewer.frames;
-                secure = false;
-                h.desktop_changed();
-                wait("first resumed picture", [&] { return !v.locked && viewer.frames > before; });
-                check(surface.received_width() == 1920, "resumed picture ignored requested quality");
-                std::cout << "PASS: first resumed picture reflects the new HD preference\n";
+            if (busy) {
+                hold_video = true;
+                const auto prior = blocked.load();
+                h.permission(true); // force a fresh picture into the busy queue
+                wait("hold old picture", [&] { return blocked.load() > prior; });
+            }
+            h.permission(false);
+            wait("motion revoked", [&] { return !v.controlling; });
+            hold_video = false;
+            if (busy || scenario == "motion-5ms") {
+                const auto start = Clock::now();
+                wait("view-only pointer on still frame", [&] { return surface.embedded_pointer(); });
+                surface.paint();
+                check(!motion::captured_local && !surface.local_pointer(), "double pointer");
+                h.permission(true);
+                wait("new local pointer", [&] { return v.controlling && !surface.embedded_pointer(); });
+                surface.paint();
+                check(motion::captured_local && surface.local_pointer() && Clock::now() - start < 3s,
+                      "stale view-only pointer");
+                std::cout << "PASS: single cursor through two grants on a still desktop in "
+                          << motion::ms(Clock::now() - start) << " ms" << std::endl;
+                h.permission(false);
+                wait("motion revoked again", [&] { return !v.controlling; });
             }
         }
-        h.permission(false);
-        wait("motion revoked", [&] { return !v.controlling; });
         auto before = applied;
         v.input({{"kind", "move"}, {"x", 100}, {"y", 100}});
         h.end();
@@ -903,7 +1025,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.permission(false);
     wait("view only", [&] { return !v.controlling; });
     check(private_clipboards(), "view-only clipboard access");
-    wait("native H.264 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
+    wait("native H.265 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
     wait("native direct", [&] { return h.direct() && v.direct(); });
     check(!h.console_ready() && host.service_failures == 1, "desktop depends on console service");
     unlocked = false;
@@ -946,7 +1068,7 @@ void run(const string& url, const string& password, bool measure_idle) {
 #endif
     wait("live opt-in", [&] { return h.direct() && v.direct(); });
     check(unchanged == v.sid && host.invites == 0 && !v.controlling, "route change widened access");
-    std::cout << "PASS: native H.264 playback, missing frame repair and live route changes\n";
+    std::cout << "PASS: native H.265 playback, missing frame repair and live route changes\n";
     auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
     v.input(key);
     unlocked = false;

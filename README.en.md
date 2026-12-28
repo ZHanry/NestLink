@@ -2,7 +2,7 @@
 
 **Self-hosted remote desktop, private networking and service publishing.** Connect a Windows PC, then open its desktop from another PC or a browser. Your Ubuntu server manages accounts, devices and permissions.
 
-[简体中文](README.md) · [Download 1.1.0](https://github.com/ZHanry/NestLink/releases/tag/v1.1.0) · [Setup guide](docs/guide.md) · [How it works](#how-it-works) · [Security](SECURITY.md) · [Development](CONTRIBUTING.md)
+[简体中文](README.md) · [Download 1.2.0](https://github.com/ZHanry/NestLink/releases/tag/v1.2.0) · [Setup guide](docs/guide.md) · [How it works](#how-it-works) · [Security](SECURITY.md) · [Development](CONTRIBUTING.md)
 
 ![Remote control in the Windows client with example devices](docs/images/remote.png)
 
@@ -16,15 +16,17 @@ Remote desktop and virtual networking require **direct P2P connectivity**. Some 
 
 ## Downloads
 
-| Platform | 1.1.0 stable release |
+| Platform | 1.2.0 stable release |
 | --- | --- |
-| Windows 10 22H2 or Windows 11 x64 | [Windows installer](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | [Server and web console](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-ubuntu-server.tar.gz) |
-| Both packages | [SHA-256 checksums](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-sha256.txt) |
+| Windows 10 22H2 or Windows 11 x64 | [Windows installer](https://github.com/ZHanry/NestLink/releases/download/v1.2.0/NestLink-1.2.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | [Server and web console](https://github.com/ZHanry/NestLink/releases/download/v1.2.0/NestLink-1.2.0-ubuntu-server.tar.gz) |
+| Both packages | [SHA-256 checksums](https://github.com/ZHanry/NestLink/releases/download/v1.2.0/NestLink-1.2.0-sha256.txt) |
 
 If you already have a matching server address and account, install only the Windows client. Otherwise set up the server first.
 
-The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha256sum` to verify your download. **Use matching 1.1.0 packages for a fresh installation.** Back up any existing deployment, install the server in a clean environment and uninstall any other client before installing this one. Create accounts, register devices and set permissions again.
+The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha256sum` to verify your download. **Use matching 1.2.0 packages for a fresh installation.** Back up any existing deployment, install the server in a clean environment and uninstall any other client before installing this one. Create accounts, register devices and set permissions again.
+
+**Remote desktop requires H.265 support.** Check that the host can encode HEVC and the viewer can decode it before retiring your existing deployment. Keep another way to reach unattended PCs. On Windows, check the HEVC Video Extensions and graphics driver. A browser must expose HEVC decoding through WebCodecs over HTTPS.
 
 ### Set up the server
 
@@ -32,7 +34,7 @@ The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha25
 2. Run this command in an empty directory on Ubuntu with curl, Python 3 and access to Ubuntu packages. The installer checks the GitHub asset digest, selects the CPU architecture, sets up systemd and integrates with the system Caddy service. For a self-managed proxy, see the [external gateway instructions](docs/guide.md#自有网关).
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.1.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.2.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. Run `sudo cat /var/lib/nestlink/initial-password` on the server. Open `https://console.example.com`, sign in as `admin` and change the password in account settings. Create separate accounts for other people.
@@ -40,7 +42,7 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/
 ### Connect to a PC
 
 1. Open NestLink on the Windows host. Enter your server domain and sign in. Make sure remote control is enabled. On a personal PC you can stay signed in and start NestLink at Windows sign-in.
-2. On another Windows PC or in a current Edge or Chrome browser with H.264 WebCodecs, sign in to the same account and click **Connect** beside the device. Use the toolbar to enter or leave full screen. Move the pointer to the top center to reveal it.
+2. Sign in to the same account on another Windows PC with HEVC decoding, or use a current Edge or Chrome browser with HEVC WebCodecs support. Click **Connect** beside the device. Use the toolbar to enter or leave full screen. Move the pointer to the top center to reveal it.
 3. The host can revoke control or end the session. Enabling remote control includes same-account access to the lock screen. Windows authentication still applies. The PC is offline before Windows sign-in and after sign-out. UAC secure desktop prompts require local confirmation.
 
 ### Video, shortcuts and clipboard
@@ -75,9 +77,9 @@ Recent successful strategies guide future attempts for the same device and netwo
 
 ### From screen capture to pointer feedback
 
-- **Capture and encoding**　Windows starts with software H.264. It uses DXGI desktop duplication, GPU scaling and color conversion when available. Windows peers prefer hardware HEVC (H.265) if both ends support it. Browsers and the Windows sign-in screen use H.264. GDI capture, hardware H.264 and software encoding remain available as fallbacks.
+- **Capture and encoding**　Windows uses DXGI desktop duplication or GDI, with GPU scaling and color conversion when available. The desktop, Windows sign-in screen and web viewer all use H.265 (HEVC) exclusively. The host tries hardware HEVC encoding first and can also use a software HEVC encoder. If either end lacks support, an error identifies the affected side.
 - **Pacing and recovery**　The host adapts frame rate, bitrate and resolution to congestion and sends fewer updates on a still desktop. Cumulative acknowledgments bound the video backlog. The sender can replace a missing first frame and preserve a responsive connection during a temporary delay in frame acknowledgments.
-- **Rendering and input**　Windows decodes on a worker thread and presents the latest image through Direct2D. Browsers decode through WebCodecs. With control enabled, the local pointer moves immediately. The remote application's response arrives in the video stream. Capture and rendering can add delay even with a low network round trip.
+- **Rendering and input**　Windows decodes on a worker thread and presents the latest image through Direct2D. Browsers decode through WebCodecs. With control enabled, the local pointer moves immediately. In view-only mode, a picture containing the remote pointer hides the local one over the video. The toolbar and margins keep the local pointer.
 
 ### Private networks and tunnels
 

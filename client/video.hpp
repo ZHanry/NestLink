@@ -29,12 +29,14 @@ struct Picture {
     std::vector<unsigned char> bgra;
     // Only the encoder input may instead be a GPU-converted NV12 image.
     std::vector<unsigned char> nv12;
+    // True only for a picture that already contains a pointer.
+    bool cursor{};
 };
 
 struct VideoFrame {
     int serial{}, monitor{};
     unsigned width{}, height{};
-    bool key{}, hardware{}, hevc{};
+    bool key{}, hardware{}, cursor{};
     string_view data;
     static std::optional<VideoFrame> parse(string_view packet);
 };
@@ -44,11 +46,21 @@ struct VideoFrame {
 struct FramePacing {
     int baseline{}, requested{default_video_rate};
     int mbps{default_video_mbps};
-    int limit{max_video_edge}, cap{144};
+    int limit{max_video_edge}, codec_limit{max_video_edge}, cap{144};
     unsigned bitrate{30000000};
 
     int edge() const {
-        return std::min(limit, mbps == 8 ? 1920 : mbps == 14 ? 2560 : int(max_video_edge));
+        return std::min({limit, codec_limit, mbps == 8 ? 1920 : mbps == 14 ? 2560 : int(max_video_edge)});
+    }
+
+    // Network recovery may raise limit again. Keep the encoder ceiling
+    // separate so an unsupported mode cannot return every few seconds.
+    bool smaller_mode(unsigned width, unsigned height) {
+        const auto current = std::min(edge(), int(std::max(width, height)));
+        if (current <= 960)
+            return false;
+        codec_limit = current > 1920 ? 1920 : current > 1280 ? 1280 : 960;
+        return true;
     }
 
     unsigned budget() const { return std::min(bitrate, unsigned(mbps) * 1000000u); }
@@ -77,19 +89,21 @@ struct FramePacing {
     std::chrono::microseconds interval() const { return 1000000us / fps(); }
 };
 
-// A single H.264 or HEVC Annex B access unit per encrypted message. The stream keeps
+// A single HEVC Main Annex B access unit per encrypted message. The stream keeps
 // its references across frames. Force an IDR when transport or desktop changes.
 class VideoEncoder {
     struct Impl;
     std::unique_ptr<Impl> impl;
-    std::future<std::unique_ptr<Impl>> warming;
-    bool software, hevc_failed{}, warming_hevc{};
+    const bool software_only;
+    // A driver can produce a valid IDR but fail on every predictive frame.
+    // Bound restarts of the same transform for the lifetime of this encoder.
+    std::array<std::vector<unsigned>, 2> faults;
 
 public:
     explicit VideoEncoder(bool software_only = false);
     ~VideoEncoder();
     string encode(const Picture& picture, int serial, int monitor, bool force, unsigned cap = 9000000,
-                  int fps = 30, bool allow_hevc = false);
+                  int fps = 30);
 };
 
 class VideoDecoder {
@@ -97,7 +111,6 @@ class VideoDecoder {
     std::unique_ptr<Impl> impl;
 
 public:
-    static bool supports_hevc();
     VideoDecoder();
     ~VideoDecoder();
     Picture decode(const VideoFrame& frame, Picture destination = {});

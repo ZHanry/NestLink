@@ -156,11 +156,13 @@ bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) 
     auto header = parse(reply, 64);
     int width = number(header, "width"), height = number(header, "height");
     check(console_size(width, height), "service");
+    picture.nv12.clear();
     picture.bgra.resize(size_t(width) * height * 4);
     data.receive_pixels(picture.bgra, cancel.value);
     check(permit->alive() && local_station() == Station::locked, "service");
     picture.width = width;
     picture.height = height;
+    picture.cursor = flag(header, "cursor");
     return true;
 }
 } // namespace nl::win

@@ -101,6 +101,7 @@ void Viewer::close() {
     edge_since = hide_after = {};
     tools = {};
     shape = 0;
+    painted_cursor = false;
     next_move = {};
     content = {};
     last_x = last_y = -1;
@@ -135,6 +136,7 @@ void Viewer::paint(HDC dc) {
     auto scale = static_cast<float>(dpi) / 96;
     // Full-screen controls float above the image. Revealing them must not
     // rescale the picture or change the mapping of remote coordinates.
+    const auto old_header = header;
     header = full && hide_bar && picture.width ? 0 : MulDiv(48, dpi, 96);
     const int inset = full ? 0 : header;
     int w = bounds.right, h = bounds.bottom - inset;
@@ -211,13 +213,21 @@ void Viewer::paint(HDC dc) {
                     : desktop == "lock_off"     ? L"被控电脑已锁屏，本机解锁后自动继续"
                     : desktop == "lock_authorization" ? L"当前 Windows 会话未授权，需在本机解锁"
                     : locked                          ? L"对方电脑已锁屏，解锁后自动继续"
-                                                      : L"正在等待对方的画面…",
+                                                      : L"正在准备 H.265 画面…",
                     16, white, false, Align::center);
     }
     if (header)
         draw_toolbar(width);
     if (gpu || bar.bottom)
         canvas.end();
+    // Permission messages can precede the new picture. Keep the cursor
+    // paired with the pixels that are actually on screen, including when
+    // the mouse has not moved since a grant or a display change.
+    const bool embedded = picture.width && picture.cursor;
+    if (painted_cursor != embedded || redraw || old_header != header) {
+        painted_cursor = embedded;
+        set_pointer();
+    }
 }
 
 Viewer::Tool Viewer::Toolbar::at(float x, float y) const {
@@ -329,16 +339,23 @@ void Viewer::auto_hide(Clock::time_point now) {
         InvalidateRect(window, nullptr, FALSE);
 }
 
+HCURSOR Viewer::pointer_icon(POINT point) const {
+    if (point.y < header)
+        return LoadCursorW(nullptr, hovered != Tool::none && !drag ? IDC_HAND : IDC_ARROW);
+    if (locked || recovering || !picture.width || !PtInRect(&content, point))
+        return LoadCursorW(nullptr, IDC_ARROW);
+    if (painted_cursor)
+        return nullptr;
+    return LoadCursorW(nullptr, control ? pointer_shapes[shape] : IDC_ARROW);
+}
+
 bool Viewer::set_pointer() const {
     POINT point{};
-    if (!window || !control || locked || recovering || !picture.width || !GetCursorPos(&point) ||
-        WindowFromPoint(point) != window || !ScreenToClient(window, &point) || point.y < header ||
-        !PtInRect(&content, point))
+    RECT bounds{};
+    if (!window || !GetCursorPos(&point) || WindowFromPoint(point) != window ||
+        !ScreenToClient(window, &point) || !GetClientRect(window, &bounds) || !PtInRect(&bounds, point))
         return false;
-    auto icon = LoadCursorW(nullptr, pointer_shapes[shape]);
-    if (!icon)
-        return false;
-    SetCursor(icon);
+    SetCursor(pointer_icon(point));
     return true;
 }
 
@@ -555,10 +572,6 @@ LRESULT CALLBACK Viewer::procedure(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
 LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_SETCURSOR:
-            if (LOWORD(lp) == HTCLIENT && hovered != Tool::none && !drag) {
-                SetCursor(LoadCursorW(nullptr, IDC_HAND));
-                return TRUE;
-            }
             if (LOWORD(lp) == HTCLIENT && set_pointer())
                 return TRUE;
             break;

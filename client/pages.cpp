@@ -282,6 +282,8 @@ void Window::draw_history(float x, float y, float w) {
                       : reason == "disabled"        ? L"已暂停"
                       : reason == "restart"         ? L"服务重启"
                       : reason == "disconnect"      ? L"已断开"
+                      : reason == "hevc_encoder"    ? L"H.265 编码不可用"
+                      : reason == "hevc_decoder"    ? L"H.265 解码不可用"
                       : entry["accepted"].is_null() ? L"未接通"
                                                     : L"已结束";
         auto who = wide(str(entry, "viewer_user")) + L" · " + wide(str(entry, "viewer_name"));

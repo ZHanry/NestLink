@@ -18,10 +18,11 @@ from sequence_pair import SequenceLab, SEED, FIRST_LIVE, SENDER, LOCAL, COOKIE
 
 RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage"}
 DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion-delay",
-           "motion-frozen"}
+           "motion-frozen", "motion-broken"}
 MOTION = {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
-          "motion-switch", "motion-5ms-rates", "motion-5ms-levels-4k", "motion-5ms-fallback",
-          "motion-5ms-fallback-p", "motion-5ms-avc", "motion-5ms-avc-4k", "motion-long-4k"}
+          "motion-switch", "motion-5ms-rates", "motion-5ms-levels-4k", "motion-5ms-repair",
+          "motion-5ms-repair-p", "motion-5ms-busy", "motion-5ms-slow", "motion-5ms-cut",
+          "motion-5ms-files", "motion-long-4k"}
 WAN_LOSS = {"wan-loss", "wan-stall"}
 SWAP = {"swap", "swap-busy"}
 WLAN_DNS = {"dns-zero": 0, "dns-three": 3000, "dns-six": 6000, "dns-wlan": 8300, "dns-full": 10800}
@@ -80,6 +81,7 @@ class NativeLab(SequenceLab):
             self.peer_delay, self.drop_every, media = .0025, 0, True
         self.blocked = {}
         self.pending = []
+        self.paced = {}
         self.responses = 0
         self.dropped_binding = None
         self.retried_binding = False
@@ -283,6 +285,17 @@ class NativeLab(SequenceLab):
             self.late_marker = (self.mapping(src, sock), packet, self.outside[sock])
         super().peer(sock, packet, src)
 
+    def delay_peer(self, mapping, packet, dest):
+        if self.case not in {"motion-5ms-slow", "motion-5ms-cut", "motion-5ms-files"}:
+            return super().delay_peer(mapping, packet, dest)
+        # Shape each direction independently. Keep the small SCTP packets
+        # behind earlier packets on their path while letting reverse ACKs pass.
+        assert mapping.getsockname()[0] == LOCAL and dest[0] in {LOCAL, "127.0.0.2"}
+        when = max(time.monotonic(), self.paced.get(mapping, 0)) + len(packet) / 135000
+        self.paced[mapping] = when
+        self.responses += 1
+        heapq.heappush(self.pending, (when + self.peer_delay, self.responses, mapping, packet, dest))
+
     def loop(self):
         try:
             while not self.end.is_set():
@@ -476,6 +489,8 @@ class NativeLab(SequenceLab):
                     else:
                         assert len(self.blocked) == 2, "unnecessary fresh ICE discovery"
                     assert all(self.tx[side, "ice"] > before[side, "ice"] for side in "AB")
+            if self.case == "motion-5ms-cut":
+                assert self.lost
             if self.case == "loss":
                 assert self.dropped
             if self.case in WAN_LOSS:

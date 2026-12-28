@@ -1,4 +1,5 @@
 #include "stream.hpp"
+#include "hevc.hpp"
 #include "texture.hpp"
 #include "color.hpp"
 #include <deque>
@@ -149,12 +150,14 @@ void run(bool software, unsigned width, unsigned height) {
         if (marked)
             fixture::mark_frame(source, n);
         const auto before = Clock::now();
+        source.cursor = n >= 4 && n < 10;
         auto data = encoder.encode(source, n, 0, key);
         const auto compressed = Clock::now();
         auto frame = VideoFrame::parse(data);
         check(frame && frame->serial == n && frame->monitor == 0 && (!key || frame->key),
-              "H.264 frame type");
-        check(!(software || n == 1) || !frame->hardware, "software startup");
+              "H.265 frame type");
+        check((data[6] & 4) && (!software || !frame->hardware), "HEVC from the first frame");
+        check(frame->cursor == source.cursor, "cursor state on wire");
         check(frame->key || hardware == frame->hardware, "encoder change requires an IDR");
         if (n == 1) {
             for (int pos : {0, 1, 5, 6, 7, 8, 9, 10}) {
@@ -163,6 +166,8 @@ void run(bool software, unsigned width, unsigned height) {
                 check(!VideoFrame::parse(damaged), "invalid video header");
             }
             auto damaged = data;
+            damaged[6] &= ~4;
+            check(!VideoFrame::parse(damaged), "missing HEVC marker");
             damaged[6] = 0;
             check(!VideoFrame::parse(damaged) && !VideoFrame::parse(data.substr(0, 14)), "invalid IDR");
         }
@@ -195,19 +200,20 @@ void run(bool software, unsigned width, unsigned height) {
             const auto ms = [](Clock::duration d) {
                 return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
             };
-            std::cerr << "H.264 " << width << 'x' << height << " frame=" << n << " key=" << frame->key
+            std::cerr << "H.265 " << width << 'x' << height << " frame=" << n << " key=" << frame->key
                       << " hardware=" << frame->hardware << " bytes=" << frame->data.size()
                       << " encode/decode ms=" << ms(compressed - before) << '/'
                       << ms(Clock::now() - compressed) << '\n';
             throw;
         }
+        check(output.cursor == source.cursor, "cursor state on displayed picture");
         check(output.width == width && output.height == height && output.bgra.size() == source.bgra.size(),
               "decoded resolution");
         int worst = 0;
         for (size_t pos : {width * (height / 4) + width / 4, width * (height * 3 / 4) + width * 3 / 4})
             for (size_t i = pos * 4; i < pos * 4 + 3; ++i)
                 worst = std::max(worst, std::abs(int(output.bgra[i]) - int(source.bgra[i])));
-        check(worst < 32, "H.264 color or row pitch");
+        check(worst < 32, "H.265 color or row pitch");
         if (marked) {
             check(fixture::frame_matches(output, n), "current picture");
             check(!fixture::frame_matches(output, n + 1), "stale picture accepted");
@@ -244,7 +250,76 @@ int main(int argc, char** argv) {
             }
             return errors ? 1 : 0;
         }
+        const test::HevcSupport support;
+        if (argc == 2 && string_view(argv[1]) == "--codec") {
+            if (!support.available()) {
+                std::cout << "SKIP: no Windows HEVC transform pair, encoder (HW/SW)=" << support.hardware
+                          << "/" << support.software << " decoder=" << support.decoder << '\n';
+                return 77;
+            }
+            if (support.software) {
+                run(true, 1280, 720);
+                run(true, 1920, 1080);
+                // A fresh HEVC encoder may take over on the same channel.
+                // Its IDR must suffice without renegotiating the decoder.
+                VideoEncoder preferred, software(true);
+                VideoDecoder decoder;
+                Picture source{640, 360, std::vector<BYTE>(640 * 360 * 4, 117)};
+                for (int i = 1; i <= 12; ++i) {
+                    source.cursor = i > 4 && i <= 8;
+                    auto& encoder = source.cursor ? software : preferred;
+                    auto packet = encoder.encode(source, i, 0, i == 1 || i == 5 || i == 9);
+                    auto frame = VideoFrame::parse(packet);
+                    check(frame && (!source.cursor || !frame->hardware) &&
+                              decoder.decode(*frame).cursor == source.cursor,
+                          "HEVC encoder transition");
+                }
+            }
+            run(false, 1920, 1080);
+            run(false, 1366, 768);
+            return 0;
+        }
+        if (!support.decoder) {
+            try {
+                VideoDecoder decoder;
+                throw Failure("accepted missing decoder");
+            } catch (const Failure& e) {
+                check(string_view(e.what()) == "hevc_decoder", "missing HEVC decoder must be reported");
+            }
+        }
+        if (!support.hardware && !support.software) {
+            try {
+                VideoEncoder encoder;
+                Picture p{640, 360, std::vector<BYTE>(640 * 360 * 4)};
+                encoder.encode(p, 1, 0, true);
+                throw Failure("accepted missing encoder");
+            } catch (const Failure& e) {
+                check(string_view(e.what()) == "hevc_encoder", "missing HEVC encoder must be reported");
+            }
+        }
         check(!VideoFrame::parse("invalid"), "frame bounds");
+        // Hand-built NAL headers test framing on every machine, including
+        // headless runners. The codec test below uses real HEVC pictures.
+        const string header{'V', 0, 0, 0, 1, 0, 5, 2, 0, 1, 0};
+        const auto nal = [](int kind) { return string{0, 0, 1, char(kind << 1), 1, 8}; };
+        auto packet = header + nal(32) + nal(33) + nal(34) + nal(19);
+        for (int flags = 0; flags <= 255; ++flags) {
+            packet[6] = char(flags);
+            const auto frame = VideoFrame::parse(packet);
+            check(bool(frame) == ((flags & 0xf5) == 5), "HEVC flags and IDR required");
+            if (frame)
+                check(frame->key && frame->cursor == bool(flags & 8) && frame->hardware == bool(flags & 2),
+                      "HEVC flags");
+        }
+        check(!VideoFrame::parse(header + nal(33) + nal(34) + nal(19)) &&
+                  !VideoFrame::parse(header + nal(32) + nal(33) + nal(34) + nal(21)) &&
+                  !VideoFrame::parse(header + nal(32) + nal(33) + nal(34) + nal(20) + nal(1)),
+              "independent HEVC IDR required");
+        packet = header + nal(1);
+        packet[6] = 4;
+        check(VideoFrame::parse(packet).has_value(), "HEVC delta");
+        packet[15] = 0;
+        check(!VideoFrame::parse(packet), "invalid HEVC temporal id");
         colors();
         textures(D3D_DRIVER_TYPE_HARDWARE);
         textures(D3D_DRIVER_TYPE_WARP);
@@ -318,10 +393,22 @@ int main(int argc, char** argv) {
             check(!(size.cx % 2 || size.cy % 2) && size.cx * size.cy <= 2560 * 1440 &&
                       size.cx <= w && size.cy <= h, "capture pixel budget");
         }
-        run(true, 1280, 720);
-        run(true, 1920, 1080);
-        run(false, 1920, 1080);
-        run(true, 1366, 768);
+        for (auto [w, h] :
+             {std::pair{3840, 2160}, {2160, 3840}, {3440, 1440}, {5120, 1440}, {1920, 1200}}) {
+            FramePacing modes;
+            modes.mbps = 30;
+            int retries = 0;
+            for (;;) {
+                const auto before = modes.edge();
+                const auto size = capture_size(w, h, before);
+                if (!modes.smaller_mode(size.cx, size.cy))
+                    break;
+                modes.limit = max_video_edge; // simulated bandwidth recovery
+                check(++retries <= 3 && modes.edge() < before, "bounded HEVC mode retries");
+            }
+            check(modes.edge() <= 960, "smallest HEVC mode");
+        }
+        std::cout << "PASS: HEVC framing, capability errors, color conversion, textures and frame pacing\n";
     } catch (const std::exception& e) {
         std::cerr << "Video error: " << e.what() << '\n';
         return 1;

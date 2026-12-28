@@ -39,23 +39,43 @@ struct Runtime::Playback {
 void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch) {
     Com com;
     std::optional<VideoDecoder> decoder;
-    // Activate the MFT while the first screen is being captured and encoded.
-    // Frame dimensions are configured when its first IDR arrives.
+    const auto unsupported = [&] {
+        post([this, epoch, video] {
+            if (epoch == media_epoch && playback.load() == video) {
+                end("hevc_decoder");
+                error("hevc_decoder");
+            }
+        });
+    };
+    // Activate off the UI thread, before requesting a stream or input grant.
     try {
         decoder.emplace();
     } catch (const Failure&) {
-        // Retry in the normal frame error path below.
+        unsupported();
+        return;
     }
-    bool retired_hevc = false;
-    int accepted = 0, errors = 0;
+    post([this, epoch, video] {
+        if (epoch != media_epoch || playback.load() != video || !verified || call != CallState::viewing)
+            return;
+        if (auto channel = remote.load();
+            channel && channel->direct() && channel->active_round() == direct_round)
+            channel->tell({{"kind", "hello"},
+                           {"pointerShapes", true},
+                           {"fps", preferred_fps},
+                           {"mbps", preferred_mbps},
+                           {"peerIp", channel->selected_ips().second}});
+    });
+    int accepted = 0, errors = 0, failures = 0, good_deltas = 0;
     std::shared_ptr<Picture> latest;
     Clock::time_point next_request{};
+    auto repeat = 500ms;
     auto repair = [&] {
-        next_request = Clock::now() + 500ms;
-        post([this, epoch, video, retired_hevc] {
+        next_request = Clock::now() + repeat;
+        repeat = std::min(2000ms, repeat * 2);
+        post([this, epoch, video] {
             if (epoch == media_epoch && playback.load() == video && verified && !locked)
                 if (auto channel = remote.load())
-                    channel->tell({{"kind", "keyframe"}, {"avcOnly", retired_hevc}});
+                    channel->tell({{"kind", "keyframe"}});
         });
     };
     for (;;) {
@@ -81,12 +101,6 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
             spare = std::move(video->spare);
         }
         auto view = VideoFrame::parse(packet);
-        const bool h265 = packet.size() > 6 && (packet[6] & 4);
-        if (h265 && retired_hevc) {
-            if (Clock::now() >= next_request)
-                repair();
-            continue;
-        }
         if (view && view->serial <= accepted)
             continue;
         if (next_request != Clock::time_point{} && view && !view->key) {
@@ -102,14 +116,17 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
             auto decoded = std::make_shared<Picture>(decoder->decode(*view, std::move(spare)));
             accepted = view->serial;
             next_request = {};
+            repeat = 500ms;
             errors = 0;
+            if (!view->key && ++good_deltas >= 30)
+                failures = 0;
             // Decode every video reference, but keep just the latest pending
             // picture. Older callbacks remain in order with rights/display
             // messages, without occupying the UI mailbox with stale pixels.
             // A cumulative "seen" for the newest frame frees all older ones.
             if (post(
                     [this, epoch, video, serial = accepted, monitor = view->monitor,
-                     hardware = view->hardware, h265 = view->hevc, bytes = packet.size(), pending = std::weak_ptr(decoded)] {
+                     hardware = view->hardware, bytes = packet.size(), pending = std::weak_ptr(decoded)] {
                         if (epoch != media_epoch || playback.load() != video ||
                             call != CallState::viewing || !verified)
                             return;
@@ -124,7 +141,6 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
                                 notify({{"op", "display"}});
                             }
                             hardware_video = hardware;
-                            hevc_video = h265;
                             video_width = picture->width;
                             video_height = picture->height;
                             ++received_frames;
@@ -143,21 +159,15 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
                 latest = std::move(decoded);
         } catch (const std::exception&) {
             decoder.reset();
-            if (h265 && (!view || view->key || view->serial == accepted + 1)) {
-                // A decoder may activate but reject this profile, level or
-                // resolution. Retire it for this path and demand an AVC IDR.
-                retired_hevc = true;
-                repair();
-                continue;
-            }
-            if ((!view || view->key) && ++errors >= 3) {
-                post([this, epoch, video] {
-                    if (epoch == media_epoch && playback.load() == video) {
-                        end();
-                        error("codec");
-                    }
-                });
-                return;
+            // A broken delta or IDR is repairable. A decoder that fails on
+            // every delta must not cycle through successful IDRs forever.
+            const auto now = Clock::now();
+            if (!view || view->key || view->serial == accepted + 1) {
+                good_deltas = 0;
+                if (((!view || view->key) && ++errors >= 3) || ++failures >= 5) {
+                    unsupported();
+                    return;
+                }
             }
             if (Clock::now() >= next_request)
                 repair();
@@ -196,12 +206,12 @@ void Runtime::pause_media() {
         host->stop();
     host.reset();
     control.reset();
-    direct_path = false;
+    direct_round = 0;
     input_grant.clear();
     input_sequence = last_frame = 0;
     received_frames = frame_rate = kbps = 0;
     video_bytes = 0;
-    hardware_video = hevc_video = false;
+    hardware_video = false;
     video_width = video_height = 0;
     observed_ip.clear();
     sampled = Clock::now();
@@ -332,7 +342,7 @@ void Runtime::tick_call() {
             if (!as_host) {
                 frame_rate = int((received_frames * 1000LL + ms / 2) / ms);
                 kbps = int(video_bytes * 8 / ms);
-                channel->viewer_stats(frame_rate, kbps, hardware_video, hevc_video, video_width, video_height,
+                channel->viewer_stats(frame_rate, kbps, hardware_video, video_width, video_height,
                                       preferred_fps, preferred_mbps);
                 received_frames = 0;
                 video_bytes = 0;
@@ -390,20 +400,22 @@ void Runtime::tick_call() {
                       {"open", open}});
             }
         }
-        if (direct_path != channel->direct()) {
-            direct_path = channel->direct();
-            if (!direct_path) {
+        const int round = channel->direct() ? channel->active_round() : 0;
+        if (direct_round != round) {
+            // Retire the previous media workers and grants even if a fast
+            // replacement happened between two UI ticks.
+            if (direct_round) {
                 if (transfer)
                     finish_transfer("cancel");
                 pause_media();
-            } else if (!as_host) {
+            }
+            direct_round = round;
+            if (direct_round && !as_host) {
                 // The viewer has verified its own nominated pair. Only now
                 // request a fresh input grant and an independent first frame.
                 auto video = std::make_shared<Playback>();
                 playback.store(video);
                 tasks.start([this, video, epoch = media_epoch.load()] { play_video(video, epoch); });
-                channel->tell({{"kind", "hello"}, {"pointerShapes", true}, {"fps", preferred_fps}, {"mbps", preferred_mbps}, {"hevc", hevc_available},
-                               {"peerIp", channel->selected_ips().second}});
             }
             notify({{"op", "path"}});
         }
@@ -464,9 +476,9 @@ void Runtime::answer(bool allow_call, bool operate) {
         clear_call();
 }
 
-void Runtime::end() {
+void Runtime::end(const string& reason) {
     if (!sid.empty())
-        tell({{"op", "end"}, {"sid", sid}});
+        tell({{"op", "end"}, {"sid", sid}, {"reason", reason}});
     clear_call();
 }
 
@@ -499,10 +511,9 @@ void Runtime::rights() {
     int first = 0;
     if (host) {
         // Both the Windows viewer and the web viewer already have a local
-        // pointer. A second one baked into H.264 trails it by a full frame
+        // pointer. A second one in the video trails it by a full frame
         // round trip. View-only sessions still need the host's cursor.
-        host->draw_client_cursor(!input_grant.empty());
-        first = host->switch_source(hidden && local_desktop != "display", console);
+        first = host->switch_source(hidden && local_desktop != "display", console, !input_grant.empty());
     }
     channel->tell({{"kind", "rights"},
                    {"peerIp", channel->selected_ips().second},
@@ -517,7 +528,7 @@ void Runtime::rights() {
 }
 
 void Runtime::send_input(Json command) {
-    if (call == CallState::viewing && verified && direct_path && controlling && !locked &&
+    if (call == CallState::viewing && verified && direct_round && controlling && !locked &&
         !input_grant.empty() && input_sequence < INT_MAX && input_event(command)) {
         command["screen"] = screen;
         command["grant"] = input_grant;
@@ -528,7 +539,7 @@ void Runtime::send_input(Json command) {
 }
 
 void Runtime::select_screen(int index) {
-    if (call == CallState::viewing && verified && direct_path && !locked && desktop != "console" &&
+    if (call == CallState::viewing && verified && direct_round && !locked && desktop != "console" &&
         index >= 0 && index < screen_count)
         if (auto channel = remote.load())
             channel->tell({{"kind", "select"}, {"screen", index}});
@@ -536,7 +547,7 @@ void Runtime::select_screen(int index) {
 
 void Runtime::set_video(int fps, int mbps) {
     if (!video_rate(fps) || !video_bitrate(mbps) || call != CallState::viewing || !verified ||
-        !direct_path || locked || !desktop.empty())
+        !direct_round || locked || !desktop.empty())
         return;
     if (auto channel = remote.load(); channel && channel->direct() &&
                                       channel->tell({{"kind", "video"}, {"fps", fps}, {"mbps", mbps}})) {
@@ -652,21 +663,6 @@ void Runtime::start_call(const Json& j) {
     proof_deadline = Clock::now() + 12s;
     remote.store(channel);
     call = as_host ? CallState::hosting : CallState::viewing;
-    if (!as_host && !hevc_available) {
-        // Probe in parallel with ICE. Installing the optional decoder should
-        // neither delay the initial AVC picture nor block the UI.
-        tasks.start([this, epoch] {
-            Com apartment;
-            static const bool capable = VideoDecoder::supports_hevc();
-            if (capable)
-                post([this, epoch] {
-                    hevc_available = true;
-                    if (epoch == media_epoch && verified && !as_host && direct_path)
-                        if (auto channel = remote.load(); channel && channel->direct())
-                            channel->tell({{"kind", "codec"}, {"hevc", true}});
-                });
-        });
-    }
     channel->begin(as_host, ice);
 }
 
@@ -678,17 +674,18 @@ void Runtime::remote_data(uint64_t epoch, string data) {
         auto size = data.size();
         post(
             [this, epoch, path, data = std::move(data)]() mutable {
-                if (epoch == media_epoch && path == path_epoch && verified && direct_path && controlling &&
+                if (epoch == media_epoch && path == path_epoch && verified && direct_round && controlling &&
                     !locked && !blocked() && desktop.empty() && sync && clip_grant == input_grant)
                     sync->receive(std::move(data));
-            }, size);
+            },
+            size);
         return;
     }
     if (data.front() == 'B' && data.size() >= 21 && data.size() <= chunk + 21) {
         auto size = data.size();
         post(
             [this, epoch, path, data = std::move(data)] {
-                if (epoch == media_epoch && path == path_epoch && direct_path && verified)
+                if (epoch == media_epoch && path == path_epoch && direct_round && verified)
                     exchange_data(data);
             },
             size);
@@ -702,7 +699,7 @@ void Runtime::remote_data(uint64_t epoch, string data) {
         if (!j.empty())
             post(
                 [this, epoch, path, j = std::move(j)] {
-                    if (epoch == media_epoch && path == path_epoch && direct_path && verified)
+                    if (epoch == media_epoch && path == path_epoch && direct_round && verified)
                         remote_command(j);
                 },
                 data.size());
@@ -710,16 +707,15 @@ void Runtime::remote_data(uint64_t epoch, string data) {
 }
 
 void Runtime::begin_host(const Json& hello) {
-    if (!profile.allow || !as_host || !verified || host || !direct_path || call != CallState::hosting)
+    if (!profile.allow || !as_host || !verified || host || !direct_round || call != CallState::hosting)
         return;
     auto channel = remote.load();
     if (!channel || !channel->direct())
         return;
     local_desktop = desktop_status();
-    host = std::make_shared<Host>(sid, flag(hello, "pointerShapes") && !web_peer);
+    host = std::make_shared<Host>(sid, channel->active_round(), flag(hello, "pointerShapes") && !web_peer);
     observed_ip = display_ip(str(hello, "peerIp"));
     host->request_video(number(hello, "fps"), number(hello, "mbps"));
-    host->request_hevc(!web_peer && flag(hello, "hevc"));
     rights();
     tasks.start([this, active = host, channel] {
         active->stream(channel, [this, active](Json event) {
@@ -739,7 +735,7 @@ void Runtime::begin_host(const Json& hello) {
                     disconnected(code);
                     return;
                 }
-                end();
+                end(code == "hevc_encoder" ? code : "");
                 error(code);
             });
         });
@@ -811,17 +807,12 @@ void Runtime::remote_command(const Json& j) {
     } else if (host && call == CallState::hosting) {
         if (kind == "seen")
             host->ack(number(j, "frame"));
-        else if (kind == "codec" && !web_peer)
-            host->request_hevc(flag(j, "hevc"));
         else if (kind == "peerIp" && web_peer)
             observed_ip = display_ip(str(j, "peerIp"));
         else if (kind == "video")
             host->request_video(number(j, "fps"), number(j, "mbps"));
-        else if (kind == "keyframe" && (!blocked() || console)) {
-            if (flag(j, "avcOnly"))
-                host->request_hevc(false);
+        else if (kind == "keyframe" && (!blocked() || console))
             host->keyframe();
-        }
         else if (kind == "select" && !blocked()) {
             control.reset();
             host->select(number(j, "screen"));

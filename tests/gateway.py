@@ -267,7 +267,7 @@ if __name__ == "__main__":
         with gateway(sys.argv[1], where) as ca:
             check(ca, where)
             if os.getenv("NESTLINK_BROWSER_PYTHON"):
-                env = {**os.environ, "NESTLINK_TEST_BROWSER": "chrome",
+                env = {**os.environ, "NESTLINK_TEST_BROWSER": "chrome", "NESTLINK_TEST_UI_ONLY": "1",
                        "NESTLINK_TEST_HTTP": "8080", "NESTLINK_TEST_HTTPS": "8443",
                        "NESTLINK_TEST_PASSWORD": (where / "password").read_text().strip()}
                 subprocess.run([env["NESTLINK_BROWSER_PYTHON"], "-B", ROOT / "tests/browser.py"],

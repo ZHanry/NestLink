@@ -54,8 +54,9 @@ class SequenceLab:
         self.b_sender = None
         self.dropped = False
         self.transactions = set()
-        # Reserve adjacent blocks for a single fixture, including a network change.
-        for index in range(96, 150, 2):
+        # Allow a fixture to advance through three mappings without sharing
+        # the next block with a second concurrent loopback test.
+        for index in range(96, 160, 4):
             try:
                 self.bind(index * 256)
             except OSError:
@@ -233,6 +234,9 @@ class SequenceLab:
         self.forwards.append((src, dest, kind))
         self.path_appeared |= kind == "channel"
         if self.media_link:
-            self.delayed.put_nowait((time.monotonic() + self.peer_delay, mapping, packet, dest))
+            self.delay_peer(mapping, packet, dest)
         else:
             mapping.sendto(packet, dest)
+
+    def delay_peer(self, mapping, packet, dest):
+        self.delayed.put_nowait((time.monotonic() + self.peer_delay, mapping, packet, dest))

@@ -88,6 +88,12 @@ void user_profile() {
     check(!starts_at_login() && set_start_at_login(true) && starts_at_login() &&
               set_start_at_login(false) && !starts_at_login(),
           "startup preference in test registry");
+    constexpr wchar_t old_key[] = LR"(Software\NestLink\Desktop\Direct)";
+    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.2)";
+    constexpr BYTE marker[]{3, 1, 4, 1, 5};
+    check(RegSetKeyValueW(HKEY_CURRENT_USER, old_key, L"Profile", REG_BINARY, marker, sizeof(marker)) ==
+              ERROR_SUCCESS,
+          "seed a previous installation in the temporary test registry");
     auto p = Profile::device("https://test.example", "alice");
     check(p.paired_udp, "smart direct default");
     p.load_routes({{"icePolicy", "auto"}});
@@ -115,10 +121,28 @@ void user_profile() {
                          {"host", "127.0.0.1"}});
     check(p.save(), "DPAPI write");
     DWORD bytes{};
-    check(RegGetValueW(HKEY_CURRENT_USER, LR"(Software\NestLink\Desktop\Direct)", L"Profile",
-                       RRF_RT_REG_BINARY, nullptr, nullptr, &bytes) == ERROR_SUCCESS &&
+    check(RegGetValueW(HKEY_CURRENT_USER, current_key, L"Profile", RRF_RT_REG_BINARY, nullptr, nullptr,
+                       &bytes) == ERROR_SUCCESS &&
               bytes,
           "current encrypted profile");
+    std::vector<BYTE> encrypted(bytes);
+    DWORD length = bytes;
+    check(RegGetValueW(HKEY_CURRENT_USER, current_key, L"Profile", RRF_RT_REG_BINARY, nullptr,
+                       encrypted.data(), &length) == ERROR_SUCCESS,
+          "read encrypted test session");
+    BYTE original[sizeof(marker)]{};
+    bytes = sizeof(original);
+    check(RegGetValueW(HKEY_CURRENT_USER, old_key, L"Profile", RRF_RT_REG_BINARY, nullptr, original,
+                       &bytes) == ERROR_SUCCESS &&
+              bytes == sizeof(marker) && !memcmp(original, marker, bytes),
+          "new deployment must leave the prior profile untouched");
+    // Even a decryptable previous session with a matching device identity
+    // must not sign in automatically. All keys are under TemporaryUser.
+    check(RegSetKeyValueW(HKEY_CURRENT_USER, old_key, L"Profile", REG_BINARY, encrypted.data(), length) ==
+                  ERROR_SUCCESS &&
+              RegDeleteKeyValueW(HKEY_CURRENT_USER, current_key, L"Profile") == ERROR_SUCCESS,
+          "move valid session to old test profile");
+    check(Profile::load().token.empty() && p.save(), "explicit sign-in after fresh deployment");
     auto loaded = Profile::load();
     check(loaded.token == p.token && !loaded.allow && !loaded.target(p.id).empty(), "DPAPI read");
     check(loaded.ice_policy == p.ice_policy && loaded.stun_server == p.stun_server && !loaded.paired_udp,

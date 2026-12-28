@@ -19,6 +19,10 @@ std::shared_ptr<Channel::Route> lookup(int id) {
 constexpr size_t piece = 16 * 1024 - 1;
 constexpr size_t candidate_limit = 48;
 constexpr auto round_limit = 14s;
+// One outstanding ping per reliable, ordered stream. Leave room for a late
+// echo, the next 500 ms tick and propagation before the listener times out.
+constexpr auto echo_timeout = 6s;
+constexpr auto ping_silence = echo_timeout + 1500ms;
 constexpr int attempt_limit = 3;
 constexpr auto max_round = 24s;
 // Leave the library's whole 7.5 s check schedule within round_limit.
@@ -28,7 +32,7 @@ constexpr auto hold_deadline = 5s;
 constexpr auto lead_limit = 250ms;
 
 struct Probe {
-    Clock::time_point sent{}, last{}, next{};
+    Clock::time_point sent{}, last{}, next{}, progress{};
     string pending;
     int rtt{-1}, jitter{-1}, serial{};
 
@@ -54,8 +58,8 @@ struct Probe {
         return true;
     }
 
-    bool expired(Clock::time_point now) {
-        if (pending.empty() || now - sent < 3500ms)
+    bool expired(Clock::time_point now, bool selected) {
+        if (pending.empty() || now - std::max(sent, progress) < (selected ? echo_timeout : 3500ms))
             return false;
         pending.clear();
         return true;
@@ -108,8 +112,9 @@ bool valid_sdp(const string& sdp) {
 }
 
 string known_reason(const string& reason) {
-    for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "quality", "stalled", "network",
-                      "unsupported", "pair", "interface", "family", "timeout", "signaling"})
+    for (auto name :
+         {"ice", "sdp", "candidate", "channel", "heartbeat", "quality", "stalled", "queue", "send", "ack",
+          "network", "unsupported", "pair", "interface", "family", "timeout", "signaling"})
         if (reason == name)
             return reason;
     return "ice";
@@ -125,6 +130,7 @@ struct Channel::Inbox {
     // Preserve the last 30 heartbeat results across ICE restarts.
     std::bitset<30> timeouts;
     int samples{};
+    std::atomic<Clock::time_point> progress{}, answered{};
 
     void heartbeat(bool missed) {
         timeouts <<= 1;
@@ -165,6 +171,9 @@ struct Channel::Route {
     rtcIceState ice{RTC_ICE_NEW};
     string description, failure, partial;
     Probe probe;
+    int receipts{}, reported{};
+    size_t unreported{};
+    Clock::time_point partial_since{}, last_report{};
     Clock::time_point created = Clock::now();
     int mapped_ms{-1}, mapped_at_peer_check{-1};
     bool binding_seen{}, nominated{}, opened{}, nearby{}, physical_pair{};
@@ -181,6 +190,27 @@ struct Channel::Route {
     Clock::time_point due{}, sdp_sent{};
     Clock::duration one_way{};
 
+    // Bulk data can queue a ping or its echo, even if each message fits
+    // in a single fragment. Do not treat occasional status updates as bulk.
+    void report_progress(size_t bytes, bool fragmented) {
+        const auto now = Clock::now();
+        unreported = std::min(piece, unreported + bytes);
+        const bool slow = fragmented && now - partial_since >= 500ms;
+        if (now - last_report < 500ms || reported == INT_MAX ||
+            (!slow && (unreported < piece || now - probe.last < 2s)))
+            return;
+        last_report = now;
+        unreported = 0;
+        const auto receipt = "p" + std::to_string(++reported);
+        if (rtcSendMessage(dc, receipt.data(), int(receipt.size())) >= 0) {
+            if (initiator) {
+                probe.progress = now;
+                inbox->progress = now;
+            } else
+                probe.last = now;
+        }
+    }
+
     // Only a round-trip on this exact negotiated stream can promote a route.
     // 'u' is ordered ahead of the first application fragment on the winner.
     void fragment(string_view part) {
@@ -192,14 +222,34 @@ struct Channel::Route {
         const char kind = part.front();
         part.remove_prefix(1);
         if (kind == 'h' && !initiator && !part.empty() && part.size() <= 10) {
+            unreported = 0;
             auto response = "a" + string(part);
             if (rtcSendMessage(dc, response.data(), static_cast<int>(response.size())) >= 0)
                 probe.last = Clock::now();
             return;
         }
         if (kind == 'a' && initiator) {
-            if (probe.pong(part) && confirmed)
+            if (probe.pong(part) && confirmed) {
+                unreported = 0;
+                inbox->answered = probe.sent;
                 inbox->heartbeat(false);
+            }
+            return;
+        }
+        if (kind == 'p' && confirmed && part.size() <= 10) {
+            // The peer is still receiving a large message ahead of our ping.
+            // Progress never confirms a new path, acknowledges a frame, or
+            // supplies an RTT sample. Only this round's ordered stream counts.
+            const int n = decimal(part);
+            if (n > receipts) {
+                receipts = n;
+                const auto now = Clock::now();
+                if (initiator) {
+                    probe.progress = now;
+                    inbox->progress = now;
+                } else
+                    probe.last = now;
+            }
             return;
         }
         if (kind == 'u' && !initiator && part.empty() && probe.last != Clock::time_point{}) {
@@ -210,18 +260,21 @@ struct Channel::Route {
             return;
         if (kind == 's') {
             partial.clear();
+            report_progress(part.size(), false);
             inbox->deliver(part, true);
             return;
         }
-        if (kind == 'b')
+        if (kind == 'b') {
             partial.clear();
-        else if ((kind != 'c' && kind != 'e') || partial.empty())
+            partial_since = Clock::now();
+        } else if ((kind != 'c' && kind != 'e') || partial.empty())
             return;
         if (partial.size() + part.size() > max_frame) {
             partial.clear();
             return;
         }
         partial.append(part);
+        report_progress(part.size(), true);
         if (kind == 'e') {
             inbox->deliver(partial, true);
             partial.clear();
@@ -244,9 +297,14 @@ Channel::~Channel() {
 void Channel::retire(int keep) {
     // Stop new writers and drain any in-flight send before deleting a handle.
     if (keep < 0) {
+        frame_ms = -1;
+        viewer_video = false;
+        if (smart_status == "selected")
+            smart_status = "previous";
         std::lock_guard lock(writer);
         selected = -1;
-        stalled = false;
+        live_round = 0;
+        stalled = nullptr;
     }
     for (auto& r : routes) {
         if (!r)
@@ -267,6 +325,10 @@ void Channel::retire(int keep) {
         if (r->pc >= 0)
             rtcDeletePeerConnection(r->pc);
         r.reset();
+    }
+    if (keep < 0) {
+        inbox->progress = Clock::time_point{};
+        inbox->answered = Clock::time_point{};
     }
 }
 
@@ -302,7 +364,7 @@ bool Channel::signal(Json event) {
     // Once connected, periodic diagnostic summaries stay on the direct link.
     const bool summary = str(event, "op") == "status";
     if (direct() && summary)
-        return write(plain, false);
+        return write(plain, false) == Delivery::sent;
     std::lock_guard lock(writer);
     auto& dispatch = summary && forward_report ? forward_report : forward;
     return !stopped && dispatch("S2" + inbox->cipher.seal(plain));
@@ -365,7 +427,7 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
                 if (same && direct() && path.bind.empty() && route->ipv4_pair && route->confirmed &&
                     route->nominated &&
                     (route->ice == RTC_ICE_CONNECTED || route->ice == RTC_ICE_COMPLETED) &&
-                    Clock::now() - route->probe.last < 4s) {
+                    Clock::now() - route->probe.last < ping_silence) {
                     keep_socket = true;
                     break;
                 }
@@ -576,6 +638,7 @@ void Channel::start_round() {
         return;
     retire();
     ++generation;
+    peer_report = {};
     if (++tries == 1) {
         original_interfaces.clear();
         first_mapped = false;
@@ -726,6 +789,7 @@ void Channel::poll_pairing() {
         retire();
         smart_status = "verified";
         ++generation;
+        peer_report = {};
         measured_rtt = -1;
         probed = {};
         stage = "gathering";
@@ -767,7 +831,8 @@ void Channel::retry(string why, bool immediate) {
     // A recently working LAN or ordinary ICE route did not fail discovery.
     // Retry ICE first. If it stalls, try_smart can still join this round.
     restoring_ordinary = smart_peer && healthy != Clock::time_point{} && !held_round();
-    const bool reset = immediate || (healthy != Clock::time_point{} && now - healthy >= 20s);
+    const bool established = healthy != Clock::time_point{} && now - healthy >= 20s;
+    const bool reset = immediate || established;
     if (paired && reset)
         paired->restart();
     retire();
@@ -777,7 +842,9 @@ void Channel::retry(string why, bool immediate) {
     }
     healthy = began = choose = announce = {};
     stage = tries >= attempt_limit ? "failed" : "retry";
-    auto delay = immediate ? 0s : tries <= 1 ? 2s : 5s;
+    // A working path gets a prompt first recovery. Keep the normal backoff
+    // and attempt cap for repeated failures or a flapping connection.
+    auto delay = immediate ? 0ms : established ? 500ms : tries <= 1 ? 2s : 5s;
     if (!offer) {
         signal({{"op", "retry"}, {"reason", why}});
     } else {
@@ -906,6 +973,7 @@ void Channel::accept(const Json& event) {
     if (op == "status" && reporting && (id == generation || stage == "disabled") &&
         event.contains("info") && event.at("info").is_object()) {
         peer_report = event.at("info");
+        peer_report["round"] = id;
         // Count only checks to advertised mappings. Local host checks in the
         // same round may precede public checks by several seconds. This
         // establishes ordering without comparing the machines' clocks.
@@ -947,8 +1015,10 @@ void Channel::accept(const Json& event) {
             retry("network", true);
             return;
         }
-        if (began != Clock::time_point{})
+        if (began != Clock::time_point{}) {
+            last_stage = stage;
             previous = diagnostics();
+        }
         const bool restart = str(event, "reason") == "network";
         if (pairing_udp || (held_round() && healthy == Clock::time_point{}))
             cancel_pairing(!restart && !pairing_udp);
@@ -987,6 +1057,7 @@ void Channel::accept(const Json& event) {
         if (id != generation) {
             retire();
             generation = id;
+            peer_report = {};
             probed = {};
             tries = std::clamp(number(event, "try"), 1, 9999);
             if (tries == 1) {
@@ -1174,21 +1245,23 @@ void Channel::poll_routes(Clock::time_point now) {
                     r->failure = "pair";
             }
         }
-        r->opened = open;
         {
             std::unique_lock lock(inbox->lock);
             bool candidates = !r->local.empty() && !r->remote.empty();
             has_candidates = has_candidates || candidates;
             if (r->ice == RTC_ICE_FAILED || r->ice == RTC_ICE_CLOSED)
                 r->failure = candidates ? "ice" : "candidate";
-            if (r->confirmed && (!open || r->ice == RTC_ICE_DISCONNECTED))
+            // A transient DISCONNECTED state is recoverable. Only a closed
+            // stream, terminal ICE state or failed round trip retires it.
+            if (r->confirmed && r->opened && !open)
                 r->failure = "channel";
-            if (offer && r->probe.expired(now)) {
+            r->opened = open;
+            if (offer && r->probe.expired(now, r->confirmed)) {
                 if (r->confirmed)
                     inbox->heartbeat(true);
                 r->failure = "heartbeat";
             }
-            if (!offer && r->confirmed && now - r->probe.last >= 4s)
+            if (!offer && r->confirmed && now - r->probe.last >= ping_silence)
                 r->failure = "heartbeat";
             if (!r->failure.empty()) {
                 failed = r->failure;
@@ -1274,7 +1347,8 @@ void Channel::poll_routes(Clock::time_point now) {
     if (!pending && !stalled && !offer && !direct() && now - began < round_limit)
         return;
     if (!pending || stalled) {
-        retry(stalled ? "stalled" : failed.empty() ? "ice" : failed);
+        const auto fault = stalled.load();
+        retry(fault ? fault : failed.empty() ? "ice" : failed);
         return;
     }
     if (direct())
@@ -1284,7 +1358,9 @@ void Channel::poll_routes(Clock::time_point now) {
     if (winner >= 0 && (!offer || pending == 1 || now >= choose)) {
         auto& r = routes[winner];
         if (offer && rtcSendMessage(r->dc, "u", 1) < 0) {
-            retry("channel");
+            // Other nominated alternatives may still succeed this round.
+            std::lock_guard lock(inbox->lock);
+            r->failure = "channel";
             return;
         }
         {
@@ -1295,9 +1371,18 @@ void Channel::poll_routes(Clock::time_point now) {
                 measured_rtt = r->probe.rtt;
             }
         }
-        selected = r->dc;
+        {
+            std::lock_guard lock(writer);
+            live_round = generation;
+            selected = r->dc;
+        }
         healthy = now;
         stage = "direct";
+        // An ordinary ICE failure during the parallel survey did not end
+        // this connection. Never carry its cause into the next outage.
+        reason.clear();
+        last_stage.clear();
+        previous = {};
         if (pairing_udp)
             end_pairing("ordinary");
         if (r->held_socket) {
@@ -1380,9 +1465,20 @@ bool Channel::direct() const {
     return selected >= 0 && !stopped && !stalled;
 }
 
-void Channel::interrupt() {
-    if (selected >= 0)
-        stalled = true;
+void Channel::interrupt(int round) {
+    std::lock_guard lock(writer);
+    if (direct() && (!round || round == live_round))
+        stalled = round ? "ack" : "stalled";
+}
+
+void Channel::delivery_progress(Clock::time_point transmitted, Clock::time_point& progress,
+                                bool& arrived) const {
+    if (!arrived) {
+        progress = std::max(transmitted, inbox->progress.load());
+        // A pong to a later ping proves the entire frame has arrived on
+        // the ordered stream. Unrelated transfers cannot mask a stuck decoder.
+        arrived = inbox->answered.load() >= transmitted;
+    }
 }
 
 void Channel::frame_time(int ms, CaptureMethod method) {
@@ -1390,11 +1486,11 @@ void Channel::frame_time(int ms, CaptureMethod method) {
     frame_ms = ms;
 }
 
-void Channel::viewer_stats(int fps, int kbps, bool hardware, bool hevc, int width, int height, int requested, int mbps) {
+void Channel::viewer_stats(int fps, int kbps, bool hardware, int width, int height, int requested,
+                           int mbps) {
     viewer_fps = fps;
     viewer_kbps = kbps;
     hardware_video = hardware;
-    hevc_video = hevc;
     video_width = width;
     video_height = height;
     target_fps = requested;
@@ -1436,13 +1532,23 @@ Json Channel::diagnostics() const {
                            : capture_method == CaptureMethod::tracked     ? "dxgi"
                                                                           : "gdi"}};
     if (!offer && viewer_video)
-        stats.update({{"fps", viewer_fps}, {"kbps", viewer_kbps}, {"hardware", hardware_video}, {"hevc", hevc_video},
-                      {"width",video_width}, {"height",video_height}, {"targetFps",target_fps}, {"mbps", target_mbps}});
+        stats.update({{"fps", viewer_fps},
+                      {"kbps", viewer_kbps},
+                      {"hardware", hardware_video},
+                      {"width", video_width},
+                      {"height", video_height},
+                      {"targetFps", target_fps},
+                      {"mbps", target_mbps}});
     if ((stage == "retry" || stage == "failed") && previous.is_object()) {
-        for (auto key :
-             {"local", "remote", "interface", "stun", "paths", "pairLocal", "pairRemote", "family"})
+        for (auto key : {"local", "remote", "interface", "stun", "paths"})
             if (previous.contains(key))
                 stats[key] = previous[key];
+        if (auto it = stats.find("paths"); it != stats.end()) {
+            for (auto& path : *it) {
+                path["wasSelected"] = flag(path, "selected") || flag(path, "wasSelected");
+                path["selected"] = false;
+            }
+        }
     }
     std::set<string> local, remote;
     Json paths = Json::array();
@@ -1558,16 +1664,7 @@ Json Channel::diagnostics() const {
     return stats;
 }
 
-bool Channel::transmit(int channel, string_view envelope, size_t limit) {
-    auto backlog = rtcGetBufferedAmount(channel);
-#ifdef NL_DIRECT_LOOPBACK
-    if (GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))
-        backlog = -1;
-#endif
-    // A missing queue reading is not a failed send. A real overflow or
-    // rtcSendMessage error still stops the affected stream.
-    if (static_cast<size_t>(std::max(backlog, 0)) + envelope.size() > limit)
-        return false;
+bool Channel::transmit(int channel, string_view envelope) {
     bool first = true;
     while (!envelope.empty()) {
         bool last = envelope.size() <= piece;
@@ -1581,28 +1678,50 @@ bool Channel::transmit(int channel, string_view envelope, size_t limit) {
     return true;
 }
 
-bool Channel::write(string_view data, bool required) {
-    if (!direct() || data.empty() || data.size() + 24 > max_frame)
-        return false;
+Channel::Delivery Channel::write(string_view data, bool required, int round) {
+    if (!direct() || data.empty())
+        return Delivery::lost;
+    std::lock_guard lock(writer);
+    if (!direct() || (round && round != live_round))
+        return Delivery::lost;
+    const auto dc = selected.load();
+    const bool video = data.front() == 'V' && round;
+    if (data.size() > max_frame - 24) {
+        if (video)
+            stalled = "send";
+        return Delivery::lost;
+    }
+    // Check the complete message before consuming a cipher sequence number
+    // or handing any fragment to SCTP. Never retry a partial transmission.
+    constexpr size_t media_limit = link_queue_bytes - link_queue_bytes / 8;
+    static_assert(max_frame <= media_limit);
+    const auto limit = !required && data.front() == 'C' ? link_queue_bytes / 8
+                       : video || !required             ? media_limit
+                                                        : link_queue_bytes;
+    auto backlog = rtcGetBufferedAmount(dc);
+#ifdef NL_DIRECT_LOOPBACK
+    if (GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))
+        backlog = -1;
+    if (video && synthetic_video_busy && synthetic_video_busy())
+        backlog = int(link_queue_bytes);
+#endif
+    if (size_t(std::max(backlog, 0)) + data.size() + 24 > limit) {
+        if (required && !video)
+            stalled = "queue";
+        return Delivery::busy;
+    }
     try {
-        std::lock_guard lock(writer);
-        if (!direct())
-            return false;
 #ifdef NL_DIRECT_LOOPBACK
         if (synthetic_wire && !synthetic_wire(data))
-            return true;
+            return Delivery::sent;
 #endif
-        // Leave room for video, input, grants and heartbeats. Clipboard
-        // traffic retries on its own worker, without stalling the call.
-        const auto limit = !required && data.front() == 'C' ? link_queue_bytes / 8 : link_queue_bytes;
-        if (transmit(selected.load(), inbox->cipher.seal(data), limit))
-            return true;
-        if (required)
-            stalled = true;
+        if (transmit(dc, inbox->cipher.seal(data)))
+            return Delivery::sent;
     } catch (const std::exception&) {
-        return false;
     }
-    return false;
+    if (required)
+        stalled = "send";
+    return Delivery::lost;
 }
 
 void Channel::receive(string_view envelope) {

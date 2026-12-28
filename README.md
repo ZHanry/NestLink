@@ -2,7 +2,7 @@
 
 **自建远程控制、虚拟组网和内网穿透服务。** 在 Windows 上接入设备，在另一台电脑或浏览器里打开远程桌面。账号、设备和授权由自己的 Ubuntu 服务器管理。
 
-[English](README.en.md) · [下载 1.1.0](https://github.com/ZHanry/NestLink/releases/tag/v1.1.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [下载 1.2.0](https://github.com/ZHanry/NestLink/releases/tag/v1.2.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 客户端的远程控制页，设备与账号为演示数据](docs/images/remote.png)
 
@@ -16,15 +16,17 @@
 
 ## 下载与安装
 
-| 平台 | 1.1.0 正式版 |
+| 平台 | 1.2.0 正式版 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-ubuntu-server.tar.gz) |
-| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
+| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.2.0/NestLink-1.2.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.2.0/NestLink-1.2.0-ubuntu-server.tar.gz) |
+| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.2.0/NestLink-1.2.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
 
 已有配套服务器域名和账号时，只需安装 Windows 客户端。自行搭建请先部署服务端。
 
 Windows 安装程序未做发行者签名。请从本页下载，安装前核对摘要。**客户端和服务端需配套全新部署。** 已有其他部署时先备份，在独立环境安装服务端，退出并卸载原客户端后再安装。账号、设备和授权需要重新设置，详见[全新安装](docs/guide.md#全新安装)。
+
+**远控需要 H.265 支持。** 被控电脑要能编码，Windows 客户端或网页控制端要能解码。请在移除旧部署前确认两端支持 HEVC，并保留其他访问方式。详见[画面与设备要求](docs/guide.md#画面与设备要求)。
 
 ### 部署服务器
 
@@ -32,7 +34,7 @@ Windows 安装程序未做发行者签名。请从本页下载，安装前核对
 2. 在 Ubuntu 的空目录中运行下方命令。需要 curl、Python 3 和可用的软件源。脚本从 GitHub 下载并校验服务端包，选择架构，安装 systemd 服务，接入系统 Caddy。已有自管反向代理时，请先看[自有网关](docs/guide.md#自有网关)。
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.1.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.2.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. 在服务器执行 `sudo cat /var/lib/nestlink/initial-password`。打开 `https://console.example.com`，用 `admin` 和初始密码登录，在「账号设置」改密。给其他使用者创建独立账号。
@@ -40,7 +42,7 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/
 ### 连接第一台电脑
 
 1. 在被控电脑安装并打开 NestLink，填入服务器域名和账号，确认「允许远程控制本机」已开启。个人电脑可选保持登录和随 Windows 登录启动。
-2. 在另一台 Windows 电脑或支持 H.264 WebCodecs 的新版 Edge、Chrome 登录同一账号，点击目标设备旁的「连接」。用顶部工具栏切换全屏，把鼠标移到顶部中央可唤出工具栏。
+2. 在另一台支持 HEVC 解码的 Windows 电脑或支持 HEVC WebCodecs 的新版 Edge、Chrome 登录同一账号，点击目标设备旁的「连接」。用顶部工具栏切换全屏，把鼠标移到顶部中央可唤出工具栏。
 3. 被控端可以随时收回键鼠或结束连接。允许远控时，同账号默认支持[锁屏连接](docs/guide.md#锁屏与身份验证)，仍需通过 Windows 身份验证。开机未登录或已注销时设备离线，UAC 安全桌面需要本机确认。
 
 ### 调节画面、快捷键与剪贴板
@@ -75,9 +77,9 @@ flowchart LR
 
 ### 从屏幕变化到鼠标反馈
 
-- **采集与编码**　Windows 先用 H.264 软件编码出画，再启用 DXGI 桌面复制、GPU 缩放和颜色转换。双方支持时优先使用 H.265（HEVC）硬件编码。网页和 Windows 登录画面使用 H.264。保留 H.264 硬编、软件编码和 GDI 采集回退。
+- **采集与编码**　Windows 使用 DXGI 桌面复制或 GDI 采集，支持 GPU 缩放和颜色转换。普通桌面、Windows 登录画面和网页远控都只用 H.265（HEVC）。被控端优先尝试硬件 HEVC 编码，也可用系统软件 HEVC 编码。缺少编码或解码能力时会提示哪一端需要处理。
 - **发送与恢复**　帧率和画质可在会话中独立切换。静止时减少发帧，拥塞时调整分辨率、帧率和码率。发送端依据累计回执限制积压，首帧丢失时主动补发关键帧。回执暂时变慢时仍可保留双向心跳正常的路径。
-- **呈现与操作**　Windows 在独立线程解码，用 Direct2D 绘制最新画面。浏览器用 WebCodecs 解码。获准操作后本地先显示指针，远端应用收到输入后的变化随视频返回。网络往返很低时，采集、编码和显示仍可能产生延迟。
+- **呈现与操作**　Windows 在独立线程解码，用 Direct2D 绘制最新画面。浏览器用 WebCodecs 解码。获准操作时显示响应即时的本地指针。仅查看时，若画面已包含被控端的指针，控制端在视频区域隐藏本地指针。工具栏和黑边仍显示本地指针。
 
 ### 组网与服务分享
 

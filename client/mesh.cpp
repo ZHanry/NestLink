@@ -95,7 +95,9 @@ struct Mesh::Member {
                 ports.fill(0);
                 observing = false;
             }
-            if (!challenge.empty() && now - sent >= 3s) {
+            // The other peer answers on its UI tick. Allow the same brief
+            // scheduling stalls as a confirmed direct channel.
+            if (!challenge.empty() && now - sent >= 7500ms) {
                 stalled = progress.direct;
                 progress.checked = true;
                 progress.reachable = false;

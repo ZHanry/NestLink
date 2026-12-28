@@ -74,7 +74,7 @@ Json video_loop(Call& call, int seconds, bool software, std::ostream& output,
         auto clear = call.wait_record(true);
         check(clear == frame, "video payload");
         auto view = VideoFrame::parse(clear);
-        check(view && view->serial == i + 1 && (i % 90 != 0 || view->key), "invalid H.264 frame");
+        check(view && view->serial == i + 1 && (i % 90 != 0 || view->key), "invalid H.265 frame");
         if (view->hardware != previous_hardware) {
             check(view->key, "missing IDR");
             previous_hardware = view->hardware;
@@ -151,7 +151,7 @@ template <typename Call> Json soak(Call& call, int seconds, bool software, std::
         auto result = work.get();
         check_link();
         int count = number(result, "frames");
-        output << "PASS " << seconds << " s, " << count << " synthetic H.264 frames, "
+        output << "PASS " << seconds << " s, " << count << " synthetic H.265 frames, "
                << result.at("videoBytes").template get<size_t>() / count << " bytes/frame, "
                << number(result, "hardware") << " GPU frames, " << number(result, "switches") << " switches"
                << std::endl;

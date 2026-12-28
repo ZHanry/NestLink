@@ -36,20 +36,32 @@ wstring candidates(const Json& stats, const char* key) {
 // No addresses here. The peer may supply arbitrary JSON, including candidate
 // lines, ICE credentials and device identifiers.
 QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase,
-                         bool copy) {
+                         bool copy, bool as_host) {
+    // The peer report can still describe the direct link when our own
+    // channel has just gone into retry. Use our transition, not its cause.
+    const auto& state = as_host ? host : viewer;
     static const Labels stages{{"waiting", L"等待对方"},       {"gathering", L"收集候选"},
                                {"signaling", L"交换连接描述"}, {"checking", L"ICE 连通性检查"},
                                {"channel", L"建立数据通道"},   {"heartbeat", L"验证双向心跳"},
                                {"direct", L"双向心跳正常"},    {"retry", L"等待重试"},
                                {"disabled", L"直连不可用"},    {"failed", L"自动重试已停止"}};
-    static const Labels reasons{
-        {"ice", L"ICE 未找到可用路径"},       {"sdp", L"连接描述无效"},
-        {"candidate", L"候选不可用"},         {"channel", L"数据通道中断"},
-        {"heartbeat", L"心跳超时"},           {"quality", L"持续高延时"},
-        {"stalled", L"发送积压或帧回执超时"}, {"network", L"网络或策略变更"},
-        {"unsupported", L"对方不支持直连"},   {"pair", L"未确认选中候选对"},
-        {"interface", L"所选网卡不可用"},     {"timeout", L"协商超时"},
-        {"signaling", L"等待应答超时"},       {"family", L"两端没有共用的地址类型"}};
+    static const Labels reasons{{"ice", L"ICE 未找到可用路径"},
+                                {"sdp", L"连接描述无效"},
+                                {"candidate", L"候选不可用"},
+                                {"channel", L"数据通道中断"},
+                                {"heartbeat", L"心跳超时"},
+                                {"quality", L"持续高延时"},
+                                {"stalled", L"直连数据传输中断"},
+                                {"queue", L"直连发送队列已满"},
+                                {"send", L"直连数据发送失败"},
+                                {"ack", L"视频帧回执超时"},
+                                {"network", L"网络或策略变更"},
+                                {"unsupported", L"对方不支持直连"},
+                                {"pair", L"未确认选中候选对"},
+                                {"interface", L"所选网卡不可用"},
+                                {"timeout", L"协商超时"},
+                                {"signaling", L"等待应答超时"},
+                                {"family", L"两端没有共用的地址类型"}};
     static const Labels networks{{"system", L"系统路由"},   {"wifi", L"WLAN"},
                                  {"ethernet", L"有线"},     {"virtual", L"虚拟网卡"},
                                  {"tun", L"TUN"},           {"vpn", L"VPN"},
@@ -67,13 +79,13 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                  : phase == "failed" ? L"直连失败"
                                      : L"尚未直连";
     auto transport = wstring(route) + L"  ·  " + label(stages, phase);
-    if (auto round = number(host, "attempt", number(host, "round")); round > 0 && round <= 1000000)
+    if (auto round = number(state, "attempt", number(state, "round")); round > 0 && round <= 1000000)
         transport += L"  ·  第 " + std::to_wstring(round) + L" 轮";
-    auto kbps = number(viewer, "kbps");
+    auto kbps = direct ? number(viewer, "kbps") : -1;
     const auto width = number(viewer, "width"), height = number(viewer, "height");
     const auto limit = number(viewer, "targetFps");
-    wstring format = width > 0 && height > 0 && width <= int(max_video_edge) && height <= int(max_video_edge) &&
-                             width * height <= int(max_video_pixels)
+    wstring format = direct && width > 0 && height > 0 && width <= int(max_video_edge) &&
+                             height <= int(max_video_edge) && width * height <= int(max_video_pixels)
                          ? std::to_wstring(width) + L" × " + std::to_wstring(height)
                          : L"—";
     const auto mbps = number(viewer, "mbps");
@@ -82,11 +94,10 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     if (video_rate(limit))
         format += L" · 上限 " + std::to_wstring(limit) + L" FPS";
     wstring codec = L"—";
-    if (viewer.contains("hardware") && viewer["hardware"].is_boolean()) {
-        codec = !web && flag(viewer, "hevc") ? L"H.265" : L"H.264";
+    if (direct && viewer.contains("hardware") && viewer["hardware"].is_boolean()) {
+        codec = L"H.265";
         codec += flag(viewer, "hardware") ? L" 硬件编码" : L" 软件编码";
-        codec += web ? flag(viewer, "software") ? L" / WebCodecs 优先软件" : L" / WebCodecs 自动"
-                     : L" / Media Foundation";
+        codec += web ? L" / WebCodecs" : L" / Media Foundation";
     }
     auto endpoints = [&](const Labels& values, const char* key) {
         return label(values, str(viewer, key)) + L" / " + label(values, str(host, key));
@@ -133,8 +144,8 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                                                                          : L"探测中";
         }
     }
-    auto failure = label(reasons, str(host, "reason"), L"无");
-    auto last = label(stages, str(host, "lastStage"), L"");
+    auto failure = label(reasons, str(state, "reason"), L"无");
+    auto last = label(stages, str(state, "lastStage"), L"");
     if (!last.empty() && phase != "disabled" && failure != L"无")
         failure = last + L" → " + failure;
     auto no_reply = [](const Json& side) {
@@ -167,12 +178,12 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     if (has_v6(host))
         host_candidates += L" · 公网 IPv6";
     QualityRows rows{
-        {L"网络往返", metric(number(host, "rtt"), L" ms")},
-        {L"帧往返", metric(number(host, "frameMs"), L" ms")},
-        {L"帧率", metric(number(viewer, "fps"), L" FPS", 240)},
+        {L"网络往返", direct ? metric(number(host, "rtt"), L" ms") : L"—"},
+        {L"帧往返", direct ? metric(number(host, "frameMs"), L" ms") : L"—"},
+        {L"帧率", direct ? metric(number(viewer, "fps"), L" FPS", 240) : L"—"},
         {L"接收带宽", kbps < 1000 ? metric(kbps, L" Kbps") : metric(kbps / 100, L" Mbps", 10000, true)},
-        {L"心跳丢失率", metric(number(host, "loss"), L"%", 1000, true)},
-        {L"抖动", metric(number(host, "jitter"), L" ms")},
+        {L"心跳丢失率", direct ? metric(number(host, "loss"), L"%", 1000, true) : L"—"},
+        {L"抖动", direct ? metric(number(host, "jitter"), L" ms") : L"—"},
         {L"连接方式", transport},
         {L"控制端 / 被控端", endpoints(networks, "interface")},
         {L"STUN 探测", enhanced ? L"已复核，沿用原端口" : endpoints(stun, "stun")},
@@ -184,7 +195,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
         {L"选中候选对", pair},
         {L"最近失败", failure},
         {L"编码 / 解码", codec},
-        {L"屏幕采集", label(capture, str(host, "capture"))}};
+        {L"屏幕采集", direct ? label(capture, str(host, "capture")) : L"—"}};
     if (!copy) {
         rows.emplace(rows.begin() + 7, L"传输画面", format);
         return rows;
@@ -195,6 +206,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                               {"measuring", L"正在复核映射"},
                               {"verified", L"互证通过，正在建立通道"},
                               {"selected", L"增强路径已选用"},
+                              {"previous", L"上次使用增强路径"},
                               {"ordinary", L"常规路径先接通，已停止额外探测"},
                               {"peer", L"对端未启用或不支持"},
                               {"busy", L"其他连接正在探测"},
@@ -218,7 +230,8 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                                     {"incomplete", L"两站回复不全"},
                                     {"unavailable", L"第二站不可用"}};
     auto strategy = [&](const Json& side) {
-        auto status = label(smart, str(side, "smart"));
+        const auto code = str(side, "smart");
+        auto status = label(smart, !direct && code == "selected" ? "previous" : code);
         auto comparison = label(comparisons, str(side, "comparison"), L"");
         if (!comparison.empty())
             status += L" · " + comparison;
@@ -242,7 +255,8 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
             };
             int family = number(path, "family");
             auto kind = family == 4 ? L"IPv4" : family == 6 ? L"IPv6" : L"自动";
-            wstring title = wstring(role) + L"路径 " + std::to_wstring(slot + 1);
+            const bool history = !direct && (phase == "retry" || phase == "failed");
+            wstring title = wstring(role) + (history ? L"上次路径 " : L"路径 ") + std::to_wstring(slot + 1);
             wstring line = label(networks, str(path, "interface"), L"") + L" " + kind;
             line += L" · 本端 IPv4/IPv6 " + count("local4") + L"/" + count("local6") + L" · 公网 IPv6 " +
                     count("global6") + L" · 对端 " + count("remote4") + L"/" + count("remote6") +
@@ -278,8 +292,10 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
             }
             line += flag(path, "nominated") ? L" · 已提名" : L" · 未提名";
             line += flag(path, "open") ? L" · 已打开" : L" · 未打开";
-            if (flag(path, "selected"))
+            if (direct && flag(path, "selected"))
                 line += L" · 已选用";
+            else if (flag(path, "wasSelected") || flag(path, "selected"))
+                line += L" · 曾选用";
             rows.emplace_back(std::move(title), std::move(line));
         }
     };
@@ -293,7 +309,7 @@ QualityRows Runtime::quality(bool copy) const {
     auto local = channel ? channel->diagnostics() : Json{};
     const auto& other = channel ? channel->peer_info() : Json{};
     auto rows = quality_rows(as_host ? local : other, as_host ? other : local, web_peer, direct(),
-                             channel ? channel->phase() : "waiting", copy);
+                             channel ? channel->phase() : "waiting", copy, as_host);
     if (!copy) {
         // The address the peer sees can differ from our local candidate behind NAT.
         // Only render this echo for the current direct path, never for a previous call.

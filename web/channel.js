@@ -139,14 +139,14 @@ class SecureChannel {
       // Never move queued input or file data to a replacement connection.
       if (dc !== this.dc || !this.direct) return;
       try {
-        if (dc.readyState !== "open" || dc.bufferedAmount + packet.length > 1048576)
-          throw new Error("stalled");
+        if (dc.readyState !== "open") return this.interrupt("channel");
+        if (dc.bufferedAmount + packet.length > 1048576) return this.interrupt("queue");
         for (let pos = 0; pos < packet.length; pos += 16383) {
           const last = pos + 16383 >= packet.length;
           const mark = pos ? (last ? "e" : "c") : (last ? "s" : "b");
           dc.send(concat(utf.encode(mark), packet.subarray(pos, pos + 16383)));
         }
-      } catch { this.interrupt("stalled"); }
+      } catch { this.interrupt("send"); }
     });
   }
 
@@ -212,11 +212,12 @@ class SecureChannel {
       return;
     }
     if (op === "status" && event.info && typeof event.info === "object") {
+      if (g !== this.generation || (g > 0 && g <= this.retired && event.info.stage === "direct")) return;
       this.info = event.info;
       const route = this.active || this.routes.values().next().value || this.lastPath;
       const network = ["wifi", "ethernet", "vpn", "cellular"].includes(route?.network) ? route.network : "browser";
       this.signal({op: "status", info: {
-        interface: network, hardware: this.video?.hardware, software: this.video?.software,
+        interface: network, hardware: this.video?.hardware,
         fps: Math.round(this.fps || 0), targetFps: this.targetFps, mbps: this.mbps,
         width: this.video?.width, height: this.video?.height,
         kbps: this.kbps || 0, local: [...(route?.local || [])].filter(Boolean),
@@ -250,6 +251,7 @@ class SecureChannel {
       if (g > this.generation) {
         this.closeDirect();
         this.generation = g;
+        if (this.info.round !== g) this.info = {};
         this.lastPath = null;
         this.completedPaths.clear();
         this.attempt = event.try;
@@ -282,6 +284,7 @@ class SecureChannel {
     this.dc = route.dc;
     this.direct = true;
     this.reason = "";
+    this.lastStage = "";
     this.update("direct");
     this.tell({kind: "hello", fps: this.targetFps, mbps: this.mbps, peerIp: route.remoteIp || ""});
     route.stats();
@@ -296,6 +299,7 @@ class SecureChannel {
 
   interrupt(reason, request = true, final = false) {
     if (this.closed) return;
+    if (this.stage !== "retry" && this.stage !== "failed") this.lastStage = this.stage;
     this.retired = this.generation;
     this.closeDirect();
     this.reason = reason;
@@ -307,7 +311,8 @@ class SecureChannel {
     if (this.closed) return;
     const now = performance.now();
     if (this.direct) {
-      if (now - this.active.last > 4000) this.interrupt("heartbeat");
+      // The native offerer can wait 6 s for an echo before the next tick.
+      if (now - this.active.last > 7500) this.interrupt("heartbeat");
       else this.active.stats();
     } else if (this.routes.size && now - this.started > Math.max(15000,
         Math.min(25000, 15000 + (Number(this.info.rtt) || 0) * 4)) &&
@@ -328,12 +333,17 @@ class SecureChannel {
   fragment(data) {
     if (this.closed || !data.byteLength || data.byteLength > 16384) return;
     const mark = String.fromCharCode(data[0]);
-    if (mark === "s") { this.parts = null; this.receive(data.subarray(1), true); return; }
-    if (mark === "b") { this.parts = []; this.total = 0; }
+    if (mark === "s") {
+      this.parts = null;
+      if (this.active.progress(data.length - 1)) this.receive(data.subarray(1), true);
+      return;
+    }
+    if (mark === "b") { this.parts = []; this.total = 0; this.partialSince = performance.now(); }
     if (!this.parts || !["b", "c", "e"].includes(mark)) return;
     this.total += data.length - 1;
     if (this.total > 2097152 || this.parts.length > 132) { this.parts = null; return; }
     this.parts.push(data.subarray(1));
+    if (!this.active.progress(data.length - 1, this.partialSince)) return;
     if (mark === "e") {
       this.receive(concat(...this.parts), true);
       this.parts = null;
@@ -343,6 +353,9 @@ class SecureChannel {
   closeDirect() {
     this.direct = false;
     this.observedIp = "";
+    this.frames = this.traffic = 0;
+    this.fps = this.kbps = undefined;
+    this.sampleStart = performance.now();
     this.video?.reset();
     this.video = null;
     for (const route of this.routes.values()) route.close();
@@ -372,30 +385,34 @@ class DirectRoute {
     this.local = new Set();
     this.remote = new Set();
     this.received = this.generated = this.last = this.added = 0;
+    this.lastReport = this.receipts = this.reported = this.unreported = 0;
     this.local4 = this.local6 = this.remote4 = this.remote6 = this.global6 = 0;
     const urls = owner.stunHint || owner.stun;
     const iceServers = urls ? [{urls}] : [];
     const pc = this.pc = new RTCPeerConnection({iceServers});
     const dc = this.dc = pc.createDataChannel("nestlink", {negotiated: true, id: 0});
     dc.binaryType = "arraybuffer";
-    dc.onmessage = async event => {
+    dc.onmessage = event => {
       if (!this.current()) return;
       const data = new Uint8Array(event.data);
       if (data[0] === 104 && data.length > 1 && data.length <= 11) {
-        if (owner.active !== this) {
-          await this.stats();
-          if (!this.current()) return;
-          if (!this.pairLocal || !this.pairRemote) {
-            await this.stats();
-            if (!this.current()) return;
-            if (!this.pairLocal || !this.pairRemote) { this.failed("pair"); return; }
-          }
-        }
+        // The negotiated channel has already carried this round's heartbeat.
+        // Recheck the actual ICE pair synchronously when exposed. Diagnostic
+        // getStats() can lag, reject or never complete. Never queue an echo on it.
+        if (!this.checkPair()) return;
+        if (owner.active !== this) this.stats();
         this.last = performance.now();
+        this.unreported = 0;
         data[0] = 97;
         try { dc.send(data); } catch { this.failed("channel"); }
       } else if (data[0] === 117 && data.length === 1 && this.last) {
-        owner.select(this);
+        if (this.checkPair()) owner.select(this);
+      } else if (owner.active === this && data[0] === 112 && data.length <= 11) {
+        const n = Number(decode.decode(data.subarray(1)));
+        if (Number.isSafeInteger(n) && n > this.reported && n <= 2147483647) {
+          this.reported = n;
+          this.last = performance.now();
+        }
       } else if (owner.active === this) owner.fragment(data);
     };
     dc.onopen = () => { if (this.current() && !owner.direct) owner.update("heartbeat"); };
@@ -405,7 +422,9 @@ class DirectRoute {
       const state = pc.iceConnectionState;
       // A pair that already works ends the wait for mapped candidates.
       if (state === "connected" || state === "completed") this.release(false);
-      if (state === "failed" || state === "closed" || (owner.active === this && state === "disconnected"))
+      // A transient disconnected indication can recover on this pair.
+      // A closed channel, terminal ICE failure or heartbeat loss still retires it.
+      if (state === "failed" || state === "closed")
         this.failed("ice");
       else if (!owner.direct && dc.readyState !== "open")
         owner.update(["connected", "completed"].includes(state) ? "channel" : "checking");
@@ -428,6 +447,23 @@ class DirectRoute {
     // its "go", so both ends can send a first public check at about the same time.
     this.held = urls && owner.attempt === 3 ? [] : null;
     this.aligned = false;
+  }
+
+  // A long message or many small ones may delay a heartbeat. Keep
+  // occasional status updates from extending the deadline by themselves.
+  progress(bytes, since) {
+    const now = performance.now();
+    this.unreported = Math.min(16383, this.unreported + bytes);
+    const slow = since !== undefined && now - since >= 500;
+    if (now - this.lastReport < 500 || this.receipts >= 2147483647 ||
+        (!slow && (this.unreported < 16383 || now - this.last < 2000))) return true;
+    this.lastReport = now;
+    this.unreported = 0;
+    try {
+      this.dc.send(utf.encode("p" + ++this.receipts));
+      this.last = now;
+      return true;
+    } catch { this.failed("channel"); return false; }
   }
 
   // Ends staging once, for any reason. Later candidates are no longer held.
@@ -471,6 +507,9 @@ class DirectRoute {
   }
 
   async answer(sdp) {
+    // Ignore unusable candidates without losing the other paths in this offer.
+    sdp = sdp.split(/\r?\n/).filter(line => !/^a=candidate:/i.test(line) ||
+      (/ typ (host|srflx|prflx)\b/.test(line) && !/^198\.(18|19)\./.test(line.split(/\s+/)[4]))).join("\r\n");
     await this.pc.setRemoteDescription({type: "offer", sdp});
     if (!this.current()) return;
     this.remoteSet = true;
@@ -513,6 +552,32 @@ class DirectRoute {
     }).catch(() => { this.candidateError = true; });
   }
 
+  checkPair(from, to) {
+    let pair;
+    try { pair = this.pc.sctp?.transport?.iceTransport?.getSelectedCandidatePair?.(); }
+    catch { /* Optional in some browsers. */ }
+    const local = pair?.local?.type || from?.candidateType;
+    const remote = pair?.remote?.type || to?.candidateType;
+    const a = pair?.local?.address || from?.address, b = pair?.remote?.address || to?.address;
+    const invalid = type => type && !["host", "prflx", "srflx"].includes(type);
+    if (invalid(local) || invalid(remote) || [a,b].some(ip => /^198\.(18|19)\./.test(ip))) {
+      this.failed("pair");
+      return false;
+    }
+    if (local && remote) {
+      const same = this.pairLocal === local && this.pairRemote === remote;
+      this.pairLocal = local;
+      this.pairRemote = remote;
+      this.localIp = displayIp(a) || displayIp(from?.address) || (same && this.localIp) || "";
+      const address = displayIp(b) || displayIp(to?.address) || (same && this.remoteIp) || "";
+      if (address !== this.remoteIp && this.owner.active === this && this.owner.direct)
+        this.owner.tell({kind: "peerIp", peerIp: address});
+      this.remoteIp = address;
+      if (address) this.family = address.includes(":") ? 6 : 4;
+    }
+    return true;
+  }
+
   stats() {
     return this.reading ??= this.readStats();
   }
@@ -527,19 +592,7 @@ class DirectRoute {
         rows.find(s => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
       const from = report.get(pair?.localCandidateId), to = report.get(pair?.remoteCandidateId);
       this.network = from?.networkType;
-      const selected = this.pc.sctp?.transport?.iceTransport?.getSelectedCandidatePair?.();
-      const local = from?.candidateType || selected?.local?.type;
-      const remote = to?.candidateType || selected?.remote?.type;
-      if (["host", "prflx", "srflx"].includes(local) && ["host", "prflx", "srflx"].includes(remote)) {
-        this.pairLocal = local;
-        this.pairRemote = remote;
-        this.localIp = displayIp(from?.address) || displayIp(selected?.local?.address);
-        const address = displayIp(to?.address) || displayIp(selected?.remote?.address);
-        if (address !== this.remoteIp && this.owner.active === this && this.owner.direct)
-          this.owner.tell({kind: "peerIp", peerIp: address});
-        this.remoteIp = address;
-        if (address) this.family = address.includes(":") ? 6 : 4;
-      }
+      if (!this.checkPair(from, to)) return;
       this.protocol = from?.protocol;
       // A candidate pair can be frozen or waiting without any UDP checks.
       // Only report a missing reply when the browser exposes both counters.
@@ -552,7 +605,7 @@ class DirectRoute {
           this.requests = pairs.reduce((sum, s) => sum + s.requestsReceived, 0);
         this.succeeded = pairs.filter(s => s.state === "succeeded").length;
       }
-    } catch { /* A path without a verifiable pair cannot be selected. */ }
+    } catch { /* Keep unavailable diagnostics unknown. */ }
     finally { this.reading = null; }
   }
 
@@ -577,6 +630,7 @@ class DirectRoute {
     this.held = null;
     // Keep only counters and coarse candidate types after the final attempt.
     const counters = this.counters();
+    counters.wasSelected = this.owner.active === this;
     this.owner.completedPaths.set(this.k, counters);
     const snapshot = {...counters, local: this.local, remote: this.remote, network: this.network,
       stunError: this.stunError};

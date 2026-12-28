@@ -5,7 +5,7 @@
 #include <mfidl.h>
 #include <mftransform.h>
 #include <codecapi.h>
-#include <wmcodecdsp.h>
+#include <strmif.h>
 
 namespace nl::win {
 void video_wait_until(Clock::time_point deadline) {
@@ -85,6 +85,7 @@ struct Transform {
     unsigned width, height;
     int64_t time{}, duration{10'000'000 / 30};
     int needs{}, available{};
+    Clock::time_point warmup{};
 
     Transform(unsigned w, unsigned h)
         : width(w)
@@ -129,12 +130,13 @@ struct Transform {
     void start() {
         media(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "begin");
         media(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "start");
+        warmup = Clock::now() + 4s;
     }
 
     void wait_for(int& credit) {
         if (!events)
             return;
-        auto end = Clock::now() + 650ms;
+        const auto end = warmup != Clock::time_point{} ? warmup : Clock::now() + 650ms;
         while (!credit) {
             check(Clock::now() < end, "hardware codec timeout");
             ComPtr<IMFMediaEvent> event;
@@ -201,7 +203,8 @@ struct Transform {
             media(error, decoding ? "decode" : "encode");
             check(result && !(item.dwStatus & MFT_OUTPUT_DATA_BUFFER_INCOMPLETE), "frame");
             LONGLONG stamp{};
-            if (polls && SUCCEEDED(result->GetSampleTime(&stamp)))
+            warmup = {};
+            if (decoding && SUCCEEDED(result->GetSampleTime(&stamp)))
                 check(stamp == time - duration, "late frame");
             return result;
         }
@@ -243,14 +246,17 @@ struct Transform {
 };
 
 struct Transforms {
+    // Enumeration itself requires a live Media Foundation environment.
+    Foundation platform;
     IMFActivate** list{};
     UINT count{};
 
-    explicit Transforms(bool hevc, bool encode = true) {
+    explicit Transforms(bool encode, bool hardware = false) {
         MFT_REGISTER_TYPE_INFO raw{MFMediaType_Video, MFVideoFormat_NV12};
-        MFT_REGISTER_TYPE_INFO compressed{MFMediaType_Video, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
-        const UINT flags = encode ? MFT_ENUM_FLAG_HARDWARE
-                                  : MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_ASYNCMFT;
+        MFT_REGISTER_TYPE_INFO compressed{MFMediaType_Video, MFVideoFormat_HEVC};
+        const UINT flags = hardware
+                               ? MFT_ENUM_FLAG_HARDWARE
+                               : MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_ASYNCMFT;
         MFTEnumEx(encode ? MFT_CATEGORY_VIDEO_ENCODER : MFT_CATEGORY_VIDEO_DECODER,
                   flags | MFT_ENUM_FLAG_SORTANDFILTER, encode ? &raw : &compressed,
                   encode ? &compressed : nullptr, &list, &count);
@@ -269,38 +275,29 @@ struct Units {
     bool vps{}, sps{}, pps{}, idr{}, delta{}, invalid{};
     size_t padding = string_view::npos;
 
-    explicit Units(string_view data, bool hevc) {
+    explicit Units(string_view data) {
         constexpr string_view mark("\0\0\1", 3);
         for (auto pos = data.find(mark); pos != string_view::npos; pos = data.find(mark, pos + 3)) {
-            if (pos + (hevc ? 4 : 3) >= data.size() || (data[pos + 3] & 0x80) ||
-                (hevc && !(data[pos + 4] & 7))) {
+            if (pos + 4 >= data.size() || (data[pos + 3] & 0x80) || !(data[pos + 4] & 7)) {
                 invalid = true;
                 break;
             }
-            const int kind = hevc ? (data[pos + 3] >> 1) & 63 : data[pos + 3] & 31;
-            if (kind == (hevc ? 38 : 12)) {
+            const int kind = (data[pos + 3] >> 1) & 63;
+            if (kind == 38) {
                 if (padding == string_view::npos)
                     padding = pos && !data[pos - 1] ? pos - 1 : pos;
                 continue;
             }
             padding = string_view::npos;
-            if (hevc) {
-                vps |= kind == 32;
-                sps |= kind == 33;
-                pps |= kind == 34;
-                idr |= kind == 19 || kind == 20;
-                delta |= kind <= 9;
-            } else {
-                sps |= kind == 7;
-                pps |= kind == 8;
-                idr |= kind == 5;
-                delta |= kind == 1;
-            }
+            vps |= kind == 32;
+            sps |= kind == 33;
+            pps |= kind == 34;
+            idr |= kind == 19 || kind == 20;
+            delta |= kind <= 9;
         }
-        invalid |= hevc && idr && !vps;
     }
 
-    bool key() const { return !invalid && idr && sps && pps && !delta; }
+    bool key() const { return !invalid && idr && vps && sps && pps && !delta; }
     bool predictive() const { return !invalid && delta && !idr && !sps && !pps && !vps; }
 };
 } // namespace
@@ -311,15 +308,14 @@ std::optional<VideoFrame> VideoFrame::parse(string_view packet) {
     auto p = reinterpret_cast<const BYTE*>(packet.data());
     unsigned serial = (unsigned(p[1]) << 24) | (p[2] << 16) | (p[3] << 8) | p[4];
     unsigned w = 256u * p[7] + p[8], h = 256u * p[9] + p[10];
-    if (!serial || serial > INT_MAX || p[5] >= 16 || p[6] > 7 || !dimensions(w, h))
+    if (!serial || serial > INT_MAX || p[5] >= 16 || (p[6] & 0xf4) != 4 || !dimensions(w, h))
         return {};
     auto data = packet.substr(header);
-    const bool hevc = (p[6] & 4) != 0;
-    Units units(data, hevc);
+    Units units(data);
     const bool key = (p[6] & 1) != 0;
     if (key ? !units.key() : !units.predictive())
         return {};
-    return VideoFrame{int(serial), p[5], w, h, key, bool(p[6] & 2), hevc, data};
+    return VideoFrame{int(serial), p[5], w, h, key, bool(p[6] & 2), bool(p[6] & 8), data};
 }
 
 void FramePacing::start(int network_ms, Clock::time_point now) {
@@ -389,33 +385,24 @@ void FramePacing::observe(int network_ms, int ack_ms, Clock::time_point now) {
 }
 
 struct VideoEncoder::Impl : Transform {
-    static constexpr unsigned baseline = 6;
-    unsigned samples{}, slow{}, target{};
+    unsigned target;
     int fps;
-    bool hevc, peak_set{};
-    std::array<Clock::duration, baseline> software_times{};
-    Clock::duration budget{};
+    bool hardware, peak_set{};
+    UINT index{}, delivered{};
 
-    Impl(unsigned w, unsigned h, IMFActivate* hardware, unsigned bitrate, int rate, bool h265 = false)
+    Impl(unsigned w, unsigned h, IMFActivate* candidate, bool gpu, unsigned bitrate, int rate)
         : Transform(w, h)
         , target(bitrate)
         , fps(rate)
-        , hevc(h265) {
+        , hardware(gpu) {
         duration = 10'000'000 / fps;
-        if (hardware) {
-            activation = hardware;
-            media(hardware->ActivateObject(IID_PPV_ARGS(&codec)), "hardware encoder");
-        } else {
-            media(CoCreateInstance(CLSID_CMSH264EncoderMFT, nullptr, CLSCTX_INPROC_SERVER,
-                                   IID_PPV_ARGS(&codec)),
-                  "encoder");
-        }
+        activation = candidate;
+        media(activation->ActivateObject(IID_PPV_ARGS(&codec)), "HEVC encoder");
         low_delay();
-        auto compressed = format(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, width, height, fps);
+        auto compressed = format(MFVideoFormat_HEVC, width, height, fps);
         auto raw = format(MFVideoFormat_NV12, width, height, fps);
         media(compressed->SetUINT32(MF_MT_AVG_BITRATE, bitrate), "bitrate");
-        media(compressed->SetUINT32(MF_MT_MPEG2_PROFILE, hevc ? UINT(eAVEncH265VProfile_Main_420_8)
-                                                              : UINT(eAVEncH264VProfile_High)), "profile");
+        media(compressed->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8), "profile");
         if (!set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_LowDelayVBR))
             set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
         set(CODECAPI_AVEncCommonRealTime, 1, true);
@@ -468,7 +455,7 @@ struct VideoEncoder::Impl : Transform {
         Buffer output(encoded.Get());
         check(output.size > 0 && output.size + header + 41 <= max_frame, "frame");
         string_view unit(reinterpret_cast<char*>(output.data), output.size);
-        Units units(unit, hevc);
+        Units units(unit);
         bool key = units.key();
         check(key || (!force && units.predictive()), "keyframe");
         string packet{'V',
@@ -477,7 +464,7 @@ struct VideoEncoder::Impl : Transform {
                       char(serial >> 8),
                       char(serial),
                       char(monitor),
-                      char((key ? 1 : 0) | (activation ? 2 : 0) | (hevc ? 4 : 0)),
+                      char((key ? 1 : 0) | (hardware ? 2 : 0) | 4 | (picture.cursor ? 8 : 0)),
                       char(width >> 8),
                       char(width),
                       char(height >> 8),
@@ -490,133 +477,70 @@ struct VideoEncoder::Impl : Transform {
 };
 
 VideoEncoder::VideoEncoder(bool software_only)
-    : software(software_only) {}
+    : software_only(software_only) {}
 
 VideoEncoder::~VideoEncoder() = default;
 
-string VideoEncoder::encode(const Picture& picture, int serial, int monitor, bool force, unsigned cap, int fps, bool allow_hevc) {
+string VideoEncoder::encode(const Picture& picture, int serial, int monitor, bool force, unsigned cap,
+                            int fps) {
     check(serial > 0 && monitor >= 0 && monitor < 16 && dimensions(picture.width, picture.height) &&
               (picture.nv12.empty() ? picture.bgra.size() == size_t(picture.width) * picture.height * 4
                                     : picture.nv12.size() == size_t(picture.width) * picture.height * 3 / 2)
               && fps > 0 && fps <= 144,
           "frame");
-    const bool hevc = allow_hevc && !hevc_failed && !software;
     auto w = picture.width, h = picture.height;
     // The selected rate is a ceiling. A still desktop and small sources
     // do not need to fill the link, even at a high refresh rate.
     const auto rate = std::clamp(std::min(cap, w * h * 20u), 400000u, 30000000u);
-    if (impl && (impl->width != w || impl->height != h || impl->fps != fps ||
-                 (impl->activation && (impl->hevc != hevc || software)) || !impl->retune(rate)))
+    if (impl && (impl->width != w || impl->height != h || impl->fps != fps || !impl->retune(rate)))
         impl.reset();
-    // GPU drivers can take seconds to activate on a cold machine. Prepare the
-    // transform in the MTA without copying any pixels or holding up the first
-    // software frame. Only one encoder ever processes a given frame.
-    if (!software && impl && !impl->activation && !warming.valid()) {
-        try {
-            warming_hevc = hevc;
-            warming = std::async(std::launch::async, [w, h, rate, fps, hevc]() -> std::unique_ptr<Impl> {
-                Com apartment;
-                if (FAILED(apartment.result))
-                    return {};
-                Foundation mf;
-                Transforms hardware(hevc);
-                for (UINT i = 0; i < hardware.count; ++i) {
-                    try {
-                        return std::make_unique<Impl>(w, h, hardware.list[i], rate, fps, hevc);
-                    } catch (const Failure&) {
-                    }
-                }
-                return {};
-            });
-        } catch (const std::system_error&) {
-            software = true;
-        }
-    }
-    // Compare predictive frames at the same resolution. Skip transform setup
-    // and IDRs so a cold driver or one expensive keyframe cannot decide this.
-    constexpr unsigned baseline = Impl::baseline;
-    if (warming.valid() && impl && impl->samples >= baseline &&
-        warming.wait_for(0ms) == std::future_status::ready) {
-        try {
-            auto ready = warming.get();
-            if (!ready) {
-                if (warming_hevc)
-                    hevc_failed = true;
-                else
-                    software = true;
-            } else if (ready->width == w && ready->height == h && ready->hevc == hevc &&
-                       ready->fps == fps && ready->retune(rate)) {
-                auto& times = impl->software_times;
-                std::sort(times.begin(), times.end());
-                const auto typical = (times[baseline / 2 - 1] + times[baseline / 2]) / 2;
-                ready->budget = std::max<Clock::duration>(24ms, typical + typical / 4);
-                impl = std::move(ready);
-                force = true;
-            }
-        } catch (const std::exception&) {
-            if (warming_hevc)
-                hevc_failed = true;
-            else
-                software = true;
-        }
-    }
     if (impl) {
         try {
-            auto start = Clock::now();
             auto packet = impl->encode(picture, serial, monitor, force);
-            if (!software && !(packet[6] & 1)) {
-                auto elapsed = Clock::now() - start;
-                if (!impl->activation && impl->samples < baseline) {
-                    impl->software_times[impl->samples++] = elapsed;
-                } else if (impl->activation) {
-                    // Only switch back when hardware consistently misses the
-                    // capture budget and measured software was actually faster.
-                    impl->slow += elapsed > impl->budget;
-                    if (++impl->samples == 16) {
-                        if (impl->slow >= 12) {
-                            if (impl->hevc)
-                                hevc_failed = true;
-                            else
-                                software = true;
-                        }
-                        impl->samples = impl->slow = 0;
-                    }
-                }
-            }
+            if (++impl->delivered >= 30)
+                faults[impl->hardware][impl->index] = 0;
             return packet;
         } catch (const Failure&) {
-            // A disappearing GPU or driver error starts a fresh software IDR.
-            if (impl->hevc)
-                hevc_failed = true;
-            else if (impl->activation)
-                software = true;
+            ++faults[impl->hardware][impl->index];
             impl.reset();
         }
     }
-    impl = std::make_unique<Impl>(w, h, nullptr, rate, fps);
-    return impl->encode(picture, serial, monitor, true);
+
+    // Activation alone does not prove that a driver can encode this size
+    // and rate. Try each HEVC transform through its first self-contained IDR.
+    bool found = false;
+    for (bool hardware : {true, false}) {
+        if (hardware && software_only)
+            continue;
+        Transforms encoders(true, hardware);
+        auto& attempts = faults[hardware];
+        if (encoders.count > attempts.size())
+            attempts.resize(encoders.count);
+        for (UINT i = 0; i < encoders.count; ++i) {
+            if (attempts[i] >= 3)
+                continue;
+            found = true;
+            try {
+                auto candidate = std::make_unique<Impl>(w, h, encoders.list[i], hardware, rate, fps);
+                auto packet = candidate->encode(picture, serial, monitor, true);
+                candidate->index = i;
+                impl = std::move(candidate);
+                return packet;
+            } catch (const Failure&) {
+            }
+        }
+    }
+    throw Failure(found ? "hevc_mode" : "hevc_encoder");
 }
 
-struct VideoDecoder::Impl : Transform {
+namespace {
+struct Decoder : Transform {
     int last{}, screen{};
 
-    bool hevc;
-    explicit Impl(bool h265 = false)
-        : Transform(0, 0)
-        , hevc(h265) {
-        if (hevc) {
-            // The optional Windows HEVC extension is registered per user.
-            Transforms decoders(true, false);
-            for (UINT i = 0; i < decoders.count; ++i)
-                if (SUCCEEDED(decoders.list[i]->ActivateObject(IID_PPV_ARGS(&codec)))) {
-                    activation = decoders.list[i];
-                    break;
-                }
-            check(bool(codec), "HEVC decoder");
-        } else {
-            media(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER,
-                                   IID_PPV_ARGS(&codec)), "decoder");
-        }
+    explicit Decoder(IMFActivate* candidate)
+        : Transform(0, 0) {
+        activation = candidate;
+        media(activation->ActivateObject(IID_PPV_ARGS(&codec)), "HEVC decoder");
         low_delay();
     }
 
@@ -624,7 +548,7 @@ struct VideoDecoder::Impl : Transform {
         screen = frame.monitor;
         width = frame.width;
         height = frame.height;
-        auto compressed = format(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, width, height);
+        auto compressed = format(MFVideoFormat_HEVC, width, height);
         media(codec->SetInputType(0, compressed.Get(), 0), "decoder input");
         decoder_output();
         start();
@@ -633,8 +557,7 @@ struct VideoDecoder::Impl : Transform {
     Picture decode(const VideoFrame& frame, Picture destination) {
         // Delimit this sample for decoders that would otherwise hold back the
         // first decoded picture until another frame arrives on a static desktop.
-        const auto delimiter = hevc ? string_view("\0\0\0\1\x46\x01\x50", 7)
-                                    : string_view("\0\0\0\1\x09\xf0", 6);
+        constexpr string_view delimiter("\0\0\0\1\x46\x01\x50", 7);
         auto data = sample(static_cast<DWORD>(frame.data.size() + delimiter.size()));
         {
             Buffer memory(data.Get());
@@ -649,6 +572,7 @@ struct VideoDecoder::Impl : Transform {
         Buffer memory(decoded.Get());
         check(memory.size >= stride * rows * 3 / 2, "frame");
         last = frame.serial;
+        destination.cursor = frame.cursor;
         destination.nv12.clear();
         destination.width = width;
         destination.height = height;
@@ -658,18 +582,30 @@ struct VideoDecoder::Impl : Transform {
     }
 };
 
-bool VideoDecoder::supports_hevc() {
-    try {
-        Impl test(true);
-        VideoFrame probe{};
-        probe.width = 1920;
-        probe.height = 1080;
-        test.configure(probe);
-        return true;
-    } catch (const Failure&) {
-        return false;
+} // namespace
+
+struct VideoDecoder::Impl {
+    // The Windows HEVC extension is registered per user. Do not cache a
+    // failed probe across sessions. The viewer can retry after installation.
+    Transforms decoders{false};
+    std::unique_ptr<Decoder> active;
+    UINT index{};
+
+    Impl() { activate(); }
+
+    void activate() {
+        active.reset();
+        while (index < decoders.count) {
+            try {
+                active = std::make_unique<Decoder>(decoders.list[index]);
+                return;
+            } catch (const Failure&) {
+                ++index;
+            }
+        }
+        throw Failure("hevc_decoder");
     }
-}
+};
 
 VideoDecoder::VideoDecoder()
     : impl(std::make_unique<Impl>()) {}
@@ -677,17 +613,28 @@ VideoDecoder::VideoDecoder()
 VideoDecoder::~VideoDecoder() = default;
 
 Picture VideoDecoder::decode(const VideoFrame& frame, Picture destination) {
-    if (frame.key) {
-        if (impl->hevc != frame.hevc ||
-            (impl->width && (frame.width != impl->width || frame.height != impl->height ||
-                             frame.monitor != impl->screen || frame.serial != impl->last + 1)))
-            impl = std::make_unique<Impl>(frame.hevc);
-        if (!impl->width)
-            impl->configure(frame);
-    } else
-        check(frame.hevc == impl->hevc && frame.serial == impl->last + 1 && frame.monitor == impl->screen &&
-                  frame.width == impl->width && frame.height == impl->height,
+    const auto* decoder = impl->active.get();
+    if (!frame.key) {
+        check(decoder && frame.serial == decoder->last + 1 && frame.monitor == decoder->screen &&
+                  frame.width == decoder->width && frame.height == decoder->height,
               "keyframe");
-    return impl->decode(frame, std::move(destination));
+    } else {
+        if (!decoder ||
+            (decoder->width && (frame.width != decoder->width || frame.height != decoder->height ||
+                                frame.monitor != decoder->screen || frame.serial != decoder->last + 1)))
+            impl = std::make_unique<Impl>();
+        // A registered decoder may activate but reject this profile or
+        // resolution. Give other HEVC transforms the very same IDR.
+        while (!impl->active->width) {
+            try {
+                impl->active->configure(frame);
+                return impl->active->decode(frame, std::move(destination));
+            } catch (const Failure&) {
+                ++impl->index;
+                impl->activate();
+            }
+        }
+    }
+    return impl->active->decode(frame, std::move(destination));
 }
 } // namespace nl::win

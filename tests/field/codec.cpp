@@ -49,7 +49,8 @@ Picture text_sheet(unsigned w, unsigned h) {
 
 int luma(const BYTE* p) { return (29 * p[0] + 150 * p[1] + 77 * p[2] + 128) >> 8; }
 
-void measure(unsigned w, unsigned h, int target, int fps, bool hevc, int count, bool software = false, bool sweep = false) {
+void measure(unsigned w, unsigned h, int target, int fps, int count, bool software = false,
+             bool sweep = false) {
     VideoEncoder encoder(software);
     VideoDecoder decoder;
     const auto sheet = text_sheet(w, h * 2);
@@ -58,7 +59,7 @@ void measure(unsigned w, unsigned h, int target, int fps, bool hevc, int count, 
     std::vector<long long> times;
     constexpr std::array levels{30, 8, 2, 14, 30};
     constexpr int segment = 120;
-    int avc{}, h265{}, keys{}, hardware{};
+    int keys{}, hardware{};
     int warm = 0, consecutive = 0;
     for (int serial = 1; ; ++serial) {
         // Do not mix software startup and cold hardware with measured data.
@@ -86,10 +87,10 @@ void measure(unsigned w, unsigned h, int target, int fps, bool hevc, int count, 
         source.nv12.resize(size_t(w)*h*3/2);
         color::nv12(source, source.nv12.data());
         auto start = Clock::now();
-        const auto encoded = encoder.encode(source, serial, 0, key, target * 1000000u, fps, hevc);
+        const auto encoded = encoder.encode(source, serial, 0, key, target * 1000000u, fps);
         const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
         const auto frame = VideoFrame::parse(encoded);
-        check(frame && frame->serial == serial && (!key || frame->key) && (!frame->hevc || (hevc && frame->hardware)),
+        check(frame && frame->serial == serial && (!key || frame->key) && (encoded[6] & 4),
               "codec negotiation or missing IDR");
         decoded = decoder.decode(*frame, std::move(decoded));
         check(decoded.width == w && decoded.height == h && decoded.bgra.size() == source.bgra.size(),
@@ -103,15 +104,13 @@ void measure(unsigned w, unsigned h, int target, int fps, bool hevc, int count, 
         else
             key_bytes += encoded.size();
         hardware += frame->hardware;
-        avc += !frame->hevc;
-        h265 += frame->hevc;
         keys += frame->key;
         bytes += encoded.size();
         if (frame->key)
             key_max = std::max<uint64_t>(key_max, encoded.size());
         if (sweep && (i % fps == 0)) {
-            std::cout << "switch allow_hevc=" << hevc << " actual_hevc=" << frame->hevc << " target=" << target
-                      << " second=" << i/fps << " Mbps=" << (bytes-before)*8./1e6 << std::endl;
+            std::cout << "HEVC switch target=" << target << " second=" << i / fps
+                      << " Mbps=" << (bytes - before) * 8. / 1e6 << std::endl;
             before = bytes;
         }
         // Sample one quarter of the text area with a rotating horizontal offset.
@@ -126,37 +125,28 @@ void measure(unsigned w, unsigned h, int target, int fps, bool hevc, int count, 
     check(!times.empty(), "no delta samples");
     std::sort(times.begin(), times.end());
     double psnr = 10. * log10(255. * 255. * samples / std::max<uint64_t>(1, error));
-    std::cout << w << "x" << h << " fps=" << fps << " target=" << target << " allow_hevc=" << hevc
-              << " frames=" << count << " avc=" << avc << " hevc=" << h265 << " hw=" << hardware
-              << " warm=" << warm << " delta_Mbps=" << (bytes-key_bytes)*8.*fps/(count-keys)/1e6
-              << " encode_p50_p95_us=" << times[times.size()/2] << "/" << times[times.size()*95/100]
-              << " keys=" << keys << " largest_key=" << key_max << " bits_Mbps=" << bytes * 8. * fps / count / 1e6
-              << " text_PSNR_Y=" << psnr << std::endl;
-    check(keys > 0 && psnr > 22 && (!software || (!hardware && !h265)), "decode fidelity or software fallback");
+    std::cout << w << "x" << h << " fps=" << fps << " target=" << target << " HEVC"
+              << " frames=" << count << " hw=" << hardware << " warm=" << warm
+              << " delta_Mbps=" << (bytes - key_bytes) * 8. * fps / (count - keys) / 1e6
+              << " encode_p50_p95_us=" << times[times.size() / 2] << "/" << times[times.size() * 95 / 100]
+              << " keys=" << keys << " largest_key=" << key_max
+              << " bits_Mbps=" << bytes * 8. * fps / count / 1e6 << " text_PSNR_Y=" << psnr << std::endl;
+    check(keys > 0 && psnr > 22 && (!software || !hardware), "HEVC fidelity or software encoder");
 }
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         Com apartment;
-        const bool hevc = VideoDecoder::supports_hevc();
-        std::cout << "HEVC decoder probe=" << hevc << std::endl;
         if (argc == 2 && string_view(argv[1]) == "--switch") {
-            if (hevc)
-                measure(1920, 1080, 30, 60, true, 600, false, true);
-            measure(1920, 1080, 30, 60, false, 600, false, true);
+            measure(1920, 1080, 30, 60, 600, false, true);
             return 0;
         }
-        for (int tier : video_bitrates) {
-            measure(1920, 1080, tier, 60, false, 150);
-            if (hevc)
-                measure(1920, 1080, tier, 60, true, 150);
-        }
-        measure(1366, 768, 8, 144, true, 65, true);
-        measure(1920, 1080, 14, 60, hevc, 1820);
-        measure(3840, 2160, 30, 60, false, 120);
-        if (hevc)
-            measure(3840, 2160, 30, 60, true, 120);
+        for (int tier : video_bitrates)
+            measure(1920, 1080, tier, 60, 150);
+        measure(1366, 768, 8, 144, 65, true);
+        measure(1920, 1080, 14, 60, 1820);
+        measure(3840, 2160, 30, 60, 120);
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << std::endl;
         return 1;

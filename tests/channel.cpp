@@ -943,6 +943,52 @@ int main(int argc, char** argv) {
         while (Clock::now() < until && received != 2)
             pump();
         check(received == 2, "direct reassembly");
+        // The host sends heartbeats on its UI tick. Simulate one brief
+        // pause while the data channel and both callback threads stay live.
+        const int live_round = number(two.diagnostics(), "round");
+        until = Clock::now() + 4500ms;
+        while (Clock::now() < until) {
+            two.tick();
+            check(two.direct(), "brief host tick delay retired the selected channel");
+            std::this_thread::sleep_for(20ms);
+        }
+        check(one.send(payload) && two.send(reply), "traffic after a delayed heartbeat");
+        until = Clock::now() + 2s;
+        while (Clock::now() < until && received != 4)
+            pump();
+        check(received == 4 && one.direct() && two.direct() &&
+                  number(two.diagnostics(), "round") == live_round,
+              "transient delay must not replace the active path");
+        std::cout << "PASS: delayed UI heartbeat preserved the same path and bidirectional traffic\n";
+        // A pause on a previously live path must show the current failure
+        // and only historical selection, even before another status arrives.
+        one.interrupt();
+        until = Clock::now() + 2s;
+        // The data channel close callback can arrive before the ordered
+        // pause signal. Drain that signal before checking its cause.
+        while (str(two.diagnostics(), "reason") != "stalled" && Clock::now() < until)
+            pump();
+        auto paused = two.diagnostics();
+        std::cout << "pause stage=" << str(paused, "stage") << " from=" << str(paused, "lastStage")
+                  << " reason=" << str(paused, "reason") << std::endl;
+        check(!two.direct() && str(paused, "stage") == "retry" && str(paused, "reason") == "stalled" &&
+                  str(paused, "lastStage") == "direct" && !paused.contains("pairRemote"),
+              "viewer must report the active pause");
+        for (const auto& path : paused.at("paths"))
+            check(!flag(path, "selected"), "a retired path is not selected");
+        wait_paths(true);
+        check(str(one.diagnostics(), "reason").empty() && str(two.diagnostics(), "lastStage").empty(),
+              "a recovered channel must not report a stale failure");
+        check(one.active_round() > live_round &&
+                  one.send_video("Vold", live_round) == Channel::Delivery::lost &&
+                  !one.tell({{"kind", "display"}}, live_round),
+              "discard a late video and display from the retired round");
+        one.interrupt(live_round);
+        check(one.direct() && one.send(payload) && two.send(reply), "ignore a stale ACK timeout");
+        until = Clock::now() + 2s;
+        while (Clock::now() < until && received != 6)
+            pump();
+        check(received == 6 && one.active_round() == two.active_round(), "new path after stale worker");
         two.stop();
         until = Clock::now() + 9s;
         while (Clock::now() < until && one.direct())

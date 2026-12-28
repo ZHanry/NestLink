@@ -238,40 +238,69 @@ def browser(ws):
             send(ws, "allow", enabled=True, locked=True, desktop="locked", lockState=code)
             studio.get_by_text(caption, exact=False).wait_for()
             assert start.is_enabled() == (code == "ready")
+        # An unsupported browser must not ask the host for access.
+        supported = tab.evaluate("canDecodeVideo()")
+        tab.evaluate("""() => {
+          window.originalDecoder = window.VideoDecoder;
+          window.VideoDecoder = {isConfigSupported: async () => ({supported:false})};
+        }""")
+        start.click()
+        tab.locator("#toast").filter(has_text="无法解码 H.265").wait_for()
+        assert tab.evaluate("!waiting && !session && !checkingVideo")
+        tab.evaluate("() => { window.VideoDecoder = window.originalDecoder; }")
+        if not supported:
+            assert os.getenv("NESTLINK_TEST_UI_ONLY") == "1", "HEVC required for the real browser test"
+            print("SKIP: real HEVC decode unavailable. Using a test canvas for UI and signaling only.", flush=True)
+            tab.evaluate("""() => {
+              window.VideoDecoder = class {
+                static async isConfigSupported(c) { return {supported:c.codec.startsWith("hvc1.")}; }
+                constructor({output}) { this.output = output; }
+                configure({codec}) { if (codec !== 'hvc1.1.6.L63.B0') throw Error('unexpected codec'); }
+                decode(chunk) {
+                  const canvas = new OffscreenCanvas(640,360);
+                  this.output(new VideoFrame(canvas, {timestamp:chunk.timestamp}));
+                }
+                close() { this.state = "closed"; }
+              };
+            }""")
+        # A hanging optional stats API must not stall an authenticated RTC heartbeat.
+        assert tab.evaluate("""() => {
+          window.readStats = RTCPeerConnection.prototype.getStats;
+          RTCPeerConnection.prototype.getStats = () => new Promise(() => {});
+          const route = {pc:{}, failed:reason => route.failure = reason};
+          return DirectRoute.prototype.checkPair.call(route) &&
+            !DirectRoute.prototype.checkPair.call(route, {candidateType:'relay'}, {candidateType:'host'}) &&
+            route.failure === 'pair' && !DirectRoute.prototype.checkPair.call(route, {}, {address:'198.18.0.1'});
+        }""")
         start.click()
         sid = receive(ws, "invite")["sid"]
         assert tab.get_by_role("dialog").is_visible()
         send(ws, "answer", sid=sid, accept=True, control=True, nonce=secrets.token_hex(16))
         channel = Channel(identity, host_id, receive(ws, "start"))
         channel.connect(tab, ws)
-        assert (channel.hello["fps"], channel.hello["mbps"]) == (60, 14) and not channel.hello.get("hevc")
+        assert (channel.hello["fps"], channel.hello["mbps"]) == (60, 14)
+        tab.evaluate("() => { RTCPeerConnection.prototype.getStats = window.readStats; }")
         initial_grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False, desktop="console", grant=initial_grant))
-        # A real, self-contained Annex B IDR. Native/browser tests separately
-        # exercise Media Foundation output and predictive frames.
-        image = bytes(tab.evaluate("""async () => {
-          const canvas = new OffscreenCanvas(640, 360);
-          const c = canvas.getContext('2d');
-          c.fillStyle = '#272549';
-          c.fillRect(0, 0, 640, 360);
-          let encoded;
-          const encoder = new VideoEncoder({
-            output(chunk) { encoded = new Uint8Array(chunk.byteLength); chunk.copyTo(encoded); },
-            error(err) { throw err; }
-          });
-          encoder.configure({codec:'avc1.42e01f', width:640, height:360, bitrate:1800000, framerate:30,
-                             latencyMode:'realtime', avc:{format:'annexb'}});
-          const frame = new VideoFrame(canvas, {timestamp:0});
-          encoder.encode(frame, {keyFrame:true});
-          frame.close();
-          await encoder.flush();
-          encoder.close();
-          return Array.from(encoded);
-        }"""))
+        # Synthetic 640x360 HEVC Main IDR from the Windows encoder. No browser encoder required.
+        image = bytes.fromhex(
+            "000000014601100000000140010c01ffff016000000300b0000003000003003f2c0900000001420101016000"
+            "000300b0000003000003003fa005020171f2f2e490a564b8ffc00040005a8000810200000300020000030079"
+            "88000000014401e0f3c04c90000000012801af0bc02b1b77ffffa58a0b0657e5dc202be4d937744803671996"
+            "c25cfb9ad6bda2940bcea4bd0f56f9ae00000300000300000300000300000300000778000003000003000003"
+            "0000030000030000030000030000030000030000030000030000030001eb095405ffd117850fa00000030000"
+            "03000003000003005940"
+        )
 
-        def video(serial, screen):
-            return b"V" + struct.pack(">IBBHH", serial, screen, 1, 640, 360) + image
+        def video(serial, screen, cursor=False):
+            return b"V" + struct.pack(">IBBHH", serial, screen, 5 | (8 if cursor else 0), 640, 360) + image
 
+        assert tab.evaluate("""data => {
+          const bytes = new Uint8Array(data);
+          return hevcUnit(bytes, true) === "hvc1.1.6.L63.B0" && !hevcUnit(bytes, false) &&
+            !hevcUnit(bytes.subarray(0, 20), true) && !hevcUnit(bytes.subarray(94), true) &&
+            !hevcUnit(Uint8Array.of(0,0,1,38,1), true) && !hevcUnit(Uint8Array.of(0,0,1,2,0), false);
+        }""", list(image))
         # Simulate an already-locked, authorized host, then a Windows-verified unlock.
         channel.send(video(1, 0))
         tab.locator("#access").filter(has_text="Windows 登录").wait_for()
@@ -315,7 +344,7 @@ def browser(ws):
               copy = original;
             }
             return panel.includes("控制端 IP203.0.113.71") && panel.includes("被控端 IP2001:db8::73") &&
-                report.includes("144 FPS") && report.includes("原画 30M") &&
+                report.includes("144 FPS") && report.includes("原画 30M") && report.includes("H.265") &&
                 !report.includes("203.0.113.71") && !report.includes("2001:db8::73") &&
                 ["", "host.local", "198.18.0.1", "1.2.3.4:99", "127.0.0.1%2", "::", "::ffff:10.0.0.1",
                  "ff02::1", "01.1.1.1", "0.0.0.0"].every(value => !displayIp(value));
@@ -468,7 +497,7 @@ def browser(ws):
         tab.locator("#cover").wait_for()
         channel.send(dict(kind="rights",control=False,locked=False))
         channel.send(dict(kind="display",count=2,screen=1,first=5))
-        channel.send(video(5, 1))
+        channel.send(video(5, 1, cursor=True))
         for _ in range(20):
             response=channel.event()
             assert not (response["kind"]=="key" and response["key"]==81)
@@ -476,6 +505,26 @@ def browser(ws):
                 break
         else:
             raise AssertionError("unlock resume")
+        # Only the picture, never its letterbox, should hide the local pointer.
+        canvas = tab.locator("#screen")
+        bounds = canvas.bounding_box()
+        x, y = bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
+        tab.mouse.move(x, y)
+        expect(canvas).to_have_css("cursor", "none")
+        tab.mouse.move(x, bounds["y"] + 6)
+        expect(canvas).to_have_css("cursor", "default")
+        tab.mouse.move(x, y)
+        expect(canvas).to_have_css("cursor", "none")
+        channel.send(dict(kind="rights", control=True, locked=False, grant=secrets.token_hex(8), first=6))
+        tab.get_by_text("可操作 · 直连", exact=False).wait_for()
+        expect(canvas).to_have_css("cursor", "none")
+        channel.send(video(6, 1))
+        assert channel.event("seen")["frame"] == 6
+        expect(canvas).to_have_css("cursor", "default")
+        channel.send(dict(kind="rights", control=False, locked=False, first=7))
+        channel.send(video(7, 1, cursor=True))
+        assert channel.event("seen")["frame"] == 7
+        expect(canvas).to_have_css("cursor", "none")
         # Cut the viewer's control link, keep its tab and host running, then require a fresh
         # encrypted proof and another picture on the original session.
         tab.locator("#quality").click()
@@ -495,8 +544,22 @@ def browser(ws):
         channel.send(video(1, 0))
         assert channel.event("seen")["frame"] == 1
         tab.get_by_text("仅查看 · 直连").wait_for()
-        tab.get_by_role("button", name="结束远控").click()
-        receive(ws, "ended")
+        assert tab.locator("#screen").evaluate("c => getComputedStyle(c).cursor") == "default"
+        # Exercise a silent decoder and a legacy marker on an otherwise healthy channel.
+        tab.evaluate("() => { VideoDecoder.prototype.decode = () => {}; }")
+        channel.send(video(2, 0))
+        channel.event("keyframe")
+        assert tab.evaluate("channel.direct && firstFrame && lastFrame === 1")
+        for n in (3, 4):
+            packet = bytearray(video(n, 0))
+            packet[6] = 1
+            channel.send(bytes(packet))
+            if n == 3:
+                channel.event("keyframe")
+        assert receive(ws, "ended")["reason"] == "hevc_decoder"
+        tab.locator("#toast").filter(has_text="无法解码 H.265").wait_for()
+        if supported:
+            print("PASS: real HEVC Main IDR, cursor transitions, missing stats and unsupported errors", flush=True)
         tab.get_by_role("button", name="访问记录").click()
         tab.locator(".audit").first.wait_for()
         tab.keyboard.press("Escape")

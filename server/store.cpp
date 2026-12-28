@@ -61,7 +61,7 @@ Store::Store(const string& path, bool initialize) {
         if (initialize) {
             if (app != 0 || format != 0 || !one("SELECT 1 FROM sqlite_schema LIMIT 1").empty())
                 throw std::runtime_error("Initialization requires an empty database");
-        } else if (app != 0x4e4c4e4b || format != 5) {
+        } else if (app != 0x4e4c4e4b || format != 6) {
             throw std::runtime_error("Unrecognized NestLink database. Use a fresh installation.");
         }
         rows("PRAGMA foreign_keys=ON");
@@ -108,7 +108,7 @@ Store::Store(const string& path, bool initialize) {
           source TEXT NOT NULL CHECK(protocol != 'https' OR source=''),
           revision TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
         PRAGMA application_id=0x4e4c4e4b;
-        PRAGMA user_version=5;
+        PRAGMA user_version=6;
         COMMIT;
     )sql",
                                        nullptr, nullptr, nullptr) != SQLITE_OK)

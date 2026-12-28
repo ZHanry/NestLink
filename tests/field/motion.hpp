@@ -17,10 +17,10 @@ inline std::function<void(Picture&&)> show;
 inline Time capture_start, capture_end;
 inline std::mutex samples_mutex;
 inline std::vector<int> readback_ms, encode_ms;
-inline size_t compressed_bytes{}, keys{}, hardware{}, hevc{}, fallback{};
+inline size_t compressed_bytes{}, keys{}, hardware{}, hevc{}, recovered{};
 inline std::atomic<size_t> nv12{};
 inline int damage{};
-inline bool avc{}, injected{};
+inline bool injected{};
 
 inline int ms(Clock::duration d) {
     return int(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
@@ -42,12 +42,6 @@ inline int percentile(std::vector<int> values, size_t percent) {
 
 inline bool record(string_view& packet) {
     static thread_local string damaged;
-    if (avc && packet.starts_with('J') && packet.find("\"hevc\":true") != string_view::npos) {
-        auto message = parse(packet.substr(1));
-        message["hevc"] = false;
-        damaged = "J" + message.dump();
-        packet = damaged;
-    }
     static const bool trace = GetEnvironmentVariableA("NL_TRACE_MOTION", nullptr, 0);
     static const auto began = Clock::now();
     if (trace && (packet.starts_with('V') ||
@@ -71,8 +65,8 @@ inline bool record(string_view& packet) {
         keys += packet[6] & 1;
         hardware += bool(packet[6] & 2);
         hevc += bool(packet[6] & 4);
-        if (injected && !(packet[6] & 4))
-            ++fallback;
+        if (injected && ((packet[6] & 1) || recovered))
+            ++recovered;
         if (!injected && damage && (packet[6] & 4) && ((packet[6] & 1) == (damage == 1))) {
             // Preserve the outer packet and HEVC flag. Fail validation of
             // just this access unit, through the actual encrypted path.
@@ -160,6 +154,9 @@ bool DesktopSurface::capture(Picture& pic, const RECT&, int limit, bool force, b
     motion::capture_start = Clock::now();
     check(impl->reader.video(impl->texture.Get(), pic, limit, true) == CaptureResult::updated,
           "motion readback");
+    // The production GDI view-only capture tags the frame only after
+    // drawing its system cursor. Simulate that result without OS input.
+    pic.cursor = !local;
     motion::capture_end = Clock::now();
     if (!pic.nv12.empty())
         ++motion::nv12;
@@ -188,8 +185,7 @@ struct ScreenTest {
         }
         extended = mode == "motion-long-4k";
         levels = mode == "motion-5ms-levels-4k";
-        motion::damage = mode == "motion-5ms-fallback" ? 1 : mode == "motion-5ms-fallback-p" ? 2 : 0;
-        motion::avc = mode.starts_with("motion-5ms-avc");
+        motion::damage = mode == "motion-5ms-repair" ? 1 : mode == "motion-5ms-repair-p" ? 2 : 0;
         pause = mode == "motion-pause";
         viewer.window = CreateWindowExW(0, L"STATIC", L"Motion", WS_POPUP, 0, 0, 1600, 948, nullptr,
                                         nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -211,6 +207,10 @@ struct ScreenTest {
     }
 
     unsigned received_width() const { return viewer.picture.width; }
+
+    bool embedded_pointer() const { return viewer.picture.cursor; }
+
+    bool local_pointer() const { return viewer.pointer_icon({800, 450}) != nullptr; }
 
     void paint() {
         if (!std::exchange(pending, false))
@@ -314,10 +314,9 @@ struct ScreenTest {
                   motion::input_ms.size() == latest_frame && visual_ms.size() > 12,
               "incomplete motion stream");
         std::lock_guard lock(motion::samples_mutex);
-        if (motion::avc)
-            check(!motion::hevc, "sent HEVC without current capability");
-        if (motion::damage && motion::hevc)
-            check(motion::injected && motion::fallback >= 4, "unable to fall back to AVC");
+        check(motion::hevc == motion::encode_ms.size(), "non-HEVC frame in stream");
+        if (motion::damage)
+            check(motion::injected && motion::recovered >= 4, "missing recovery IDR and HEVC continuation");
         std::cout << "motion " << motion::width << "x" << motion::height
                   << " network_rtt=" << utf8(host.quality().at(0).second)
                   << " elapsed_ms=" << motion::ms(end - start) << " submitted=" << visual_ms.size()
@@ -326,10 +325,11 @@ struct ScreenTest {
                   << motion::percentile(motion::input_ms, 95)
                   << " marker_p50_p95_ms=" << motion::percentile(visual_ms, 50) << "/"
                   << motion::percentile(visual_ms, 95) << " gap_p95_max_ms=" << motion::percentile(gaps, 95)
-                  << "/" << motion::percentile(gaps, 100)
-                  << " received=" << viewer.picture.width << "x" << viewer.picture.height
-                  << " frames=" << motion::encode_ms.size() << " keys=" << motion::keys
-                  << " gpu=" << motion::hardware << " hevc=" << motion::hevc << " nv12=" << motion::nv12.load() << " recovered=" << motion::fallback << " bytes=" << motion::compressed_bytes
+                  << "/" << motion::percentile(gaps, 100) << " received=" << viewer.picture.width << "x"
+                  << viewer.picture.height << " frames=" << motion::encode_ms.size()
+                  << " keys=" << motion::keys << " gpu=" << motion::hardware << " hevc=" << motion::hevc
+                  << " nv12=" << motion::nv12.load() << " recovered=" << motion::recovered
+                  << " bytes=" << motion::compressed_bytes
                   << " readback_ms=" << motion::percentile(motion::readback_ms, 50) << "/"
                   << motion::percentile(motion::readback_ms, 95)
                   << " encode_ms=" << motion::percentile(motion::encode_ms, 50) << "/"

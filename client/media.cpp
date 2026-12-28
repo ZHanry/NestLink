@@ -9,6 +9,7 @@ class DesktopCapture {
     TextureReader reader;
     bool readable{};
     bool have_frame{};
+    bool separate_pointer{};
 
 public:
     explicit DesktopCapture(const RECT& area) {
@@ -50,8 +51,8 @@ public:
         ComPtr<IDXGIResource> resource;
         auto result = source->AcquireNextFrame(0, &info, &resource);
         const auto size = capture_size(area.right - area.left, area.bottom - area.top, limit);
-        const bool cached = have_frame && local_pointer && picture.width == UINT(size.cx) &&
-                            picture.height == UINT(size.cy);
+        const bool cached = have_frame && local_pointer && !picture.cursor &&
+                            picture.width == UINT(size.cx) && picture.height == UINT(size.cy);
         if (result == DXGI_ERROR_WAIT_TIMEOUT && !force)
             return CaptureResult::unchanged;
         if (result == DXGI_ERROR_WAIT_TIMEOUT) {
@@ -71,6 +72,23 @@ public:
 
             ~Release() { output->ReleaseFrame(); }
         } release{source.Get()};
+
+        // DXGI only updates PointerPosition on a mouse event. A visible
+        // system pointer with no separate DXGI overlay may be part of the
+        // desktop pixels. Capture without it via GDI on those drivers.
+        if (info.LastMouseUpdateTime.QuadPart)
+            separate_pointer = info.PointerPosition.Visible;
+        if (local_pointer && !separate_pointer) {
+            CURSORINFO pointer{sizeof(CURSORINFO)};
+            // A cursor can straddle two displays with its hotspot outside this one.
+            RECT margin = area;
+            InflateRect(&margin, GetSystemMetrics(SM_CXCURSOR), GetSystemMetrics(SM_CYCURSOR));
+            if (!GetCursorInfo(&pointer) ||
+                ((pointer.flags & CURSOR_SHOWING) && PtInRect(&margin, pointer.ptScreenPos))) {
+                have_frame = false;
+                return CaptureResult::fallback;
+            }
+        }
 
         // Pointer-only notifications carry no changed screen pixels.
         // The controlling viewer already draws its own pointer. View-only
@@ -147,24 +165,33 @@ struct Surface {
         SetBrushOrgEx(memory, 0, 0, nullptr);
     }
 
-    void cursor(int source_width, int source_height, const RECT& area) {
+    bool cursor(int source_width, int source_height, const RECT& area) {
         CURSORINFO current{sizeof(CURSORINFO)};
-        if (!GetCursorInfo(&current) || !(current.flags & CURSOR_SHOWING))
-            return;
+        if (!GetCursorInfo(&current) || !(current.flags & CURSOR_SHOWING) ||
+            !PtInRect(&area, current.ptScreenPos))
+            return false;
         ICONINFO icon{};
         if (!GetIconInfo(current.hCursor, &icon))
-            return;
+            return false;
         int x = MulDiv(current.ptScreenPos.x - area.left - static_cast<int>(icon.xHotspot), width,
                        source_width);
         int y = MulDiv(current.ptScreenPos.y - area.top - static_cast<int>(icon.yHotspot), height,
                        source_height);
-        DrawIconEx(memory, x, y, current.hCursor,
-                   MulDiv(GetSystemMetrics(SM_CXCURSOR), width, source_width),
-                   MulDiv(GetSystemMetrics(SM_CYCURSOR), height, source_height), 0, nullptr, DI_NORMAL);
+        // The hotspot and bitmap must use the same source DPI. A monochrome
+        // cursor stores both AND and XOR planes in its double-height mask.
+        BITMAP bitmap{};
+        const bool sized = GetObjectW(icon.hbmColor ? icon.hbmColor : icon.hbmMask, sizeof(bitmap),
+                                      &bitmap) == sizeof(bitmap);
+        const int w = sized ? bitmap.bmWidth : GetSystemMetrics(SM_CXCURSOR);
+        const int h = sized ? bitmap.bmHeight / (icon.hbmColor ? 1 : 2) : GetSystemMetrics(SM_CYCURSOR);
+        const bool drawn =
+            DrawIconEx(memory, x, y, current.hCursor, std::max(1, MulDiv(w, width, source_width)),
+                       std::max(1, MulDiv(h, height, source_height)), 0, nullptr, DI_NORMAL) != FALSE;
         if (icon.hbmMask)
             DeleteObject(icon.hbmMask);
         if (icon.hbmColor)
             DeleteObject(icon.hbmColor);
+        return drawn;
     }
 
     bool capture(Picture& picture, int limit, bool force, const RECT& area, bool with_cursor) {
@@ -187,15 +214,15 @@ struct Surface {
                       : StretchBlt(memory, 0, 0, width, height, screen.dc, area.left, area.top, w, h,
                                    SRCCOPY | CAPTUREBLT);
         check(ok != FALSE, "capture");
-        if (with_cursor)
-            cursor(w, h, area);
+        const bool drawn = with_cursor && cursor(w, h, area);
         GdiFlush();
         size_t bytes = size_t(width) * height * 4;
-        if (!force && picture.width == width && picture.height == height && picture.bgra.size() == bytes &&
-            memcmp(picture.bgra.data(), pixels, bytes) == 0)
+        if (!force && picture.cursor == drawn && picture.width == width && picture.height == height &&
+            picture.bgra.size() == bytes && memcmp(picture.bgra.data(), pixels, bytes) == 0)
             return false;
         picture.width = width;
         picture.height = height;
+        picture.cursor = drawn;
         picture.nv12.clear();
         picture.bgra.assign(pixels, pixels + bytes);
         return true;
@@ -233,7 +260,7 @@ void console_frames(Pipe& pipe) {
             check(pipe.send("same"), "pipe");
             continue;
         }
-        Json header{{"width", previous.width}, {"height", previous.height}};
+        Json header{{"width", previous.width}, {"height", previous.height}, {"cursor", previous.cursor}};
         check(pipe.send(header.dump()) &&
                   pipe.send(string_view(reinterpret_cast<const char*>(previous.bgra.data()),
                                         previous.bgra.size())),
@@ -325,6 +352,8 @@ bool DesktopSurface::capture(Picture& picture, const RECT& area, int limit, bool
         const auto result = impl->desktop->next(picture, area, limit, force, local_pointer);
         if (result != CaptureResult::fallback) {
             method = CaptureMethod::duplication;
+            if (result == CaptureResult::updated)
+                picture.cursor = false;
             return result == CaptureResult::updated;
         }
     }

@@ -40,6 +40,7 @@ function showHistory(entries) {
   if (!Array.isArray(entries) || session) return;
   const box = element("div");
   const reasons = {pending: "等待确认", denied: "已拒绝", timeout: "超时", closed: "已结束",
+    hevc_encoder: "被控端无法编码 H.265", hevc_decoder: "控制端无法解码 H.265",
     connected: "已连接", revoked: "已撤销", disabled: "已暂停", restart: "服务重启", disconnect: "断开"};
   const time = n => new Date(n * 1000).toLocaleString();
   if (!entries.length) box.append(element("p", "没有更多访问记录"));
@@ -57,10 +58,28 @@ function showHistory(entries) {
   modal("远控访问记录", box, actions);
 }
 
-function ask(d) {
-  if (!ready || session || waiting) return;
-  if (!window.VideoDecoder || !window.EncodedVideoChunk) {
-    toast("此浏览器不支持 H.264 视频解码，请使用新版 Edge 或 Chrome。");
+let checkingVideo;
+async function canDecodeVideo() {
+  if (!window.VideoDecoder?.isConfigSupported || !window.EncodedVideoChunk) return false;
+  try {
+    const support = await VideoDecoder.isConfigSupported({
+      codec: "hvc1.1.6.L93.B0", codedWidth: 1280, codedHeight: 720, optimizeForLatency: true
+    });
+    return support.supported;
+  } catch { return false; }
+}
+
+async function ask(d) {
+  if (!ready || session || waiting || checkingVideo) return;
+  const request = checkingVideo = {socket};
+  modal("正在连接", "正在检查 H.265 解码支持…", [button("取消请求", end)], end);
+  const supported = await canDecodeVideo();
+  if (checkingVideo !== request) return;
+  checkingVideo = null;
+  hideModal();
+  if (!ready || request.socket !== socket || session || waiting) return;
+  if (!supported) {
+    toast(message("hevc_decoder"));
     return;
   }
   challenge = nonce();
@@ -90,6 +109,7 @@ function waitingFor(j) {
 
 function cover(message) {
   firstFrame = false;
+  showFrameCursor(false);
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
   $("cover").textContent = message;
   $("cover").hidden = false;
@@ -274,61 +294,116 @@ async function remoteData(current, data) {
   }
 }
 
-// Each packet is one H.264 Annex B access unit. A transport change must never
-// blank the last good frame. Missing references are repaired with a fresh IDR.
+// The first 13 RBSP bytes of a Main SPS contain profile_tier_level.
+// WebCodecs takes the RFC 6381 string and in-band Annex B parameter sets.
+function hevcCodec(bytes, start) {
+  const sps = [];
+  for (let i = start; sps.length < 13 && i < bytes.length; ++i) {
+    if (i >= start + 2 && !bytes[i-1] && !bytes[i-2]) {
+      if (bytes[i] <= 2) return;
+      if (bytes[i] === 3) continue; // emulation prevention
+    }
+    sps.push(bytes[i]);
+  }
+  if (sps.length !== 13) return;
+  const space = ["", "A", "B", "C"][sps[1] >> 6];
+  let compatibility = 0;
+  for (let i = 5; i >= 2; --i)
+    for (let bit = 0; bit < 8; ++bit)
+      compatibility = (compatibility << 1) | ((sps[i] >> bit) & 1);
+  const tier = sps[1] & 32 ? "H" : "L";
+  const constraints = sps.slice(6, 12);
+  while (constraints.at(-1) === 0) constraints.pop();
+  return "hvc1." + space + (sps[1] & 31) + "." + (compatibility >>> 0).toString(16).toUpperCase() +
+    "." + tier + sps[12] + constraints.map(b => "." + b.toString(16).padStart(2, "0").toUpperCase()).join("");
+}
+
+// One HEVC access unit per packet. An IDR must start a new decoder by itself.
+function hevcUnit(bytes, key) {
+  let vps = false, codec, pps = false, idr = false, delta = false;
+  for (let i = 0; i + 2 < bytes.length; ++i) {
+    if (bytes[i] || bytes[i+1] || bytes[i+2] !== 1) continue;
+    i += 3;
+    if (i + 1 >= bytes.length || (bytes[i] & 128) || !(bytes[i+1] & 7)) return;
+    const kind = bytes[i] >> 1;
+    if (kind === 32) vps = true;
+    if (kind === 33) {
+      codec = hevcCodec(bytes, i + 2);
+      if (!codec) return;
+    }
+    if (kind === 34) pps = true;
+    if (kind === 19 || kind === 20) idr = true;
+    if (kind <= 9) delta = true;
+  }
+  return key ? vps && pps && idr && !delta && codec : delta && !idr && !vps && !pps && !codec;
+}
+
 class RemoteVideo {
   constructor(owner) {
     this.owner = owner;
-    this.serial = this.failures = 0;
+    this.serial = this.failures = this.decodeFailures = this.goodDeltas = 0;
+    this.pending = new Map();
     this.requestAfter = 0;
+    this.repeat = 500;
   }
 
   reset() {
+    clearTimeout(this.retry);
+    clearTimeout(this.watchdog);
+    this.pending.clear();
     if (this.decoder?.state !== "closed") this.decoder?.close();
     this.decoder = null;
     this.serial = 0;
   }
 
+  active() {
+    return this.owner === channel && this.owner.video === this && this.owner.direct && !locked && !recovering;
+  }
+
   repair(failed = false) {
     this.reset();
-    if (this.owner !== channel || locked || recovering) return;
+    if (!this.active()) return;
     if (failed) {
-      this.software = true;
-      if (++this.failures >= 3) {
-        end();
-        toast("无法解码 H.264 视频，请使用支持视频解码的新版 Edge 或 Chrome。");
+      this.goodDeltas = 0;
+      if (++this.failures >= 3 || ++this.decodeFailures >= 5) {
+        end("hevc_decoder");
+        toast(message("hevc_decoder"));
         return;
       }
     }
-    if (performance.now() >= this.requestAfter) {
-      this.requestAfter = performance.now() + 500;
+    // A quiet desktop may never send another frame if the request is throttled.
+    const now = performance.now();
+    if (now >= this.requestAfter) {
+      this.requestAfter = now + this.repeat;
+      this.repeat = Math.min(this.repeat * 2, 2000);
       this.owner.tell({kind: "keyframe"});
     }
+    this.retry = setTimeout(() => this.repair(), this.requestAfter - now);
+  }
+
+  waitForOutput(decoder) {
+    clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => {
+      if (this.decoder === decoder && this.active() && this.pending.size)
+        this.repair(!document.hidden);
+    }, 3000);
   }
 
   push(packet) {
     if (packet.length <= 11) return this.repair(true);
     const header = new DataView(packet.buffer, packet.byteOffset, 11);
-    const serial = header.getUint32(1), screen = packet[5], key = Boolean(packet[6] & 1);
+    const serial = header.getUint32(1), screen = packet[5], flags = packet[6], key = Boolean(flags & 1);
     const w = header.getUint16(7), h = header.getUint16(9);
-    if (!serial || serial > 2147483647 || screen >= 16 || packet[6] > 3 || !w || !h ||
+    if (!serial || serial > 2147483647 || screen >= 16 || (flags & 0xf4) !== 4 || w < 2 || h < 2 ||
         w % 2 || h % 2 || w > 3840 || h > 3840 || w * h > 8294400) return this.repair(true);
     if (serial <= lastFrame || serial <= this.serial) return;
     const gap = serial !== this.serial + 1 || this.screen !== screen || this.width !== w || this.height !== h;
-    if (!key && (gap || !this.decoder || this.decoder.decodeQueueSize >= 16)) return this.repair();
+    if (!key && (gap || !this.decoder || this.pending.size >= 16)) return this.repair();
     const bytes = packet.subarray(11);
-    let codec;
-    if (key) {
-      for (let i = 0; i + 6 < bytes.length; ++i) {
-        if (bytes[i] === 0 && bytes[i+1] === 0 && bytes[i+2] === 1 && (bytes[i+3] & 31) === 7) {
-          codec = "avc1." + hex(bytes.slice(i+4, i+7));
-          break;
-        }
-      }
-      if (!codec) return this.repair(true);
-    }
+    const codec = hevcUnit(bytes, key);
+    if (!codec) return this.repair(true);
     try {
-      if (key && (!this.decoder || gap || codec !== this.codec || this.decoder.decodeQueueSize >= 4)) {
+      if (key && (!this.decoder || gap || codec !== this.codec || this.pending.size >= 4)) {
         this.reset();
         this.width = w;
         this.height = h;
@@ -337,33 +412,45 @@ class RemoteVideo {
         const decoder = this.decoder = new VideoDecoder({
           output: frame => {
             try {
-              if (this.decoder !== decoder || this.owner !== channel || locked || recovering) return;
+              if (this.decoder !== decoder || !this.active()) return;
               const id = Math.round(frame.timestamp / 33333);
-              if (id <= lastFrame || id > this.serial) return;
+              const shown = this.pending.get(id);
+              for (const n of this.pending.keys()) if (n <= id) this.pending.delete(n);
+              if (!this.pending.size) clearTimeout(this.watchdog);
+              else this.waitForOutput(decoder);
+              if (!shown || id <= lastFrame) return;
               if (frame.displayWidth !== w || frame.displayHeight !== h) return this.repair(true);
-              if (screenCanvas.width !== w || screenCanvas.height !== h) {
+              const resized = screenCanvas.width !== w || screenCanvas.height !== h;
+              if (resized) {
                 screenCanvas.width = w;
                 screenCanvas.height = h;
               }
               context.drawImage(frame, 0, 0, w, h);
               this.failures = 0;
+              this.repeat = 500;
+              if (!(shown & 1) && ++this.goodDeltas >= 30) this.decodeFailures = 0;
+              this.hardware = Boolean(shown & 2);
               this.owner.frames++;
               firstFrame = true;
               monitor = screen;
               lastFrame = id;
               $("cover").hidden = true;
+              showFrameCursor(Boolean(shown & 8), resized);
               $("frame-status").textContent = w + " × " + h;
               this.owner.tell({kind: "seen", frame: id});
             } catch { this.repair(true); }
             finally { frame.close(); }
           },
-          error: () => { if (this.decoder === decoder) this.repair(true); }
+          error: error => {
+            // A background tab can lose the decoder to resource pressure.
+            if (this.decoder === decoder) this.repair(error.name !== "QuotaExceededError");
+          }
         });
-        decoder.configure({codec, codedWidth: w, codedHeight: h, optimizeForLatency: true,
-          hardwareAcceleration: this.software ? "prefer-software" : "no-preference"});
+        decoder.configure({codec, codedWidth: w, codedHeight: h, optimizeForLatency: true});
       }
-      this.hardware = Boolean(packet[6] & 2);
       this.serial = serial;
+      if (!this.pending.size) this.waitForOutput(this.decoder);
+      this.pending.set(serial, flags);
       this.decoder.decode(new EncodedVideoChunk({
         type: key ? "key" : "delta", timestamp: serial * 33333, data: bytes
       }));
@@ -371,8 +458,8 @@ class RemoteVideo {
   }
 }
 
-function end() {
-  if (session) send("end", {sid: session});
+function end(reason) {
+  if (session) send("end", {sid: session, reason: reason === "hevc_decoder" ? reason : undefined});
   closeViewer();
 }
 function closeViewer() {
@@ -383,7 +470,9 @@ function closeViewer() {
   clearTimeout(resumeDeadline);
   channel?.close();
   channel = host = null;
-  if (waiting) hideModal();
+  if (waiting || checkingVideo) hideModal();
+  checkingVideo = null;
+  showFrameCursor(false);
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $("viewer").hidden = true;
   syncFullscreen();
@@ -398,13 +487,35 @@ function input(kind, args = {}) {
   if (channel?.direct && control && !locked && session && !waiting && firstFrame && inputGrant)
     channel?.tell({kind, screen: monitor, grant: inputGrant, sequence: ++inputSequence, ...args});
 }
-function point(event) {
+// Only hide the local pointer over pixels that contain the remote pointer.
+// Changing permissions alone does not change the last picture on screen.
+let frameCursor = false, pointerPosition;
+function updateCursor() {
+  const hide = frameCursor && pointerPosition && point(pointerPosition, true);
+  screenCanvas.style.cursor = hide ? "none" : "";
+}
+function showFrameCursor(embedded, resized = false) {
+  if (embedded === frameCursor && !resized) return;
+  frameCursor = embedded;
+  updateCursor();
+}
+function trackPointer(event) {
+  if (!event.isPrimary || event.pointerType === "touch") return;
+  pointerPosition = event.type === "pointerleave" ? null : event;
+  if (frameCursor) updateCursor();
+}
+for (const type of ["pointerenter", "pointermove", "pointerleave"])
+  screenCanvas.addEventListener(type, trackPointer);
+new ResizeObserver(updateCursor).observe(screenCanvas);
+
+function point(event, strict = false) {
   const r = screenCanvas.getBoundingClientRect();
   const fit = Math.min(r.width / screenCanvas.width, r.height / screenCanvas.height);
   const w = screenCanvas.width * fit, h = screenCanvas.height * fit;
   const x = event.clientX - r.left - (r.width - w) / 2;
   const y = event.clientY - r.top - (r.height - h) / 2;
-  if ((!w || !h) || (!screenCanvas.hasPointerCapture(event.pointerId) && (x < 0 || y < 0 || x > w || y > h))) return;
+  if ((!w || !h) || ((strict || !screenCanvas.hasPointerCapture(event.pointerId)) &&
+      (x < 0 || y < 0 || x >= w || y >= h))) return;
   const scale = (v) => Math.round(Math.max(0, Math.min(1, v)) * 65535);
   return { x: scale(x / w), y: scale(y / h) };
 }
@@ -461,8 +572,9 @@ const iceStages = {
 };
 const iceReasons = {
   ice: "ICE 未找到可用路径", sdp: "连接描述无效", candidate: "候选不可用", channel: "数据通道中断",
-  heartbeat: "心跳超时", quality: "持续高延时", stalled: "发送积压或帧回执超时",
-  network: "网络或策略变更", unsupported: "浏览器不支持直连", pair: "未确认选中候选对",
+  heartbeat: "心跳超时", quality: "持续高延时", stalled: "直连数据传输中断",
+  queue: "直连发送队列已满", send: "直连数据发送失败", ack: "视频帧回执超时",
+  network: "网络或策略变更", unsupported: "浏览器不支持直连", pair: "选中候选对不可用",
   interface: "所选网卡不可用", family: "两端没有共用的地址类型", timeout: "协商超时", signaling: "等待应答超时"
 };
 const networkTypes = {wifi: "WLAN", ethernet: "有线", virtual: "虚拟网卡", tun: "TUN",
@@ -500,15 +612,15 @@ function connectionQuality(link) {
       : direct || ["retry", "failed"].includes(link.stage) ? "未完成" : "探测中";
     return name + " " + time;
   }).join(" / ") || "—";
-  const last = label(iceStages, info.lastStage, "");
+  const last = label(iceStages, link.reason ? link.lastStage : info.lastStage, "");
   const cause = label(iceReasons, link.reason || info.reason, "无");
   const failure = last && link.stage !== "disabled" && cause !== "无" ? last + " → " + cause : cause;
   const metrics = [
-    ["网络往返", number(info.rtt, " ms")], ["帧往返", number(info.frameMs, " ms")],
-    ["帧率", number(link.fps, " FPS")], ["接收带宽", link.kbps >= 1000 ?
+    ["网络往返", direct ? number(info.rtt, " ms") : "—"], ["帧往返", direct ? number(info.frameMs, " ms") : "—"],
+    ["帧率", direct ? number(link.fps, " FPS") : "—"], ["接收带宽", !direct ? "—" : link.kbps >= 1000 ?
       number(link.kbps / 1000, " Mbps") : number(link.kbps, " Kbps")],
-    ["心跳丢失率", info.loss >= 0 ? number(info.loss / 10, "%", 100) : "—"],
-    ["抖动", number(info.jitter, " ms")]
+    ["心跳丢失率", direct && info.loss >= 0 ? number(info.loss / 10, "%", 100) : "—"],
+    ["抖动", direct ? number(info.jitter, " ms") : "—"]
   ];
   const details = [
     ["协商进度", label(iceStages, link.stage)],
@@ -521,7 +633,7 @@ function connectionQuality(link) {
       number(p?.received, "", 48)).join(" · ") || "—"],
     ["控制端候选添加", route ? number(route.added, "", 48) + "/" + number(route.received, "", 48) : "—"],
     ["控制端 ICE 请求 / 响应", number(route?.checks, "", 4096) + " / " + number(route?.responses, "", 4096)],
-    ["被控端路径", (Array.isArray(info.paths) ? info.paths.slice(0, 3) : []).map(p =>
+    [direct ? "被控端路径" : "被控端路径记录", (Array.isArray(info.paths) ? info.paths.slice(0, 3) : []).map(p =>
       label(networkTypes, p?.interface) + (p?.bound === true ? " 已绑定" : "") +
       (p?.numeric === true ? " 数字 STUN" : "") + " " +
       (p?.open === true && p?.nominated === true ? "已提名并打开" :
@@ -532,9 +644,9 @@ function connectionQuality(link) {
     ["传输画面", (link.video?.width ? link.video.width + " × " + link.video.height + " · " : "") +
       (qualityNames.has(link.mbps) ? qualityNames.get(link.mbps) + " " + link.mbps + "M · " : "") +
       "上限 " + number(link.targetFps, " FPS", 144)],
-    ["视频编码", link.video ? (link.video.hardware ? "H.264 · 硬件" : "H.264 · 软件") : "—"],
-    ["视频解码", link.video ? (link.video.software ? "WebCodecs · 优先软件" : "WebCodecs · 自动") : "—"],
-    ["屏幕采集", info.capture === "duplication" ? "DXGI 桌面复制" :
+    ["视频编码", link.video?.hardware === undefined ? "—" : (link.video.hardware ? "H.265 · 硬件" : "H.265 · 软件")],
+    ["视频解码", link.video?.decoder ? "H.265 · WebCodecs" : "—"],
+    ["屏幕采集", !direct ? "—" : info.capture === "duplication" ? "DXGI 桌面复制" :
       info.capture === "dxgi" ? "GDI · DXGI 变化检测" : info.capture === "gdi" ? "GDI" : "—"]
   ];
   const extra = [];
@@ -555,13 +667,13 @@ function connectionQuality(link) {
         (p.checkFromStun === true ? " · 对端检查收到来自 STUN 服务地址的回复，已忽略" : "") +
         (p.afterPeer === 1 ? " · 获悉对端检查映射后仍向映射发送" : "") +
         (p.sameExit === 1 ? " · 映射地址相同" : "") + (p.nearby === true ? " · 存在相同网段，未确认局域网互通" : "") : "";
-      extra.push([side + "路径 " + (p.slot + 1),
+      extra.push([side + (!direct && ["retry", "failed"].includes(link.stage) ? "上次路径 " : "路径 ") + (p.slot + 1),
         bind + " · 本端 IPv4/IPv6 " + n("local4") + "/" + n("local6") + " · 公网 IPv6 " + n("global6") +
         " · 对端 " + n("remote4") + "/" + n("remote6") + " · 跳过 " + n("skipped") +
         " · 检查尝试/收到请求/收到响应 " + n("checks", 4096) + "/" + n("requests", 4096) + "/" +
         n("responses", 4096) + " · 通过 " + n("succeeded", 4096) + socket +
         (p.aligned === true ? " · 已协调发起检查" : "") +
-        (p.nominated === true ? " · 已提名" : " · 未提名") + (p.open === true ? " · 已打开" : " · 未打开") + (p.selected === true ? " · 已选用" : "")]);
+        (p.nominated === true ? " · 已提名" : " · 未提名") + (p.open === true ? " · 已打开" : " · 未打开") + (direct && p.selected === true ? " · 已选用" : p.wasSelected || p.selected ? " · 曾选用" : "")]);
     }
   };
   describe(link.pathStats(), "控制端");

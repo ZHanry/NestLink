@@ -12,7 +12,7 @@ enum class Status { signed_out, signing_in, connecting, online, offline };
 enum class CallState { idle, requesting, waiting, invited, accepting, hosting, viewing, recovering };
 using QualityRows = std::vector<std::pair<wstring, wstring>>;
 QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase,
-                         bool copy = false);
+                         bool copy, bool as_host);
 
 class Runtime {
     HWND window{};
@@ -61,7 +61,8 @@ class Runtime {
     std::atomic<std::shared_ptr<Playback>> playback;
     void play_video(const std::shared_ptr<Playback>& video, uint64_t epoch);
     std::atomic<uint64_t> media_epoch{}, path_epoch{};
-    bool as_host{}, verified{}, resumed{}, direct_path{};
+    bool as_host{}, verified{}, resumed{};
+    int direct_round{};
     string local_desktop, last_phase;
 
     bool blocked() const { return !local_desktop.empty(); }
@@ -77,7 +78,7 @@ class Runtime {
     int last_frame{};
     int received_frames{}, frame_rate{}, kbps{};
     size_t video_bytes{};
-    bool hardware_video{}, hevc_video{}, hevc_available{};
+    bool hardware_video{};
     int preferred_fps{default_video_rate}, preferred_mbps{default_video_mbps};
     int video_width{}, video_height{};
     string observed_ip;
@@ -144,7 +145,7 @@ public:
     string peer_id, peer_key, peer_user, assist_code, desktop;
     int screen{}, screen_count{1};
 
-    bool direct() const { return direct_path; }
+    bool direct() const { return direct_round != 0; }
 
     QualityRows quality(bool copy = false) const;
     wstring route_label() const;
@@ -201,7 +202,7 @@ public:
     void reconnect();
     void ask(const string& id, const string& code = {});
     void answer(bool allow, bool operate = true);
-    void end();
+    void end(const string& reason = {});
     void allow(bool enabled);
     void input(Json event);
     void join(int id, const string& name = {});

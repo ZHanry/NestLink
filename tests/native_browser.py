@@ -13,21 +13,25 @@ HOST = "console.localhost"
 PORT = os.getenv("NESTLINK_TEST_HTTPS", "19242")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe")
+parser.add_argument("--slow-idr", action="store_true", help="pace a large HEVC IDR and transfers over mapped UDP")
 parser.add_argument("--full-size", action="store_true", help="transfer 128 MiB in each direction")
 parser.add_argument("--interrupt", action="store_true", help="close the active WebRTC path before input")
 parser.add_argument("--heartbeat", action="store_true", help="drop direct heartbeat echoes on an open path")
-parser.add_argument("--slow", action="store_true", help="delay direct heartbeat echoes by 1.3 s")
+parser.add_argument("--slow", action="store_true", help="delay direct heartbeat echoes by 4.5 s")
 parser.add_argument("--restore", action="store_true", help="allow UDP after the first failed ICE round")
 parser.add_argument("--multipath", action="store_true", help="race local hardware with the system path")
 parser.add_argument("--late-offer", action="store_true", help="fail the first path before accepting the next")
 parser.add_argument("--pinned", action="store_true", help="use only one explicitly allowed physical interface")
 parser.add_argument("--blocked", action="store_true", help="force an empty browser UDP candidate set")
 parser.add_argument("--late", action="store_true", help="delay trickled candidates past four seconds")
-parser.add_argument("--motion", action="store_true", help="drop a delta in a continuous H.264 sequence")
+parser.add_argument("--motion", action="store_true", help="drop a delta in a continuous H.265 sequence")
 parser.add_argument("--mapped", action="store_true", help="exchange only mapped, translated loopback UDP candidates")
 parser.add_argument("--third-round", action="store_true", help="with --mapped, allow UDP only for the final attempt")
 parser.add_argument("--missing-go", action="store_true", help="like --third-round, but drop the host's 'go'")
 args = parser.parse_args()
+if args.slow_idr:
+    assert not (args.motion or args.full_size or args.interrupt or args.heartbeat)
+    args.mapped = True
 assert sum([args.slow, args.heartbeat, args.interrupt]) <= 1
 args.interrupt = args.interrupt or args.heartbeat
 args.third_round = args.third_round or args.missing_go
@@ -44,6 +48,7 @@ assert not args.third_round or (args.mapped and not (
 env = {**os.environ, "NESTLINK_SYNTHETIC_HOST": "1", "NESTLINK_TEST_FULL_FILE": "1" if full else "0",
        "NESTLINK_TEST_MULTIPATH": "1" if args.multipath else "0",
        "NESTLINK_TEST_PINNED": "1" if args.pinned else "0",
+       "NESTLINK_TEST_SLOW_IDR": "1" if args.slow_idr else "0",
        "NESTLINK_TEST_MOTION": "1" if args.motion else "0",
        "NESTLINK_TEST_SWITCHING": "1" if args.motion and args.interrupt else "0",
        "NESTLINK_TEST_BLOCKED": "1" if no_direct else "0"}
@@ -130,7 +135,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
     }""")
     if args.mapped:
         from mapped import translated_ports
-        mapped = cleanup.enter_context(translated_ports())
+        mapped = cleanup.enter_context(translated_ports(bytes_per_second=135000 if args.slow_idr else 0))
         if args.blocked or args.restore or args.third_round:
             mapped.block_peers.set()
         env["NESTLINK_TEST_MAPPING_PORT"] = str(mapped.port)
@@ -234,7 +239,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 assert "未收到 UDP 回应" in page.locator("#cover").text_content()
                 page.locator("#quality-copy").click()
                 summary = page.evaluate("window.copied")
-                assert "检查尝试/收到请求/收到响应" in summary and "被控端路径 1" in summary
+                assert "检查尝试/收到请求/收到响应" in summary and "被控端上次路径 1" in summary
                 assert "系统接受/发往映射" in summary and "本地端口一致" in summary
                 assert "127.0.0.1" not in summary and "candidate:" not in summary
                 print("PASS: STUN worked on both sides, native checks and browser checks had no peer replies", flush=True)
@@ -287,7 +292,10 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             if args.late:
                 page.wait_for_timeout(4100)
                 assert page.evaluate("lastFrame === 0 && !channel.direct")
-            wait_until(page, "lastFrame === 2 && channel?.direct && channel.info.direct")
+            wait_until(page, "lastFrame === 2 && channel?.direct && channel.info.direct", 28 if args.slow_idr else 15)
+            if args.slow_idr:
+                assert page.evaluate("channel.generation === 1 && channel.active.receipts > 0")
+                print("PASS: slow HEVC IDR preserved the initial browser connection", flush=True)
             assert page.evaluate("""channel.active.received > 0 && channel.active.generated > 0 &&
                 !!channel.active.pairLocal && !!channel.active.pairRemote &&
                 !!channel.info.pairLocal && !!channel.info.pairRemote && firstFrame && !!inputGrant""")
@@ -308,7 +316,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 assert page.evaluate("""channel.info.paths.length >= 2 && channel.info.paths.some(p => p.bound)
                   && channel.info.paths.some(p => !p.bound) && channel.info.paths.filter(p => p.selected).length === 1""")
             print("Selected path", page.evaluate("channel.info.interface"), "LAN", page.evaluate("channel.info.lan"))
-            print("PASS: trickled ICE, two selected pairs and direct-only H.264", flush=True)
+            print("PASS: trickled ICE, two selected pairs and direct-only H.265", flush=True)
         page.locator("#quality").click()
         panel = page.locator("#quality-panel")
         panel.wait_for()
@@ -319,7 +327,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
         assert "候选" in panel.inner_text()
         page.locator("#quality-copy").click()
         summary = page.evaluate("window.copied")
-        assert "NestLink " in summary and "H.264" in summary and "WebCodecs" in summary
+        assert "NestLink " in summary and "H.265" in summary and "WebCodecs" in summary
         assert "检查尝试/收到请求/收到响应" in summary and "被控端路径 " in summary and "控制端路径 " in summary
         for private in [HOST, "Native-Synthetic", "127.0.0.1", "candidate:", "a=ice-", "admin",
                         page.evaluate("session"), page.evaluate("inputGrant"), page.evaluate("host.id")]:
@@ -335,7 +343,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
         page.locator("#quality-close").click()
         if (args.interrupt or args.slow) and not args.motion:
             old_grant = page.evaluate("inputGrant")
-            # Wait for the rendered H.264 acknowledgement before dropping only the data path.
+            # Wait for the rendered H.265 acknowledgement before dropping only the data path.
             expire = args.mapped and not (args.heartbeat or args.slow)
             current = page.evaluate("""async fault => {
                 await channel.writer;
@@ -346,7 +354,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                     if (data[0] !== 97) send(data);
                     else if (fault === 'slow') setTimeout(() => {
                       if (dc.readyState === 'open') send(data);
-                    }, 1300);
+                    }, 4500);
                 };
                 return session;
             }""", "slow" if args.slow else "heartbeat" if args.heartbeat else "expire" if expire else None)
@@ -354,12 +362,20 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 count = mapped.count
                 mapped.expire.set()
             if args.slow:
-                page.wait_for_timeout(5500)
-                assert page.evaluate("channel.direct && channel.generation === 1 && channel.info.rtt > 1200")
+                wait_until(page, "channel.info.rtt >= 4400", 10)
+                assert page.evaluate("channel.direct && channel.generation === 1")
                 print("PASS: high RTT alone does not discard a healthy path", flush=True)
             else:
                 wait_until(page, "lastFrame === 0 && !channel.direct && !inputGrant && !firstFrame")
                 assert page.locator("#transfer").is_disabled()
+                assert page.evaluate("""() => {
+                  const {metrics, details, extra} = connectionQuality(channel);
+                  return metrics.every(([, value]) => value === '—') &&
+                    details.some(([k, v]) => k === '选中候选对' && v === '未选中') &&
+                    details.some(([k, v]) => k === '屏幕采集' && v === '—') &&
+                    extra.some(([k, v]) => k.startsWith('控制端上次路径') && v.includes('曾选用')) &&
+                    !extra.some(([, v]) => v.includes('已选用'));
+                }""")
                 if args.heartbeat:
                     wait_until(page, "channel.info.reason === 'heartbeat'")
                     assert page.evaluate("channel.info.loss > 0 && channel.info.lastStage === 'direct'")
@@ -389,6 +405,22 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 return tell(j);
               };
             }""")
+        if args.slow_idr:
+            # A burst of messages just below the fragment size queues a ping
+            # or its reply for over six seconds in each direction in turn.
+            page.evaluate("""async () => {
+              const consume = channel.consume;
+              window.burst = 0;
+              channel.consume = data => {
+                if (data.length === 15000 && data[0] === 84) { burst++; return; }
+                return consume(data);
+              };
+              for (let i = 0; i < 64; ++i) channel.send(new Uint8Array(15000).fill(84));
+              await channel.writer;
+            }""")
+            wait_until(page, "burst === 64 || !channel?.direct || channel.generation !== 1", 28)
+            assert page.evaluate("burst === 64 && channel.direct && channel.generation === 1")
+            print("PASS: short messages queued ahead of heartbeats in both directions", flush=True)
         page.locator("#screen").press("a")
         if args.motion:
             if args.interrupt:
@@ -407,10 +439,10 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             last_picture = 210 if args.interrupt else 96
             wait_until(page, f"lastFrame === {last_picture} && channel?.direct", 20)
             assert page.evaluate(f"drawn >= {last_picture - 10} && repair >= 1 && repair < 4 && !blank && !strayFrames")
-            print("PASS: continuous H.264, dropped reference, IDR request and recovery",
+            print("PASS: continuous H.265, dropped reference, IDR request and recovery",
                   page.evaluate("({drawn, repair, blank, strayFrames, restoredFrames})"), flush=True)
         page.locator("#transfer").click()
-        if full:
+        if full or args.slow_idr:
             page.set_default_timeout(180000)
         page.locator('input[type=file]').set_input_files(source)
         page.get_by_role("button", name="待接收", exact=True).click()

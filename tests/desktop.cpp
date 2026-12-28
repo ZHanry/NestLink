@@ -396,6 +396,9 @@ void synthetic_host(const Endpoint& ep, const string& password) {
     auto context = "call/" + sid + "/" + str(start, "viewerNonce") + "/" + host_nonce;
     std::atomic<bool> verified{}, seen{}, input{}, refresh{};
     bool motion = setting(L"NESTLINK_TEST_MOTION") == "1";
+    const bool slow_idr = setting(L"NESTLINK_TEST_SLOW_IDR") == "1";
+    std::atomic<int> burst{};
+    bool returned = false;
     bool switching = motion && setting(L"NESTLINK_TEST_SWITCHING") == "1";
     int last_picture = switching ? 210 : 96;
     string grant;
@@ -424,6 +427,8 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             return a.link.send("R" + sid + data, true);
         },
         [&](string data) {
+            if (slow_idr && data.size() == 15000 && data.front() == 'T')
+                ++burst;
             if (data.starts_with('B') || data.starts_with('J')) {
                 std::lock_guard guard(incoming_lock);
                 incoming.push_back(data);
@@ -448,6 +453,11 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         for (unsigned y = 32; y < 124; ++y)
             memset(picture.bgra.data() + (y * picture.width + (index * 20) % 1100) * 4, 245, 20 * 4);
         auto data = encoder.encode(picture, index, 0, key);
+        if (index == 1 && slow_idr) {
+            data.append("\0\0\1\x4c\1", 5);
+            data.append(980000, '\xff');
+            data += '\x80';
+        }
         auto view = VideoFrame::parse(data);
         CHECK(view && (!key || view->key));
         return data;
@@ -512,6 +522,12 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             started = verified = false;
             grant.clear();
             CHECK(!channel.send("V" + string(4096, 'x')));
+        }
+        if (slow_idr && burst == 64 && !returned) {
+            CHECK(channel.direct() && !lost);
+            for (int i = 0; i < 64; ++i)
+                CHECK(channel.send(string(15000, 'T')));
+            returned = true;
         }
         if (motion && input && started && channel.direct() && video_index < last_picture &&
             (path_changed || video_index - ack < 4) && Clock::now() >= next_motion &&
@@ -587,9 +603,11 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         if (transfer && !transfer->incoming) {
             CHECK(transfer->retry(Clock::now(), [&](string packet) { return channel.send(packet); }));
             if (transfer->done()) {
+                if (slow_idr)
+                    CHECK(returned && !lost);
                 if (motion)
                     CHECK(repaired && ack == last_picture && (!switching || (lost && recovered)));
-                std::cout << "PASS: WebCrypto, CNG, direct H.264, input and two-way file retry; direct="
+                std::cout << "PASS: WebCrypto, CNG, direct H.265, input and two-way file retry; direct="
                           << direct << " interrupted=" << lost << " recovered=" << recovered << std::endl;
                 // Allow the browser to save the completed file before ending the call.
                 a.wait("ended");

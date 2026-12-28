@@ -48,6 +48,7 @@ public:
 };
 
 class Host {
+    const int round;
     const bool pointer_shapes_enabled;
     std::mutex mutex;
     std::condition_variable changed;
@@ -58,27 +59,19 @@ class Host {
     RECT active{};
     std::shared_ptr<ConsoleView> source;
     std::atomic<int> selected{};
-    std::atomic<bool> hevc{};
     int requested_fps{default_video_rate}, requested_mbps{default_video_mbps};
-    std::atomic<bool> paused{}, client_cursor{}, capture_lost{};
+    bool client_cursor{};
+    std::atomic<bool> paused{}, capture_lost{};
 
 public:
     const string sid;
 
-    explicit Host(string sid, bool shapes = false)
-        : pointer_shapes_enabled(shapes)
+    Host(string sid, int round, bool shapes)
+        : round(round)
+        , pointer_shapes_enabled(shapes)
         , sid(std::move(sid)) {}
 
-    // switch_source() below forces a frame for every rights transition.
-    // Cursor changes must not consume the decoder's repair allowance.
-    void draw_client_cursor(bool value) { client_cursor = value; }
-
     void ack(int frame);
-
-    void request_hevc(bool enabled) {
-        if (hevc.exchange(enabled) && !enabled)
-            keyframe();
-    }
 
     void request_video(int fps, int mbps) {
         if (!video_rate(fps) || !video_bitrate(mbps))
@@ -103,7 +96,7 @@ public:
     }
 
     void keyframe();
-    int switch_source(bool pause, const std::shared_ptr<ConsoleView>& view);
+    int switch_source(bool pause, const std::shared_ptr<ConsoleView>& view, bool local_pointer);
     void select(int index);
 
     bool unavailable() const { return capture_lost; }

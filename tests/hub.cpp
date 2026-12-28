@@ -241,6 +241,23 @@ int main() {
     CHECK(!a->call && !browser->call);
     CHECK(a->device.expires > now() + 29 * 86400 && browser->device.expires == web_expiry);
     CHECK(!flag(browser->last("state")["devices"][0], "busy"));
+    auto media_end = [&](bool from_host, const Json& reason, const string& expected) {
+        act(b, ask);
+        CHECK(a->call && !a->call->live);
+        auto id = a->call->sid;
+        act(a, {{"op", "answer"}, {"sid", id}, {"accept", true}, {"nonce", random_hex(16)}});
+        CHECK(a->call && a->call->live);
+        act(from_host ? a : b, {{"op", "end"}, {"sid", id}, {"reason", reason}});
+        CHECK(!a->call && !b->call && str(a->last("ended"), "sid") == id &&
+              str(b->last("ended"), "reason") == expected && str(a->last("ended"), "reason") == expected);
+        return 0;
+    };
+    CHECK(media_end(true, "hevc_encoder", "hevc_encoder") == 0);
+    CHECK(media_end(false, "hevc_decoder", "hevc_decoder") == 0);
+    CHECK(media_end(true, "hevc_decoder", "closed") == 0);
+    CHECK(media_end(false, "hevc_encoder", "closed") == 0);
+    CHECK(media_end(false, "revoked", "closed") == 0);
+    CHECK(media_end(true, Json::object(), "closed") == 0);
     Json publish = {
         {"op", "publish"}, {"protocol", "https"}, {"public", true}, {"label", "demo"}, {"port", 3000}};
     act(browser, publish);

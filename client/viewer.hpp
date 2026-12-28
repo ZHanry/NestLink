@@ -27,6 +27,8 @@ class Viewer {
     int header{}, last_x{-1}, last_y{-1};
     Clock::time_point next_move{};
     int shape{};
+    bool painted_cursor{};
+    HCURSOR pointer_icon(POINT point) const;
     bool set_pointer() const;
     std::function<void()> end;
     std::function<void(Json)> input;

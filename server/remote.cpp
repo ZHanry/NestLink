@@ -18,8 +18,8 @@ void report_path(Call& call, const Device& device, const Json& message) {
     previous = {previous.count + 1, stage, round};
     const auto reason = str(message, "reason");
     const char* failure = "none";
-    for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "stalled", "network",
-                      "unsupported", "pair", "interface", "family", "timeout", "signaling"})
+    for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "stalled", "queue", "send", "ack",
+                      "network", "unsupported", "pair", "interface", "family", "timeout", "signaling"})
         if (stage != "direct" && reason == name)
             failure = name;
     auto count = [&](const char* key) { return std::clamp(number(message, key, 0), 0, 144); };
@@ -271,9 +271,14 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         return;
     if (op == "path")
         report_path(*c, d, j);
-    else if (op == "end")
-        end(c, "closed");
-    else if (op == "answer") {
+    else if (op == "end") {
+        // A final data-channel message could race teardown. Only the
+        // relevant endpoint can report its own fixed media error.
+        const auto reason = str(j, "reason");
+        const bool media = c->live && !c->suspended &&
+                           (d.id == c->host ? reason == "hevc_encoder" : reason == "hevc_decoder");
+        end(c, media ? reason : "closed");
+    } else if (op == "answer") {
         require(c->host == d.id && !c->live, "forbidden");
         if (!flag(j, "accept") || !p.allow || c->deadline <= now())
             end(c, "denied");

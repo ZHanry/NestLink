@@ -178,7 +178,7 @@ struct ScreenTest {
         v.header = 48;
         v.picture.width = 800;
         v.pointer(1);
-        check(v.shape == 1, "text cursor");
+        check(v.shape == 1 && v.pointer_icon({300, 265}) == LoadCursorW(nullptr, IDC_IBEAM), "text cursor");
         v.pointer(INT_MAX);
         check(v.shape == 1, "unrecognized pointer shape");
         const auto start = Clock::now();
@@ -229,6 +229,14 @@ struct ScreenTest {
         v.pointer(2);
         v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(300, 265));
         check(v.shape == 0 && sent.size() == 4, "view-only pointer does not control host");
+        v.painted_cursor = true;
+        check(!v.pointer_icon({300, 265}) && v.pointer_icon({30, 15}) && v.pointer_icon({810, 265}),
+              "embedded cursor hidden only inside video, not on toolbar or margins");
+        v.sync(true, false, false, L"直连", 0, 1, L"传递");
+        check(!v.pointer_icon({300, 265}), "new grant must not duplicate pointer in previous picture");
+        v.painted_cursor = false;
+        check(v.pointer_icon({300, 265}) == LoadCursorW(nullptr, IDC_ARROW),
+              "restore local pointer when host stops drawing");
         v.input = {};
         v.close();
     }
@@ -580,7 +588,8 @@ struct ScreenTest {
         render("quality-native", 772, 536);
         app.command("details");
         render("quality-details", 772, 536);
-        auto enhanced = quality_rows({{"enhanced", true}}, Json::object(), false, true, "direct", false);
+        auto enhanced =
+            quality_rows({{"enhanced", true}}, Json::object(), false, true, "direct", false, true);
         check(enhanced.at(6).second.starts_with(L"智能直连") &&
                   std::any_of(enhanced.begin(), enhanced.end(), [](const auto& row) {
                       return row.first == L"STUN 探测" && row.second.find(L"原端口") != wstring::npos;
@@ -623,9 +632,8 @@ struct ScreenTest {
                                   {"paths", Json::array({{{"added", 1}, {"received", 2}}})},
                                   {"kbps", 2147483647},
                                   {"hardware", true},
-                                  {"software", false},
                                   {"local", {"secret"}}},
-                                 true, true, "direct", true);
+                                 true, true, "direct", true, true);
         wstring stats;
         for (auto& [name, value] : rows)
             stats += name + value;
@@ -634,7 +642,7 @@ struct ScreenTest {
                   stats.find(L"控制端 1/2") != wstring::npos &&
                   stats.find(L"被控端 3/4") != wstring::npos && stats.find(L"1.4%") != wstring::npos &&
                   stats.find(L"WLAN") != wstring::npos && stats.find(L"host / srflx") != wstring::npos &&
-                  stats.find(L"H.264") != wstring::npos && stats.find(L"公网 IPv6") != wstring::npos &&
+                  stats.find(L"H.265") != wstring::npos && stats.find(L"公网 IPv6") != wstring::npos &&
                   stats.find(L"本地端口一致") != wstring::npos && stats.find(L"8/4") != wstring::npos &&
                   stats.find(L"120–6153 ms") != wstring::npos &&
                   stats.find(L"来自 STUN 服务地址的回复，已忽略") != wstring::npos &&
@@ -642,21 +650,45 @@ struct ScreenTest {
                   stats.find(L"映射地址相同") != wstring::npos && stats.find(L"9/0/0") != wstring::npos &&
                   stats.find(L"65535") == wstring::npos,
               "whitelisted quality export");
+        // The viewer has entered recovery while the host's last report
+        // still describes a winner and an earlier ordinary-path failure.
+        Json stale = {{"stage", "direct"},
+                      {"lastStage", "checking"},
+                      {"reason", "ice"},
+                      {"smart", "selected"},
+                      {"rtt", 6},
+                      {"frameMs", 26},
+                      {"loss", 0},
+                      {"hardware", true},
+                      {"paths", Json::array({{{"slot", 0}, {"selected", true}, {"open", true}}})}};
+        auto retry_rows = quality_rows(stale, {{"lastStage", "direct"}, {"reason", "heartbeat"}}, false,
+                                       false, "retry", true, false);
+        wstring retry_report;
+        for (const auto& [name, value] : retry_rows)
+            retry_report += name + value;
+        check(retry_report.find(L"心跳超时") != wstring::npos &&
+                  retry_report.find(L"心跳丢失率—") != wstring::npos &&
+                  retry_report.find(L"ICE 未找到") == wstring::npos &&
+                  retry_report.find(L"已选用") == wstring::npos &&
+                  retry_report.find(L"曾选用") != wstring::npos &&
+                  retry_report.find(L"26 ms") == wstring::npos &&
+                  retry_report.find(L"6 ms") == wstring::npos,
+              "stale host sample must not replace the local interruption");
         Json failed_path = {{"round", 3},
                             {"stun", "mapped"},
                             {"reason", "ice"},
                             {"paths", Json::array({{{"toMapped", 5}, {"datagrams", 0}}})}};
         auto no_udp = [&](Json peer) {
-            auto result = quality_rows(failed_path, peer, false, false, "failed");
+            auto result = quality_rows(failed_path, peer, false, false, "failed", false, true);
             return std::any_of(result.begin(), result.end(), [](const auto& row) {
                 return row.second.find(L"均未收到对端 UDP") != wstring::npos;
             });
         };
         check(no_udp(failed_path), "both native peers saw no datagrams");
         auto smart_report = [&](const string& code) {
-            auto result =
-                quality_rows({{"smart", code}, {"comparison", "varying"}},
-                             {{"smart", "secret"}, {"comparison", "secret"}}, false, false, "failed", true);
+            auto result = quality_rows({{"smart", code}, {"comparison", "varying"}},
+                                       {{"smart", "secret"}, {"comparison", "secret"}}, false, false,
+                                       "failed", true, true);
             check(result.at(18).second == L"—", "unknown smart status leaked");
             check(result.at(19).second.ends_with(L"两站端口不同"), "local mapping evidence missing");
             return result.at(19).second;
