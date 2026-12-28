@@ -127,11 +127,21 @@ struct ScreenTest {
         SetWindowPos(v.window, nullptr, 0, 0, MulDiv(548, dpi, 96), MulDiv(320, dpi, 96),
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         v.full = false;
-        v.sync(false, false, false, L"直连 · 5 ms", 0, 2, L"传递");
-        v.paint(dc);
-        check(v.tools.monitor.w && v.tools.rate.x > v.tools.quality.x + v.tools.quality.w &&
-                  v.tools.transfer.x > v.tools.rate.x + v.tools.rate.w, "toolbar overlap in a small viewer");
+        v.sync(false, false, false, L"直连 · 5 ms", 0, 2, L"传递", "", "direct", 144, 30);
         draw("viewer-narrow");
+        auto check_status = [&] {
+            // Allow space for the access mode and a gap on either side.
+            check(v.tools.monitor.w && v.tools.rate.x >= v.tools.quality.right() + 14 + 42 + 8 &&
+                      v.tools.transfer.x > v.tools.rate.right(), "access mode hidden in narrow toolbar");
+        };
+        check_status();
+        v.sync(true, false, false, L"直连 · 5 ms", 0, 2, L"剪贴板开", "", "direct", 144, 30);
+        draw("viewer-sharing");
+        check_status();
+        click(v.tools.rate);
+        check(action == "rate_menu", "narrow viewer quality menu");
+        click(v.tools.transfer);
+        check(action == "share", "narrow viewer clipboard menu");
         v.sync(false, true, false, L"直连", 0, 1, L"传递", "secure");
         v.paint(dc);
         check(!v.tools.rate.w && !v.tools.transfer.w, "media controls on a protected desktop");

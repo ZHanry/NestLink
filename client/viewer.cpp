@@ -246,6 +246,7 @@ void Viewer::draw_toolbar(float width) {
     const auto dot = failed ? 0xff8695 : recovering || phase != "direct" ? 0xf1bf69 : 0x64dbb6;
     canvas.circle(18, 24, 4, dot);
     tools.quality = {32, 8, compact ? 102.f : 132.f, 32};
+    const float state_left = tools.quality.right() + 14;
     paint(tools.quality, Tool::quality, L"");
     if (!compact)
         canvas.icon(Icon::network, 42, 17, 14, dot);
@@ -267,15 +268,18 @@ void Viewer::draw_toolbar(float width) {
         tools.transfer = take(compact ? 62.f : 80.f);
         paint(tools.transfer, Tool::transfer, share == L"传递" ? L"传输" : share,
               share == L"待接收" ? purple : 0x403e58);
-        tools.rate = take(narrow ? 113.f : 145.f);
-        paint(tools.rate, Tool::rate, video_tier(mbps) + L" · " + std::to_wstring(fps) +
-                                          (narrow ? L" FPS" : L" FPS  ▾"));
+        const float rate_width = narrow ? 113.f : 145.f;
+        const bool short_label = right - rate_width - 8 < state_left + 42;
+        tools.rate = take(short_label ? 62.f : rate_width);
+        const auto rate = std::to_wstring(fps) + L" FPS";
+        paint(tools.rate, Tool::rate, short_label ? rate : video_tier(mbps) + L" · " + rate +
+                                                               (narrow ? L"" : L"  ▾"));
     }
     const auto state = wstring(desktop == "negotiating" ? L"未连接"
                                : desktop == "console"   ? L"Windows 登录"
                                : control                ? L"可操作"
                                                         : L"仅查看");
-    const float remaining = right - 178;
+    const float remaining = right - state_left;
     if (remaining >= 42) {
         auto caption = state;
         if (full_tip && remaining >= 278)
@@ -284,7 +288,7 @@ void Viewer::draw_toolbar(float width) {
             caption += L"   F11 退出全屏";
         else if (remaining > 148)
             caption += L"   " + name;
-        canvas.text({178, 0, remaining, 48}, caption, 13, white, true);
+        canvas.text({state_left, 0, remaining, 48}, caption, 13, white, true);
     }
 }
 
