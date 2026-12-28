@@ -458,6 +458,8 @@ ClipboardSync::Paste ClipboardSync::paste(DWORD sequence) const {
         return Paste::blocked;
     if (current != impl->settled)
         return Paste::pending;
-    return sequence == impl->initial || sequence == impl->settled ? impl->outcome : Paste::blocked;
+    // A paste can land between two delayed formats of this same copy.
+    // DWORD subtraction also handles the sequence counter wrapping.
+    return sequence - impl->initial <= impl->settled - impl->initial ? impl->outcome : Paste::blocked;
 }
 } // namespace nl::win

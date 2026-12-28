@@ -167,10 +167,14 @@ void synthetic_format() {
     pair.copy_text(false, "host copy");
     int before = pair.sent;
     pair.a->synthesize_format();
+    const auto pressed = pair.a->sequence();
+    pair.a->synthesize_format();
     pair.viewer.changed();
     until([&] { return !pair.waiting(pair.viewer); }, "synthesized format handling");
     check(pair.sent == before && pair.can_paste(pair.viewer), "own clipboard blocked paste or displaced an update");
+    check(pair.viewer.paste(pressed) == ClipboardSync::Paste::ready, "paste between formats was blocked");
     pair.copy_text(false, "next copy");
+    check(pair.viewer.paste(pressed) == ClipboardSync::Paste::blocked, "old paste used a newer copy");
     pair.copy_text(true, "still bidirectional");
 }
 
