@@ -376,6 +376,17 @@ def browser(ws):
         assert key["kind"] == "key" and key["key"] == 65
         assert key["grant"] == event["grant"] == grant and key["sequence"] > event["sequence"]
         tab.locator("#transfer").click()
+        # Office-style clipboard entries may expose an image preview of
+        # the same cells as both plain text and HTML. Let the textarea
+        # handle the text, without replacing the dialog or offering a file.
+        assert tab.locator("textarea").evaluate("""field => {
+          const data = new DataTransfer();
+          data.setData("text/plain", "A1\\tB1");
+          data.setData("text/html", "<table><tr><td>A1</td><td>B1</td></tr></table>");
+          data.items.add(new File([new Uint8Array([1, 2])], "preview.png", {type:"image/png"}));
+          const event = new ClipboardEvent("paste", {clipboardData: data, cancelable: true});
+          return field.dispatchEvent(event) && field.isConnected && !exchange;
+        }"""), "rich text paste replaced with an image"
         tab.locator("textarea").fill("传递测试 123")
         tab.get_by_role("button", name="发送文字").click()
         offer = channel.event("offer")

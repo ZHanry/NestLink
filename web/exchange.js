@@ -89,8 +89,9 @@ function transferMenu() {
   // The browser supplies files only for a user paste inside this dialog.
   // Show the exact file and require an explicit send before making an offer.
   field.onpaste = event => {
-    const files = event.clipboardData?.files;
-    if (!files?.length) return;
+    const {files, types} = event.clipboardData ?? {};
+    // Spreadsheets can include a preview image with the selected text.
+    if (!files?.length || (types.includes("text/plain") && types.includes("text/html"))) return;
     event.preventDefault();
     const chosen = files[0];
     if (files.length !== 1 || !safeFileName(chosen.name) || chosen.size > fileLimit ||
