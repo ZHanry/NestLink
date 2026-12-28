@@ -18,7 +18,7 @@ public:
     const fs::path dir = fs::temp_directory_path() / (L"NestLink-Test-" + random_name());
     std::atomic<bool> listening{}, allowed{true}, can_listen{true};
     std::atomic<int> reads{}, writes{}, busy_reads{}, busy_writes{};
-    std::function<void()> after_write;
+    std::function<void()> before_write, after_write;
 
     TestClipboard() { check(fs::create_directory(dir), "test clipboard directory"); }
 
@@ -79,6 +79,8 @@ public:
 
     ClipResult write(const ClipboardContent& next, DWORD& expected,
                      const std::function<bool()>& gate) override {
+        if (before_write && !busy_writes)
+            before_write();
         {
             std::lock_guard guard(lock);
             if (busy_writes > 0) {

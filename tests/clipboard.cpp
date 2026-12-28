@@ -161,6 +161,51 @@ void after_write() {
     check(pair.texts == 2, "echo after publish");
 }
 
+void before_write() {
+    enum class Change { format, copy, cancel, stop };
+    for (int busy : {0, 3})
+        for (auto change : {Change::format, Change::copy, Change::cancel, Change::stop}) {
+            std::atomic<bool> hit{};
+            std::shared_ptr<TestClipboard> port;
+            {
+                Pair pair;
+                port = pair.a;
+                port->before_write = [&] {
+                    if (port->writes != 1 || hit)
+                        return;
+                    if (change == Change::format)
+                        port->synthesize_format();
+                    if (change == Change::copy)
+                        port->copy({"local wins"});
+                    if (change == Change::cancel)
+                        pair.viewer.cancel();
+                    if (change == Change::stop)
+                        pair.viewer.stop();
+                    hit = true;
+                };
+                pair.start();
+                pair.copy_text(false, "base");
+                port->busy_writes = busy;
+                pair.b->copy({"next"});
+                pair.host.changed();
+                until([&] { return hit.load(); }, "commit not reached");
+                pair.viewer.changed();
+                if (change == Change::format)
+                    until([&] { return port->writes == 2; }, "own format canceled commit");
+                if (change == Change::copy)
+                    until([&] { return pair.b->value().text == "local wins"; }, "local copy lost");
+                if (change == Change::cancel)
+                    pair.copy_text(false, "after");
+            } // Check the final clipboard after both workers have exited.
+            const auto text = change == Change::format   ? "next"
+                              : change == Change::copy   ? "local wins"
+                              : change == Change::cancel ? "after"
+                                                         : "base";
+            const int writes = change == Change::format || change == Change::cancel ? 2 : 1;
+            check(port->value().text == text && port->writes == writes, "stale clipboard commit");
+        }
+}
+
 void synthetic_format() {
     Pair pair;
     pair.start();
@@ -379,6 +424,7 @@ int main() {
     run("ignored copies and revision clock", ignored);
     run("simultaneous copies", simultaneous);
     run("missed change after publish", after_write);
+    run("clipboard changes immediately before publish", before_write);
     run("late synthesized formats", synthetic_format);
     run("synthesized format during receipt", format_during_transfer);
     run("synthesized format while busy", format_while_busy);
