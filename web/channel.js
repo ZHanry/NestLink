@@ -538,10 +538,7 @@ class DirectRoute {
         if (address !== this.remoteIp && this.owner.active === this && this.owner.direct)
           this.owner.tell({kind: "peerIp", peerIp: address});
         this.remoteIp = address;
-        if (typeof address === "string") {
-          if (address.includes(":")) this.family = 6;
-          else if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) this.family = 4;
-        }
+        if (address) this.family = address.includes(":") ? 6 : 4;
       }
       this.protocol = from?.protocol;
       // A candidate pair can be frozen or waiting without any UDP checks.
