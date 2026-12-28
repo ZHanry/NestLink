@@ -8,7 +8,7 @@
 
 | 目录 | 责任 |
 | --- | --- |
-| [client](client) | Win32、Direct2D、WinHTTP、Media Foundation H.264 及 Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 处理加密信令与 WebRTC 直连，`Mesh` 负责网内设备互通。 |
+| [client](client) | Win32、Direct2D、WinHTTP、Media Foundation H.264 和 HEVC、Wintun 辅助进程。`Runtime` 管理设备配置和连接生命周期，`Channel` 处理加密信令与 WebRTC 直连，`Mesh` 负责网内设备互通。 |
 | [server](server) | Boost.Asio / Beast / SQLite / OpenSSL。`Store` 管理持久数据，`Hub` 管理在线状态、会话、授权和路由，密码派生使用独立执行线程。 |
 | [web](web) | 原生浏览器界面，Web Crypto、WebCodecs、WebRTC 和 WebSocket。安装包直接包含这些静态资源。 |
 | [packaging](packaging) | Windows 单安装程序、双架构 Ubuntu 归档及 systemd 和 Caddy 接入脚本。 |
@@ -42,10 +42,10 @@ $bin = "build/win/client/Release"
 
 ### Windows 智能直连与画面回归
 
-使用 [native_pair.py](tests/field/native_pair.py) 在 Windows 进程中运行两套客户端。测试替换采集、按键和系统登录，使用合成 H.264 视频、临时注册表和回环网卡。临时网关需要本机 Docker Desktop、本机已缓存的 `python:3.13-slim` 以及 配套的 Linux x64 服务端文件。容器不连接外网。以下命令沿用上面的构建目录，服务端文件路径可按本机调整。
+使用 [native_pair.py](tests/field/native_pair.py) 在 Windows 进程中运行两套客户端。测试替换桌面来源、系统输入和登录界面，使用合成画面、独立剪贴板、临时注册表和回环网卡。临时网关需要本机 Docker Desktop、已缓存的 `python:3.13-slim` 以及配套的 Linux x64 服务端文件。容器不连接外网。以下命令沿用上面的构建目录，服务端文件路径可按本机调整。
 
 ~~~powershell
-cmake --build build/win --config Release --target native_pair_test native_mesh_test native_motion_test
+cmake --build build/win --config Release --target native_pair_test native_mesh_test native_motion_test video_quality_test
 $version = (Get-Content -Raw VERSION).Trim()
 $gateway = "build/NestLink-$version-server/bin/amd64"
 $lab = @("-B", "tests/field/overlap_lab.py", "--native", "--server", $gateway, "--bin", $bin)
@@ -58,6 +58,10 @@ python @lab assist assist-denied mesh mesh-preempt mesh-wait cancel mismatch sil
 python @lab unit reverse-host auth-source loss recovery rebuild-loss resume outage readonly churn manual quiet
 python @lab --media-link --signaling-ms 320 sustain
 python @lab motion-5ms motion-5ms-1440p motion-5ms-4k motion-pause motion-repair motion-lost
+python @lab motion-5ms-rates motion-5ms-levels-4k motion-5ms-avc motion-5ms-avc-4k
+python @lab motion-5ms-fallback motion-5ms-fallback-p
+& "$bin/video_quality_test.exe"
+& "$bin/video_quality_test.exe" --switch
 python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
 ~~~
 
@@ -72,6 +76,10 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
 `outage` 同时阻断查看端信令和媒体 20 秒。`quiet` 模拟网卡枚举、候选回调和队列读数缺失。`sustain` 在断流恢复后继续发送一分钟合成画面并检查权限。网关退出前会核对临时设备和未结束通话已清零。测试程序、模拟网络和调试开关均不进入 Windows 安装包。
 
 [动画和虚拟输入](tests/field/motion.hpp)使用真实的采集调度、编码、数据通道、解码和隐藏查看窗口。`motion-5ms` 、`motion-5ms-1440p` 和 `motion-5ms-4k` 分别对 1080p、1440p 和 4K 源模拟单向 2.5 毫秒传输，记录输入到达、对应画面提交、画面间隔、纹理读取和编码耗时的分位值，同时报告实际接收尺寸、硬编帧数、关键帧数与视频字节数。它们不测物理屏幕或实际桌面复制耗时。`motion-pause` 暂停 UI 绘制 300 毫秒。`motion-repair` 损坏静止画面首帧，`motion-lost` 还会丢弃首次补帧请求。
+
+`motion-5ms-rates` 在 960 × 540 画面中逐档切换五个帧率上限，`motion-5ms-levels-4k` 在同一 4K 来源中核对各档实际收到的宽高。`motion-5ms-avc` 和 `motion-5ms-avc-4k` 限定 H.264。两项 `fallback` 分别模拟 HEVC 关键帧与预测帧损坏，检查原会话是否恢复 H.264。请结合测试机的编解码支持解读结果。
+
+[编码质量测试](tests/field/codec.cpp)使用相同的合成文字和运动区域，逐帧编码、解码，输出实际码流、编码时间、硬编帧数和文字区域亮度 PSNR。`--switch` 记录同一编码器连续切换码率的结果。性能对比需固定设备、输入尺寸、网络模拟、编译配置与后台负载，记录多轮结果和失败样本。避免将单独的编码耗时换算成端到端帧率。
 
 `motion-first` 在应用层丢弃整张首帧，`motion-ack` 仅丢弃首次画面回执。两者使用静止合成桌面，后者再模拟一次鼠标移动。`motion-delay` 保持心跳并暂扣 6 秒画面回执，验证原路径能继续使用。`motion-frozen` 一直丢弃回执直到重连，验证重试有上限、局域网恢复无需额外测量。`motion-switch` 在同样的重连期间撤掉模拟局域网路径，检查能否自动恢复增强直连。这些故障由测试程序主动注入，不能用来估计实际发生率。
 
@@ -222,6 +230,8 @@ python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 延迟测试只在发布端到测试网关的回环路径上加延迟。省略 `--faults` 时，记录首个请求及后续六次 POST 的中位数。用同一网关对照两份相同协议版本的构建。`--faults` 另测空连接被关闭、四秒过期、不同 Cookie 隔离以及一次提交。请单独安排静默断网用例，避免前面多次设备登录触发测试服限流。
 
 长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.264 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
+
+[剪贴板测试](tests/clipboard.cpp)用两个独立端口和临时目录验证复制、取消和权限变化。[系统剪贴板测试](tests/system_clipboard.cpp)仅在隔离窗口站运行，无法创建时标为跳过。普通界面测试只用合成按键。[系统快捷键测试](tests/shortcuts.cpp)只在手动调度的 GitHub 托管一次性 Windows 测试机上运行。使用合成桌面、系统输入和进程内接收端，不连接真实被控电脑。确认日志实际包含快捷键顺序与授权切换的两条通过记录。
 
 浏览器验收使用加密测试端模拟普通桌面、安全桌面和已授权的 Windows 登录画面，核验不同输入授权和传递限制。`console_tests.exe` 验证本机消息管道、像素上限、授权矩阵和取消。一次性 Windows 运行器还会验证安装、重装、服务隔离和卸载。手动触发工作流并使用 GitHub 托管的一次性 Windows 测试机时，在所有交互测试结束后运行额外的真实锁屏测试。在内存核验登录帧、服务重启后原进程恢复、拒绝伪造及全新授权。无交互控制台时记录跳过。测试不向登录界面发送输入或保存图像。真实 Windows 身份验证、UAC、开机和注销请按[实机验收](docs/acceptance.md#实机验收)在专用测试电脑完成。
 

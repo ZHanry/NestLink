@@ -2,7 +2,7 @@
 
 **自建远程控制、虚拟组网和内网穿透服务。** 在 Windows 上接入设备，在另一台电脑或浏览器里打开远程桌面。账号、设备和授权由自己的 Ubuntu 服务器管理。
 
-[English](README.en.md) · [下载 1.0.1](https://github.com/ZHanry/NestLink/releases/tag/v1.0.1) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [下载 1.1.0](https://github.com/ZHanry/NestLink/releases/tag/v1.1.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 客户端的远程控制页，设备与账号为演示数据](docs/images/remote.png)
 
@@ -16,11 +16,11 @@
 
 ## 下载与安装
 
-| 平台 | 1.0.1 正式版 |
+| 平台 | 1.1.0 正式版 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.0.1/NestLink-1.0.1-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.0.1/NestLink-1.0.1-ubuntu-server.tar.gz) |
-| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.0.1/NestLink-1.0.1-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
+| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-ubuntu-server.tar.gz) |
+| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.1.0/NestLink-1.1.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
 
 已有配套服务器域名和账号时，只需安装 Windows 客户端。自行搭建请先部署服务端。
 
@@ -32,7 +32,7 @@ Windows 安装程序未做发行者签名。请从本页下载，安装前核对
 2. 在 Ubuntu 的空目录中运行下方命令。需要 curl、Python 3 和可用的软件源。脚本从 GitHub 下载并校验服务端包，选择架构，安装 systemd 服务，接入系统 Caddy。已有自管反向代理时，请先看[自有网关](docs/guide.md#自有网关)。
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.0.1' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.1.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. 在服务器执行 `sudo cat /var/lib/nestlink/initial-password`。打开 `https://console.example.com`，用 `admin` 和初始密码登录，在「账号设置」改密。给其他使用者创建独立账号。
@@ -40,8 +40,14 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/
 ### 连接第一台电脑
 
 1. 在被控电脑安装并打开 NestLink，填入服务器域名和账号，确认「允许远程控制本机」已开启。个人电脑可选保持登录和随 Windows 登录启动。
-2. 在另一台 Windows 电脑或支持 H.264 WebCodecs 的新版 Edge、Chrome 登录同一账号。点击目标设备旁的「连接」。获准操作后，鼠标在本地即时显示。Windows 用 F11 切换全屏，把鼠标移到顶部中央可唤出工具栏。
+2. 在另一台 Windows 电脑或支持 H.264 WebCodecs 的新版 Edge、Chrome 登录同一账号，点击目标设备旁的「连接」。用顶部工具栏切换全屏，把鼠标移到顶部中央可唤出工具栏。
 3. 被控端可以随时收回键鼠或结束连接。允许远控时，同账号默认支持[锁屏连接](docs/guide.md#锁屏与身份验证)，仍需通过 Windows 身份验证。开机未登录或已注销时设备离线，UAC 安全桌面需要本机确认。
+
+### 调节画面、快捷键与剪贴板
+
+- **画面**　点击 Windows 工具栏的「超清 · 60 FPS」或网页的画质、帧率菜单。帧率上限可选 30、60、90、120、144 FPS。高清、超清、原画的视频码率上限分别为 8、14、30 Mbps。默认超清 60 FPS。点「连接质量」可查看实测帧率、编解码和两端 IP，复制的脱敏诊断会省略地址。
+- **快捷键**　Windows 远控窗口有焦点且获准操作普通桌面时，Win、Win+Shift+S、Print Screen、Alt+Tab、Alt+F4 和 F11 等发往远端。按 **Ctrl+左 Alt+Home** 最小化窗口，回到本机。Windows 保留的组合键和浏览器快捷键有[例外](docs/guide.md#会话中的操作)。
+- **共享剪贴板**　同账号 Windows 两端获准操作后默认双向同步新复制的文字和本地文件。复制后等到显示「可粘贴」，再在另一台电脑粘贴。即使切到本地其他窗口，复制的内容也可能同步。复制密码等敏感内容前，在任一端的工具栏菜单或「账号设置 → 共享剪贴板」关闭。详见[范围和限制](docs/guide.md#共享剪贴板)。
 
 仅帮别人处理一次问题时，使用[临时协助](docs/guide.md#临时协助与传递)。双方登录同一服务器上的各自账号。协助码 5 分钟内有效，双方核对安全码后，由被协助者在本机选择权限。无需共享账号密码。
 
@@ -69,8 +75,8 @@ flowchart LR
 
 ### 从屏幕变化到鼠标反馈
 
-- **采集与编码**　Windows 先出首帧，再启用 DXGI 桌面复制和 GPU 缩放，必要时回落到 GDI。Media Foundation 先用软件编码 H.264，硬件就绪后试用硬编。硬编持续跟不上且软件更快时切回软件编码。
-- **发送与恢复**　运动画面以约 30 FPS 为目标，静止时减少发帧。发送端依据累计回执限制积压，随链路状况调整画面。首帧整张丢失也能主动补发关键帧。回执暂时变慢时，仍可保留有双向心跳的路径。
+- **采集与编码**　Windows 先用 H.264 软件编码出画，再启用 DXGI 桌面复制、GPU 缩放和颜色转换。双方支持时优先使用 H.265（HEVC）硬件编码。网页和 Windows 登录画面使用 H.264。保留 H.264 硬编、软件编码和 GDI 采集回退。
+- **发送与恢复**　帧率和画质可在会话中独立切换。静止时减少发帧，拥塞时调整分辨率、帧率和码率。发送端依据累计回执限制积压，首帧丢失时主动补发关键帧。回执暂时变慢时仍可保留双向心跳正常的路径。
 - **呈现与操作**　Windows 在独立线程解码，用 Direct2D 绘制最新画面。浏览器用 WebCodecs 解码。获准操作后本地先显示指针，远端应用收到输入后的变化随视频返回。网络往返很低时，采集、编码和显示仍可能产生延迟。
 
 ### 组网与服务分享
@@ -84,7 +90,7 @@ HTTPS 网站由 Caddy 终止 TLS，按启用的域名申请证书，支持 WebSo
 | 现象 | 检查方法 |
 | --- | --- |
 | 设备能登录却连不上 | 检查目标是否暂停、忙碌，锁屏时看本机服务是否就绪。再看「连接质量」的实际选路和失败原因。仅取得 STUN 映射无法证明双方可互通。 |
-| 鼠标能动但画面更新慢 | 拖动窗口时比较网络往返、帧往返和帧率，再看详细诊断中的采集、编码和解码。静止桌面会主动降低帧率。Windows N 版需安装媒体功能包。 |
+| 鼠标能动但画面更新慢 | 拖动窗口时比较网络往返、帧往返和帧率，查看采集和编解码方式。先用超清 60 FPS，带宽或解码吃紧时试高清 30 FPS。Windows N 版需安装媒体功能包。 |
 | 服务显示在线却访问不了 | HTTPS 先检查内网地址、通配 DNS 和证书。组网检查应用监听的虚拟地址、服务授权和防火墙。 |
 
 [连接质量说明](docs/guide.md#连接质量) · [排查与卸载](docs/guide.md#排查与卸载) · [报告问题](https://github.com/ZHanry/NestLink/issues/new/choose)
