@@ -50,24 +50,40 @@ string index_contents(const fs::path& path) {
     return contents.starts_with("NestLink clipboard 1\n") ? contents : string{};
 }
 
+// A newly closed file or its directory may still be briefly in use. Share
+// one retry budget across the entire cache sweep or canceled batch.
+struct Cleanup {
+    const Clock::time_point limit = Clock::now() + 30ms;
+
+    bool remove(auto op, const wchar_t* name) const {
+        while (!op(name)) {
+            const auto error = GetLastError();
+            if (error != ERROR_SHARING_VIOLATION || Clock::now() >= limit)
+                return error == ERROR_FILE_NOT_FOUND;
+            std::this_thread::sleep_for(1ms);
+        }
+        return true;
+    }
+};
+
 struct Cached {
     fs::path path;
     fs::file_time_type stamp;
     uint64_t size{};
     std::vector<fs::path> files;
 
-    bool remove() const {
+    bool remove(const Cleanup& cleanup) const {
         auto hold = directory(path);
         if (!hold || index_contents(path).empty())
             return false;
         for (const auto& file : files)
-            if (!DeleteFileW(file.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
+            if (!cleanup.remove(DeleteFileW, file.c_str()))
                 return false;
-        if (!DeleteFileW(index_path(path).c_str()))
+        if (!cleanup.remove(DeleteFileW, index_path(path).c_str()))
             return false;
         hold.reset();
         // Unrelated files, links and subdirectories are always left alone.
-        RemoveDirectoryW(path.c_str());
+        cleanup.remove(RemoveDirectoryW, path.c_str());
         return true;
     }
 };
@@ -75,6 +91,7 @@ struct Cached {
 // Keep published paths usable after disconnect. Expire only previously
 // indexed batches. Under pressure keep the newest and all recent copies.
 bool room(const fs::path& root, int bytes = -1) {
+    const Cleanup cleanup;
     std::vector<Cached> batches;
     const auto now = fs::file_time_type::clock::now();
     uint64_t used{};
@@ -106,7 +123,7 @@ bool room(const fs::path& root, int bytes = -1) {
             }
         }
         hold.reset();
-        if (batch.stamp < now - 24h && batch.remove())
+        if (batch.stamp < now - 24h && batch.remove(cleanup))
             continue;
         used += batch.size;
         batches.push_back(std::move(batch));
@@ -117,7 +134,7 @@ bool room(const fs::path& root, int bytes = -1) {
     size_t remaining = batches.size();
     auto full = [&] { return remaining >= batch_limit || used + bytes > cache_limit; };
     for (size_t i = 0; full() && i + 1 < batches.size() && batches[i].stamp < now - 10min; ++i)
-        if (batches[i].remove()) {
+        if (batches[i].remove(cleanup)) {
             used -= batches[i].size;
             --remaining;
         }
@@ -167,25 +184,14 @@ bool ClipboardStage::create(const fs::path& root, const std::vector<std::shared_
 ClipboardStage::~ClipboardStage() {
     if (published || path.empty())
         return;
-    // A newly closed file or its directory may still be briefly in use.
-    // Share one retry budget across the entire canceled batch on the worker.
-    const auto limit = Clock::now() + 30ms;
-    auto remove = [&](auto op, const wchar_t* name) {
-        while (!op(name)) {
-            const auto error = GetLastError();
-            if (error != ERROR_SHARING_VIOLATION || Clock::now() >= limit)
-                return error == ERROR_FILE_NOT_FOUND;
-            std::this_thread::sleep_for(1ms);
-        }
-        return true;
-    };
+    const Cleanup cleanup;
     bool clean = true;
     for (size_t i = 0; i < complete; ++i)
-        clean &= remove(DeleteFileW, content.files[i].c_str());
+        clean &= cleanup.remove(DeleteFileW, content.files[i].c_str());
     // Keep blocked content indexed for normal quota checks and expiry.
-    if (indexed && (!clean || !remove(DeleteFileW, index_path(path).c_str())))
+    if (indexed && (!clean || !cleanup.remove(DeleteFileW, index_path(path).c_str())))
         return;
     folder.reset();
-    remove(RemoveDirectoryW, path.c_str());
+    cleanup.remove(RemoveDirectoryW, path.c_str());
 }
 } // namespace nl::win
