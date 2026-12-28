@@ -37,7 +37,8 @@ struct Batch {
         return true;
     }
 
-    Item current() const { return index < items.size() ? items[index] : nullptr; }
+    // A timeout must close the unfinished file before its stage is removed.
+    Transfer* current() const { return index < items.size() ? items[index].get() : nullptr; }
 };
 } // namespace
 
@@ -180,12 +181,12 @@ struct ClipboardSync::Impl {
         return false;
     }
 
-    void update_progress(const Item& file) {
+    void update_progress(const Transfer& file) {
         batch->deadline = Clock::now() + 30s;
-        percent = batch->bytes ? int((100LL * batch->completed + int64_t(file->size) * file->percent()) /
+        percent = batch->bytes ? int((100LL * batch->completed + int64_t(file.size) * file.percent()) /
                                      batch->bytes) : 0;
-        if (file->done()) {
-            batch->completed += file->size;
+        if (file.done()) {
+            batch->completed += file.size;
             ++batch->index;
         }
     }
@@ -223,7 +224,7 @@ struct ClipboardSync::Impl {
             if ((n != UINT32_MAX && n > uint32_t(file->size)) ||
                 !file->reply(n == UINT32_MAX ? -1 : int(n), [&](string block) { return send_block(std::move(block)); }))
                 return false;
-            update_progress(file);
+            update_progress(*file);
             if (!file->done())
                 return true;
             if (batch->current())
@@ -242,7 +243,7 @@ struct ClipboardSync::Impl {
                 ++batch->stage.complete;
             if (!current() || !transmit("A" + file->id + word(n)))
                 return false;
-            update_progress(file);
+            update_progress(*file);
             return !file->done() || open_next();
         }
         return false;
