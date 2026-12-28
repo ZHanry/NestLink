@@ -274,7 +274,7 @@ void Window::event(const Json& j) {
     } else if (op == "rights" || op == "recovering" || op == "display" || op == "path") {
         if (op == "recovering" && modal == Modal::quality)
             set_modal(Modal::none);
-        update_viewer();
+        update_viewer(op == "rights");
     } else if (op == "call_closed") {
         show_visitor(false);
         show_strip(false);
@@ -295,7 +295,7 @@ void Window::event(const Json& j) {
     invalidate();
 }
 
-void Window::update_viewer() {
+void Window::update_viewer(bool new_grant) {
     if (strip)
         InvalidateRect(strip, nullptr, FALSE);
     viewer.sync(runtime.controlling && runtime.direct(), runtime.locked,
@@ -305,7 +305,7 @@ void Window::update_viewer() {
                 : runtime.locked && runtime.desktop == "locked" && !runtime.lock_reason.empty()
                     ? "lock_" + runtime.lock_reason
                     : runtime.desktop,
-                runtime.route_phase(), runtime.video_fps(), runtime.video_mbps());
+                runtime.route_phase(), runtime.video_fps(), runtime.video_mbps(), new_grant);
 }
 
 void Window::cancel() {

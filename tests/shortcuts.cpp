@@ -1,0 +1,138 @@
+// Only on an ephemeral, explicitly requested Windows CI machine. The
+// viewer has a synthetic picture, a local test sink and no remote peer.
+#include "hosted.hpp"
+#include "viewer.hpp"
+#include <iostream>
+
+namespace nl::win {
+struct ScreenTest {
+    Viewer viewer;
+    std::vector<int> keys;
+    bool closed{};
+    int hotkeys{}, resets{};
+
+    ~ScreenTest() { viewer.close(); }
+
+    template <class Ready> void wait(Ready ready, const char* stage) {
+        auto end = Clock::now() + 5s;
+        do {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_HOTKEY)
+                    ++hotkeys;
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            check(!closed && !viewer.key_error, "keyboard unavailable or session closed");
+            if (ready())
+                return;
+            std::this_thread::sleep_for(5ms);
+        } while (Clock::now() < end);
+        throw Failure(stage);
+    }
+
+    void show() {
+        viewer.show({640, 360, std::vector<BYTE>(640 * 360 * 4, 42)});
+        wait([&] { return viewer.keys.active(); }, "foreground shortcut activation");
+    }
+
+    void send(std::initializer_list<int> sequence) {
+        check(ViewerKeys::focused(viewer.owner()), "test window lost focus");
+        std::vector<INPUT> events;
+        for (int code : sequence) {
+            INPUT input{};
+            input.type = INPUT_KEYBOARD;
+            input.ki.wVk = WORD(abs(code));
+            input.ki.wScan = WORD(MapVirtualKeyW(input.ki.wVk, MAPVK_VK_TO_VSC));
+            if (code < 0)
+                input.ki.dwFlags |= KEYEVENTF_KEYUP;
+            if (abs(code) == VK_LWIN || abs(code) == VK_SNAPSHOT || abs(code) == VK_HOME)
+                input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+            events.push_back(input);
+        }
+        check(SendInput(UINT(events.size()), events.data(), sizeof(INPUT)) == events.size(), "test input");
+    }
+
+    void verify(std::initializer_list<int> sequence, const char* stage) {
+        keys.clear();
+        send(sequence);
+        // Let the entire chord reach Windows before dispatching UI events.
+        std::this_thread::sleep_for(100ms);
+        wait([&] { return keys.size() >= sequence.size(); }, stage);
+        check(keys == std::vector<int>(sequence) && !hotkeys && !viewer.full &&
+                  ViewerKeys::focused(viewer.owner()),
+              stage);
+    }
+
+    void run() {
+        viewer.open(
+            L"Keyboard test",
+            [&](Json input) {
+                const auto kind = str(input, "kind");
+                if (kind == "key")
+                    keys.push_back((flag(input, "down") ? 1 : -1) * number(input, "key"));
+                if (kind == "reset")
+                    ++resets;
+            },
+            [&] { closed = true; });
+        viewer.sync(true, false, false, L"直连", 0, 2, L"传递");
+        show();
+        check(RegisterHotKey(viewer.owner(), 1, MOD_CONTROL | MOD_SHIFT, VK_F9), "test hotkey");
+        const std::initializer_list<int> registered{VK_LCONTROL, VK_LSHIFT,  VK_F9,
+                                                    -VK_F9,      -VK_LSHIFT, -VK_LCONTROL};
+        verify(registered, "registered shortcut escaped");
+        verify({VK_LWIN, -VK_LWIN}, "Windows key");
+        verify({VK_LWIN, 'E', -'E', -VK_LWIN}, "Win+E");
+        verify({VK_LWIN, VK_LSHIFT, 'S', -'S', -VK_LSHIFT, -VK_LWIN}, "Win+Shift+S");
+        verify({VK_SNAPSHOT, -VK_SNAPSHOT}, "Print Screen");
+        verify({VK_LMENU, VK_SNAPSHOT, -VK_SNAPSHOT, -VK_LMENU}, "Alt+Print Screen");
+        verify({VK_LMENU, VK_TAB, -VK_TAB, -VK_LMENU}, "Alt+Tab");
+        verify({VK_LMENU, VK_F4, -VK_F4, -VK_LMENU, VK_F11, -VK_F11}, "Alt+F4 or F11");
+        std::cout << "PASS: foreground Win, screenshot, Alt and application shortcuts in order\n";
+        keys.clear();
+        auto grant = viewer.keys.generation;
+        viewer.sync(true, false, false, L"直连", 0, 2, L"传递", "", "direct", 60, 14, true);
+        wait([&] { return viewer.keys.active(); }, "new grant");
+        viewer.shortcut(grant, 'X' | ViewerKeys::down);
+        check(keys.empty(), "stale input reused across grants");
+        verify({VK_LCONTROL}, "hold Ctrl");
+        const auto before = resets;
+        viewer.sync(true, false, false, L"直连", 1, 2, L"传递");
+        check(!viewer.keys.active() && resets == before + 1, "monitor did not release Ctrl");
+        send({-VK_LCONTROL});
+        show();
+        viewer.local_menu(true);
+        check(!viewer.keys.active(), "menu retained shortcuts");
+        viewer.local_menu(false);
+        wait([&] { return viewer.keys.active(); }, "menu return");
+        viewer.sync(false, false, false, L"直连", 1, 2, L"传递");
+        keys.clear();
+        send(registered);
+        wait([&] { return hotkeys == 1; }, "view-only did not return local shortcut");
+        check(keys.empty() && !viewer.keys.active(), "view-only forwarded input");
+        UnregisterHotKey(viewer.owner(), 1);
+        viewer.sync(true, false, false, L"直连", 1, 2, L"传递");
+        wait([&] { return viewer.keys.active(); }, "resume control");
+        send({VK_LCONTROL, VK_LMENU, VK_HOME, -VK_HOME, -VK_LMENU, -VK_LCONTROL});
+        wait([&] { return IsIconic(viewer.owner()) && !viewer.keys.active(); }, "local escape");
+        std::cout << "PASS: new grants, monitor reset, menu, local hotkey after revocation, escape\n";
+    }
+};
+} // namespace nl::win
+
+int wmain(int argc, wchar_t** argv) {
+    using namespace nl::win;
+    try {
+        check(argc == 2 && wstring_view(argv[1]) == L"--hosted-shortcuts" && test::hosted_runner(),
+              "manual disposable runner required");
+        if (local_station() != Station::normal) {
+            std::cout << "SKIP: runner has no unlocked interactive console\n";
+            return 0;
+        }
+        Com apartment(COINIT_APARTMENTTHREADED);
+        ScreenTest{}.run();
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -142,6 +142,7 @@ Write-Output 'PASS: unmanaged directory with an identical file version was left 
 # The final test uses a separate protected test executable, never the user's
 # profile. Run only on a fresh manually requested GitHub-hosted VM.
 if ($env:NESTLINK_RUNNER -eq 'github-hosted' -and $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+    & "$tests\shortcut_tests.exe" --hosted-shortcuts
     $probe = Join-Path $env:ProgramFiles 'NestLink-Console-Test'
     if ((Test-Path -LiteralPath $probe) -or (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue)) {
         throw 'Expected a clean console test VM'

@@ -216,12 +216,80 @@ struct ScreenTest {
                       flag(sent.back(), "paste") && flag(sent.back(), "repeat"), "paste repeats missing");
             sent.resize(4);
         }
+        bool ended = false;
+        v.end = [&] { ended = true; };
+        sent.clear();
+        v.handle(WM_KEYDOWN, VK_F11, 0);
+        v.handle(WM_KEYUP, VK_F11, 0);
+        v.handle(WM_SYSKEYDOWN, VK_F4, 1L << 29);
+        v.handle(WM_SYSKEYUP, VK_F4, 1L << 29);
+        check(!ended && sent.size() == 4 && number(sent.front(), "key") == VK_F11 &&
+                  number(sent.back(), "key") == VK_F4, "local action stole F11 or Alt+F4");
         v.sync(false, false, false, L"直连", 0, 1, L"传递");
         v.pointer(2);
         v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(300, 265));
         check(v.shape == 0 && sent.size() == 4, "view-only pointer does not control host");
         v.input = {};
         v.close();
+    }
+
+    void shortcuts() {
+        // Exercise the real translator and viewer without a hook, physical
+        // input, clipboard access or a foreground window.
+        Viewer v;
+        ViewerKeys::Chord chord;
+        std::vector<Json> sent;
+        v.input = [&](Json event) { sent.push_back(std::move(event)); };
+        v.picture.width = 800;
+        auto stroke = [&](int vk, bool down, bool ext = false, bool already = false) {
+            auto event = chord.key(vk, down, ext, already);
+            if (event && event != ViewerKeys::leave)
+                v.key(event);
+            return event;
+        };
+        auto sequence = [&](std::initializer_list<int> keys) {
+            sent.clear();
+            for (int key : keys)
+                stroke(abs(key), key > 0, abs(key) == VK_SNAPSHOT || abs(key) == VK_LWIN);
+            check(sent.size() == keys.size(), "missing or repeated shortcut key");
+            size_t n{};
+            for (int key : keys) {
+                const auto& event = sent[n++];
+                check(number(event, "key") == abs(key) && flag(event, "down") == (key > 0),
+                      "shortcut reordered");
+            }
+        };
+        check(!stroke(VK_LWIN, true, true, true) && !stroke(VK_LWIN, false, true) &&
+                  !stroke(VK_SNAPSHOT, false), "stole local key held on entry");
+        sequence({VK_LWIN, VK_LSHIFT, 'S', -'S', -VK_LSHIFT, -VK_LWIN});
+        sequence({VK_SNAPSHOT, -VK_SNAPSHOT});
+        check(flag(sent.front(), "extended"), "missing Print Screen flag");
+        sequence({VK_LMENU, VK_SNAPSHOT, -VK_SNAPSHOT, -VK_LMENU});
+        sequence({VK_LMENU, VK_TAB, -VK_LMENU, -VK_TAB});
+        sequence({VK_LWIN, 'V', -'V', -VK_LWIN});
+        check(!flag(sent[1], "paste"), "Win+V is a shell command");
+        sequence({VK_LCONTROL, VK_RCONTROL, -VK_LCONTROL, VK_LSHIFT, 'V', 'V', -'V', -VK_LSHIFT, -VK_RCONTROL});
+        check(flag(sent[4], "paste") && !flag(sent[4], "repeat") && flag(sent[5], "paste") &&
+                  flag(sent[5], "repeat"), "sided Ctrl+Shift+V repeats");
+        sequence({VK_RSHIFT, VK_INSERT, -VK_INSERT, -VK_RSHIFT});
+        check(flag(sent[1], "paste"), "sided Shift+Insert");
+        sequence({VK_LCONTROL, VK_RMENU, 'V', -'V', VK_HOME, -VK_HOME, -VK_RMENU, -VK_LCONTROL});
+        check(!flag(sent[2], "paste"), "AltGr mistaken for paste");
+        stroke(VK_LCONTROL, true);
+        stroke(VK_LMENU, true);
+        check(stroke(VK_HOME, true) == ViewerKeys::leave, "return to local keyboard");
+        v.local_menu(true);
+        check(str(sent.back(), "kind") == "reset", "modifier left down entering local menu");
+        sent.clear();
+        v.key('X' | ViewerKeys::down);
+        v.local_menu(false);
+        v.sync(false, false, false, L"直连", 0, 1, L"传递");
+        v.key('X' | ViewerKeys::down);
+        v.sync(true, false, true, L"恢复中", 0, 1, L"传递");
+        v.key('X' | ViewerKeys::down);
+        v.sync(true, false, false, L"直连", 0, 1, L"传递", "", "direct", 60, 14, true);
+        v.shortcut(0, 'X' | ViewerKeys::down);
+        check(sent.empty() && !v.keys.active(), "local or stale key reached remote");
     }
 
     void render(const char* name, int w, int h) {
@@ -297,6 +365,7 @@ struct ScreenTest {
 
     void run() {
         viewer_input();
+        shortcuts();
         auto window = app.create(GetModuleHandleW(nullptr), true);
         check(window != nullptr, "window");
         sharing_bar();

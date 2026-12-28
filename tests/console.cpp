@@ -1,6 +1,7 @@
 #include "console.hpp"
 #include "network.hpp"
 #include "media.hpp"
+#include "hosted.hpp"
 #include <iostream>
 #include <shlobj.h>
 
@@ -8,15 +9,6 @@ using namespace nl;
 using namespace nl::win;
 
 namespace {
-bool hosted_runner() {
-    auto matches = [](const wchar_t* name, wstring_view expected) {
-        wchar_t value[64]{};
-        return GetEnvironmentVariableW(name, value, 64) == expected.size() && value == expected;
-    };
-    return matches(L"GITHUB_ACTIONS", L"true") && matches(L"NESTLINK_RUNNER", L"github-hosted") &&
-           matches(L"RUNNER_OS", L"Windows") && matches(L"GITHUB_EVENT_NAME", L"workflow_dispatch");
-}
-
 // Isolated CI only. Use the production broker and the same local capture path,
 // without a network connection, account profile, simulated input or credentials.
 int hosted_console(int argc, wchar_t** argv) {
@@ -29,7 +21,7 @@ int hosted_console(int argc, wchar_t** argv) {
         return service_main();
     if (argc == 4 && wstring_view(argv[1]) == L"--console")
         return console_main(argv[2], argv[3]);
-    check(argc == 2 && wstring_view(argv[1]) == L"--hosted-console" && hosted_runner() && elevated(),
+    check(argc == 2 && wstring_view(argv[1]) == L"--hosted-console" && test::hosted_runner() && elevated(),
           "manual disposable runner required");
     if (local_station() != Station::normal) {
         std::cout << "SKIP: runner has no unlocked interactive console\n";

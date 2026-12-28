@@ -1,6 +1,7 @@
 #pragma once
 #include "canvas.hpp"
 #include "media.hpp"
+#include "shortcuts.hpp"
 
 namespace nl::win {
 class Viewer {
@@ -29,6 +30,14 @@ class Viewer {
     bool set_pointer() const;
     std::function<void()> end;
     std::function<void(Json)> input;
+    ViewerKeys keys;
+    unsigned local_menus{};
+    bool key_error{};
+    bool may_type() const;
+    void update_keys();
+    void local_menu(bool enter);
+    void key(unsigned event);
+    void shortcut(WPARAM generation, LPARAM data);
     string desktop, phase;
     wstring name, route, share = L"传递";
     Canvas canvas;
@@ -45,7 +54,8 @@ public:
     void pointer(int index);
     void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
               const wstring& transfer, const string& state = {}, const string& phase = "direct",
-              int target_fps = default_video_rate, int target_mbps = default_video_mbps);
+              int target_fps = default_video_rate, int target_mbps = default_video_mbps,
+              bool new_grant = false);
 
     const wstring& path() const { return route; }
 

@@ -51,7 +51,7 @@ class Window {
     void show_visitor(bool on);
     void paint_visitor(Canvas& c);
     void draw_history(float x, float y, float w);
-    void update_viewer();
+    void update_viewer(bool new_grant = false);
     static LRESULT CALLBACK visitor_proc(HWND, UINT, WPARAM, LPARAM);
     HINSTANCE instance{};
     Runtime runtime;

@@ -36,7 +36,12 @@ void Viewer::open(const wstring& peer, std::function<void(Json)> send, std::func
 }
 
 void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
-                  const wstring& transfer, const string& state, const string& stage, int target_fps, int target_mbps) {
+                  const wstring& transfer, const string& state, const string& stage, int target_fps, int target_mbps,
+                  bool new_grant) {
+    // A refreshed grant can keep the same visible access mode. Never
+    // assign its credentials to key messages from the previous grant.
+    if (new_grant)
+        keys.stop();
     const bool switched = desktop != state;
     if (switched)
         picture = {};
@@ -61,6 +66,7 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
             ReleaseCapture();
     }
     monitor = selected;
+    update_keys();
     if (!picture.width || locked || recovering || share == L"待接收") {
         hide_bar = false;
         hide_after = Clock::now() + 2s;
@@ -73,12 +79,17 @@ void Viewer::show(Picture&& p) {
     if (!window)
         return;
     std::swap(picture, p);
+    if (!p.width)
+        update_keys();
     InvalidateRect(window, nullptr, FALSE);
     // Let Windows coalesce repaints and dispatch keyboard and mouse input
     // first. Never synchronously scale every queued frame in Runtime::dispatch.
 }
 
 void Viewer::close() {
+    keys.stop();
+    local_menus = 0;
+    key_error = false;
     canvas.reset_target();
     if (window)
         DestroyWindow(window);
@@ -282,9 +293,17 @@ void Viewer::draw_toolbar(float width) {
     const float remaining = right - state_left;
     if (remaining >= 42) {
         auto caption = state;
-        if (full_tip && remaining >= 278)
+        if (key_error && remaining >= 205)
+            caption += L"   系统快捷键由本机处理";
+        else if (keys.active() && remaining >= 330 && full_tip)
+            caption += L"   顶部中央唤出工具栏，Ctrl+Alt+Home 返回本机";
+        else if (keys.active() && remaining >= 225)
+            caption += L"   Ctrl+Alt+Home 返回本机";
+        else if (keys.active() && remaining >= 156)
+            caption += L"   Ctrl+Alt+Home";
+        else if (full_tip && remaining >= 278 && !may_type())
             caption += L"   顶部中央唤出工具栏，F11 退出全屏";
-        else if (full_tip && remaining >= 154)
+        else if (full_tip && remaining >= 154 && !may_type())
             caption += L"   F11 退出全屏";
         else if (remaining > 148)
             caption += L"   " + name;
@@ -335,6 +354,66 @@ void Viewer::flush_move(Clock::time_point now) {
         next_move = now + 8ms;
         input({{"kind", "move"}, {"x", last_x}, {"y", last_y}});
     }
+}
+
+bool Viewer::may_type() const {
+    return picture.width && input && control && !recovering && !locked && !local_menus;
+}
+
+void Viewer::update_keys() {
+    // Console logon retains its existing window-message input path.
+    if (!may_type() || !desktop.empty() || !ViewerKeys::focused(window)) {
+        if (keys.stop() && input && control && !locked && !recovering)
+            input({{"kind", "reset"}});
+    } else if (!key_error)
+        keys.start(window);
+}
+
+void Viewer::local_menu(bool enter) {
+    if (enter) {
+        const bool reset = may_type();
+        ++local_menus;
+        keys.stop();
+        if (reset)
+            input({{"kind", "reset"}});
+    } else if (local_menus && !--local_menus)
+        update_keys();
+}
+
+void Viewer::key(unsigned event) {
+    if (!may_type())
+        return;
+    flush_move();
+    Json command{{"kind", "key"},
+                 {"key", event & 255u},
+                 {"down", bool(event & ViewerKeys::down)},
+                 {"extended", bool(event & ViewerKeys::extended)}};
+    if (event & ViewerKeys::paste) {
+        command["paste"] = true;
+        command["repeat"] = bool(event & ViewerKeys::repeat);
+    }
+    input(std::move(command));
+}
+
+void Viewer::shortcut(WPARAM generation, LPARAM data) {
+    if (!keys.accepts(generation))
+        return;
+    // Posted messages precede hardware input in GetMessage. Deliver older
+    // clicks and pre-focus modifier releases before the new shortcut.
+    const DWORD when = DWORD(uint64_t(data) >> 32);
+    MSG next{};
+    while (keys.accepts(generation) &&
+           PeekMessageW(&next, window, 0, 0, PM_NOREMOVE | PM_QS_INPUT) &&
+           next.message != WM_QUIT && LONG(when - next.time) > 0 &&
+           PeekMessageW(&next, window, 0, 0, PM_REMOVE | PM_QS_INPUT)) {
+        DispatchMessageW(&next);
+    }
+    if (!keys.accepts(generation) || !ViewerKeys::focused(window) || !desktop.empty())
+        return;
+    if (unsigned(data) == ViewerKeys::leave)
+        ShowWindow(window, SW_MINIMIZE);
+    else
+        key(unsigned(data));
 }
 
 void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
@@ -388,6 +467,11 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
             if (tool == Tool::fullscreen)
                 toggle();
             else if (input && !recovering) {
+                // TrackPopupMenu with TPM_NONOTIFY keeps our focus and may
+                // not deliver WM_ENTERMENULOOP. Give the whole dialog to Windows.
+                const bool local = tool == Tool::rate || tool == Tool::transfer || tool == Tool::quality;
+                if (local)
+                    local_menu(true);
                 if (tool == Tool::quality)
                     input({{"kind", "quality"}});
                 else if (tool == Tool::rate && !locked && desktop.empty())
@@ -399,6 +483,8 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
                     input({{"kind", "share"}});
                 else if (tool == Tool::monitor && displays > 1)
                     input({{"kind", "select"}, {"screen", (monitor + 1) % displays}});
+                if (local)
+                    local_menu(false);
             }
         }
         return;
@@ -486,7 +572,24 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_SIZE:
+            update_keys();
             InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        case WM_SETFOCUS:
+            key_error = false;
+            update_keys();
+            InvalidateRect(window, nullptr, FALSE);
+            break;
+        case WM_ENTERMENULOOP:
+        case WM_ENTERSIZEMOVE:
+            local_menu(true);
+            break;
+        case WM_EXITMENULOOP:
+        case WM_EXITSIZEMOVE:
+            local_menu(false);
+            break;
+        case ViewerKeys::message:
+            shortcut(wp, lp);
             return 0;
         case WM_MOUSELEAVE:
             hovered = Tool::none;
@@ -497,6 +600,16 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(window, nullptr, FALSE);
             return 0;
         case WM_TIMER:
+            if (keys.unavailable()) {
+                keys.stop();
+                key_error = true;
+                if (may_type())
+                    input({{"kind", "reset"}});
+                InvalidateRect(window, nullptr, FALSE);
+            }
+            // Windows can finish a local menu or desktop change after the
+            // corresponding focus notification, without another SETFOCUS.
+            update_keys();
             flush_move();
             auto_hide(Clock::now());
             return 0;
@@ -513,6 +626,11 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             [[fallthrough]];
         case WM_KILLFOCUS:
+            if (msg == WM_KILLFOCUS) {
+                keys.stop();
+                if (window)
+                    InvalidateRect(window, nullptr, FALSE);
+            }
             tool_down = stop_pressed = false;
             over_bar = false;
             hovered = Tool::none;
@@ -538,7 +656,7 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_SYSCHAR:
             // Alt+Space belongs to the controlled desktop, not our system menu.
-            if (picture.width && control && !recovering && !locked)
+            if (may_type())
                 return 0;
             break;
         case WM_KEYDOWN:
@@ -546,30 +664,21 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP: {
             bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            if (wp == VK_F11) {
+            const bool local = !may_type() || !desktop.empty();
+            if (local && wp == VK_F11) {
                 if (down && !(lp & (1 << 30)))
                     toggle();
                 return 0;
             }
-            if (wp == VK_F4 && (lp & (1 << 29))) {
-                if (down)
+            if (local && wp == VK_F4 && (lp & (1 << 29))) {
+                if (down && !(lp & (1 << 30)))
                     end();
                 return 0;
             }
-            flush_move();
             const bool paste = down && ((wp == 'V' && GetKeyState(VK_CONTROL) < 0) ||
                                         (wp == VK_INSERT && GetKeyState(VK_SHIFT) < 0));
-            if (picture.width && input && control && !recovering && !locked) {
-                Json event{{"kind", "key"},
-                           {"key", static_cast<unsigned>(wp)},
-                           {"down", down},
-                           {"extended", bool(lp & (1 << 24))}};
-                if (paste) {
-                    event["paste"] = true;
-                    event["repeat"] = bool(lp & (1 << 30));
-                }
-                input(std::move(event));
-            }
+            key(unsigned(wp) | (down ? ViewerKeys::down : 0) | (lp & (1 << 24) ? ViewerKeys::extended : 0) |
+                (paste ? ViewerKeys::paste : 0) | (lp & (1 << 30) ? ViewerKeys::repeat : 0));
             return 0;
         }
         case WM_DPICHANGED: {
