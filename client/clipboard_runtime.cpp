@@ -165,7 +165,12 @@ void Runtime::tick_clipboard() {
                         continue;
                     if (flag(*it, "down")) {
                         const int key = kind == "key" ? number(*it, "key") : 0;
-                        if (key != VK_SHIFT && key != VK_CONTROL && key != VK_MENU)
+                        // WM_KEY uses generic modifiers. The foreground
+                        // shortcut path also distinguishes the physical sides.
+                        const bool modifier = (key >= VK_SHIFT && key <= VK_MENU) ||
+                                              (key >= VK_LSHIFT && key <= VK_RMENU) ||
+                                              key == VK_LWIN || key == VK_RWIN;
+                        if (!modifier)
                             continue;
                         if (std::any_of(std::next(it), queue.end(), [key](const Json& later) {
                                 return str(later, "kind") == "key" && number(later, "key") == key;

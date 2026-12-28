@@ -845,8 +845,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("release on failed paste", [&] { return paste_keys.size() >= 3; });
     check(paste_keys == std::vector<int>{VK_CONTROL, -'V', -VK_CONTROL} && host.port->writes == 1,
           "stale paste or stuck key after exclusion");
-    for (int modifier : {VK_CONTROL, VK_SHIFT}) {
-        const int key = modifier == VK_CONTROL ? 'V' : VK_INSERT;
+    for (int modifier : {VK_CONTROL, VK_SHIFT, VK_RCONTROL, VK_LSHIFT}) {
+        const int key = modifier == VK_CONTROL || modifier == VK_RCONTROL ? 'V' : VK_INSERT;
         paste_keys.clear();
         viewer.port->copy({"protected during a second shortcut"}, ClipResult::ignored);
         v.input(down(modifier, true));
@@ -864,6 +864,29 @@ void run(const string& url, const string& password, bool measure_idle) {
         wait("shortcut after re-press", [&] { return releases() == 2; });
         check(paste_keys == std::vector<int>{modifier, -key, -modifier, -VK_MENU, modifier, 'C', -'C', -modifier},
               "lost a held modifier or replayed a completed shortcut after a failed paste");
+    }
+    for (bool held : {true, false}) {
+        paste_keys.clear();
+        viewer.port->copy({"protected before Win+E"}, ClipResult::ignored);
+        v.input(down(VK_LCONTROL, true));
+        v.input(down('V', true, true));
+        v.input(down('V', false));
+        v.input(down(VK_LCONTROL, false));
+        v.input(down(VK_LWIN, true));
+        auto rest = [&] {
+            v.input(down('E', true));
+            v.input(down('E', false));
+            v.input(down(VK_LWIN, false));
+        };
+        if (!held)
+            rest();
+        wait("paste before Windows shortcut", [&] { return paste_keys.size() >= 3; });
+        if (held)
+            rest();
+        wait("end of Windows shortcut", [&] { return paste_keys.back() == -VK_LWIN; });
+        const std::vector<int> completed{VK_LCONTROL, -'V', -VK_LCONTROL, -'E', -VK_LWIN};
+        const std::vector<int> continued{VK_LCONTROL, -'V', -VK_LCONTROL, VK_LWIN, 'E', -'E', -VK_LWIN};
+        check(paste_keys == (held ? continued : completed), "Windows shortcut split across rejected paste");
     }
     record_paste = false;
     auto first_files = test::documents(*viewer.port);
