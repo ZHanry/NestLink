@@ -210,6 +210,8 @@ struct ScreenTest {
         viewer.close();
     }
 
+    unsigned received_width() const { return viewer.picture.width; }
+
     void paint() {
         if (!std::exchange(pending, false))
             return;

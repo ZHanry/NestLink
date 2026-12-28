@@ -88,6 +88,10 @@ public:
             return;
         requested_fps = fps;
         requested_mbps = mbps;
+        // A choice can cross the lock notification. Remember it for the
+        // next desktop refresh without requesting a frame from the console.
+        if (paused || source)
+            return;
         // Coalesce changes and refresh a still desktop at its new quality.
         repair_pending = true;
         changed.notify_one();

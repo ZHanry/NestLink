@@ -111,13 +111,13 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     continue;
                 }
                 if (repair_pending && (refresh || start >= request_after)) {
-                    pacing.requested = requested_fps;
-                    pacing.mbps = requested_mbps;
                     repair_pending = false;
                     refresh = true;
                     request_after = start + 500ms;
                 }
                 if (std::exchange(refresh, false)) {
+                    pacing.requested = requested_fps;
+                    pacing.mbps = requested_mbps;
                     previous_screen = -1;
                     key = true;
                 }

@@ -815,7 +815,7 @@ void Runtime::remote_command(const Json& j) {
             host->request_hevc(flag(j, "hevc"));
         else if (kind == "peerIp" && web_peer)
             observed_ip = display_ip(str(j, "peerIp"));
-        else if (kind == "video" && !blocked())
+        else if (kind == "video")
             host->request_video(number(j, "fps"), number(j, "mbps"));
         else if (kind == "keyframe" && (!blocked() || console)) {
             if (flag(j, "avcOnly"))

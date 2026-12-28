@@ -71,6 +71,8 @@ bool Control::apply(const Json& input, const RECT&) {
     return true;
 }
 
+int desktop_fps{}, desktop_mbps{};
+
 #ifndef NL_NATIVE_MOTION
 void Host::select(int index) {
     selected = index;
@@ -79,6 +81,10 @@ void Host::select(int index) {
 int Host::switch_source(bool value, const std::shared_ptr<ConsoleView>& view) {
     paused = value;
     source = view;
+    if (!paused && !view) {
+        desktop_fps = requested_fps;
+        desktop_mbps = requested_mbps;
+    }
     return 1;
 }
 
@@ -523,6 +529,20 @@ void run(const string& url, const string& password, bool measure_idle) {
                 host.pump();
                 viewer.pump();
             });
+            if (surface.levels) {
+                // The real Host has just sent 4K. Change to HD before the
+                // viewer learns about suspension, then resume a still screen.
+                secure = true;
+                h.desktop_changed();
+                v.set_video(30, 8);
+                wait("hold picture on secure desktop", [&] { return v.locked; });
+                const auto before = viewer.frames;
+                secure = false;
+                h.desktop_changed();
+                wait("first resumed picture", [&] { return !v.locked && viewer.frames > before; });
+                check(surface.received_width() == 1920, "resumed picture ignored requested quality");
+                std::cout << "PASS: first resumed picture reflects the new HD preference\n";
+            }
         }
         h.permission(false);
         wait("motion revoked", [&] { return !v.controlling; });
@@ -919,6 +939,9 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("one input", [&] { return applied == 1; });
     secure = true;
     h.desktop_changed();
+    // The viewer hasn't received the new rights yet. This preference will
+    // be handled on the protected desktop and must survive the transition.
+    v.set_video(90, 8);
     wait("secure desktop", [&] { return v.locked && v.desktop == "secure"; });
     check(private_clipboards(), "secure desktop shared clipboard");
     v.input(key);
@@ -953,6 +976,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     unlocked = true;
     h.desktop_changed();
     wait("restored control", [&] { return h.console_ready() && !v.locked && v.desktop.empty() && sharing(); });
+    check(v.video_fps() == 90 && desktop_fps == 90 && v.video_mbps() == 8 && desktop_mbps == 8,
+          "video preferences lost across secure desktop");
     check(viewer.port->writes == 2, "published clipboard from a locked session");
     h.permission(false);
     wait("control revoked", [&] { return !v.controlling; });
@@ -999,6 +1024,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(hex_id(old_grant), "missing input grant");
     unlocked = false;
     h.desktop_changed();
+    v.set_video(120, 14);
+    v.set_video(144, 30);
     wait("lock after re-enabling remote control", [&] { return !v.locked && v.desktop == "console"; });
     check(h.console_ready() && v.controlling && host.approvals == before + 1,
           "remote access did not restore only the latest approval");
@@ -1008,6 +1035,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     unlocked = true;
     h.desktop_changed();
     wait("continue after lock", [&] { return !v.locked && v.desktop.empty(); });
+    check(v.video_fps() == 144 && desktop_fps == 144 && v.video_mbps() == 30 && desktop_mbps == 30,
+          "latest video preferences lost across lock");
     check(applied == 2 && v.call == CallState::viewing, "lock preserves call without input");
     v.input(key);
     wait("input after unlock", [&] { return applied == 3; });
