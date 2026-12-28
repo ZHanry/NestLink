@@ -825,6 +825,26 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("release on failed paste", [&] { return paste_keys.size() >= 3; });
     check(paste_keys == std::vector<int>{VK_CONTROL, -'V', -VK_CONTROL} && host.port->writes == 1,
           "stale paste or stuck key after exclusion");
+    for (int modifier : {VK_CONTROL, VK_SHIFT}) {
+        const int key = modifier == VK_CONTROL ? 'V' : VK_INSERT;
+        paste_keys.clear();
+        viewer.port->copy({"protected during a second shortcut"}, ClipResult::ignored);
+        v.input(down(modifier, true));
+        v.input(down(key, true, true));
+        v.input(down(key, false));
+        v.input(down(modifier, false));
+        v.input(down(VK_MENU, true));
+        v.input(down(VK_MENU, false));
+        v.input(down(modifier, true));
+        auto releases = [&] { return std::count(paste_keys.begin(), paste_keys.end(), -modifier); };
+        wait("flush rejected paste", [&] { return releases() == 1; });
+        v.input(down('C', true));
+        v.input(down('C', false));
+        v.input(down(modifier, false));
+        wait("shortcut after re-press", [&] { return releases() == 2; });
+        check(paste_keys == std::vector<int>{modifier, -key, -modifier, -VK_MENU, modifier, 'C', -'C', -modifier},
+              "lost a held modifier or replayed a completed shortcut after a failed paste");
+    }
     record_paste = false;
     auto first_files = test::documents(*viewer.port);
     viewer.port->copy(first_files);

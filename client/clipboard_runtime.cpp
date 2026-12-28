@@ -156,12 +156,24 @@ void Runtime::tick_clipboard() {
             if (!deliver)
                 paste_notice = Clock::now() + 2200ms;
             auto queue = std::exchange(paste_input, {});
-            for (auto& event : queue) {
-                // On a failed paste, release only keys and buttons the user
-                // actually released. A held Ctrl still belongs to the next shortcut.
-                const auto kind = str(event, "kind");
-                if (deliver || ((kind == "key" || kind == "button") && !flag(event, "down")))
-                    send_input(std::move(event));
+            for (auto it = queue.begin(); it != queue.end(); ++it) {
+                if (!deliver) {
+                    // Preserve releases and modifiers still held for the next
+                    // shortcut. Don't replay typing or a completed Alt tap.
+                    const auto kind = str(*it, "kind");
+                    if (kind != "key" && kind != "button")
+                        continue;
+                    if (flag(*it, "down")) {
+                        const int key = kind == "key" ? number(*it, "key") : 0;
+                        if (key != VK_SHIFT && key != VK_CONTROL && key != VK_MENU)
+                            continue;
+                        if (std::any_of(std::next(it), queue.end(), [key](const Json& later) {
+                                return str(later, "kind") == "key" && number(later, "key") == key;
+                            }))
+                            continue;
+                    }
+                }
+                send_input(std::move(*it));
             }
         }
     }
