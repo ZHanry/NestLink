@@ -674,6 +674,23 @@ struct ScreenTest {
                   retry_report.find(L"26 ms") == wstring::npos &&
                   retry_report.find(L"6 ms") == wstring::npos,
               "stale host sample must not replace the local interruption");
+        const auto record = [](const QualityRows& values, const wstring& name, const wstring& text) {
+            return std::any_of(values.begin(), values.end(), [&](const auto& row) {
+                return row.first == name && row.second.find(text) != wstring::npos;
+            });
+        };
+        Json interrupted{{"interruption", "ack"}, {"wasEnhanced", true}};
+        auto past = quality_rows(stale, interrupted, false, false, "retry", true, false);
+        check(record(past, L"STUN 探测", L"上次增强路径已复核") &&
+                  record(past, L"上次直连中断", L"视频帧回执超时"),
+              "identify the previously verified path");
+        interrupted = {{"interruption", "ack"}, {"lastStage", "checking"}, {"reason", "ice"}};
+        past = quality_rows(stale, interrupted, false, false, "failed", true, false);
+        check(record(past, L"上次直连中断", L"视频帧回执超时") &&
+                  record(past, L"最近失败", L"ICE 未找到可用路径"),
+              "a later failed negotiation cannot hide the interruption");
+        auto recovered = quality_rows({}, {{"interruption", "ack"}}, false, true, "direct", false, false);
+        check(record(recovered, L"上次直连中断", L"视频帧回执超时"), "direct interruption after recovery");
         Json failed_path = {{"round", 3},
                             {"stun", "mapped"},
                             {"reason", "ice"},

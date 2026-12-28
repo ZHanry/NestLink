@@ -381,6 +381,13 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                     assert page.evaluate("channel.info.loss > 0 && channel.info.lastStage === 'direct'")
                 wait_until(page, "lastFrame === 4 && channel.direct && channel.generation >= 2 && !!inputGrant", 25)
                 assert page.evaluate("inputGrant") != old_grant
+                if args.heartbeat:
+                    assert page.evaluate("""() => {
+                      const {details} = connectionQuality(channel);
+                      return details.some(([k, v]) => k === '上次直连中断' && v === '心跳超时') &&
+                        details.some(([k, v]) => k === '最近失败' && v === '无');
+                    }""")
+                    print("PASS: direct interruption retained separately after recovery", flush=True)
             assert current and page.evaluate("session") == current
         if args.motion:
             current = page.evaluate("session")

@@ -100,7 +100,7 @@ private:
     Clock::time_point next_survey{};
     bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{};
     int generation{}, tries{}, peer_count{1}, peer_family{}, peer_alternate{};
-    string stage{"waiting"}, reason, last_stage;
+    string stage{"waiting"}, reason, last_stage, interruption;
     Json previous, peer_report, probed;
     int viewer_fps{}, viewer_kbps{}, video_width{}, video_height{}, target_fps{}, target_mbps{};
     bool hardware_video{}, viewer_video{};

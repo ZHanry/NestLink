@@ -488,6 +488,8 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
     if (keep_socket)
         return;
     if (!count) {
+        if (healthy != Clock::time_point{})
+            interruption = why;
         retire();
         began = healthy = choose = {};
         previous = {};
@@ -801,6 +803,10 @@ void Channel::poll_pairing() {
 }
 
 void Channel::retry(string why, bool immediate) {
+    // Only an established path can have an interruption. Subsequent ICE
+    // rounds can fail for different reasons, or a new source can take over.
+    if (healthy != Clock::time_point{})
+        interruption = why;
     if (!immediate && new_source()) {
         why = "network";
         immediate = true;
@@ -945,6 +951,7 @@ void Channel::accept(const Json& event) {
         peer_alternate = count == 3 && !peer_family && (choices == 1 || choices == 2) ? choices : 0;
         if (!count) {
             peer_disabled = true;
+            const bool was_direct = healthy != Clock::time_point{};
             cancel_pairing(false);
             retire();
             began = healthy = choose = announce = {};
@@ -954,6 +961,8 @@ void Channel::accept(const Json& event) {
                 reason = str(event, "reason") == "interface"     ? "interface"
                          : str(event, "reason") == "unsupported" ? "unsupported"
                                                                  : "policy";
+            if (was_direct)
+                interruption = reason;
             next = Clock::time_point::max();
         } else if (std::exchange(peer_disabled, false)) {
             if (!options.paths().empty()) {
@@ -1019,7 +1028,14 @@ void Channel::accept(const Json& event) {
             last_stage = stage;
             previous = diagnostics();
         }
-        const bool restart = str(event, "reason") == "network";
+        const auto cause = known_reason(str(event, "reason"));
+        // A stream-close callback can arrive just before the offerer's
+        // explicit pause for the same path. Prefer that more specific cause.
+        if (healthy != Clock::time_point{} ||
+            (id == generation && stage == "retry" && last_stage == "direct" &&
+             (interruption == "channel" || interruption == "ice")))
+            interruption = cause;
+        const bool restart = cause == "network";
         if (pairing_udp || (held_round() && healthy == Clock::time_point{}))
             cancel_pairing(!restart && !pairing_udp);
         if (paired && restart)
@@ -1028,7 +1044,7 @@ void Channel::accept(const Json& event) {
         began = healthy = choose = announce = {};
         generation = id;
         stage = flag(event, "final") ? "failed" : "retry";
-        reason = known_reason(str(event, "reason"));
+        reason = cause;
         const auto mode = number(event, "pairedUdp");
         if (mode == paired_udp::Retry::measure || mode == paired_udp::Retry::reuse) {
             pairing_udp = paired && smart_peer && stage == "retry" &&
@@ -1516,6 +1532,7 @@ Json Channel::diagnostics() const {
     Json stats{{"stage", stage},
                {"reason", reason},
                {"lastStage", last_stage},
+               {"interruption", interruption},
                {"round", generation},
                {"attempt", tries},
                {"direct", direct()},
@@ -1541,6 +1558,8 @@ Json Channel::diagnostics() const {
                       {"targetFps", target_fps},
                       {"mbps", target_mbps}});
     if ((stage == "retry" || stage == "failed") && previous.is_object()) {
+        if (flag(previous, "enhanced") && str(previous, "stage") == "direct")
+            stats["wasEnhanced"] = true;
         for (auto key : {"local", "remote", "interface", "stun", "paths"})
             if (previous.contains(key))
                 stats[key] = previous[key];

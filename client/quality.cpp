@@ -45,23 +45,15 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                                {"channel", L"建立数据通道"},   {"heartbeat", L"验证双向心跳"},
                                {"direct", L"双向心跳正常"},    {"retry", L"等待重试"},
                                {"disabled", L"直连不可用"},    {"failed", L"自动重试已停止"}};
-    static const Labels reasons{{"ice", L"ICE 未找到可用路径"},
-                                {"sdp", L"连接描述无效"},
-                                {"candidate", L"候选不可用"},
-                                {"channel", L"数据通道中断"},
-                                {"heartbeat", L"心跳超时"},
-                                {"quality", L"持续高延时"},
-                                {"stalled", L"直连数据传输中断"},
-                                {"queue", L"直连发送队列已满"},
-                                {"send", L"直连数据发送失败"},
-                                {"ack", L"视频帧回执超时"},
-                                {"network", L"网络或策略变更"},
-                                {"unsupported", L"对方不支持直连"},
-                                {"pair", L"未确认选中候选对"},
-                                {"interface", L"所选网卡不可用"},
-                                {"timeout", L"协商超时"},
-                                {"signaling", L"等待应答超时"},
-                                {"family", L"两端没有共用的地址类型"}};
+    static const Labels reasons{{"ice", L"ICE 未找到可用路径"},     {"sdp", L"连接描述无效"},
+                                {"candidate", L"候选不可用"},       {"channel", L"数据通道中断"},
+                                {"heartbeat", L"心跳超时"},         {"quality", L"持续高延时"},
+                                {"stalled", L"直连数据传输中断"},   {"queue", L"直连发送队列已满"},
+                                {"send", L"直连数据发送失败"},      {"ack", L"视频帧回执超时"},
+                                {"network", L"网络或策略变更"},     {"policy", L"对端未启用直连"},
+                                {"unsupported", L"对方不支持直连"}, {"pair", L"未确认选中候选对"},
+                                {"interface", L"所选网卡不可用"},   {"timeout", L"协商超时"},
+                                {"signaling", L"等待应答超时"},     {"family", L"两端没有共用的地址类型"}};
     static const Labels networks{{"system", L"系统路由"},   {"wifi", L"WLAN"},
                                  {"ethernet", L"有线"},     {"virtual", L"虚拟网卡"},
                                  {"tun", L"TUN"},           {"vpn", L"VPN"},
@@ -74,6 +66,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     static const Labels capture{
         {"dxgi", L"GDI · DXGI 变化检测"}, {"gdi", L"GDI"}, {"duplication", L"DXGI 桌面复制"}};
     const bool enhanced = direct && (flag(host, "enhanced") || flag(viewer, "enhanced"));
+    const bool was_enhanced = !direct && flag(state, "wasEnhanced");
     auto route = enhanced            ? L"智能直连 · 增强路径"
                  : direct            ? flag(host, "lan") ? L"局域网直连" : L"UDP P2P 直连"
                  : phase == "failed" ? L"直连失败"
@@ -144,6 +137,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                                                                          : L"探测中";
         }
     }
+    const auto interruption = label(reasons, str(state, "interruption"), L"");
     auto failure = label(reasons, str(state, "reason"), L"无");
     auto last = label(stages, str(state, "lastStage"), L"");
     if (!last.empty() && phase != "disabled" && failure != L"无")
@@ -186,20 +180,25 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
         {L"抖动", direct ? metric(number(host, "jitter"), L" ms") : L"—"},
         {L"连接方式", transport},
         {L"控制端 / 被控端", endpoints(networks, "interface")},
-        {L"STUN 探测", enhanced ? L"已复核，沿用原端口" : endpoints(stun, "stun")},
+        {L"STUN 探测", enhanced       ? L"已复核，沿用原端口"
+                       : was_enhanced ? L"上次增强路径已复核"
+                                      : endpoints(stun, "stun")},
         {L"被控端 DNS", label(dns, str(host, "dns"))},
-        {L"被控端映射耗时", enhanced || mapping.empty() ? L"—" : mapping},
+        {L"被控端映射耗时", enhanced || was_enhanced || mapping.empty() ? L"—" : mapping},
         {L"候选添加成功 / 收到", L"控制端 " + counts(viewer) + L"  ·  被控端 " + counts(host)},
         {L"控制端候选", viewer_candidates},
         {L"被控端候选", host_candidates},
         {L"选中候选对", pair},
-        {L"最近失败", failure},
+        {direct && !interruption.empty() ? L"上次直连中断" : L"最近失败",
+         direct && !interruption.empty() ? interruption : failure},
         {L"编码 / 解码", codec},
         {L"屏幕采集", direct ? label(capture, str(host, "capture")) : L"—"}};
     if (!copy) {
         rows.emplace(rows.begin() + 7, L"传输画面", format);
         return rows;
     }
+    if (!direct && !interruption.empty())
+        rows.emplace_back(L"上次直连中断", interruption);
     static const Labels smart{{"off", L"额外探测已关闭或不适用"},
                               {"waiting", L"等待协商"},
                               {"available", L"可用"},

@@ -972,13 +972,17 @@ int main(int argc, char** argv) {
         std::cout << "pause stage=" << str(paused, "stage") << " from=" << str(paused, "lastStage")
                   << " reason=" << str(paused, "reason") << std::endl;
         check(!two.direct() && str(paused, "stage") == "retry" && str(paused, "reason") == "stalled" &&
-                  str(paused, "lastStage") == "direct" && !paused.contains("pairRemote"),
+                  str(paused, "lastStage") == "direct" && str(paused, "interruption") == "stalled" &&
+                  !paused.contains("pairRemote"),
               "viewer must report the active pause");
         for (const auto& path : paused.at("paths"))
             check(!flag(path, "selected"), "a retired path is not selected");
         wait_paths(true);
         check(str(one.diagnostics(), "reason").empty() && str(two.diagnostics(), "lastStage").empty(),
               "a recovered channel must not report a stale failure");
+        check(str(one.diagnostics(), "interruption") == "stalled" &&
+                  str(two.diagnostics(), "interruption") == "stalled",
+              "retain the direct interruption separately from later negotiation failures");
         check(one.active_round() > live_round &&
                   one.send_video("Vold", live_round) == Channel::Delivery::lost &&
                   !one.tell({{"kind", "display"}}, live_round),

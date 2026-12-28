@@ -574,7 +574,7 @@ const iceReasons = {
   ice: "ICE 未找到可用路径", sdp: "连接描述无效", candidate: "候选不可用", channel: "数据通道中断",
   heartbeat: "心跳超时", quality: "持续高延时", stalled: "直连数据传输中断",
   queue: "直连发送队列已满", send: "直连数据发送失败", ack: "视频帧回执超时",
-  network: "网络或策略变更", unsupported: "浏览器不支持直连", pair: "选中候选对不可用",
+  network: "网络或策略变更", policy: "对端未启用直连", unsupported: "浏览器不支持直连", pair: "选中候选对不可用",
   interface: "所选网卡不可用", family: "两端没有共用的地址类型", timeout: "协商超时", signaling: "等待应答超时"
 };
 const networkTypes = {wifi: "WLAN", ethernet: "有线", virtual: "虚拟网卡", tun: "TUN",
@@ -612,8 +612,9 @@ function connectionQuality(link) {
       : direct || ["retry", "failed"].includes(link.stage) ? "未完成" : "探测中";
     return name + " " + time;
   }).join(" / ") || "—";
-  const last = label(iceStages, link.reason ? link.lastStage : info.lastStage, "");
-  const cause = label(iceReasons, link.reason || info.reason, "无");
+  const last = label(iceStages, link.lastStage, "");
+  const cause = label(iceReasons, link.reason, "无");
+  const interruption = label(iceReasons, link.interruption, "");
   const failure = last && link.stage !== "disabled" && cause !== "无" ? last + " → " + cause : cause;
   const metrics = [
     ["网络往返", direct ? number(info.rtt, " ms") : "—"], ["帧往返", direct ? number(info.frameMs, " ms") : "—"],
@@ -649,6 +650,7 @@ function connectionQuality(link) {
     ["屏幕采集", !direct ? "—" : info.capture === "duplication" ? "DXGI 桌面复制" :
       info.capture === "dxgi" ? "GDI · DXGI 变化检测" : info.capture === "gdi" ? "GDI" : "—"]
   ];
+  if (interruption) details.push(["上次直连中断", interruption]);
   const extra = [];
   const describe = (paths, side) => {
     if (!Array.isArray(paths)) return;

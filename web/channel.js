@@ -81,7 +81,7 @@ class SecureChannel {
     this.routes = new Map();
     this.completedPaths = new Map();
     this.stage = "waiting";
-    this.reason = "";
+    this.reason = this.lastStage = this.interruption = "";
     this.info = {};
     this.direct = this.closed = false;
   }
@@ -235,8 +235,9 @@ class SecureChannel {
     }
     if (this.unsupported || (g > 0 && g <= this.retired && !["paths", "pause"].includes(op))) return;
     if (op === "paths" && event.count === 0) {
-      this.closeDirect();
       this.reason = event.reason === "interface" ? "interface" : "policy";
+      if (this.direct) this.interruption = this.reason;
+      this.closeDirect();
       this.update("disabled");
       return;
     }
@@ -293,12 +294,18 @@ class SecureChannel {
   retry() {
     if (this.closed || this.unsupported || this.direct || performance.now() - this.lastRetry < 5000) return;
     this.lastRetry = performance.now();
-    this.signal({op: "retry", reason: "network"});
+    this.lastStage = "";
+    this.reason = "network";
+    this.signal({op: "retry", reason: this.reason});
     this.update("retry");
   }
 
   interrupt(reason, request = true, final = false) {
     if (this.closed) return;
+    // Keep the direct interruption distinct from failed recovery attempts.
+    if (this.direct || (!request && this.retired === this.generation && this.stage === "retry" &&
+        this.lastStage === "direct" && ["channel", "ice"].includes(this.interruption)))
+      this.interruption = reason;
     if (this.stage !== "retry" && this.stage !== "failed") this.lastStage = this.stage;
     this.retired = this.generation;
     this.closeDirect();
