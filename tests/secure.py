@@ -77,6 +77,7 @@ class Channel:
           };
           dc.onmessage = e => {
             const bytes = new Uint8Array(e.data), mark = String.fromCharCode(bytes[0]);
+            if (mark === 'p') return;
             if (mark === 'a') {
               if (!peer.chosen) dc.send(utf.encode('u'));
               peer.chosen = true;

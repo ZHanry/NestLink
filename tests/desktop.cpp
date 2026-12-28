@@ -398,7 +398,7 @@ void synthetic_host(const Endpoint& ep, const string& password) {
     bool motion = setting(L"NESTLINK_TEST_MOTION") == "1";
     const bool slow_idr = setting(L"NESTLINK_TEST_SLOW_IDR") == "1";
     std::atomic<int> burst{};
-    bool returned = false;
+    int returned = 0;
     bool switching = motion && setting(L"NESTLINK_TEST_SWITCHING") == "1";
     int last_picture = switching ? 210 : 96;
     string grant;
@@ -523,11 +523,15 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             grant.clear();
             CHECK(!channel.send("V" + string(4096, 'x')));
         }
-        if (slow_idr && burst == 64 && !returned) {
+        if (slow_idr && burst >= 64) {
+            // Sequential one-way bursts, then a longer download overlapping
+            // a shorter upload. Small receipts can queue in either direction.
             CHECK(channel.direct() && !lost);
-            for (int i = 0; i < 64; ++i)
+            const int target = 64 + 2 * (burst.load() - 64);
+            while (returned < target) {
                 CHECK(channel.send(string(15000, 'T')));
-            returned = true;
+                ++returned;
+            }
         }
         if (motion && input && started && channel.direct() && video_index < last_picture &&
             (path_changed || video_index - ack < 4) && Clock::now() >= next_motion &&
@@ -604,7 +608,7 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             CHECK(transfer->retry(Clock::now(), [&](string packet) { return channel.send(packet); }));
             if (transfer->done()) {
                 if (slow_idr)
-                    CHECK(returned && !lost);
+                    CHECK(returned == 192 && !lost);
                 if (motion)
                     CHECK(repaired && ack == last_picture && (!switching || (lost && recovered)));
                 std::cout << "PASS: WebCrypto, CNG, direct H.265, input and two-way file retry; direct="

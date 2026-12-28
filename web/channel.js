@@ -384,7 +384,7 @@ class DirectRoute {
     this.outgoing = [];
     this.local = new Set();
     this.remote = new Set();
-    this.received = this.generated = this.last = this.added = 0;
+    this.received = this.generated = this.last = this.lastPing = this.added = 0;
     this.lastReport = this.receipts = this.reported = this.unreported = 0;
     this.local4 = this.local6 = this.remote4 = this.remote6 = this.global6 = 0;
     const urls = owner.stunHint || owner.stun;
@@ -401,7 +401,7 @@ class DirectRoute {
         // getStats() can lag, reject or never complete. Never queue an echo on it.
         if (!this.checkPair()) return;
         if (owner.active !== this) this.stats();
-        this.last = performance.now();
+        this.last = this.lastPing = performance.now();
         this.unreported = 0;
         data[0] = 97;
         try { dc.send(data); } catch { this.failed("channel"); }
@@ -456,7 +456,7 @@ class DirectRoute {
     this.unreported = Math.min(16383, this.unreported + bytes);
     const slow = since !== undefined && now - since >= 500;
     if (now - this.lastReport < 500 || this.receipts >= 2147483647 ||
-        (!slow && (this.unreported < 16383 || now - this.last < 2000))) return true;
+        (!slow && (this.unreported < 16383 || now - this.lastPing < 2000))) return true;
     this.lastReport = now;
     this.unreported = 0;
     try {

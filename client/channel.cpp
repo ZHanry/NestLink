@@ -58,6 +58,10 @@ struct Probe {
         return true;
     }
 
+    // Progress proves liveness, but must never suppress receipts in the
+    // opposite direction. Only a real ping or pong changes last.
+    Clock::time_point activity() const { return std::max(last, progress); }
+
     bool expired(Clock::time_point now, bool selected) {
         if (pending.empty() || now - std::max(sent, progress) < (selected ? echo_timeout : 3500ms))
             return false;
@@ -190,6 +194,12 @@ struct Channel::Route {
     Clock::time_point due{}, sdp_sent{};
     Clock::duration one_way{};
 
+    void progressed(Clock::time_point now) {
+        probe.progress = now;
+        if (initiator)
+            inbox->progress = now;
+    }
+
     // Bulk data can queue a ping or its echo, even if each message fits
     // in a single fragment. Do not treat occasional status updates as bulk.
     void report_progress(size_t bytes, bool fragmented) {
@@ -202,13 +212,8 @@ struct Channel::Route {
         last_report = now;
         unreported = 0;
         const auto receipt = "p" + std::to_string(++reported);
-        if (rtcSendMessage(dc, receipt.data(), int(receipt.size())) >= 0) {
-            if (initiator) {
-                probe.progress = now;
-                inbox->progress = now;
-            } else
-                probe.last = now;
-        }
+        if (rtcSendMessage(dc, receipt.data(), int(receipt.size())) >= 0)
+            progressed(now);
     }
 
     // Only a round-trip on this exact negotiated stream can promote a route.
@@ -243,12 +248,7 @@ struct Channel::Route {
             const int n = decimal(part);
             if (n > receipts) {
                 receipts = n;
-                const auto now = Clock::now();
-                if (initiator) {
-                    probe.progress = now;
-                    inbox->progress = now;
-                } else
-                    probe.last = now;
+                progressed(Clock::now());
             }
             return;
         }
@@ -427,7 +427,7 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
                 if (same && direct() && path.bind.empty() && route->ipv4_pair && route->confirmed &&
                     route->nominated &&
                     (route->ice == RTC_ICE_CONNECTED || route->ice == RTC_ICE_COMPLETED) &&
-                    Clock::now() - route->probe.last < ping_silence) {
+                    Clock::now() - route->probe.activity() < ping_silence) {
                     keep_socket = true;
                     break;
                 }
@@ -1261,7 +1261,7 @@ void Channel::poll_routes(Clock::time_point now) {
                     inbox->heartbeat(true);
                 r->failure = "heartbeat";
             }
-            if (!offer && r->confirmed && now - r->probe.last >= ping_silence)
+            if (!offer && r->confirmed && now - r->probe.activity() >= ping_silence)
                 r->failure = "heartbeat";
             if (!r->failure.empty()) {
                 failed = r->failure;
@@ -1357,14 +1357,15 @@ void Channel::poll_routes(Clock::time_point now) {
     stage = stages[progress];
     if (winner >= 0 && (!offer || pending == 1 || now >= choose)) {
         auto& r = routes[winner];
-        if (offer && rtcSendMessage(r->dc, "u", 1) < 0) {
-            // Other nominated alternatives may still succeed this round.
-            std::lock_guard lock(inbox->lock);
-            r->failure = "channel";
-            return;
-        }
         {
+            // A fast viewer can return its one-shot hello immediately after
+            // 'u'. Serialize the send and confirmation with fragment().
             std::lock_guard lock(inbox->lock);
+            if (offer && rtcSendMessage(r->dc, "u", 1) < 0) {
+                // Other nominated alternatives may still succeed this round.
+                r->failure = "channel";
+                return;
+            }
             r->confirmed = true;
             if (offer) {
                 inbox->heartbeat(false);

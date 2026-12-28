@@ -257,7 +257,8 @@ def browser(ws):
                 constructor({output}) { this.output = output; }
                 configure({codec}) { if (codec !== 'hvc1.1.6.L63.B0') throw Error('unexpected codec'); }
                 decode(chunk) {
-                  const canvas = new OffscreenCanvas(640,360);
+                  const canvas = new OffscreenCanvas(640, 360);
+                  canvas.getContext("2d").fillRect(0, 0, canvas.width, canvas.height);
                   this.output(new VideoFrame(canvas, {timestamp:chunk.timestamp}));
                 }
                 close() { this.state = "closed"; }
@@ -359,6 +360,9 @@ def browser(ws):
                 tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-quality-{w}.png", animations="disabled")
         tab.locator("#quality-close").click()
         assert not tab.locator("#quality-addresses").text_content()
+        # During a direct session all media bypasses the gateway. Keep the
+        # synthetic host signed in across the longer UI checks on slow runners.
+        send(ws, "ping")
         tab.locator('[data-action="full"]').click()
         tab.wait_for_function("document.fullscreenElement === document.getElementById('viewer')")
         tab.locator(".viewer-bar").wait_for(state="hidden")
@@ -385,6 +389,7 @@ def browser(ws):
           toggle();
           return hidden && !document.querySelector('#viewer').classList.contains('immersive');
         }""")
+        send(ws, "ping")
         tab.get_by_role("button", name="屏幕 1/2").click()
         assert channel.event("select")["screen"] == 1
         channel.send(dict(kind="display", count=2, screen=1))
@@ -474,6 +479,7 @@ def browser(ws):
                 break
         assert event["kind"] == "button" and event["down"]
         assert abs(event["x"] - 32768) < 400 and abs(event["y"] - 32768) < 400
+        send(ws, "ping")
         channel.send(dict(kind="rights", control=True, locked=True, desktop="secure"))
         tab.get_by_text("请在对方电脑完成系统确认", exact=False).wait_for()
         assert tab.locator("#transfer").is_disabled() and quality.is_disabled() and fps.is_disabled()
@@ -580,11 +586,14 @@ if __name__ == "__main__":
         try:
             browser(ws)
         finally:
-            send(ws, "delete_network", network=network)
-            send(ws, "logout")
-            try:
-                while True:
-                    ws.recv(timeout=3)
-            except Exception:
-                pass
+            # Preserve the original assertion if the server already closed
+            # the test connection. This gateway and its database are disposable.
+            if ws.close_code is None:
+                send(ws, "delete_network", network=network)
+                send(ws, "logout")
+                try:
+                    while True:
+                        ws.recv(timeout=3)
+                except Exception:
+                    pass
     print("PASS: desktop and mobile layouts, sign in, web remote, input, recovery, account and sign out")

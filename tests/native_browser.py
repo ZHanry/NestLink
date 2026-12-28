@@ -421,6 +421,13 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             wait_until(page, "burst === 64 || !channel?.direct || channel.generation !== 1", 28)
             assert page.evaluate("burst === 64 && channel.direct && channel.generation === 1")
             print("PASS: short messages queued ahead of heartbeats in both directions", flush=True)
+            page.evaluate("""async () => {
+              for (let i = 0; i < 64; ++i) channel.send(new Uint8Array(15000).fill(84));
+              await channel.writer;
+            }""")
+            wait_until(page, "burst === 192 || !channel?.direct || channel.generation !== 1", 32)
+            assert page.evaluate("burst === 192 && channel.direct && channel.generation === 1")
+            print("PASS: shorter upload finished while a slow download kept draining", flush=True)
         page.locator("#screen").press("a")
         if args.motion:
             if args.interrupt:
