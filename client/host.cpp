@@ -248,8 +248,13 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             auto method = CaptureMethod::gdi;
             try {
                 if (view) {
+                    key = key || !previous.width;
                     captured = view->capture(previous, limit, force, !local_pointer);
-                    delay = 100ms;
+                    delay = view->stage == ConsoleStage::probing ? 200ms : 100ms;
+                    if (view->stage == ConsoleStage::interrupted) {
+                        encoder.reset();
+                        pending.clear();
+                    }
                 } else {
                     if (!surface)
                         surface.emplace();
@@ -275,7 +280,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     if (view == source && !stopped) {
                         paused = true;
                         view->stop();
-                        notify({{"op", "console_lost"}});
+                        view->stage = ConsoleStage::failed;
                     }
                     continue;
                 }

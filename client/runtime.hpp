@@ -90,6 +90,7 @@ class Runtime {
     void remote_data(uint64_t epoch, string data);
     void remote_command(const Json& j);
     void rights();
+    void publish_rights(bool login);
     void begin_host(const Json& hello);
     void disconnect_call();
     void stop_media();

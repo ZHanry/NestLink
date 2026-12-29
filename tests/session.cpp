@@ -17,7 +17,8 @@ string last_grant;
 std::vector<int> paste_keys;
 bool record_paste{};
 std::atomic<bool> send_video{};
-std::atomic<bool> fail_console_capture{};
+std::weak_ptr<ConsoleView> simulated_console;
+bool hold_login{}, fail_console_capture{};
 std::atomic<int> seen_video{};
 #ifdef NL_DIRECT_LOOPBACK
 std::atomic<bool> sustained{};
@@ -50,6 +51,7 @@ bool ConsolePermit::alive() const {
 }
 
 void ConsoleView::queue(const Json& event, bool) {
+    check(stage == ConsoleStage::streaming, "input outside simulated login");
     ++console_inputs;
     console_grant = str(event, "grant");
     console_approval = permit->approval;
@@ -81,6 +83,9 @@ void Host::select(int index) {
 int Host::switch_source(bool value, const std::shared_ptr<ConsoleView>& view, bool) {
     paused = value;
     source = view;
+    simulated_console = view;
+    if (view && std::exchange(fail_console_capture, false))
+        view->stage = ConsoleStage::failed;
     if (!paused && !view) {
         desktop_fps = requested_fps;
         desktop_mbps = requested_mbps;
@@ -112,10 +117,6 @@ RECT Host::bounds() {
 }
 
 void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify) {
-    if (fail_console_capture.exchange(false)) {
-        notify({{"op", "console_lost"}});
-        return;
-    }
     if (!send_video.exchange(false))
         return;
     Com com;
@@ -270,6 +271,12 @@ struct Client {
             DispatchMessageW(&msg);
         app.dispatch();
         app.tick();
+        if (auto view = simulated_console.lock()) {
+            if (view->stage == ConsoleStage::probing && !hold_login)
+                view->stage = ConsoleStage::ready;
+            if (view->stage == ConsoleStage::starting)
+                view->stage = ConsoleStage::streaming;
+        }
     }
 
     ~Client() {
@@ -1093,7 +1100,19 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(console_inputs == 0, "secure desktop granted logon access");
     secure = false;
     unlocked = false;
+    hold_login = true;
     h.desktop_changed();
+    wait("waiting without input grant", [&] { return v.locked && v.lock_reason == "waiting"; });
+    auto pending = simulated_console.lock();
+    check(pending && pending->stage == ConsoleStage::probing, "probe before granting control");
+    v.input({{"kind", "reset"}});
+    v.input(key);
+    auto held = Clock::now();
+    wait("slow sign-in surface", [&] {
+        check(!console_inputs && v.locked && simulated_console.lock() == pending, "early input or restart");
+        return Clock::now() - held > 1200ms;
+    });
+    hold_login = false;
     wait("lock during same-account session", [&] { return !v.locked && v.desktop == "console"; });
     check(private_clipboards(), "console clipboard access");
     host.port->copy({"private while locked"});
@@ -1101,15 +1120,28 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("lock screen input", [&] { return console_inputs == 1; });
     check(hex_id(console_grant) && console_grant != last_grant && applied == 1, "lock isolation");
     auto old_console_grant = console_grant;
+    hold_login = true;
+    pending->stage = ConsoleStage::interrupted;
+    wait("lock wallpaper transition", [&] { return v.locked && v.lock_reason == "waiting"; });
+    v.input(key);
+    check(console_inputs == 1 && private_clipboards(), "input or clipboard while waiting");
+    hold_login = false;
+    wait("login surface restored", [&] { return !v.locked && v.desktop == "console"; });
+    check(simulated_console.lock() == pending, "ordinary transition restarted helper");
+    v.input(key);
+    wait("new login grant", [&] { return console_inputs == 2; });
+    check(hex_id(console_grant) && console_grant != old_console_grant, "grant survived foreground loss");
+    old_console_grant = console_grant;
     broker_ok = false;
     wait("service loss", [&] { return v.locked && v.lock_reason == "service" && !h.console_ready(); });
+    pending.reset();
     v.input(key);
-    check(console_inputs == 1, "retained permission after service loss");
+    check(console_inputs == 2, "retained permission after service loss");
     broker_ok = true;
     wait("restore prior session approval while locked",
          [&] { return h.console_ready() && !v.locked && v.desktop == "console"; });
     v.input(key);
-    wait("fresh grant after service recovery", [&] { return console_inputs == 2; });
+    wait("fresh grant after service recovery", [&] { return console_inputs == 3; });
     check(!console_grant.empty() && old_console_grant != console_grant, "old grant after service restart");
     broker_ok = false;
     wait("service interrupted again", [&] { return v.locked && v.lock_reason == "service"; });
@@ -1175,7 +1207,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(h.console_ready() && v.controlling && host.approvals == before + 1,
           "remote access did not restore only the latest approval");
     v.input(key);
-    wait("console input after re-enabling", [&] { return console_inputs == 3; });
+    wait("console input after re-enabling", [&] { return console_inputs == 4; });
     check(console_grant != old_grant, "desktop input grant survived lock");
     unlocked = true;
     h.desktop_changed();
@@ -1251,7 +1283,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.desktop_changed();
     wait("temporary sessions cannot operate lock", [&] { return v.locked && v.desktop == "locked"; });
     v.input(key);
-    check(console_inputs == 3, "temporary session reached console");
+    check(console_inputs == 4, "temporary session reached console");
     unlocked = true;
     h.desktop_changed();
     wait("temporary access resumed", [&] { return !v.locked && v.controlling; });
@@ -1277,8 +1309,15 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("ready for locked reconnect", ready_locked);
     fail_console_capture = true;
     v.ask(a.id);
-    wait("login window temporarily unavailable",
-         [&] { return v.locked && v.lock_reason == "system" && advertised("system"); });
+    wait("helper failure must not report a system prompt",
+         [&] { return v.locked && v.lock_reason == "service" && advertised("service"); });
+    wait("automatically retry helper", [&] { return !v.locked && v.desktop == "console"; });
+    auto active = simulated_console.lock();
+    check(bool(active), "missing retried console");
+    active->stage = ConsoleStage::failed;
+    wait("helper retry while locked",
+         [&] { return v.locked && v.lock_reason == "service" && advertised("service"); });
+    active.reset();
     h.end();
     wait("clear capture retry on call end", [&] { return idle() && ready_locked(); });
     h.tell({{"op", "revoke"}, {"id", b.id}});

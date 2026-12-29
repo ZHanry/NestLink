@@ -50,47 +50,67 @@ int hosted_console(int argc, wchar_t** argv) {
     // The runner is discarded in the locked state. Do not attempt an unlock.
     Com com;
     const test::HevcSupport support;
-    bool frame = false;
-    for (int i = 0; i < 4 && permit->alive() && !frame; ++i) {
-        Sleep(750);
-        try {
-            ConsoleView view(permit);
-            Picture picture;
-
-            struct Clear {
-                Picture& picture;
-
-                ~Clear() { SecureZeroMemory(picture.bgra.data(), picture.bgra.size()); }
-            } clear{picture};
-            check(view.capture(picture, 640, true, false) && console_size(picture.width, picture.height),
-                  "frame size");
-            bool varied = false;
-            for (size_t n = 4; n < picture.bgra.size(); n += 4) {
-                if (memcmp(picture.bgra.data(), picture.bgra.data() + n, 3)) {
-                    varied = true;
-                    break;
-                }
+    auto next_frame = [](ConsoleView& view, Picture& picture) {
+        const auto until = Clock::now() + 12s;
+        string last;
+        while (Clock::now() < until) {
+            const auto stage = view.stage.load();
+            if (stage == ConsoleStage::interrupted)
+                view.stage = ConsoleStage::probing;
+            if (stage == ConsoleStage::ready) {
+                // The viewer has lost focus before its first frame. No input
+                // should be injected, and the helper must remain connected.
+                view.stage = ConsoleStage::starting;
+                view.queue({{"kind", "reset"}}, false);
             }
-            if (varied && support.available()) {
-                VideoEncoder encoder;
-                auto payload = encoder.encode(picture, 1, 0, true);
-                auto video = VideoFrame::parse(payload);
-                check(video && video->key, "console IDR");
-                VideoDecoder decoder;
-                auto decoded = decoder.decode(*video);
-                frame = decoded.width == picture.width && decoded.height == picture.height;
-                SecureZeroMemory(decoded.bgra.data(), decoded.bgra.size());
-                SecureZeroMemory(payload.data(), payload.size());
-            } else if (varied) {
-                frame = true;
+            const bool captured = view.capture(picture, 1920, true, false);
+            if (last != view.last_probe && stage == ConsoleStage::probing) {
+                last = view.last_probe;
+                std::cout << "Windows sign-in surface: " << last << std::endl;
             }
-            view.stop();
-        } catch (const Failure& e) {
-            std::cout << "Waiting for Windows sign-in UI (" << e.what() << ")\n";
+            if (captured) {
+                check(view.stage == ConsoleStage::streaming && console_size(picture.width, picture.height),
+                      "frame size");
+                for (size_t n = 4; n < picture.bgra.size(); n += 4)
+                    if (memcmp(picture.bgra.data(), picture.bgra.data() + n, 3))
+                        return;
+            }
+            Sleep(100);
         }
+        throw Failure("login screen unavailable on locked CI console");
+    };
+    {
+        ConsoleView view(permit);
+        Picture picture;
+
+        struct Clear {
+            Picture& picture;
+
+            ~Clear() { SecureZeroMemory(picture.bgra.data(), picture.bgra.size()); }
+        } clear{picture};
+
+        next_frame(view, picture);
+        if (support.available()) {
+            VideoEncoder encoder;
+            auto payload = encoder.encode(picture, 1, 0, true);
+            auto video = VideoFrame::parse(payload);
+            check(video && video->key, "console IDR");
+            VideoDecoder decoder;
+            auto decoded = decoder.decode(*video);
+            check(decoded.width == picture.width && decoded.height == picture.height, "console decode");
+            SecureZeroMemory(decoded.bgra.data(), decoded.bgra.size());
+            SecureZeroMemory(payload.data(), payload.size());
+        }
+        // A single view can open only one data pipe. Hold it past the old
+        // retry ceiling and verify that later forced frames still arrive.
+        for (int i = 0; i < 30; ++i) {
+            Sleep(2000);
+            next_frame(view, picture);
+        }
+        view.stop();
     }
-    check(frame, "login screen unavailable on locked CI console");
-    std::cout << "PASS: job-bound helper and non-uniform login frame, no input or saved pixels\n";
+    std::cout
+        << "PASS: one helper for 60 s, early reset dropped, non-uniform login frames, no saved pixels\n";
     std::cout << (support.available() ? "PASS: login HEVC round trip\n"
                                       : "SKIP: login codec test, no Windows HEVC transform pair\n");
     check(service_setup(L"--install-service") == 0 && !permit->alive(), "restart invalidates permit");
@@ -121,7 +141,7 @@ int hosted_console(int argc, wchar_t** argv) {
     {
         ConsoleView view(resumed);
         Picture picture;
-        check(view.capture(picture, 640, true, false), "resumed login frame");
+        next_frame(view, picture);
         SecureZeroMemory(picture.bgra.data(), picture.bgra.size());
         view.stop();
     }
@@ -141,6 +161,10 @@ int wmain(int argc, wchar_t** argv) {
                           (state == Station::locked && mask == 13),
                       "console policy");
         check(station(0) == Station::offline && station(MAXDWORD) == Station::offline, "session 0");
+        check(sign_in_surface("curtain") && sign_in_surface("logon"), "Windows sign-in UI");
+        for (auto unknown :
+             {"", "desktop", "foreground", "identity", "other", "session", "unavailable", "logon "})
+            check(!sign_in_surface(unknown), "unknown sign-in UI");
         check(console_size(1280, 720) && console_size(720, 1280) && !console_size(1279, 720) &&
                   !console_size(-2, 4) && !console_size(2, INT_MAX),
               "pixel bounds");

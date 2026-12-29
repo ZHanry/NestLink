@@ -21,6 +21,16 @@ jobs:
       - name: Build native desktop, run tests and package
         shell: pwsh
         run: ./packaging/windows/build.ps1
+      - name: Share the same x64 console probe with the Windows 11 test
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: console-probe
+          path: |
+            build/win/client/Release/console_tests.exe
+            build/win/client/Release/datachannel.dll
+          retention-days: 1
+          if-no-files-found: error
       - name: Verify physical and crossed ICE pairings on loopback
         shell: pwsh
         run: |
@@ -60,6 +70,25 @@ jobs:
           path: dist/*.exe
           retention-days: 2
           if-no-files-found: error
+
+  lock-screen:
+    if: github.event_name == 'workflow_dispatch'
+    needs: windows
+    runs-on: windows-11-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: console-probe
+          path: probe
+      - name: Exercise Windows 11 sign-in surfaces with the x64 console helper
+        shell: pwsh
+        env:
+          NESTLINK_RUNNER: ${{ runner.environment }}
+        run: ./packaging/windows/test-console.ps1 -Tests "$pwd\probe"
 
   linux:
     strategy:

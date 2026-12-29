@@ -216,7 +216,7 @@ unsigned Runtime::tick() {
     tick_call();
     tick_clipboard();
     probe_routes();
-    unsigned interval = !paste_input.empty() ? 15 : sync ? 100 : 500;
+    unsigned interval = !paste_input.empty() ? 15 : sync || console ? 100 : 500;
     if (auto active = mesh.load()) {
         auto poll = active->tick();
         interval = std::min(interval, poll.interval);

@@ -195,7 +195,7 @@ void Runtime::pause_media() {
         console->stop();
     console.reset();
     if (console_retry != Clock::time_point{}) {
-        // The active capture published "system". Once it has stopped no
+        // The active capture published "service". Once it has stopped no
         // retry timer remains to update the device list for the next call.
         console_retry = {};
         if (online() && profile.allow && !quitting)
@@ -316,6 +316,25 @@ void Runtime::tick_call() {
         else if (!permit && !attaching && profile.allow && (!blocked() || prior_approval) &&
                  Clock::now() >= permit_retry)
             refresh_console();
+        // Only the current view can change permissions. A late failure from
+        // a stopped helper must never interrupt a subsequent connection.
+        if (host && console) {
+            const auto stage = console->stage.load();
+            if (stage == ConsoleStage::failed) {
+                console_retry = Clock::now() + std::chrono::seconds(1 << std::min(console_failures++, 3u));
+                desktop_changed();
+            } else if (stage == ConsoleStage::streaming) {
+                console_failures = 0;
+            } else if (stage == ConsoleStage::interrupted) {
+                publish_rights(false);
+            } else if (stage == ConsoleStage::ready) {
+                if (can_open_console(same_account(), temporary, controlling, console_ready(),
+                                     local_station()))
+                    publish_rights(true);
+                else
+                    desktop_changed();
+            }
+        }
         if (host && console_retry != Clock::time_point{} && Clock::now() >= console_retry) {
             console_retry = {};
             announce();
@@ -495,34 +514,50 @@ void Runtime::rights() {
     auto channel = remote.load();
     if (!channel || !verified || !as_host || !host || !channel->direct())
         return;
-    stop_clipboard();
-    // A delayed input from a previous grant (including before locking) must never
-    // be applied after re-enabling control. Do not reuse the grant across suspension.
-    control.reset();
-    input_sequence = 0;
     if (console)
         console->stop();
     console.reset();
     if (local_desktop == "locked" && console_retry == Clock::time_point{} &&
         can_open_console(same_account(), temporary, controlling, console_ready(), local_station()))
         console = std::make_shared<ConsoleView>(permit);
-    const bool hidden = blocked() && !console;
+    publish_rights(false);
+}
+
+void Runtime::publish_rights(bool login) {
+    auto channel = remote.load();
+    if (!channel || !verified || !as_host || !host || !channel->direct())
+        return;
+    stop_clipboard();
+    // A delayed input from a previous grant (including before locking) must never
+    // be applied after re-enabling control. Do not reuse the grant across suspension.
+    control.reset();
+    input_sequence = 0;
+    const bool hidden = blocked() && !login;
     input_grant = controlling && !hidden ? utf8(random_name()).substr(0, 16) : "";
-    int first = 0;
-    if (host) {
-        // Both the Windows viewer and the web viewer already have a local
-        // pointer. A second one in the video trails it by a full frame
-        // round trip. View-only sessions still need the host's cursor.
-        first = host->switch_source(hidden && local_desktop != "display", console, !input_grant.empty());
+    // Keep the probe running while the viewer is covered. Both viewers
+    // draw a local pointer when operating, view-only frames include one.
+    const bool pause = hidden && !console && local_desktop != "display";
+    int first = host->switch_source(pause, console, !input_grant.empty());
+    const auto reason = console && !login ? "waiting" : lock_state();
+    if (!channel->tell({{"kind", "rights"},
+                        {"peerIp", channel->selected_ips().second},
+                        {"grant", input_grant},
+                        {"control", controlling},
+                        {"locked", hidden},
+                        {"desktop", login ? "console" : local_desktop},
+                        {"lockState", temporary || !controlling ? "" : reason},
+                        {"first", first}},
+                       direct_round)) {
+        channel->interrupt(direct_round);
+        return;
     }
-    channel->tell({{"kind", "rights"},
-                   {"peerIp", channel->selected_ips().second},
-                   {"grant", input_grant},
-                   {"control", controlling},
-                   {"locked", hidden},
-                   {"desktop", console ? "console" : local_desktop},
-                   {"lockState", temporary || !controlling ? "" : lock_state()},
-                   {"first", first}});
+    if (console) {
+        if (login) {
+            console->stage = ConsoleStage::starting;
+        } else if (console->stage == ConsoleStage::interrupted) {
+            console->stage = ConsoleStage::probing;
+        }
+    }
     update_clipboard();
     notify({{"op", "rights"}});
 }
@@ -722,14 +757,6 @@ void Runtime::begin_host(const Json& hello) {
             post([this, active, event = std::move(event)] {
                 if (host != active)
                     return;
-                if (str(event, "op") == "console_lost") {
-                    if (console && local_desktop == "locked") {
-                        console_retry =
-                            Clock::now() + std::chrono::seconds(1 << std::min(console_failures++, 5u));
-                        desktop_changed();
-                    }
-                    return;
-                }
                 auto code = str(event, "code");
                 if (code == "disconnect") {
                     disconnected(code);
@@ -853,12 +880,12 @@ bool Runtime::console_ready() const {
 }
 
 string Runtime::lock_state() const {
-    if (local_desktop == "secure" || console_retry != Clock::time_point{})
-        return "system";
     if (!profile.allow)
         return "off";
+    if (local_desktop == "secure")
+        return "system";
     if (console_ready())
-        return "ready";
+        return console_retry == Clock::time_point{} ? "ready" : "service";
     // A first approval cannot be retried while locked. Only a previously
     // authorized Windows session can recover if the service restarts.
     if (prior_approval || (local_desktop != "locked" && (attaching || service_problem)))

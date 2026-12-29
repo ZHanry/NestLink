@@ -40,34 +40,39 @@ bool on_logon_desktop(HDESK desk) {
 
 // UAC, secure attention and sign-in can all use the same desktop. Require the
 // real Windows sign-in UI in the foreground as well as the locked WTS state.
-bool sign_in_window(HWND window) {
+string_view sign_in_window(HWND window) {
     DWORD pid{};
     if (!window || !GetWindowThreadProcessId(window, &pid) || !pid)
-        return false;
+        return "foreground";
     Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     wchar_t path[MAX_PATH]{}, root[MAX_PATH]{};
     DWORD length = MAX_PATH;
     auto size = GetSystemWindowsDirectoryW(root, MAX_PATH);
     if (!process || !size || size >= MAX_PATH ||
         !QueryFullProcessImageNameW(process.value, 0, path, &length))
-        return false;
-    return !_wcsicmp(path, (wstring(root) + LR"(\System32\LogonUI.exe)").c_str()) ||
-           !_wcsicmp(
-               path,
-               (wstring(root) + LR"(\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe)").c_str());
+        return "identity";
+    if (!_wcsicmp(path, (wstring(root) + LR"(\System32\LogonUI.exe)").c_str()))
+        return "logon";
+    if (!_wcsicmp(path,
+                  (wstring(root) + LR"(\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe)").c_str()))
+        return "curtain";
+    return "other";
 }
 } // namespace
 
-bool login_desktop() {
+string_view login_surface() {
     if (local_station() != Station::locked || !on_logon_desktop(GetThreadDesktop(GetCurrentThreadId())))
-        return false;
+        return "session";
     auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     if (!desk)
-        return false;
+        return "unavailable";
     const bool active = on_logon_desktop(desk);
     CloseDesktop(desk);
+    if (!active)
+        return "desktop";
     auto foreground = GetForegroundWindow();
-    return active && sign_in_window(foreground) && foreground == GetForegroundWindow();
+    const auto surface = sign_in_window(foreground);
+    return foreground == GetForegroundWindow() ? surface : "foreground";
 }
 
 ConsolePermit::ConsolePermit(std::shared_ptr<ConsoleApproval> previous) {
@@ -126,6 +131,8 @@ void ConsoleView::queue(const Json& command, bool reset) {
     if (!input_event(command) || command.dump().size() > 384)
         return;
     std::lock_guard guard(mutex);
+    if (stage != ConsoleStage::streaming)
+        return;
     if (reset || input.size() >= 128) {
         input.clear();
         input.push_back({{"kind", "reset"}});
@@ -139,8 +146,18 @@ bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) 
     check(cancel && WaitForSingleObject(cancel.value, 0) == WAIT_TIMEOUT && permit->alive() &&
               local_station() == Station::locked,
           "service");
-    if (!data.pipe)
-        connect();
+    const auto current = stage.load();
+    if (current == ConsoleStage::probing) {
+        if (!data.pipe)
+            connect();
+        check(data.send(R"({"kind":"probe"})", cancel.value), "service");
+        last_probe = data.receive(cancel.value, 3500);
+        if (sign_in_surface(last_probe))
+            stage = ConsoleStage::ready;
+        return false;
+    }
+    if (current != ConsoleStage::starting && current != ConsoleStage::streaming)
+        return false;
     std::deque<Json> pending;
     {
         std::lock_guard guard(mutex);
@@ -148,10 +165,20 @@ bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) 
     }
     for (const auto& event : pending)
         check(data.send(event.dump(), cancel.value), "service");
-    Json request{{"kind", "frame"}, {"limit", std::min(limit, 1280)}, {"force", force}, {"cursor", cursor}};
+    Json request{{"kind", "frame"},
+                 {"limit", std::clamp(limit, 320, 1280)},
+                 {"force", force || current == ConsoleStage::starting},
+                 {"cursor", cursor}};
     check(data.send(request.dump(), cancel.value), "service");
     auto reply = data.receive(cancel.value, 3500);
-    if (reply == "same")
+    if (reply == "wait") {
+        std::lock_guard guard(mutex);
+        input.clear();
+        picture = {};
+        stage = ConsoleStage::interrupted;
+        return false;
+    }
+    if (reply == "same" && current == ConsoleStage::streaming)
         return false;
     auto header = parse(reply, 64);
     int width = number(header, "width"), height = number(header, "height");
@@ -163,6 +190,7 @@ bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) 
     picture.width = width;
     picture.height = height;
     picture.cursor = flag(header, "cursor");
+    stage = ConsoleStage::streaming;
     return true;
 }
 } // namespace nl::win

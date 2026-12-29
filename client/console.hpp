@@ -11,7 +11,18 @@ inline constexpr auto console_pipe = L"Console-Direct";
 enum class Station { offline, normal, locked };
 Station station(DWORD session);
 Station local_station();
-bool login_desktop();
+// Only fixed classifications cross the worker pipe. Never send window
+// titles, process names, credentials or screenshots as diagnostics.
+string_view login_surface();
+
+inline bool sign_in_surface(string_view surface) {
+    return surface == "curtain" || surface == "logon";
+}
+
+inline bool login_desktop() {
+    return sign_in_surface(login_surface());
+}
+
 bool service_process(DWORD pid);
 int service_main();
 int service_setup(wstring_view action);
@@ -51,6 +62,10 @@ public:
     DWORD open(wstring_view nonce, HANDLE stop);
 };
 
+// The media thread reports a transition on this specific view. It waits for
+// Runtime to publish new rights before probing again or reading any pixels.
+enum class ConsoleStage { probing, ready, starting, streaming, interrupted, failed };
+
 // Media thread owns all data pipe I/O. The UI can cancel it or enqueue input.
 class ConsoleView {
     std::shared_ptr<ConsolePermit> permit;
@@ -61,6 +76,9 @@ class ConsoleView {
     void connect();
 
 public:
+    std::atomic<ConsoleStage> stage{ConsoleStage::probing};
+    string last_probe; // Only read by the I/O owner.
+
     explicit ConsoleView(std::shared_ptr<ConsolePermit> authorization)
         : permit(std::move(authorization)) {}
 

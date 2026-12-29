@@ -237,25 +237,43 @@ void console_frames(Pipe& pipe) {
     Picture previous;
     Control input(true);
     RECT primary{};
+    // An input burst is followed by one frame request. Once the foreground
+    // changes, discard the rest of that burst even if LogonUI returns quickly.
+    bool interrupted = false;
+    auto pause = [&] {
+        input.reset();
+        previous = {};
+        primary = {};
+        interrupted = false;
+        check(pipe.send("wait"), "pipe");
+    };
     while (local_station() == Station::locked) {
         auto request = parse(pipe.receive(nullptr, 10000), 384);
+        if (str(request, "kind") == "probe") {
+            check(!previous.width, "capture");
+            check(pipe.send(login_surface()), "pipe");
+            continue;
+        }
         if (input_event(request)) {
-            check(previous.width && !IsRectEmpty(&primary) && input.apply(request, primary), "input");
+            if (!previous.width || interrupted)
+                continue;
+            if (!input.apply(request, primary))
+                interrupted = true;
             continue;
         }
         const auto limit = number(request, "limit");
         check(str(request, "kind") == "frame" && limit >= 320 && limit <= 1280, "capture");
-        // The transition from the lock wallpaper to LogonUI can temporarily
-        // leave Windows without a foreground window. Never show that interval.
-        for (int retry = 0; retry < 15 && !login_desktop(); ++retry) {
-            check(local_station() == Station::locked, "capture");
-            Sleep(50);
+        if (interrupted || !login_desktop()) {
+            pause();
+            continue;
         }
-        check(login_desktop(), "capture");
         primary = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
         const bool changed =
             surface.capture(previous, limit, flag(request, "force"), primary, flag(request, "cursor"));
-        check(login_desktop(), "capture");
+        if (!login_desktop()) {
+            pause();
+            continue;
+        }
         if (!changed) {
             check(pipe.send("same"), "pipe");
             continue;
