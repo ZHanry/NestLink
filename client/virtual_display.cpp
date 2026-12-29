@@ -93,7 +93,8 @@ bool SuperScreen::start(const std::function<bool()>& cancelled,
             return false;
     device = open_adapter(adapter);
     display::Config before;
-    if (!device || ccd.query(display::query_active, before) || before.paths.empty() || cancelled())
+    if (!device || ccd.query(display::query_active, before) || before.paths.empty() ||
+        !display::resolved(before) || cancelled())
         return false;
     const auto attached = command(true);
     if (attached == false)

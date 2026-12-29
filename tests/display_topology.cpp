@@ -43,7 +43,7 @@ void add(Config& c, Target t, LONG x, UINT32 w, UINT32 h, UINT32 group, bool on 
 struct Fake : Ccd {
     Config now, all, database;
     LONG apply_error{}, restore_error{}, database_error{};
-    bool ignore{}, race{}, saved{};
+    bool ignore{}, race{}, saved{}, resize{};
     int applies{};
 
     LONG query(UINT32 f, Config& out) override {
@@ -64,8 +64,13 @@ struct Fake : Ccd {
             return database_error;
         }
         if (f & SDC_VIRTUAL_MODE_AWARE) {
-            if (!restore_error)
+            if (!restore_error) {
                 now = c;
+                if (resize)
+                    for (auto& mode : now.modes)
+                        if (mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                            mode.sourceMode.width /= 2;
+            }
             return restore_error;
         }
         if (!apply_error && !ignore)
@@ -99,10 +104,56 @@ struct Case {
 
     Result go() { return x.activate(base, V, N, S); }
 
-    bool original() { return signature(f.now) == signature(base); }
+    bool original() { return same_layout(f.now, base); }
 };
 
 int main() {
+    { // Hyper-V, QDC_VIRTUAL_MODE_AWARE: an active path can carry
+      // cloneGroupId=0xffff and a packed source index even with flags=1.
+        Config reported;
+        Mode target{};
+        target.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_TARGET;
+        reported.modes.push_back(target);
+        add(reported, P, 0, 1920, 1080, 0);
+        auto& path = reported.paths[0];
+        path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        path.sourceInfo.modeInfoIdx = 131071;
+        const auto* mode = source_mode(reported, path);
+        CHECK(mode && mode->width == 1920 && mode->height == 1080);
+        auto before = signature(reported);
+        reported.modes[1].sourceMode.position.x = -1920;
+        CHECK(signature(reported) != before);
+        path.sourceInfo.modeInfoIdx = 1; // ordinary, unpacked index
+        CHECK(source_mode(reported, path));
+        reported.modes[1].adapterId = V.adapter;
+        CHECK(!source_mode(reported, path));
+        path.sourceInfo.modeInfoIdx = 131071;
+        CHECK(!source_mode(reported, path));
+        reported.modes[1].adapterId = P.adapter;
+        ++reported.modes[1].id;
+        CHECK(!source_mode(reported, path));
+        --reported.modes[1].id;
+        path.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        CHECK(!source_mode(reported, path));
+        CHECK(!same_layout(reported, reported)); // unknown geometry is not a match
+        path.sourceInfo.modeInfoIdx = 0x10000;   // no clone sentinel and no virtual-mode flag
+        CHECK(!source_mode(reported, path));
+    }
+    for (bool changed : {false, true}) {
+        Case c;
+        c.base.paths[1].flags = DISPLAYCONFIG_PATH_ACTIVE;
+        c.base.paths[1].sourceInfo.modeInfoIdx = 131071;
+        c.f.now = c.base;
+        CHECK(resolved(c.base) && c.go().error == Error::none);
+        c.f.resize = changed;
+        CHECK(c.x.undo() == (changed ? Undo::recovered : Undo::restored));
+        CHECK(c.original() == !changed);
+    }
+    {
+        Case c;
+        std::swap(c.base.paths[0].sourceInfo.modeInfoIdx, c.base.paths[1].sourceInfo.modeInfoIdx);
+        CHECK(!resolved(c.base) && c.go().error == Error::baseline && c.f.applies == 0);
+    }
     for (Start s : {inactive, cloned, extended}) {
         Case c(s);
         CHECK(c.go().error == Error::none);

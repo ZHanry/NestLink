@@ -280,9 +280,8 @@ void extended_desktop(const display::Config& baseline, SuperScreen& fixture) {
     display::Config second, extended;
     check(fixture.exclusive() && !ccd.query(display::query_active, second) && second.paths.size() == 1,
           "secondary display fixture");
-    // A Hyper-V console can be an active forced path (available=0).
-    // Keep both layouts exactly as Windows supplied them. The product's
-    // plan() only accepts available targets when creating a new IDD.
+    // Keep the two known-good path timings. Only the extra desktop's
+    // position and the indices into the merged mode list change.
     auto append = [&](const display::Config& active, bool secondary) {
         auto path = active.paths.front();
         auto& src = path.sourceInfo;
@@ -290,13 +289,13 @@ void extended_desktop(const display::Config& baseline, SuperScreen& fixture) {
         const auto* source = display::source_mode(active, path);
         std::cout << "extend secondary=" << secondary << " flags=" << path.flags
                   << " available=" << target.targetAvailable << " status=" << target.statusFlags
-                  << " index=" << src.modeInfoIdx << " modes=" << active.modes.size()
-                  << " width=" << (source ? source->width : 0)
+                  << " index=" << src.modeInfoIdx << " targetIndex=" << target.modeInfoIdx
+                  << " modes=" << active.modes.size() << " width=" << (source ? source->width : 0)
                   << " height=" << (source ? source->height : 0) << std::endl;
         check(source && source->width && source->height, "missing active source");
         const auto offset = UINT32(extended.modes.size());
         extended.modes.insert(extended.modes.end(), active.modes.begin(), active.modes.end());
-        if (path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) {
+        if (display::packed_source(path)) {
             src.cloneGroupId = DISPLAYCONFIG_PATH_CLONE_GROUP_INVALID;
             src.sourceModeInfoIdx = (src.sourceModeInfoIdx + offset) & 0xffff;
             if (target.targetModeInfoIdx != DISPLAYCONFIG_PATH_TARGET_MODE_IDX_INVALID)
@@ -329,16 +328,28 @@ void extended_desktop(const display::Config& baseline, SuperScreen& fixture) {
             break;
     }
     check(!status, "extend temporary desktop");
+    display::Config live;
     std::vector<Output> screens;
     for (int i = 0; i < 40; ++i) {
         screens = scan_outputs(true);
-        if (screens.size() == 2 && screens[1].scales.size() >= 2)
+        if (screens.size() == 2 && screens[1].scales.size() >= 2 &&
+            !ccd.query(display::query_active, live) && display::same_layout(live, extended))
             break;
         Sleep(125);
     }
     check(screens.size() == 2 && screens[0].area.left == 0 && screens[1].area.right == 0 &&
               screens[1].area.left < 0 && screens[0].identity != screens[1].identity,
           "two independent screens, left of primary");
+    check(display::same_layout(live, extended), "CCD and requested extended layout differ");
+    for (const auto& path : live.paths) {
+        const auto* mode = display::source_mode(live, path);
+        check(mode, "live screen mode");
+        const auto& area = screens[mode->position.x < 0 ? 1 : 0].area;
+        check(mode->position.x == area.left && mode->position.y == area.top &&
+                  LONG(mode->width) == area.right - area.left &&
+                  LONG(mode->height) == area.bottom - area.top,
+              "CCD and GDI disagree about a screen");
+    }
     GuardClient session;
     const auto& panel = screens[1];
     const auto pick = std::find_if(panel.scales.begin(), panel.scales.end(), [&](int dpi) {
@@ -396,12 +407,14 @@ void extended_desktop(const display::Config& baseline, SuperScreen& fixture) {
     check(fixture.stop(), "unplug external monitor");
     for (int i = 0; i < 40; ++i) {
         now = scan_outputs(false);
-        if (now.size() == 1 && now[0].info == screens[0].info)
+        if (now.size() == 1 && now[0].info == screens[0].info && !ccd.query(display::query_active, live) &&
+            display::same_layout(live, baseline))
             break;
         Sleep(125);
     }
     check(now.size() == 1 && follow_output(mixed, 1, now) == 0 && now[0].info == screens[0].info,
           "fallback to original screen");
+    check(display::same_layout(live, baseline), "original geometry after unplug");
     primary.color = RGB(181, 41, 127);
     primary.redraw();
     sample(0, primary, true);
@@ -444,8 +457,7 @@ void hosted_lock() {
     check(local_station() == Station::locked && flag(report, "lock"), "auto-lock lost at sign-in");
     check(unplugged && !flag(report, "super") && str(report, "error").empty(),
           "virtual monitor not cleanly removed at sign-in");
-    check(!status && display::signature(current) == display::signature(baseline),
-          "physical layout at sign-in");
+    check(!status && display::same_layout(current, baseline), "physical layout at sign-in");
     guard.finish();
     std::cout
         << "PASS: Windows locked during Super Screen, virtual monitor removed, disconnect lock retained"
@@ -471,8 +483,7 @@ void hosted() {
     }
     auto restored = [&] {
         for (int i = 0; i < 40; ++i) {
-            if (!ccd.query(display::query_active, after) &&
-                display::signature(before) == display::signature(after))
+            if (!ccd.query(display::query_active, after) && display::same_layout(before, after))
                 return true;
             Sleep(125);
         }

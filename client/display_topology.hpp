@@ -91,12 +91,26 @@ inline bool other_active(const Config& c, const Target& t) {
                        [&](const Path& p) { return active(p) && !is(p, t); });
 }
 
+inline bool packed_source(const Path& p) {
+    // QDC_VIRTUAL_MODE_AWARE on Hyper-V can return flags=ACTIVE alone
+    // with a packed source index (e.g. 0x0001ffff for index 1). Recognize
+    // only an explicit invalid clone group and a non-invalid source index.
+    return (p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) ||
+           (p.sourceInfo.cloneGroupId == DISPLAYCONFIG_PATH_CLONE_GROUP_INVALID &&
+            p.sourceInfo.sourceModeInfoIdx != DISPLAYCONFIG_PATH_SOURCE_MODE_IDX_INVALID);
+}
+
 inline const DISPLAYCONFIG_SOURCE_MODE* source_mode(const Config& c, const Path& p) {
-    const bool packed = (p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) != 0;
-    const UINT32 i = packed ? p.sourceInfo.sourceModeInfoIdx : p.sourceInfo.modeInfoIdx;
-    if (i >= c.modes.size() || c.modes[i].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+    const auto& src = p.sourceInfo;
+    const UINT32 i = packed_source(p) ? src.sourceModeInfoIdx : src.modeInfoIdx;
+    if (i >= c.modes.size())
         return nullptr;
-    return &c.modes[i].sourceMode;
+    const auto& mode = c.modes[i];
+    if (mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE || mode.id != src.id ||
+        mode.adapterId.LowPart != src.adapterId.LowPart ||
+        mode.adapterId.HighPart != src.adapterId.HighPart)
+        return nullptr;
+    return &mode.sourceMode;
 }
 
 // Order- and index-independent. Clones appear as targets with equal rectangles.
@@ -115,6 +129,18 @@ inline std::vector<Row> signature(const Config& c) {
     }
     std::sort(rows.begin(), rows.end());
     return rows;
+}
+
+inline bool resolved(const Config& c) {
+    return std::all_of(c.paths.begin(), c.paths.end(), [&](const Path& path) {
+        const auto* mode = source_mode(c, path);
+        return !active(path) || (mode && mode->width && mode->height);
+    });
+}
+
+// Two identical missing source modes are not evidence of restoration.
+inline bool same_layout(const Config& a, const Config& b) {
+    return resolved(a) && resolved(b) && signature(a) == signature(b);
 }
 
 inline bool plan(const Config& all, const Target& t, Size size, Config& out) {
@@ -195,7 +221,7 @@ public:
     Result activate(const Config& baseline, Target t, const std::wstring& path, Size size) {
         if (armed_)
             return {Error::busy};
-        if (!other_active(baseline, t))
+        if (!other_active(baseline, t) || !resolved(baseline))
             return {Error::baseline};
         if (path.empty() || ccd_.monitor(t) != path)
             return {Error::identity};
@@ -210,7 +236,7 @@ public:
             return {Error::rejected, e};
         if (LONG e = ccd_.query(query_active, second))
             return {Error::query, e};
-        if (signature(first) != signature(second) || ccd_.monitor(t) != path)
+        if (!same_layout(first, second) || ccd_.monitor(t) != path)
             return {Error::race};
 
         before_ = baseline;
@@ -229,7 +255,7 @@ public:
             return Undo::idle;
         Config now;
         if (!ccd_.query(query_active, now)) {
-            if (signature(now) == signature(before_))
+            if (same_layout(now, before_))
                 return finish(Undo::restored);
             if (!force && other_active(now, target_))
                 return finish(Undo::superseded);
@@ -238,7 +264,7 @@ public:
             last_ = ccd_.set(before_, restore_flags | extra);
             if (last_ || ccd_.query(query_active, now))
                 continue;
-            if (signature(now) == signature(before_))
+            if (same_layout(now, before_))
                 return finish(Undo::restored);
             if (extra && other_active(now, target_))
                 return finish(Undo::recovered);
