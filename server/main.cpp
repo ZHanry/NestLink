@@ -30,7 +30,7 @@ Server::Server(const Json& cfg)
         throw std::runtime_error("Invalid STUN endpoint (expected host:port)");
     auto web = str(cfg, "web");
     files["/"] = {read(web + "/index.html"), "text/html; charset=utf-8"};
-    for (auto name : {"app.js", "channel.js", "remote.js", "exchange.js"})
+    for (auto name : {"app.js", "channel.js", "remote.js", "exchange.js", "controls.js"})
         files[string("/") + name] = {read(web + "/" + name), "text/javascript; charset=utf-8"};
     files["/style.css"] = {read(web + "/style.css"), "text/css; charset=utf-8"};
     files["/icon.svg"] = {read(web + "/icon.svg"), "image/svg+xml"};

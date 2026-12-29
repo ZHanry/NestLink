@@ -1,5 +1,6 @@
 #pragma once
 #include "media.hpp"
+#include "settings.hpp"
 #include "curtain.hpp"
 #include "network.hpp"
 #include "mesh.hpp"
@@ -26,6 +27,15 @@ class Runtime {
     std::shared_ptr<Link> link;
     std::shared_ptr<Host> host;
     Control control;
+    std::shared_ptr<SettingsLink> settings_guard;
+    int settings_sequence{}, confirm_after{-1};
+    Clock::time_point next_change{};
+    bool setting_hold{};
+    void stop_settings(bool revoke);
+    void publish_settings();
+    void apply_settings(const Json&);
+    void settings_reply(const std::shared_ptr<SettingsLink>&, const Json&);
+    bool allow_settings() const;
     bool choosing{};
     std::shared_ptr<Transfer> transfer;
     bool exchange_allowed() const;
@@ -164,6 +174,10 @@ public:
     bool web_peer{}, temporary{}, controlling{}, locked{};
     string peer_id, peer_key, peer_user, assist_code, desktop;
     int screen{}, screen_count{1};
+    DisplayList displays;
+    SessionSettings session_settings;
+    void change_settings(const Json& command);
+    void display_changed();
 
     bool direct() const { return direct_round != 0; }
 

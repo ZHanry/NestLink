@@ -283,6 +283,13 @@ def browser(ws):
         assert channel.hello["pointerShapes"] is True
         assert (channel.hello["fps"], channel.hello["mbps"]) == (60, 14)
         tab.evaluate("() => { RTCPeerConnection.prototype.getStats = window.readStats; }")
+        def displays(screen, first, revision=2):
+            return dict(kind="display", count=2, screen=screen, first=first, revision=revision,
+                        monitors=[dict(name="DELL SE2417HG", width=1920, height=1080, scale=125),
+                                  dict(name="Studio", width=2560, height=1440, scale=150)],
+                        modes=[dict(width=1920, height=1080), dict(width=1280, height=720)],
+                        scales=[100, 125, 150, 175])
+
         def waiting_for_logon(first):
             channel.send(dict(kind="rights", control=True, locked=True, desktop="locked",
                               lockState="waiting", grant="", first=first))
@@ -295,8 +302,8 @@ def browser(ws):
 
         waiting_for_logon(1)
         assert not tab.locator("#cover button").count()
-        channel.send(dict(kind="display", count=2, screen=1, first=1))
-        expect(tab.locator("#monitor")).to_have_text("屏幕 2/2")
+        channel.send(displays(1, 1, 1))
+        expect(tab.locator("#monitor")).to_have_text("显示屏 2（Studio）")
         assert tab.evaluate("locked && !inputGrant && !firstFrame")
         # A later return to the clock has a Space retry, no approval button.
         ticket = secrets.token_hex(16)
@@ -384,8 +391,8 @@ def browser(ws):
         send(ws, "allow", enabled=True, locked=False, desktop="", lockState="ready")
         # Source changes can arrive before the UI thread announces unlock.
         waiting_for_logon(2)
-        channel.send(dict(kind="display", count=2, screen=0, first=2))
-        expect(tab.locator("#monitor")).to_have_text("屏幕 1/2")
+        channel.send(displays(0, 2))
+        expect(tab.locator("#monitor")).to_have_text("显示屏 1（DELL SE2417HG）")
         assert tab.locator("#monitor").is_hidden() and tab.locator("#cover").is_visible()
         grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False, grant=grant, first=2, peerIp="203.0.113.71"))
@@ -394,6 +401,67 @@ def browser(ws):
         tab.get_by_text("640 × 360").wait_for()
         assert channel.event("seen")["frame"] == 2
         assert tab.locator("#screen").evaluate("c => getComputedStyle(c).cursor") == "default"
+        options = dict(kind="settingsState", allowed=True, driver=True, shade=False, mute=False,
+                       lock=False, super=False, busy=False, modified=False, error="")
+        channel.send(options)
+        tab.locator("#shield").click()
+        expect(tab.locator("#protection")).to_have_text("需关注")
+
+        def check_command(n, option, **fields):
+            assert channel.event("settings") == dict(kind="settings", screen=0, revision=2, grant=grant,
+                                                     sequence=n, option=option, **fields)
+            expect(tab.locator("#protection")).to_have_text("正在应用")
+
+        tab.locator("#shade").select_option("on")
+        check_command(1, "shade", value=True)
+        assert tab.locator("#shade").input_value() == "off" and tab.locator("#mute").is_disabled()
+        options.update(shade=True)
+        channel.send(options)
+        tab.locator("#mute").click()
+        check_command(2, "mute", value=True)
+        options.update(mute=True)
+        channel.send(options)
+        expect(tab.locator("#mute")).to_have_attribute("aria-checked", "true")
+        expect(tab.locator("#lock")).to_have_attribute("aria-checked", "false")
+        expect(tab.locator("#safety-note")).to_contain_text("桌面将直接可见")
+        for w, h in [(320, 680), (376, 710), (844, 390), (1152, 704)]:
+            tab.set_viewport_size(dict(width=w, height=h))
+            tab.wait_for_function("""() => {
+              const p = document.getElementById("safety-panel"), r = p.getBoundingClientRect();
+              return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && p.scrollWidth <= p.clientWidth;
+            }""")
+            if os.getenv("NESTLINK_PREVIEW"):
+                tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-safety-{w}.png", animations="disabled")
+        tab.locator("#lock").click()
+        check_command(3, "lock", value=True)
+        options.update(lock=True)
+        channel.send(options)
+        expect(tab.locator("#protection")).to_have_text("已保护")
+        tab.keyboard.press("Escape")
+        expect(tab.locator("#screen")).to_be_focused()
+        tab.locator("#monitor").click()
+        tab.locator("#mode").select_option(label="1280 × 720")
+        check_command(4, "mode", width=1280, height=720)
+        options.update(modified=True)
+        channel.send(options)
+        tab.locator("#scale").select_option(label="150%")
+        check_command(5, "scale", scale=150)
+        channel.send(options)
+        tab.locator("#super").click()
+        check_command(6, "super", value=True)
+        channel.send(dict(options, error="super"))
+        expect(tab.locator("#display-note")).to_contain_text("虚拟屏无法独占")
+        expect(tab.locator("#super")).to_have_attribute("aria-checked", "false")
+        tab.locator("#restore").click()
+        check_command(7, "restore")
+        options.update(modified=False, driver=False)
+        channel.send(options)
+        expect(tab.locator("#super")).to_be_disabled()
+        expect(tab.locator("#super-state")).to_contain_text("安装虚拟屏驱动")
+        if os.getenv("NESTLINK_PREVIEW"):
+            tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-display.png", animations="disabled")
+        tab.locator("#display-panel .panel-close").click()
+        print("PASS: host-confirmed independent safety switches, display modes, scale, driver and restore", flush=True)
         quality = tab.locator("#video-quality")
         fps = tab.locator("#frame-rate")
         assert quality.input_value() == "14" and fps.input_value() == "60"
@@ -444,14 +512,37 @@ def browser(ws):
         tab.locator("#viewer:fullscreen").wait_for()
         tab.locator(".viewer-bar").wait_for(state="hidden")
         assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
+        ball = tab.locator("#ball")
+        ball.wait_for()
         tab.mouse.move(80, 2)
-        tab.locator(".viewer-bar").wait_for()
-        assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
-        tab.mouse.move(80, 300)
-        tab.locator(".viewer-bar").wait_for(state="hidden")
         tab.touchscreen.tap(100, 2)
-        tab.locator(".viewer-bar").wait_for()
+        assert tab.locator(".viewer-bar").is_hidden()
         assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
+        tab.wait_for_function("() => ball.classList.contains('tucked')")
+        tab.mouse.move(5, 352)
+        tab.wait_for_function("() => !ball.classList.contains('tucked')")
+        ball.click()
+        tab.locator(".viewer-bar").wait_for()
+        if os.getenv("NESTLINK_PREVIEW"):
+            tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-center.png", animations="disabled")
+        tab.locator("#shield").click()
+        expect(tab.locator("#safety-panel")).to_be_visible()
+        expect(tab.locator(".viewer-bar")).to_be_hidden()
+        tab.mouse.click(850, 530)
+        expect(tab.locator("#safety-panel")).to_be_hidden()
+        rect = ball.bounding_box()
+        tab.mouse.move(rect["x"] + 22, rect["y"] + 22)
+        tab.mouse.down()
+        tab.mouse.move(1032, 190, steps=8)
+        tab.mouse.up()
+        assert ball.bounding_box()["x"] > 1070 and tab.locator(".viewer-bar").is_hidden()
+        assert tab.evaluate("heldButtons.size === 0 && !gesture")
+        tab.touchscreen.tap(1122, 190)
+        tab.locator(".viewer-bar").wait_for()
+        tab.touchscreen.tap(250, 360)
+        tab.locator(".viewer-bar").wait_for(state="hidden")
+        assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
+        print("PASS: full screen uses a tucked draggable ball, touch, click-away and no top-edge toolbar", flush=True)
         tab.evaluate("document.exitFullscreen()")
         tab.locator(".viewer-bar").wait_for()
         # A headless browser cannot operate the OS window manager. Simulate only
@@ -467,9 +558,14 @@ def browser(ws):
           return hidden && !document.querySelector('#viewer').classList.contains('immersive');
         }""")
         send(ws, "ping")
-        tab.get_by_role("button", name="屏幕 1/2").click()
-        assert channel.event("select")["screen"] == 1
-        channel.send(dict(kind="display", count=2, screen=1))
+        tab.locator("#monitor").click()
+        tab.locator("#outputs").select_option("1")
+        assert channel.event("select") == {"kind": "select", "screen": 1, "revision": 2}
+        channel.send(displays(1, 3))
+        expect(tab.locator("#outputs")).to_have_value("1")
+        expect(tab.locator("#cover")).to_be_visible()
+        tab.locator("#display-panel .panel-close").click()
+        channel.send(displays(0, 3, 1))  # delayed, obsolete topology
         channel.send(video(3, 1))
         assert channel.event("seen")["frame"] == 3
         tab.locator("#screen").click(position=dict(x=130, y=70))
@@ -485,6 +581,7 @@ def browser(ws):
             if key["kind"] == "key":
                 break
         assert key["kind"] == "key" and key["key"] == 65
+        assert key["revision"] == event["revision"] == 2 and key["screen"] == event["screen"] == 1
         assert key["grant"] == event["grant"] == grant and key["sequence"] > event["sequence"]
         tab.locator("#transfer").click()
         # Office-style clipboard entries may expose an image preview of
@@ -580,7 +677,7 @@ def browser(ws):
         channel.send(dict(kind="rights",control=False,locked=True))
         tab.locator("#cover").wait_for()
         channel.send(dict(kind="rights",control=False,locked=False))
-        channel.send(dict(kind="display",count=2,screen=1,first=5))
+        channel.send(displays(1, 5, 5))
         channel.send(video(5, 1, cursor=True))
         for _ in range(20):
             response=channel.event()
@@ -589,6 +686,12 @@ def browser(ws):
                 break
         else:
             raise AssertionError("unlock resume")
+        channel.send(dict(options, allowed=True))  # cannot elevate view-only rights
+        tab.locator("#monitor").click()
+        assert tab.locator("#outputs").is_enabled() and tab.locator("#mode").is_disabled()
+        tab.locator("#shield").click()
+        assert tab.locator("#shade").is_disabled() and tab.locator("#lock").is_disabled()
+        tab.keyboard.press("Escape")
         # Only the picture, never its letterbox, should hide the local pointer.
         canvas = tab.locator("#screen")
         bounds = canvas.bounding_box()

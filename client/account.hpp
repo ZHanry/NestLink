@@ -24,6 +24,8 @@ struct Target {
     static std::optional<Target> from(string_view input, string_view protocol = "https");
 };
 
+Json pending_settings();
+bool persist_settings(const Json&);
 string machine_name();
 bool starts_at_login();
 bool set_start_at_login(bool enabled);

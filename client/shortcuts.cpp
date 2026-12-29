@@ -24,7 +24,7 @@ unsigned ViewerKeys::Chord::key(unsigned vk, bool pressed, bool ext, bool alread
     const bool shift = held[VK_LSHIFT] || held[VK_RSHIFT] || held[VK_SHIFT];
     const bool alt = held[VK_LMENU] || held[VK_RMENU] || held[VK_MENU];
     if (pressed && vk == VK_HOME && ctrl && held[VK_LMENU] && !held[VK_RMENU])
-        return leave;
+        return shift ? center : leave;
     const bool sync = pressed && !alt && !held[VK_LWIN] && !held[VK_RWIN] &&
                       (local_paste || (ctrl && vk == 'V') || (shift && vk == VK_INSERT));
     return vk | (pressed ? down : 0) | (ext ? extended : 0) | (pressed && was ? repeat : 0) |
@@ -49,7 +49,7 @@ LRESULT CALLBACK ViewerKeys::route(int code, WPARAM wp, LPARAM lp) {
         if (event) {
             const LPARAM data = LPARAM((uint64_t(key.time) << 32) | event);
             if (PostMessageW(self->window, message, self->generation, data)) {
-                if (event == leave)
+                if (event == leave || event == center)
                     self->live = false;
                 return 1;
             }

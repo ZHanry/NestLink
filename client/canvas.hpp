@@ -46,6 +46,7 @@ enum class Icon {
     link,
     eye,
     eye_off,
+    mute,
     more,
     trash,
     person,
@@ -79,6 +80,7 @@ public:
     void begin(HDC dc, const RECT& bounds, float dpi);
     bool begin_video(HWND window, const RECT& bounds, float dpi, const RECT& content, unsigned width,
                      unsigned height, const BYTE* pixels);
+    bool draw_frame(float dpi, const RECT& content, unsigned width, unsigned height, const BYTE* pixels);
     void reset_target();
     bool end();
     void push(Box b);

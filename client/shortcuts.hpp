@@ -31,7 +31,8 @@ public:
         extended = 1 << 9,
         repeat = 1 << 10,
         paste = 1 << 11,
-        leave = 1 << 12
+        leave = 1 << 12,
+        center = 1 << 13
     };
 
     ~ViewerKeys() { stop(); }

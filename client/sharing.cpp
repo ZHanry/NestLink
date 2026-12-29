@@ -249,9 +249,10 @@ void Window::paint_strip(HDC dc, RECT bounds, UINT dpi) {
                : activity == FileActivity::listing   ? L"受控中 · 正在浏览下载"
                : activity == FileActivity::sending   ? L"受控中 · 正在发送文件"
                : activity == FileActivity::receiving ? L"受控中 · 正在接收文件"
-               : !runtime.controlling                ? L"仅查看"
+               : runtime.session_settings.super      ? L"受控中 · 超级屏"
+               : !runtime.controlling                ? L"仅查看 · 显示屏 " + std::to_wstring(runtime.screen + 1)
                : runtime.administrator               ? L"受控中 · 管理员"
-                                                     : L"受控中",
+                                                     : L"受控中 · 显示屏 " + std::to_wstring(runtime.screen + 1),
                12, mid);
     }
 

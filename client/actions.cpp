@@ -35,6 +35,8 @@ wstring explain(const string& code) {
         {"revoked", L"对方已撤销访问授权。"},
         {"expired_call", L"上一次远控已经结束。如需继续，请重新连接。"},
         {"input", L"Windows 已阻止远程输入，已切换为仅查看。"},
+        {"settings_restore", L"远控结束后部分设置未恢复，请检查本机显示和声音设置。"},
+        {"settings_lock", L"Windows 未能自动锁屏，请手动锁定电脑。"},
         {"capture", L"无法读取桌面，请检查显示器及桌面状态。"},
         {"hevc_encoder", L"被控电脑无法编码 H.265。请在被控电脑安装 HEVC 视频扩展或更新显卡驱动。"},
         {"hevc_decoder", L"控制端无法解码 H.265。请安装 HEVC 视频扩展或更新显卡驱动，再重新连接。"},
@@ -218,6 +220,8 @@ void Window::event(const Json& j) {
                         runtime.share_menu(viewer.owner());
                     else if (kind == "video")
                         runtime.set_video(number(input, "fps"), number(input, "mbps"));
+                    else if (kind == "settings")
+                        runtime.change_settings(input);
                     else if (kind == "select")
                         runtime.select_screen(number(input, "screen"));
                     else
@@ -248,6 +252,9 @@ void Window::event(const Json& j) {
     } else if (op == "pointer") {
         viewer.pointer(j);
         return;
+    } else if (op == "topology") {
+        if (strip)
+            InvalidateRect(strip, nullptr, FALSE);
     } else if (op == "quality") {
         if (viewer.path() != runtime.route_label())
             update_viewer();
@@ -332,6 +339,7 @@ void Window::update_viewer(bool new_grant) {
         strip_control = runtime.controlling;
         InvalidateRect(strip, nullptr, FALSE);
     }
+    viewer.configure(runtime.displays, runtime.session_settings, runtime.temporary);
     viewer.sync(runtime.controlling && runtime.direct(), runtime.locked,
                 runtime.call == CallState::recovering, runtime.route_label(), runtime.screen,
                 runtime.screen_count, runtime.transfer_label(),

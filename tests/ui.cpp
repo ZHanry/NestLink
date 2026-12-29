@@ -186,6 +186,14 @@ struct ScreenTest {
         click(v.tools.retry);
         check(action == "retry_direct", "retry in viewer");
         v.sync(true, false, false, L"直连 · 5 ms", 0, 2, L"传递");
+        DisplayList inventory;
+        inventory.revision = 3;
+        inventory.monitors = {{L"DELL SE2417HG", {1920, 1080}, 125}, {L"LG Ultra HD", {3840, 2160}, 150}};
+        inventory.modes = {{1920, 1080}, {1600, 900}, {1280, 720}};
+        inventory.scales = {100, 125, 150};
+        SessionSettings options;
+        options.allowed = options.shade = options.mute = options.driver = true;
+        v.configure(inventory, options, false);
         v.show(std::move(example));
         v.connected = Clock::now() - 70s;
         v.handle(WM_TIMER, 1, 0);
@@ -202,8 +210,42 @@ struct ScreenTest {
                   hit(v.tools.minimize) == HTMINBUTTON && hit(v.tools.maximize) == HTMAXBUTTON &&
                   hit(v.tools.stop) == HTCLOSE && hit({250, 0, 10, 2}) == HTTOP,
               "caption controls, drag region and resize edge");
+        check(hit(v.tools.safety) == HTCLIENT, "shield hit region");
+        click(v.tools.safety);
+        draw("viewer-safety");
+        check(v.panel == Viewer::Panel::safety && v.panel_enabled(0) && v.local_menus == 1,
+              "safety panel unreachable");
+        v.panel_key(VK_TAB);
+        v.panel_key(VK_TAB);
+        v.panel_key(VK_SPACE);
+        check(action == "settings" && str(sent, "option") == "mute" && !flag(sent, "value") &&
+                  v.options.mute, "mute changed without host confirmation");
+        click({v.panel_box.x + 12, v.panel_box.y + 168, 260, 55});
+        check(str(sent, "option") == "lock" && flag(sent, "value") && !v.options.lock,
+              "lock and shade not independent");
+        v.handle(WM_KEYDOWN, VK_ESCAPE, 0);
+        check(v.panel == Viewer::Panel::none && !v.local_menus, "keyboard panel dismissal");
         click(v.tools.monitor);
-        check(action == "select" && number(sent, "screen") == 1, "switch monitor click");
+        draw("viewer-displays");
+        check(v.panel == Viewer::Panel::displays && v.panel_enabled(0) &&
+                  v.screen_label(1, true).find(L"LG Ultra HD") != wstring::npos, "named display menu");
+        v.panel_action(1);
+        check(action == "settings" && str(sent, "option") == "super" && flag(sent, "value"),
+              "virtual display toggle");
+        v.configure(inventory, options, true);
+        check(v.panel_enabled(0) && !v.panel_enabled(1) && !v.panel_enabled(2) && !v.panel_enabled(3),
+              "assistance settings");
+        v.configure(inventory, options, false);
+        action.clear();
+        click({550, 400, 20, 20});
+        check(!v.local_menus && action.empty() && !v.drag, "outside dismissal forwarded");
+        v.sync(false, false, false, L"直连", 0, 2, L"传递");
+        click(v.tools.monitor);
+        draw("viewer-displays-view-only");
+        check(v.panel_enabled(0) && !v.panel_enabled(1), "read-only can switch, cannot configure");
+        v.close_panel();
+        v.sync(true, false, false, L"直连", 0, 2, L"传递");
+        v.paint(dc);
         auto menu = v.make_menu();
         check(menu && GetMenuItemCount(GetSubMenu(menu, 1)) == int(video_bitrates.size()) &&
                   GetMenuItemCount(GetSubMenu(menu, 2)) == int(video_rates.size()),
@@ -300,53 +342,53 @@ struct ScreenTest {
         check(!ended, "ended on drag-out");
         click(stop);
         check(ended, "end session click");
-        v.full = v.full_tip = true;
+        v.full = true;
         const auto start = Clock::now();
-        v.hide_after = start + 2s;
-        v.paint(dc);
-        const auto area = v.content;
+        v.ball.motion(false);
         draw("viewer-fullscreen");
-        protected_header();
-        check(hit(v.tools.peer) == HTCLIENT && v.tools.fullscreen.w && !v.tools.maximize.w,
-              "fullscreen must not drag or maximize a local window");
-        v.auto_hide(start + 3s);
+        const auto area = v.content;
+        check(hit(v.tools.peer) == HTCLIENT && !v.header && !v.tools.maximize.w && v.ball.visible(),
+              "fullscreen must only show the ball");
+        v.ball.tick(start + 4s);
+        draw("viewer-ball-tucked");
+        check(v.ball.compact(), "ball failed to tuck");
+        for (int x : {1, w / 2, w - 2}) {
+            v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(x, 0), start + 5s);
+            v.ball.tick(start + 6s);
+            v.paint(dc);
+            check(!v.header && !v.tools.stop.w && v.ball.compact() && EqualRect(&v.content, &area),
+                  "top edge revealed toolbar or changed coordinates");
+        }
+        const auto cap = MAKELPARAM(4, h / 2);
+        v.mouse(WM_MOUSEMOVE, 0, cap, start + 7s);
+        v.ball.tick(start + 7200ms);
         v.paint(dc);
-        check(!v.header && EqualRect(&v.content, &area) && !v.tools.stop.w, "fullscreen auto-hide");
-        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w - 2, 0), start + 3100ms);
-        v.auto_hide(start + 3700ms);
-        check(v.hide_bar, "toolbar covered a remote corner");
-        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, 0), start + 4s);
-        v.auto_hide(start + 4400ms);
-        // A queued move at the edge can precede the first visible paint.
-        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, 0), start + 4401ms);
-        check(v.over_bar, "edge reveal lost before repaint");
-        v.paint(dc);
-        check(v.header && v.tools.stop.w && EqualRect(&v.content, &area), "toolbar changed mapping");
-        v.auto_hide(start + 7s);
-        check(!v.hide_bar, "stationary edge hover lost");
-        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, h / 2), start + 7500ms);
-        v.auto_hide(start + 8500ms);
-        check(v.hide_bar, "toolbar did not close after leaving");
+        check(!v.ball.compact(), "cap hover did not expand");
         action.clear();
-        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(w / 2, v.header / 2));
-        v.mouse(WM_LBUTTONUP, 0, MAKELPARAM(w / 2, h / 2));
-        check(action.empty(), "queued bar press reached remote");
-        v.paint(dc);
-        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, 0), start + 8600ms);
-        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(w / 2, h / 2), start + 8650ms);
-        v.mouse(WM_LBUTTONUP, 0, MAKELPARAM(w / 2, h / 2), start + 9050ms);
-        v.auto_hide(start + 9060ms);
-        check(v.hide_bar, "remote drag summoned toolbar");
-        v.hide_bar = false;
-        v.paint(dc);
-        v.local_menu(true);
-        v.auto_hide(start + 9200ms);
-        v.local_menu(false);
-        v.auto_hide(start + 9300ms);
-        check(!v.hide_bar, "menu close dropped toolbar");
+        const auto on_ball = MAKELPARAM(MulDiv(30, dpi, 96), h / 2);
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, on_ball);
+        v.mouse(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(w - 45, h / 3));
+        v.mouse(WM_LBUTTONUP, 0, MAKELPARAM(w - 45, h / 3));
+        check(action.empty() && v.ball.dock().side == BallSide::right && !v.ball.active() &&
+                  !v.drag && GetCapture() != v.window, "ball drag leaked");
+        draw("viewer-ball-right");
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(w / 2, h / 2));
+        const auto right_ball = MAKELPARAM(w - MulDiv(30, dpi, 96), h / 3);
+        v.mouse(WM_MOUSEMOVE, MK_LBUTTON, right_ball);
+        v.mouse(WM_LBUTTONUP, 0, right_ball);
+        check(action == "button" && !flag(sent, "down") && !v.drag, "lost drag when crossing ball");
+        v.menu_choice(4000);
+        draw("viewer-full-safety");
+        check(v.panel == Viewer::Panel::safety && v.panel_box.right() < v.ball.anchor().x,
+              "full-screen safety panel overlaps ball");
+        v.close_panel();
+        v.open_metrics();
+        check(v.metrics.is_open(), "fullscreen metrics");
+        v.close_metrics();
         v.sync(true, false, false, L"直连", 0, 2, L"待接收");
-        v.auto_hide(start + 10s);
-        check(!v.hide_bar, "transfer notice hidden");
+        v.handle(WM_TIMER, 1, 0);
+        v.ball.tick(start + 12s);
+        check(!v.ball.compact() && !v.header, "transfer notice did not stay on ball");
         check(v.handle(WM_SYSCHAR, VK_SPACE, 0) == 0, "system menu consumed Alt+Space");
         SetWindowPos(v.window, nullptr, 0, 0, MulDiv(548, dpi, 96), MulDiv(320, dpi, 96),
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -372,8 +414,9 @@ struct ScreenTest {
             v.pan({1279, 757}, viewport);
         check(v.offset.x == 1280 && v.offset.y == 720, "pan to far corner");
         v.full = true;
-        v.pan({1279, 757}, viewport);
-        check(v.offset.y == 682 && !v.pan({1279, 757}, viewport), "fullscreen overlay panned past bottom");
+        RECT full_area{0, 0, 1280, 758};
+        v.pan({1279, 757}, full_area);
+        check(v.offset.y == 682 && !v.pan({1279, 757}, full_area), "fullscreen panned past bottom");
         v.full = false;
         const auto old_content = v.content;
         v.content = {-1280, -682, 1280, 758};
@@ -1153,7 +1196,7 @@ struct ScreenTest {
         v.picture.width = 800;
         auto stroke = [&](int vk, bool down, bool ext = false, bool already = false) {
             auto event = chord.key(vk, down, ext, already);
-            if (event && event != ViewerKeys::leave)
+            if (event && event != ViewerKeys::leave && event != ViewerKeys::center)
                 v.key(event);
             return event;
         };
@@ -1188,6 +1231,9 @@ struct ScreenTest {
         stroke(VK_LCONTROL, true);
         stroke(VK_LMENU, true);
         check(stroke(VK_HOME, true) == ViewerKeys::leave, "return to local keyboard");
+        chord.key(VK_HOME, false, false, false);
+        stroke(VK_LSHIFT, true);
+        check(stroke(VK_HOME, true) == ViewerKeys::center, "control center shortcut");
         v.local_menu(true);
         check(str(sent.back(), "kind") == "reset", "modifier left down entering local menu");
         sent.clear();

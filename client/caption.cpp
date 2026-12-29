@@ -6,7 +6,8 @@ using namespace palette;
 
 namespace {
 constexpr int menu_quality = 1, menu_share = 2, menu_fullscreen = 3, menu_end = 4, menu_files = 5,
-              menu_size = 6;
+              menu_size = 6, menu_safety = 4000, menu_displays = 4001, menu_ball_left = 4002,
+              menu_ball_right = 4003;
 constexpr int bitrate_base = 1000;
 
 wstring duration_label(int seconds) {
@@ -25,8 +26,8 @@ Viewer::Tool Viewer::Toolbar::at(float x, float y) const {
         return Tool::stop;
     if (center.contains(x, y))
         return Tool::center;
-    if (fullscreen.contains(x, y))
-        return Tool::fullscreen;
+    if (safety.contains(x, y))
+        return Tool::safety;
     if (transfer.contains(x, y))
         return Tool::transfer;
     if (quality.contains(x, y))
@@ -66,12 +67,8 @@ Viewer::Toolbar Viewer::layout(float width) const {
         return Box{right, 0, size, caption_height};
     };
     bar.stop = take(46);
-    if (full)
-        bar.fullscreen = take(width >= 680 ? 96.f : 42.f);
-    else {
-        bar.maximize = take(46);
-        bar.minimize = take(46);
-    }
+    bar.maximize = take(46);
+    bar.minimize = take(46);
     right -= 6;
     bar.center = take(width < 610 ? 40.f : 100.f);
     right -= 8;
@@ -89,11 +86,12 @@ Viewer::Toolbar Viewer::layout(float width) const {
     for (auto ch : name)
         wanted += ch < 0x80 ? 9.f : 13.f;
     const float name_width =
-        std::clamp(wanted, 26.f, std::clamp(right - (68 + 88 + 9 + core), 26.f, 148.f));
+        std::clamp(wanted, 26.f, std::clamp(right - (74 + 88 + 9 + core), 26.f, 148.f));
     bar.peer = {40, 0, name_width, caption_height};
-    const float left = bar.peer.right() + 28;
+    bar.safety = {bar.peer.right() + 2, 5, 28, 28};
+    const float left = bar.peer.right() + 34;
     const auto available = right - left - 9 - core;
-    bar.monitor = {left, 6, available >= 202 ? 202.f : available >= 128 ? 128.f : 88.f, 32};
+    bar.monitor = {left, 6, available >= 232 ? 232.f : available >= 128 ? 128.f : 88.f, 32};
     float x = bar.monitor.right() + 9;
     float space = right - x;
     bar.quality = {x, 4, space >= core ? 90.f : 28.f, 30};
@@ -132,7 +130,8 @@ LRESULT Viewer::hit_test(POINT screen) const {
         case Tool::none:
             return HTCAPTION;
         case Tool::monitor:
-            return displays > 1 && media_available() ? HTCLIENT : HTCAPTION;
+            case Tool::safety:
+            return media_available() ? HTCLIENT : HTCAPTION;
         default:
             return HTCLIENT;
     }
@@ -146,18 +145,24 @@ void Viewer::draw_toolbar(float width) {
     canvas.rect({0, 0, width, caption_height}, title);
     canvas.brand(12, 10, 18);
     canvas.text(bar.peer, name, 12.5f, text, true);
-    canvas.icon(Icon::shield, bar.peer.right() + 2, 11, 16, mid);
+    if (hovered == Tool::safety || panel == Panel::safety)
+        canvas.rect(bar.safety, hover, 7);
+    const auto safety_color = !options.error.empty() ? red : !options.allowed ? mid :
+                              options.shade && options.mute && options.lock ? green : amber;
+    canvas.icon(Icon::shield, bar.safety.x + 5, 10, 18, safety_color);
+    canvas.circle(bar.safety.right() - 6, 25, 4, title);
+    canvas.circle(bar.safety.right() - 6, 25, 3, safety_color);
 
     const auto tab = bar.monitor;
-    const bool selectable = displays > 1 && media_available();
-    const auto tab_fill = selectable && hovered == Tool::monitor ? 0xf7f5ff : white;
+    const bool selectable = media_available();
+    const auto tab_fill = selectable && (hovered == Tool::monitor || panel == Panel::displays) ? 0xf7f5ff : white;
     canvas.rect(tab, tab_fill, 9);
     canvas.rect({tab.x, 17, tab.w, 21}, tab_fill);
     canvas.icon(Icon::monitor, tab.x + 10, 14, 16, text);
-    auto label = (tab.w < 110 ? L"" : L"显示屏 ") + std::to_wstring(monitor + 1);
-    if (tab.w > 160 && picture.width)
-        label += L"  (" + std::to_wstring(picture.width) + L" × " + std::to_wstring(picture.height) + L")";
-    else if (selectable)
+    auto label = tab.w >= 200 ? screen_label(monitor, false) :
+                 options.super ? L"超级屏" :
+                 (tab.w < 110 ? L"" : L"显示屏 ") + std::to_wstring(monitor + 1);
+    if (!options.super && tab.w < 200 && displays > 1)
         label += L"/" + std::to_wstring(displays);
     canvas.text({tab.x + 30, 6, tab.w - (selectable ? 49 : 36), 32}, label, 12.f, text, false,
                 tab.w < 110 ? Align::center : Align::left);
@@ -180,8 +185,6 @@ void Viewer::draw_toolbar(float width) {
         canvas.text(bar.status, status_text(), 12, signal, false, Align::center);
     if (key_error && bar.tip.w >= 122)
         canvas.text(bar.tip, L"系统快捷键由本机处理", 12, amber);
-    else if (full_tip && bar.tip.w >= 172)
-        canvas.text(bar.tip, keys.active() ? L"Ctrl+Alt+Home 返回本机" : L"顶部中央唤出控制中心", 12, mid);
     if (bar.transfer.w) {
         const bool offer = badge == L"待接收";
         if (offer)
@@ -201,12 +204,7 @@ void Viewer::draw_toolbar(float width) {
     }
     if (bar.center.w > 50)
         canvas.text({cx + 22, 0, 60, caption_height}, L"控制中心", 12.5f, text);
-    if (full) {
-        highlight(bar.fullscreen, Tool::fullscreen);
-        canvas.icon(Icon::shrink, bar.fullscreen.x + 11, 11, 16, text);
-        if (bar.fullscreen.w > 50)
-            canvas.text({bar.fullscreen.x + 33, 0, 60, caption_height}, L"退出全屏", 12.5f, text);
-    } else {
+    {
         if (hovered == Tool::minimize)
             canvas.rect(bar.minimize, hover);
         if (hovered == Tool::maximize)
@@ -255,9 +253,21 @@ HMENU Viewer::make_menu() const {
         AppendMenuW(menu, MF_STRING, menu_files, L"文件传输…");
         AppendMenuW(menu, MF_STRING | (actual_size ? MF_CHECKED : 0), menu_size,
                     L"原始大小 1:1\t移到边缘平移");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, menu_safety, L"安全状态…");
+        AppendMenuW(menu, MF_STRING, menu_displays, L"显示设置…");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, menu_fullscreen, full ? L"退出全屏" : L"全屏");
+    if (full) {
+        if (auto sides = CreatePopupMenu()) {
+            const bool left = ball.dock().side == BallSide::left;
+            AppendMenuW(sides, MF_STRING | (left ? MF_CHECKED : 0), menu_ball_left, L"左侧");
+            AppendMenuW(sides, MF_STRING | (!left ? MF_CHECKED : 0), menu_ball_right, L"右侧");
+            if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sides), L"悬浮球位置"))
+                DestroyMenu(sides);
+        }
+    }
     if (keys.active() || (control && picture.width && media_available()))
         AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"返回本机\tCtrl+Alt+Home");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -272,6 +282,11 @@ void Viewer::menu_choice(int id) {
         end();
     else if (id == menu_quality)
         open_metrics();
+    else if (full && (id == menu_ball_left || id == menu_ball_right)) {
+        ball.put({id == menu_ball_left ? BallSide::left : BallSide::right, ball.dock().along}, Clock::now());
+        InvalidateRect(window, nullptr, FALSE);
+    } else if (id == menu_safety || id == menu_displays)
+        show_panel(id == menu_safety ? Panel::safety : Panel::displays);
     else if (input && media_available()) {
         if (id == menu_share)
             input({{"kind", "share"}});
@@ -294,40 +309,23 @@ void Viewer::control_center() {
     if (!menu)
         return;
     auto owner = window;
-    POINT anchor{MulDiv(int(tools.center.right()), GetDpiForWindow(window), 96), header};
+    const int dpi = GetDpiForWindow(owner);
+    POINT anchor{MulDiv(int(tools.center.right()), dpi, 96), header};
+    UINT flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN;
+    if (full) {
+        const auto b = ball.anchor();
+        const bool left = ball.dock().side == BallSide::left;
+        flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_VCENTERALIGN | (left ? TPM_LEFTALIGN : TPM_RIGHTALIGN);
+        anchor = {MulDiv(int(left ? b.right() + 8 : b.x - 8), dpi, 96),
+                  MulDiv(int(b.y + b.h / 2), dpi, 96)};
+    }
     ClientToScreen(owner, &anchor);
-    int choice = TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_RETURNCMD | TPM_NONOTIFY, anchor.x, anchor.y, 0,
-                                owner, nullptr);
+    int choice = TrackPopupMenu(menu, flags, anchor.x, anchor.y, 0, owner, nullptr);
     DestroyMenu(menu);
     if (owner != window)
         return;
     if (choice)
         menu_choice(choice);
-}
-
-void Viewer::select_monitor() {
-    if (displays < 2 || !media_available() || !input)
-        return;
-    int next = (monitor + 1) % displays;
-    if (displays > 2) {
-        auto menu = CreatePopupMenu();
-        if (!menu)
-            return;
-        auto owner = window;
-        for (int i = 0; i < displays; ++i)
-            AppendMenuW(menu, MF_STRING | (monitor == i ? MF_CHECKED : 0), i + 1,
-                        (L"显示屏 " + std::to_wstring(i + 1)).c_str());
-        POINT anchor{MulDiv(int(tools.monitor.x), GetDpiForWindow(window), 96), header};
-        ClientToScreen(owner, &anchor);
-        next =
-            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.x, anchor.y, 0, owner, nullptr) - 1;
-        DestroyMenu(menu);
-        if (owner != window)
-            return;
-        if (!media_available() || next < 0 || next >= displays || next == monitor)
-            return;
-    }
-    input({{"kind", "select"}, {"screen", next}});
 }
 
 void Viewer::activate(Tool tool) {
@@ -339,8 +337,8 @@ void Viewer::activate(Tool tool) {
                              : IsZoomed(window)     ? SC_RESTORE
                                                     : SC_MAXIMIZE;
         SendMessageW(window, WM_SYSCOMMAND, command, 0);
-    } else if (tool == Tool::fullscreen)
-        toggle();
+    } else if (tool == Tool::monitor || tool == Tool::safety)
+        show_panel(tool == Tool::safety ? Panel::safety : Panel::displays);
     else if (tool == Tool::retry && phase == "failed" && input)
         input({{"kind", "retry_direct"}});
     else if (tool == Tool::quality) {
@@ -353,12 +351,10 @@ void Viewer::activate(Tool tool) {
         // Keep all of their key events local and re-check state after closing.
         const auto owner = window;
         const bool popup =
-            tool == Tool::center || tool == Tool::transfer || (tool == Tool::monitor && displays > 2);
+            tool == Tool::center || tool == Tool::transfer;
         local_menu(true);
         if (tool == Tool::center)
             control_center();
-        else if (tool == Tool::monitor)
-            select_monitor();
         else if (tool == Tool::transfer)
             menu_choice(menu_share);
         if (owner == window) {

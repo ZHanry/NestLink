@@ -17,7 +17,7 @@ $("frame-rate").onchange = $("video-quality").onchange = () => {
   access();
 };
 let inputGrant = "", inputSequence = 0;
-const forwardedKeys = new Set();
+const forwardedKeys = new Set(), heldButtons = new Set();
 let firstFrame = false, moveHandle = 0, nextMove, control = false, locked = false, screens = 1, monitor = 0, lastFrame = 0;
 const screenCanvas = $("screen");
 const context = screenCanvas.getContext("2d", {alpha: false});
@@ -111,8 +111,9 @@ function waitingFor(j) {
 let clockRetry;
 function cover(message) {
   clockRetry = null;
-  if (forwardedKeys.size) releaseInput();
+  if (forwardedKeys.size || heldButtons.size) releaseInput();
   firstFrame = false;
+  revealBall();
   clearPointer();
   showFrameCursor(false);
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
@@ -159,6 +160,7 @@ function access() {
     inputGrant = desktopState = "";
     control = locked = false;
     screens = 1;
+    resetOptions(true);
     if (exchange || downloadUrl || activeDialog?.isConnected) clearTransfer();
     $("transfer").disabled = true;
     const path = channel.lastPath;
@@ -182,14 +184,15 @@ function access() {
   $("video-quality").disabled = $("frame-rate").disabled = !channel?.direct || recovering || locked || Boolean(desktopState);
   $("quality").disabled = !channel || recovering;
   if (!$("quality-panel").hidden) drawQuality();
-  $("monitor").hidden = screens < 2 || locked || recovering || desktopState === "console";
-  $("monitor").textContent = "屏幕 " + (monitor + 1) + "/" + screens;
+  drawControls();
 }
 
 function suspendViewer(id) {
   if (session !== id || waiting) { send("end", {sid: id}); return; }
   desktopState = "";
   recovering = true;
+  resetOptions(true);
+  showPanel(null);
   toggleQuality(false);
   clearTransfer();
   control = false;
@@ -218,7 +221,10 @@ function startViewer(j) {
   desktopState = "";
   monitor = lastFrame = 0;
   screens = 1;
+  resetOptions(true);
   hideModal();
+  clearTimeout(toastTimer);
+  $("toast").hidden = true;
   $("viewer").hidden = false;
   syncFullscreen();
   $("workspace").inert = true;
@@ -273,6 +279,7 @@ async function remoteData(current, data) {
       cancelAnimationFrame(moveHandle);
       moveHandle = inputSequence = 0;
       forwardedKeys.clear();
+      heldButtons.clear();
       inputGrant = locked || !control ? "" : j.grant || "";
       if (!locked && control && !/^[a-f0-9]{16}$/.test(inputGrant)) throw new Error("identity");
       const next = typeof j.desktop === "string" ? j.desktop : "";
@@ -283,6 +290,8 @@ async function remoteData(current, data) {
         firstFrame = false;
       }
       desktopState = next;
+      resetOptions(locked || !!desktopState);
+      if (locked || desktopState) showPanel(null);
       if (desktopState === "console") {
         screens = 1;
         monitor = 0;
@@ -303,8 +312,9 @@ async function remoteData(current, data) {
         "对方电脑已锁屏，解锁后自动继续");
       access();
     }
-    if (j.kind === "display" && Number.isInteger(j.count) && j.count > 0 && j.count <= 16 &&
-        Number.isInteger(j.screen) && j.screen >= 0 && j.screen < j.count) {
+    if (j.kind === "settingsState") receiveOptions(j);
+    const changed = j.revision !== displayInfo?.revision || j.screen !== monitor;
+    if (j.kind === "display" && receiveDisplays(j)) {
       screens = j.count;
       // A new video path can deliver the IDR ahead of the display message.
       // Never erase that frame or show a late frame from the old screen.
@@ -312,7 +322,7 @@ async function remoteData(current, data) {
       if (!first || first > lastFrame) {
         // On unlock the media thread can publish the display before rights.
         // Retain its coordinates without overwriting a live clock prompt.
-        if (!locked && monitor !== j.screen) {
+        if (!locked && !desktopState && changed) {
           current.video?.reset();
           cover("正在切换屏幕…");
         }
@@ -468,12 +478,17 @@ class RemoteVideo {
               this.owner.frames++;
               const first = !firstFrame;
               firstFrame = true;
+              const switched = monitor !== screen;
               monitor = screen;
               lastFrame = id;
               $("cover").hidden = true;
               showFrameCursor(Boolean(shown & 8), first || resized);
               $("frame-status").textContent = w + " × " + h;
               this.owner.tell({kind: "seen", frame: id});
+              if (first || switched) {
+                drawControls();
+                revealBall();
+              }
             } catch { this.repair(true); }
             finally { frame.close(); }
           },
@@ -500,6 +515,8 @@ function end(reason) {
 }
 function closeViewer() {
   forwardedKeys.clear();
+  heldButtons.clear();
+  resetOptions(true);
   desktopState = "";
   toggleQuality(false);
   clearTransfer();
@@ -523,6 +540,11 @@ function closeViewer() {
 }
 function input(kind, args = {}, repeat = false) {
   if (!channel?.direct || !control || locked || !session || waiting || !firstFrame || !inputGrant) return;
+  if (desktopState !== "console" && displayInfo?.screen !== monitor) return;
+  if (kind === "button") {
+    if (!args.down && !heldButtons.delete(args.button)) return;
+    if (args.down) heldButtons.add(args.button);
+  }
   if (kind === "key") {
     // Auto-repeat may outlive the clock, the first video frame or a grant.
     const id = args.key + (args.extended ? 256 : 0);
@@ -530,7 +552,7 @@ function input(kind, args = {}, repeat = false) {
     if (args.down) forwardedKeys.add(id);
     else forwardedKeys.delete(id);
   }
-  channel.tell({kind, screen: monitor, grant: inputGrant, sequence: ++inputSequence, ...args});
+  channel.tell({kind, screen: monitor, revision: displayInfo?.revision || 0, grant: inputGrant, sequence: ++inputSequence, ...args});
 }
 // Only hide the local pointer over pixels that contain the remote pointer.
 // Changing permissions alone does not change the last picture on screen.
@@ -684,6 +706,7 @@ for (const type of ["keydown", "keyup"]) screenCanvas.addEventListener(type, (ev
 function releaseInput() {
   if (clockRetry) clockRetry.down = false;
   forwardedKeys.clear();
+  heldButtons.clear();
   cancelAnimationFrame(moveHandle);
   moveHandle = 0;
   input("reset");

@@ -1,5 +1,5 @@
 #pragma once
-#include "canvas.hpp"
+#include "ball.hpp"
 #include "media.hpp"
 #include "shortcuts.hpp"
 #include "signal_popup.hpp"
@@ -24,28 +24,48 @@ class Viewer {
         transfer,
         minimize,
         maximize,
-        fullscreen,
+        safety,
         stop,
         retry
     };
 
     struct Toolbar {
-        Box peer, monitor, quality, status, tip, center, transfer, minimize, maximize, fullscreen, stop,
+        Box peer, monitor, quality, status, tip, center, transfer, minimize, maximize, safety, stop,
             retry;
         Tool at(float x, float y) const;
     } tools;
 
     Tool hovered{}, pressed{};
-    bool hide_bar{}, over_bar{}, tool_down{}, full_tip{};
-    Clock::time_point hide_after{}, edge_since{}, connected{};
+    bool tool_down{};
+    Clock::time_point connected{};
     int elapsed{};
-    void auto_hide(Clock::time_point);
+    std::bitset<3> remote_buttons;
+    FloatingBall ball;
+    void draw_ball();
+    bool ball_mouse(UINT, WPARAM, float, float, Clock::time_point);
+    enum class Panel { none, safety, displays };
+    Panel panel{};
+    Box panel_box{};
+    int panel_hover{-1}, panel_pressed{-1}, panel_focus{-1};
+    bool picker{};
+    DisplayList inventory;
+    SessionSettings options;
+    bool assistance{};
+    void show_panel(Panel next);
+    void close_panel();
+    void draw_panel(float width, float height);
+    int panel_row(float x, float y) const;
+    bool panel_enabled(int row) const;
+    void panel_action(int row);
+    void panel_mouse(UINT msg, float x, float y);
+    void panel_key(WPARAM key);
+    wstring screen_label(int index, bool details) const;
+    void pick(int row, const std::vector<wstring>& labels, int current);
     Toolbar layout(float width) const;
     void draw_toolbar(float width);
     LRESULT hit_test(POINT screen) const;
     void activate(Tool tool);
     void control_center();
-    void select_monitor();
     HMENU make_menu() const;
     void menu_choice(int id);
     bool media_available() const;
@@ -56,7 +76,6 @@ class Viewer {
     int header{}, bar_pixels{}, last_x{-1}, last_y{-1};
     int bar_height() const;
     void backdrop(HDC dc, const RECT& bounds) const;
-    bool resting_on_bar() const;
     wstring badge;
     Clock::time_point progress_since{};
     bool settle_badge(Clock::time_point now);
@@ -107,6 +126,7 @@ public:
     void set_metrics(std::function<SignalView()> source) { measure = std::move(source); }
     void open(const wstring& peer, std::function<void(Json)> input, std::function<void()> end);
     void show(Picture&& p);
+    void configure(const DisplayList& list, const SessionSettings& state, bool temporary);
     void pointer(const Json& update);
     void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
               const wstring& transfer, const string& state = {}, const string& phase = "direct",

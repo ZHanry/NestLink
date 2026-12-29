@@ -11,6 +11,7 @@
   <script defer src="/app.js"></script>
   <script defer src="/remote.js"></script>
   <script defer src="/exchange.js"></script>
+  <script defer src="/controls.js"></script>
 </head>
 <body>
   <main id="login">
@@ -63,8 +64,19 @@
   </main>
   <dialog id="modal"><div id="modal-body"></div></dialog>
   <section id="viewer" hidden aria-label="远控窗口">
-    <div class="viewer-bar">
-      <strong id="peer"></strong><span id="access"></span>
+    <button id="ball" hidden aria-label="控制中心" aria-controls="viewer-tools" aria-expanded="false" title="控制中心 · 拖动可贴边">
+      <img src="/icon.svg" alt="" draggable="false">
+    </button>
+    <div id="viewer-scrim" hidden></div>
+    <div class="viewer-bar" id="viewer-tools" aria-label="控制中心">
+      <div class="viewer-identity">
+        <strong id="peer"></strong>
+        <button id="shield" aria-label="安全状态" aria-controls="safety-panel" aria-expanded="false" title="安全状态"><span data-icon="shield"></span></button>
+        <button id="monitor" aria-controls="display-panel" aria-expanded="false" hidden>
+          <span data-icon="monitor"></span><span id="monitor-name">显示设置</span><span data-icon="chevron"></span>
+        </button>
+      </div>
+      <span id="access"></span>
       <span id="frame-status" role="status"></span>
       <select id="video-quality" aria-label="画质" title="选择画质档位，数字表示视频码率上限（Mbps）" disabled>
         <option value="8">高清（8M）</option>
@@ -79,10 +91,48 @@
         <option value="144">144 FPS</option>
       </select>
       <button id="quality" aria-controls="quality-panel" aria-expanded="false">连接质量</button>
-      <button id="monitor" data-action="monitor" hidden>切换屏幕</button>
       <button id="transfer" disabled>传递</button>
       <button data-action="full">全屏</button><button data-action="end" class="danger">结束远控</button>
     </div>
+    <section class="viewer-panel" id="safety-panel" hidden role="dialog" aria-labelledby="safety-title" tabindex="-1">
+      <div class="panel-head">
+        <h3 id="safety-title">安全状态</h3><span id="protection"></span>
+        <button aria-label="关闭安全状态" class="panel-close">×</button>
+      </div>
+      <div class="setting-row">
+        <span data-icon="privacy"></span><span><b>防窥模式</b><small id="shade-state"></small></span>
+        <select id="shade" aria-label="防窥模式"><option value="off">关闭</option><option value="on">隐私屏保</option></select>
+      </div>
+      <div class="setting-row">
+        <span data-icon="mute"></span><span><b>被控静音</b><small id="mute-state"></small></span>
+        <button id="mute" role="switch" aria-label="被控静音" aria-checked="false"></button>
+      </div>
+      <div class="setting-row">
+        <span data-icon="lock"></span><span><b>自动锁屏</b><small id="lock-state"></small></span>
+        <button id="lock" role="switch" aria-label="自动锁屏" aria-checked="false"></button>
+      </div>
+      <footer id="safety-note" role="status"></footer>
+    </section>
+    <section class="viewer-panel" id="display-panel" hidden role="dialog" aria-labelledby="display-title" tabindex="-1">
+      <div class="panel-head">
+        <h3 id="display-title">显示设置</h3><button id="restore">还原显示</button>
+        <button aria-label="关闭显示设置" class="panel-close">×</button>
+      </div>
+      <div class="setting-row">
+        <span data-icon="monitor"></span><b>显示屏</b><select id="outputs" aria-label="显示屏"></select>
+      </div>
+      <div class="setting-row">
+        <span data-icon="add"></span><span><b>超级屏</b><small id="super-state"></small></span>
+        <button id="super" role="switch" aria-label="超级屏" aria-checked="false"></button>
+      </div>
+      <div class="setting-row">
+        <span data-icon="resolution"></span><b>分辨率</b><select id="mode" aria-label="分辨率"></select>
+      </div>
+      <div class="setting-row">
+        <span data-icon="gear"></span><b>系统缩放</b><select id="scale" aria-label="系统缩放"></select>
+      </div>
+      <footer id="display-note" role="status"></footer>
+    </section>
     <div class="stage">
       <span id="cover" role="status" hidden></span>
       <canvas id="screen" width="1280" height="720" tabindex="0" aria-label="远程桌面"></canvas>

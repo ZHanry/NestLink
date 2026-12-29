@@ -286,23 +286,8 @@ bool accessible_desktop() {
     return local_station() == Station::normal && default_input_desktop();
 }
 
-std::vector<RECT> screens() {
-    std::vector<RECT> result;
-    EnumDisplayMonitors(
-        nullptr, nullptr,
-        [](HMONITOR mon, HDC, LPRECT, LPARAM param) -> BOOL {
-            MONITORINFO info{sizeof(info)};
-            auto& list = *reinterpret_cast<std::vector<RECT>*>(param);
-            if (GetMonitorInfoW(mon, &info) && !IsRectEmpty(&info.rcMonitor)) {
-                if (info.dwFlags & MONITORINFOF_PRIMARY)
-                    list.insert(list.begin(), info.rcMonitor);
-                else
-                    list.push_back(info.rcMonitor);
-            }
-            return list.size() < 16;
-        },
-        reinterpret_cast<LPARAM>(&result));
-    return result;
+std::vector<Output> screens() {
+    return scan_outputs(true);
 }
 
 struct DesktopSurface::Impl {
@@ -327,6 +312,13 @@ const PointerState& DesktopSurface::pointer(const RECT& area, Clock::time_point 
 
 bool DesktopSurface::capture(Picture& picture, const RECT& area, int limit, bool force, bool local_pointer,
                              CaptureMethod& method) {
+    // The privacy helper verifies CAPTUREBLT against a witness on each
+    // monitor. Never switch to an unverified duplication path under the shade.
+    if (shaded) {
+        impl->desktop.reset();
+        method = CaptureMethod::gdi;
+        return impl->gdi.capture(picture, limit, force, area, !local_pointer);
+    }
     // Deliver the first frame without waiting for GPU initialization.
     // A permission refresh alone need not recreate the duplication device.
     if (!EqualRect(&impl->area, &area)) {

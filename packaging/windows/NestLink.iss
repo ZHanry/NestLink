@@ -33,7 +33,7 @@ WizardSmallImageFile=..\..\brand\wizard-small.bmp
 WizardStyle=modern
 ShowLanguageDialog=auto
 LanguageDetectionMethod=uilanguage
-AppMutex=Local\NestLink.Native.Desktop
+AppMutex=Local\NestLink.Native.Desktop,Local\NestLink.SettingsGuard
 CloseApplications=no
 RestartApplications=no
 Compression=lzma2
@@ -53,7 +53,12 @@ Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "languages\LICENSE.Inno-Setup.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "languages\README.md"; DestDir: "{app}\licenses"; DestName: "ChineseSimplified-translation.md"; Flags: ignoreversion
 
+Source: "{#Payload}\display\usbmmIdd.inf"; DestDir: "{app}\display"; Tasks: superscreen; Flags: ignoreversion
+Source: "{#Payload}\display\usbmmidd.cat"; DestDir: "{app}\display"; Tasks: superscreen; Flags: ignoreversion
+Source: "{#Payload}\display\x64\usbmmIdd.dll"; DestDir: "{app}\display\x64"; Tasks: superscreen; Flags: ignoreversion
+
 [Tasks]
+Name: "superscreen"; Description: "{cm:SuperScreen}"; GroupDescription: "{cm:DisplayOptions}"; Flags: unchecked
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Icons]
@@ -73,6 +78,12 @@ chinesesimp.SetupAppRunningError=%1 正在运行。%n%n请右键点击托盘图�
 english.SetupAppRunningError=%1 is running.%n%nRight-click its system tray icon, choose Exit NestLink, then click OK to continue.
 
 [CustomMessages]
+chinesesimp.DisplayOptions=可选组件
+english.DisplayOptions=Optional components
+chinesesimp.SuperScreen=安装超级屏虚拟显示驱动（Amyuni，许可提示可能显示广告）
+english.SuperScreen=Install the Super Screen virtual display driver (Amyuni, may show ads)
+chinesesimp.DisplayError=未能配置超级屏驱动。其他功能可以正常使用。请检查 Windows 设备管理器及已有的虚拟显示驱动。
+english.DisplayError=Super Screen setup failed. Other functions remain available. Check existing virtual display adapters in Windows Device Manager.
 chinesesimp.Unsafe=安装位置不受系统保护。请先移除重定向或为本机使用默认安装目录。
 english.Unsafe=The destination must be a protected, non-redirected system directory.
 chinesesimp.Existing=检测到其他安装。请先从托盘退出 NestLink，在系统「设置 → 应用」中卸载，再运行本安装包。新安装需重新登录并设置访问权限。
@@ -115,7 +126,9 @@ begin
   if (CompareText(Root, ExpandConstant('{autopf}\NestLink')) <> 0) or
      Redirected(Root) or Redirected(Root + '\NestLink.exe') or
      Redirected(Root + '\wintun.dll') or Redirected(Root + '\datachannel.dll') or
-     Redirected(Root + '\licenses') then
+     Redirected(Root + '\display') or Redirected(Root + '\display\x64') or
+     Redirected(Root + '\display\usbmmIdd.inf') or Redirected(Root + '\display\usbmmidd.cat') or
+     Redirected(Root + '\display\x64\usbmmIdd.dll') or Redirected(Root + '\licenses') then
     Result := CustomMessage('Unsafe')
   else if (FileExists(Root + '\NestLink.exe') or FileExists(Root + '\unins000.exe')) and
           (not RegKeyExists(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\NestLink.Direct.Desktop_is1') or
@@ -131,10 +144,16 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and (not ManageService('--install-service')) then
     RaiseException(CustomMessage('ServiceError'));
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('superscreen') then
+    if not ManageService('--install-display') then
+      SuppressibleMsgBox(CustomMessage('DisplayError'), mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if (CurUninstallStep = usUninstall) and RegKeyExists(HKLM64, 'SOFTWARE\NestLink\SuperScreen') then
+    if not ManageService('--remove-display') then
+      SuppressibleMsgBox(CustomMessage('DisplayError'), mbInformation, MB_OK, IDOK);
   if (CurUninstallStep = usUninstall) and ServicePresent and (not ManageService('--remove-service')) then
     RaiseException(CustomMessage('ServiceError'));
 end;

@@ -1,5 +1,6 @@
 #pragma once
 #include "connection.hpp"
+#include "display.hpp"
 #include "pointer.hpp"
 #include "channel.hpp"
 #include "video.hpp"
@@ -8,7 +9,6 @@
 
 namespace nl::win {
 bool accessible_desktop();
-std::vector<RECT> screens();
 POINT absolute_point(const RECT& screen, const RECT& desktop, int x, int y);
 
 class DesktopSurface {
@@ -19,6 +19,7 @@ class DesktopSurface {
 public:
     DesktopSurface();
     ~DesktopSurface();
+    bool shaded{};
     bool tracked() const;
     const PointerState& pointer(const RECT& area, Clock::time_point now);
 
@@ -55,6 +56,10 @@ class Host {
     Clock::time_point request_after{}, received_at{};
     std::atomic<bool> input_pending{};
     RECT active{};
+    std::vector<Output> catalog;
+    int revision{};
+    bool display_dirty{true}, configuring{}, shaded{};
+
     std::shared_ptr<ConsoleView> source;
     std::atomic<int> selected{};
     int requested_fps{default_video_rate}, requested_mbps{default_video_mbps};
@@ -100,6 +105,52 @@ public:
     bool unavailable() const { return capture_lost; }
 
     int monitor() const { return selected; }
+
+    bool can_select(int index, int generation) {
+        std::lock_guard lock(mutex);
+        return !configuring && !display_dirty && revision == generation && index >= 0 &&
+               index < int(catalog.size());
+    }
+
+    std::optional<Output> selected_output(int index, int generation) {
+        std::lock_guard lock(mutex);
+        if (configuring || display_dirty || selected != index || revision != generation ||
+            index < 0 || index >= int(catalog.size()) || IsRectEmpty(&active))
+            return {};
+        return catalog[index];
+    }
+
+    bool accepts_display(int generation) {
+        std::lock_guard lock(mutex);
+        return !configuring && (source || (!revision && !generation) ||
+               (!display_dirty && generation == revision && !IsRectEmpty(&active)));
+    }
+
+    // Invalidate the old rectangle before reconfiguring the desktop. Resume
+    // from a new IDR and a new display revision even for same-sized panels.
+    int configure_display(bool hold, bool shade) {
+        std::lock_guard lock(mutex);
+        configuring = hold;
+        shaded = shade;
+        display_dirty = refresh = true;
+        active = {};
+        changed.notify_one();
+        return serial;
+    }
+
+    void rescan() {
+        std::lock_guard lock(mutex);
+        if (source || stopped)
+            return;
+        active = {};
+        display_dirty = refresh = true;
+        changed.notify_one();
+    }
+
+    bool decoded_after(int first) {
+        std::lock_guard lock(mutex);
+        return acknowledged > first;
+    }
 
     RECT bounds();
     void stop();

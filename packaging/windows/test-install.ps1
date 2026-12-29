@@ -7,8 +7,11 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'Ne
 $root = "$env:ProgramFiles\NestLink"
 if (Test-Path -LiteralPath $root) { throw 'Existing installation' }
 $version = (Get-Content -LiteralPath "$PSScriptRoot\..\..\VERSION" -Raw).Trim()
-function Invoke-NestLinkInstaller([string]$Path, [switch]$ExpectRejection) {
-    $job = Start-Process -FilePath $Path -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES','/SP-' -PassThru -WindowStyle Hidden -Wait
+$hosted = $env:NESTLINK_RUNNER -eq 'github-hosted' -and $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+function Invoke-NestLinkInstaller([string]$Path, [switch]$ExpectRejection, [switch]$WithDisplay) {
+    $options = @('/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES','/SP-')
+    if ($WithDisplay -and $hosted) { $options += '/TASKS="desktopicon,superscreen"' }
+    $job = Start-Process -FilePath $Path -ArgumentList $options -PassThru -WindowStyle Hidden -Wait
     # Inno Setup returns 7 when PrepareToInstall stops an unattended installation.
     $expected = if ($ExpectRejection) { 7 } else { 0 }
     if ($job.ExitCode -ne $expected) { throw "Installer exited with $($job.ExitCode), expected $expected" }
@@ -52,7 +55,10 @@ $tests = Join-Path $Build 'client\Release'
 try {
     Invoke-NestLinkInstaller $Installer
     $first = Test-NestLinkService
-    Invoke-NestLinkInstaller $Installer
+    if ((Test-Path -LiteralPath "$root\display") -or (Test-Path -LiteralPath 'HKLM:\SOFTWARE\NestLink\SuperScreen')) {
+        throw 'Default installation enabled the optional display driver'
+    }
+    Invoke-NestLinkInstaller $Installer -WithDisplay:$hosted
     $second = Test-NestLinkService
     if ($first -eq $second) { throw 'Old console service was not stopped' }
     foreach ($attempt in 1..3) {
@@ -74,8 +80,11 @@ try {
     Write-Output 'PASS: installed local service, reinstall, restart, session 0 isolation, unrelated client denied'
     if ((Get-Item "$root\NestLink.exe").VersionInfo.ProductVersion -ne $version) { throw 'Installed version mismatch' }
     $files = @('NestLink.exe','wintun.dll','datachannel.dll',
-        'licenses\Wintun.txt','licenses\json.txt','licenses\NestLink.txt','licenses\libdatachannel.txt',
+        'licenses\Amyuni.txt','licenses\Wintun.txt','licenses\json.txt','licenses\NestLink.txt','licenses\libdatachannel.txt',
         'licenses\libjuice.txt','licenses\plog.txt','licenses\usrsctp.txt','licenses\MbedTLS.txt','licenses\Sources.txt')
+    if ($hosted) {
+        $files += @('display\usbmmIdd.inf','display\usbmmidd.cat','display\x64\usbmmIdd.dll')
+    }
     foreach ($name in $files) {
         if ((Get-FileHash -LiteralPath "$root\$name").Hash -ne (Get-FileHash -LiteralPath "$Build\payload\$name").Hash) { throw "Installed file mismatch: $name" }
     }
@@ -117,10 +126,25 @@ public static class NestLinkWindowCheck {
     }
     Copy-Item -LiteralPath "$root\wintun.dll" -Destination "$tests\wintun.dll" -Force
     & "$tests\adapter_tests.exe" --isolated
+    if ($hosted) {
+        try {
+            & "$tests\guard_tests.exe" --hosted
+        } catch {
+            Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display'" |
+                Select-Object Name, Status, ConfigManagerErrorCode | Format-Table | Out-String | Write-Host
+            Select-String -Path "$env:windir\INF\setupapi.dev.log" -Pattern 'usbmmIdd|NESTLINKSUPER' |
+                Select-Object -Last 24 | ForEach-Object { Write-Host $_.Line }
+            throw
+        }
+    }
 } finally {
     if (Test-Path -LiteralPath "$root\unins000.exe") { Invoke-NestLinkInstaller "$root\unins000.exe" }
 }
 if (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue) { throw 'Service left after uninstall' }
+if ($hosted -and ((Test-Path -LiteralPath 'HKLM:\SOFTWARE\NestLink\SuperScreen') -or
+        (Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display'" | Where-Object DeviceID -EQ 'ROOT\NESTLINKSUPER\0000'))) {
+    throw 'NestLink virtual display was not uninstalled'
+}
 foreach ($name in $files) {
     if (Test-Path -LiteralPath "$root\$name") { throw "File left after uninstall: $name" }
 }
@@ -141,7 +165,7 @@ Write-Output 'PASS: unmanaged directory with an identical file version was left 
 
 # The final test uses a separate protected test executable, never the user's
 # profile. Run only on a fresh manually requested GitHub-hosted VM.
-if ($env:NESTLINK_RUNNER -eq 'github-hosted' -and $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+if ($hosted) {
     & "$tests\shortcut_tests.exe" --hosted-shortcuts
     & "$PSScriptRoot\test-console.ps1" -Tests $tests
 }

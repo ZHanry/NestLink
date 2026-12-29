@@ -110,20 +110,41 @@ dialog p { margin: 14px 0; overflow-wrap: anywhere }
 dialog .actions { margin-top: 26px; justify-content: flex-end }
 dialog button.wide { justify-content: space-between; margin-top: 12px }
 #viewer { position: fixed; inset: 0; z-index: 8; display: flex; flex-direction: column; background: #161624; color: white }
-.viewer-bar { display: flex; padding: 9px 16px; gap: 12px; align-items: center; background: #25263b }
-.viewer-bar strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.viewer-bar {
+  display: flex; padding: 7px 12px; gap: 9px; align-items: center; flex-wrap: wrap;
+  background: #25263b; z-index: 4;
+}
+.viewer-identity { display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; margin-right: auto }
+.viewer-bar strong, #monitor-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#peer { font-size: 14px; max-width: 148px; min-width: 40px }
+#shield { flex: none; position: relative; padding: 4px; width: 32px; background: transparent; border-color: transparent }
+#shield:hover, #shield[aria-expanded=true], #monitor:hover, #monitor[aria-expanded=true] { background: #504866 }
+#shield::after { content: ""; position: absolute; right: 3px; bottom: 4px; width: 6px; height: 6px;
+  border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px #25263b }
+#shield { color: #c2c2d3 }
+#shield[data-state="需关注"] { color: #ffcb7c }
+#shield[data-state="已保护"] { color: #73e7c6 }
+#shield[data-state="设置异常"] { color: #ff93a8 }
+#monitor { background: #393850; border-color: #605c7f; color: white; min-width: 76px; padding: 5px 8px; gap: 5px; max-width: 234px }
+#monitor [data-icon=chevron] { font-size: 11px }
 :is(#frame-rate, #video-quality) { font: inherit; font-size: 13px; padding: 5px 7px; min-height: 32px; border-radius: 8px;
   color: #fff; background: #403e58; border: 1px solid #605c7f; cursor: pointer; font-variant-numeric: tabular-nums }
 :is(#frame-rate, #video-quality):disabled { opacity: .6; cursor: default }
-.viewer-bar button { min-height: 32px; padding: 6px 13px }
+.viewer-bar button { min-height: 32px; padding: 5px 10px; white-space: nowrap; font-size: 13px }
 #frame-status { color: #dedfee; font-size: 13px }
 .stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; grid-template: minmax(0,1fr) / minmax(0,1fr) }
 #viewer.immersive { background: black }
 #viewer.immersive .viewer-bar {
-  position: absolute; inset: 0 0 auto; z-index: 3; visibility: hidden; pointer-events: none;
-  transform: translateY(-100%); box-shadow: 0 6px 20px #0004;
+  position: absolute; visibility: hidden; width: min(312px, calc(100% - 12px)); max-height: calc(100% - 12px);
+  overflow: auto; overscroll-behavior: contain; gap: 10px; padding: 16px; border: 1px solid #605c7f;
+  border-radius: 14px; box-shadow: 0 8px 30px #0004;
 }
-#viewer.immersive.show-tools .viewer-bar { visibility: visible; pointer-events: auto; transform: translateY(0) }
+#viewer.immersive.center-open .viewer-bar { visibility: visible }
+#viewer.immersive .viewer-identity { flex-basis: 100% }
+#viewer.immersive #peer { max-width: 34% }
+#viewer.immersive .viewer-bar > :is(button, select) { flex: 1 1 42% }
+#viewer.immersive #access { flex: auto }
+#viewer.immersive #frame-status { display: inline }
 #viewer.immersive .stage { width: 100%; height: 100% }
 canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; outline: none; cursor: default }
 #toast { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); z-index: 10; padding: 13px 20px; color: white; background: #25263b; box-shadow: 0 12px 40px #25263b24; border-radius: 12px; max-width: 92vw; width: max-content }
@@ -201,10 +222,6 @@ canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; out
 .audit { padding: 12px 0; border-bottom: 1px solid #e8e8f6; overflow-wrap: anywhere }
 .audit small { display: block; margin-top: 5px; color: var(--muted) }
 #safety { display: block; padding-top: 15px; font-variant-numeric: tabular-nums; color: var(--accent) }
-@media (max-width: 1000px) {
-  .viewer-bar { flex-wrap: wrap }
-  .viewer-bar button { white-space: nowrap }
-}
 @media (max-width: 800px) {
   #access { font-size: 12px }
   #remote-actions { margin: 0 0 16px; justify-content: flex-start }
@@ -216,8 +233,9 @@ dialog textarea {
 }
 dialog a { display: inline-block; color: var(--accent); font-weight: 600 }
 @media (max-width: 500px) {
-  .viewer-bar strong { flex: 1 1 25%; min-width: 0 }
-  .viewer-bar #access { flex: 0 0 67%; text-align: right }
+  #peer { max-width: 31% }
+  .viewer-identity { flex-basis: 100% }
+  .viewer-bar #access { margin-right: auto }
   .viewer-bar button { padding: 5px 8px }
 }
 
@@ -228,4 +246,81 @@ dialog a { display: inline-block; color: var(--accent); font-weight: 600 }
 @media (max-width: 480px) {
   .member { margin: 0 14px; flex-wrap: wrap }
   .member span { flex: 1 1 75px }
+}
+
+@media (max-width: 1100px) {
+  #viewer:not(.immersive) .viewer-bar { justify-content: flex-end }
+  #viewer:not(.immersive) .viewer-identity { flex: 1 1 54% }
+}
+@media (max-width: 630px) {
+  #viewer:not(.immersive) .viewer-bar { justify-content: space-between }
+  #viewer:not(.immersive) .viewer-identity { flex: 1 1 100% }
+  #viewer:not(.immersive) #monitor { flex: 1; max-width: 238px }
+  #viewer:not(.immersive) .viewer-bar > button { flex: auto }
+}
+@media (max-width: 390px) {
+  #viewer:not(.immersive) .viewer-bar > :is(select,button) { font-size: 12px; padding-inline: 4px }
+  #viewer:not(.immersive) #access { font-size: 11px }
+}
+#viewer-scrim { position: absolute; inset: 0; z-index: 3; touch-action: none }
+.viewer-panel {
+  position: absolute; z-index: 6; width: min(320px, calc(100% - 12px)); max-height: calc(100% - 12px);
+  overflow: auto; overscroll-behavior: contain; border: 1px solid var(--stroke); border-radius: 12px;
+  background: white; color: #202136; box-shadow: 0 10px 35px #14132d38; padding: 0 16px; font-size: 14px;
+}
+.viewer-panel:focus { outline: none }
+#display-panel { width: min(360px, calc(100% - 12px)) }
+.panel-head, .setting-row { display: flex; gap: 10px; align-items: center; border-bottom: 1px solid var(--stroke) }
+.panel-head { min-height: 48px; gap: 6px }
+.panel-head h3 { flex: auto; font-size: 16px }
+.panel-head button { font-size: 13px; background: transparent; color: var(--accent); border: none; padding: 3px 6px; min-height: 30px }
+.panel-head button:hover { background: var(--lavender) }
+.panel-head button:disabled { color: #9092a6; background: none }
+.panel-head .panel-close { font-size: 21px; line-height: 1; width: 28px; color: #60657d }
+#protection { border-radius: 16px; font-size: 12px; padding: 3px 10px; color: #525976; background: #eef0f6 }
+#protection[data-state="需关注"] { color: #8a5312; background: #fff3e0 }
+#protection[data-state="已保护"] { color: #08674e; background: #ddf8f0 }
+#protection[data-state="设置异常"] { color: #a82b41; background: #ffedf1 }
+.setting-row { min-height: 60px; padding: 7px 0 }
+#display-panel .setting-row { min-height: 52px }
+.setting-row small, .viewer-panel footer { color: #575e78; font-size: 12px }
+.setting-row select {
+  font: inherit; font-size: 13px; color: inherit; margin-left: auto; min-height: 32px; cursor: pointer;
+  width: 140px; max-width: calc(100% - 100px); border: 1px solid #d4d6e5; background: white;
+  padding: 3px 6px; border-radius: 6px; text-overflow: ellipsis;
+}
+.setting-row select:disabled { color: #70768e; background: var(--bg); cursor: default }
+.setting-row #shade { width: 104px }
+.setting-row #outputs { width: calc(100% - 92px); max-width: none }
+.setting-row [role=switch] {
+  flex: none; position: relative; margin-left: auto; padding: 2px 51px 2px 5px; min-height: 36px;
+  color: inherit; font-weight: 400; background: none; border: none;
+}
+.setting-row [role=switch]::before, .setting-row [role=switch]::after {
+  position: absolute; content: ""; border-radius: 16px; right: 0; width: 38px; height: 20px; background: #9498ab;
+}
+.setting-row [role=switch]::after { right: 20px; width: 16px; height: 16px; background: white }
+.setting-row [aria-checked=true]::before { background: var(--accent) }
+.setting-row [aria-checked=true]::after { right: 2px }
+.setting-row [role=switch]:disabled { opacity: .62 }
+.viewer-panel footer { padding: 10px 0; min-height: 40px }
+.viewer-panel .warn { color: #8a5312 }
+.viewer-panel .failure { color: #ad2d44 }
+
+#ball {
+  position: absolute; z-index: 5; border-radius: 50%; padding: 0; width: 44px; height: 44px;
+  background: #25263bf2; border: 1.5px solid white; box-shadow: 0 2px 9px #11122a50; user-select: none;
+  touch-action: none; cursor: grab;
+}
+#ball:active { cursor: grabbing }
+#ball img { width: 23px; pointer-events: none }
+#ball.tucked { transform: translateX(-38px); opacity: .86 }
+#ball.right.tucked { transform: translateX(38px) }
+#ball.tucked img { display: none }
+#ball.tucked::before { content: ""; position: absolute; right: 6px; border-radius: 2px; background: white; width: 2px; height: 16px }
+#ball.right.tucked::before { right: auto; left: 6px }
+#ball.pending::after { content: ""; position: absolute; right: 1px; top: 1px; width: 10px; height: 10px;
+  border-radius: 50%; background: #ffcb7c; border: 1px solid #25263b }
+@media (prefers-reduced-motion: no-preference) {
+  #ball:not(:active) { transition: transform .16s, opacity .16s }
 }

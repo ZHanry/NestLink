@@ -187,6 +187,9 @@ void Runtime::stop_media() {
 
 void Runtime::pause_media() {
     ++path_epoch;
+    stop_settings(false);
+    displays = {};
+    settings_sequence = 0;
     stop_files();
     stop_clipboard();
     if (auto active = playback.exchange(nullptr))
@@ -292,8 +295,10 @@ void Runtime::desktop_changed() {
     }
     refresh_console();
     announce();
-    if (blocked())
+    if (blocked()) {
+        stop_settings(true);
         stop_files(false);
+    }
     if (blocked() && transfer)
         finish_transfer("cancel", true);
     if (blocked() && call == CallState::invited)
@@ -357,6 +362,10 @@ void Runtime::tick_call() {
             announce();
             rights();
         }
+    }
+    if (settings_guard && host && confirm_after >= 0 && host->decoded_after(confirm_after)) {
+        if (settings_guard->request({{"option", "decoded"}}))
+            confirm_after = -1;
     }
     tick_curtain();
     if (auto channel = remote.load()) {
@@ -532,6 +541,8 @@ void Runtime::permission(bool enabled) {
     }
     control.reset();
     controlling = enabled;
+    if (!enabled)
+        stop_settings(true);
     // Retire the old grant now. A lost route can prevent rights() from
     // publishing an update until after the next UI tick.
     input_grant.clear();
@@ -564,6 +575,7 @@ void Runtime::publish_rights(bool login) {
     if (login)
         curtain.arrived();
     ++rights_serial;
+    settings_sequence = 0;
     stop_files();
     stop_clipboard();
     // A delayed input from a previous grant (including before locking) must never
@@ -591,6 +603,7 @@ void Runtime::publish_rights(bool login) {
         channel->interrupt(direct_round);
         return;
     }
+    publish_settings();
     if (console) {
         // A pipe failure can race the rights message. Never overwrite it
         // with a successful acknowledgement from the UI thread.
@@ -651,6 +664,7 @@ void Runtime::send_input(Json command) {
     if (call == CallState::viewing && verified && direct_round && controlling && !locked &&
         !input_grant.empty() && input_sequence < INT_MAX && input_event(command)) {
         command["screen"] = screen;
+        command["revision"] = displays.revision;
         command["grant"] = input_grant;
         command["sequence"] = ++input_sequence;
         if (auto channel = remote.load())
@@ -662,7 +676,8 @@ void Runtime::select_screen(int index) {
     if (call == CallState::viewing && verified && direct_round && !locked && desktop != "console" &&
         index >= 0 && index < screen_count)
         if (auto channel = remote.load())
-            channel->tell({{"kind", "select"}, {"screen", index}});
+            channel->tell({{"kind", "select"}, {"screen", index}, {"revision", displays.revision}},
+                          direct_round);
 }
 
 void Runtime::set_video(int fps, int mbps) {
@@ -852,6 +867,12 @@ void Runtime::begin_host(const Json& hello) {
             post([this, active, event = std::move(event)] {
                 if (host != active)
                     return;
+                if (str(event, "op") == "topology") {
+                    control.reset();
+                    screen = number(event, "screen", 0);
+                    notify(event);
+                    return;
+                }
                 auto code = str(event, "code");
                 if (code == "disconnect") {
                     disconnected(code);
@@ -893,7 +914,10 @@ void Runtime::remote_command(const Json& j) {
             screen = 0;
             screen_count = 1;
         }
-        input_sequence = 0;
+        input_sequence = settings_sequence = 0;
+        session_settings = {};
+        if (locked || !desktop.empty())
+            displays = {};
         input_grant = locked || !controlling ? "" : str(j, "grant");
         if (!locked && controlling && !hex_id(input_grant)) {
             end();
@@ -946,8 +970,16 @@ void Runtime::remote_command(const Json& j) {
             event["op"] = "pointer";
             notify(event);
         }
+    } else if (call == CallState::viewing && kind == "settingsState") {
+        session_settings = SessionSettings::read(j);
+        session_settings.allowed &= same_account() && controlling && !locked && desktop.empty() && hex_id(input_grant);
+        notify({{"op", "display"}});
     } else if (call == CallState::viewing && kind == "display") {
-        screen_count = std::clamp(number(j, "count"), 1, 16);
+        auto list = DisplayList::parse(j);
+        if (!list || list->revision < displays.revision)
+            return;
+        displays = std::move(*list);
+        screen_count = int(displays.monitors.size());
         auto first = number(j, "first");
         if (first <= 0 || first > last_frame) {
             screen = std::clamp(number(j, "screen"), 0, screen_count - 1);
@@ -966,10 +998,14 @@ void Runtime::remote_command(const Json& j) {
             host->request_video(number(j, "fps"), number(j, "mbps"));
         else if (kind == "keyframe" && (!blocked() || console))
             host->keyframe();
-        else if (kind == "select" && !blocked()) {
+        else if (kind == "settings")
+            apply_settings(j);
+        else if (kind == "select" && !blocked() && !session_settings.busy &&
+                 host->can_select(number(j, "screen"), number(j, "revision"))) {
             control.reset();
             host->select(number(j, "screen"));
         } else if (controlling && !choosing && (!blocked() || console) && input_event(j) &&
+                   host->accepts_display(number(j, "revision")) &&
                    number(j, "screen") == host->monitor() && !input_grant.empty() &&
                    str(j, "grant") == input_grant && number(j, "sequence") > input_sequence) {
             // Release held keys if any event was skipped.

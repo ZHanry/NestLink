@@ -22,6 +22,11 @@ function updateTransfer() {
   b.textContent = !t ? "传递" : !t.accepted ? (t.incoming ? "待接收" : "等待接收") :
     Math.floor(100 * t.confirmed / Math.max(1, t.size)) + "%";
   b.classList.toggle("primary", !!t?.incoming && !t.accepted);
+  const incoming = !!t?.incoming && !t.accepted;
+  if (ball.classList.contains("pending") !== incoming) {
+    ball.classList.toggle("pending", incoming);
+    revealBall();
+  }
   if (t) transferTimeout = setTimeout(() => stopTransfer("传递超时", true), t.accepted ? 30000 : 90000);
 }
 

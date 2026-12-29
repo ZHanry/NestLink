@@ -104,8 +104,11 @@ inline bool record(string_view& packet) {
 }
 } // namespace motion
 
-std::vector<RECT> screens() {
-    return {{0, 0, LONG(motion::width), LONG(motion::height)}};
+std::vector<Output> screens() {
+    Output test;
+    test.area = {0, 0, LONG(motion::width), LONG(motion::height)};
+    test.info = {L"Test", {int(motion::width), int(motion::height)}, 100};
+    return {test};
 }
 
 bool ConsoleView::capture(Picture&, int, bool, bool) {

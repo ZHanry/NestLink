@@ -80,15 +80,23 @@ bool Canvas::begin_video(HWND window, const RECT& bounds, float dpi, const RECT&
             FAILED(window_target->Resize(size)))
             return fail();
     }
+    start(dpi);
+    if (draw_frame(dpi, content, width, height, pixels))
+        return true;
+    target->EndDraw();
+    return fail();
+}
+
+bool Canvas::draw_frame(float dpi, const RECT& content, unsigned width, unsigned height,
+                        const BYTE* pixels) {
     if (!video || video->GetPixelSize().width != width || video->GetPixelSize().height != height) {
         video.Reset();
         const auto props = D2D1::BitmapProperties(target->GetPixelFormat(), 96.f, 96.f);
         if (FAILED(target->CreateBitmap(D2D1::SizeU(width, height), props, &video)))
-            return fail();
+            return false;
     }
     if (FAILED(video->CopyFromMemory(nullptr, pixels, width * 4)))
-        return fail();
-    start(dpi);
+        return false;
     target->Clear(rgb(0x161624));
     const auto factor = 96.f / dpi;
     const auto rect = D2D1::RectF(content.left * factor, content.top * factor, content.right * factor,
@@ -268,6 +276,11 @@ void Canvas::icon(Icon icon, float x, float y, float size, Color c, float thickn
             path({{11, 7}, {14, 4}, {18, 3}, {21, 6}, {21, 10}, {16, 15}, {12, 15}});
             path({{13, 17}, {10, 20}, {6, 21}, {3, 18}, {3, 14}, {8, 9}, {12, 9}});
             path({{9, 15}, {15, 9}});
+            break;
+        case Icon::mute:
+            path({{2, 9}, {6, 9}, {12, 4}, {12, 20}, {6, 15}, {2, 15}, {2, 9}});
+            path({{16, 9}, {22, 15}});
+            path({{16, 15}, {22, 9}});
             break;
         case Icon::eye:
         case Icon::eye_off:

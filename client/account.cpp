@@ -122,7 +122,7 @@ bool set_start_at_login(bool enabled) {
 
 namespace {
 // A fresh installation must not inherit another release's credentials or grants.
-constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.3)";
+constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.5)";
 constexpr wchar_t value[] = L"Profile";
 
 struct Blob {
@@ -170,6 +170,17 @@ wstring device_value(const string& address, const string& user) {
     return L"Device-" + wide(sha256(address + "/" + user));
 }
 } // namespace
+
+Json pending_settings() {
+    return protected_read(L"SessionRestore");
+}
+
+bool persist_settings(const Json& state) {
+    if (!state.is_null())
+        return protected_write(L"SessionRestore", state);
+    auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER, key, L"SessionRestore");
+    return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND;
+}
 
 Profile Profile::device(const string& url, const string& account) {
     Profile profile;

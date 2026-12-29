@@ -87,6 +87,23 @@ if ((Get-FileHash "$payload\wintun.dll").Hash -ine 'e5da8447dc2c320edc0fc52fa018
     $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'WireGuard LLC') {
     throw 'Invalid Wintun image or provider signature'
 }
+# Optional Amyuni USB Mobile Monitor, using unmodified driver files only.
+# Do not ship its batch file or device-management programs.
+$display = "$Build\usbmmidd_v2.zip"
+Get-NestLinkDependency 'https://www.amyuni.com/downloads/usbmmidd_v2.zip' $display '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51'
+New-Item -ItemType Directory -Force -Path "$payload\display\x64" | Out-Null
+$zip = [IO.Compression.ZipFile]::OpenRead($display)
+try {
+    foreach ($file in 'usbmmIdd.inf', 'usbmmidd.cat', 'x64/usbmmIdd.dll', 'License.txt') {
+        $dest = if ($file -eq 'License.txt') { "$payload\licenses\Amyuni.txt" } else { "$payload\display\$file" }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry("usbmmidd_v2/$file"), $dest, $true)
+    }
+} finally { $zip.Dispose() }
+$catalog = Get-AuthenticodeSignature "$payload\display\usbmmidd.cat"
+if ($catalog.Status -ne 'Valid' -or $catalog.SignerCertificate.Subject -notmatch 'Microsoft Windows Hardware Compatibility Publisher' -or
+    (Get-FileHash "$payload\display\x64\usbmmIdd.dll").Hash -ine 'dc135d675127113915a7e5aa9fe57c84edad6be41d0890b265ef124ab26ea9e3') {
+    throw 'Invalid virtual display driver package'
+}
 if (!$Compiler) {
     $installer = "$Build\innosetup.exe"
     Get-NestLinkDependency 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' $installer '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732'

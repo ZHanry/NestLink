@@ -3,6 +3,13 @@
 const $ = (id) => document.getElementById(id);
 const icons = {
   monitor: "M4 3H20Q22 3 22 5V15Q22 17 20 17H4Q2 17 2 15V5Q2 3 4 3ZM12 17V21M7 21H17",
+  shield: "M12 2L21 6V12C21 16 16 20 12 22C8 20 3 16 3 12V6ZM8 12L11 15L16 9",
+  chevron: "M6 9L12 15L18 9",
+  privacy: "M3 3L21 21M9 5.5C14 4 19 7 22 12L19 16M16 18C10 20 5 17 2 12L6 7M9 10A3 3 0 0 0 14 15",
+  mute: "M3 9H7L12 4V20L7 15H3ZM16 10L21 15M21 10L16 15",
+  lock: "M5 10H19Q21 10 21 12V19Q21 21 19 21H5Q3 21 3 19V12Q3 10 5 10ZM7 10V7A5 5 0 0 1 17 7V10M12 14V17",
+  resolution: "M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15",
+  add: "M4 12H20M12 4V20",
   globe: "M21.5 12A9.5 9.5 0 1 1 2.5 12A9.5 9.5 0 1 1 21.5 12M16.3 12A4.3 9.5 0 1 1 7.7 12A4.3 9.5 0 1 1 16.3 12M3 9H21M3 15H21",
   network: "M9 2H15V8H9ZM2 16H8V22H2ZM16 16H22V22H16ZM12 8V12M5 16V12H19V16",
   gear: "M19 12A7 7 0 1 1 5 12A7 7 0 1 1 19 12M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12M12 2V5M12 19V22M2 12H5M19 12H22M5 5L7 7M17 17L19 19M5 19L7 17M17 7L19 5",
@@ -425,7 +432,6 @@ document.addEventListener("click", (event) => {
     case "settings": settings(); break;
     case "history": send("history"); break;
     case "assist": assistForm(); break;
-    case "monitor": channel?.tell({kind: "select", screen: (monitor + 1) % screens}); break;
     case "full":
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else if ($("viewer").classList.contains("immersive")) toast("按 F11 退出浏览器全屏");
@@ -436,64 +442,3 @@ document.addEventListener("click", (event) => {
     case "end": end(); break;
   }
 });
-// Browser fullscreen (F11) does not always fire the Fullscreen API event.
-const viewer = $("viewer"), viewerBar = viewer.querySelector(".viewer-bar");
-const fullscreenMode = matchMedia("(display-mode: fullscreen)");
-let barTimer, edgeTimer, f11 = false;
-window.addEventListener("keydown", event => {
-  if (event.key === "F11" && !event.repeat) f11 = !f11;
-}, true);
-function showViewerTools(show) {
-  clearTimeout(barTimer);
-  clearTimeout(edgeTimer);
-  edgeTimer = 0;
-  if (!viewer.classList.contains("immersive")) return;
-  viewer.classList.toggle("show-tools", show);
-  if (show) barTimer = setTimeout(() => {
-    if (!viewerBar.matches(":hover") || matchMedia("(pointer: coarse)").matches) showViewerTools(false);
-  }, 3000);
-}
-function syncFullscreen() {
-  const full = !viewer.hidden && (document.fullscreenElement === viewer || fullscreenMode.matches ||
-    window.fullScreen === true || (f11 && Math.abs(innerHeight - screen.height) <= 1 &&
-      Math.abs(innerWidth - screen.width) <= 1));
-  viewer.classList.toggle("immersive", full);
-  viewer.classList.remove("show-tools");
-  clearTimeout(barTimer);
-  clearTimeout(edgeTimer);
-  edgeTimer = 0;
-  viewerBar.querySelector('[data-action="full"]').textContent = full ? "退出全屏" : "全屏";
-  if (!viewer.hidden && viewerBar.contains(document.activeElement)) $("screen").focus({preventScroll:true});
-}
-document.addEventListener("fullscreenchange", syncFullscreen);
-fullscreenMode.addEventListener("change", syncFullscreen);
-window.addEventListener("resize", syncFullscreen);
-viewer.addEventListener("pointermove", e => {
-  if (!viewer.classList.contains("immersive") || e.pointerType === "touch" || e.buttons) return;
-  if (e.clientY <= 5) showViewerTools(true);
-  else if (!viewerBar.contains(e.target) && viewer.classList.contains("show-tools") && !edgeTimer)
-    edgeTimer = setTimeout(() => { edgeTimer = 0; showViewerTools(false); }, 420);
-});
-viewerBar.addEventListener("pointerenter", () => { clearTimeout(edgeTimer); edgeTimer = 0; });
-viewerBar.addEventListener("pointerleave", () => {
-  if (!viewer.classList.contains("immersive")) return;
-  clearTimeout(edgeTimer);
-  edgeTimer = setTimeout(() => { edgeTimer = 0; showViewerTools(false); }, 420);
-});
-// Keep every event in the toolbar gesture local, including the release.
-let toolbarTouch = -1;
-for (const type of ["pointermove", "pointerup", "pointercancel"]) viewer.addEventListener(type, e => {
-  if (e.pointerId !== toolbarTouch) return;
-  if (type !== "pointermove") toolbarTouch = -1;
-  e.preventDefault();
-  e.stopPropagation();
-}, true);
-viewer.addEventListener("pointerdown", e => {
-  if (!viewer.classList.contains("immersive") || e.pointerType !== "touch" ||
-      e.clientY > 18 || viewerBar.contains(e.target) || viewer.classList.contains("show-tools")) return;
-  toolbarTouch = e.pointerId;
-  viewer.setPointerCapture(e.pointerId);
-  e.preventDefault();
-  e.stopPropagation();
-  showViewerTools(true);
-}, true);

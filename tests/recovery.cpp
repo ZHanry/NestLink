@@ -89,7 +89,7 @@ void user_profile() {
               set_start_at_login(false) && !starts_at_login(),
           "startup preference in test registry");
     constexpr wchar_t old_key[] = LR"(Software\NestLink\Desktop\Direct\1.2)";
-    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.3)";
+    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.5)";
     constexpr BYTE marker[]{3, 1, 4, 1, 5};
     check(RegSetKeyValueW(HKEY_CURRENT_USER, old_key, L"Profile", REG_BINARY, marker, sizeof(marker)) ==
               ERROR_SUCCESS,
@@ -143,6 +143,9 @@ void user_profile() {
               RegDeleteKeyValueW(HKEY_CURRENT_USER, current_key, L"Profile") == ERROR_SUCCESS,
           "move valid session to old test profile");
     check(Profile::load().token.empty() && p.save(), "explicit sign-in after fresh deployment");
+    const Json journal{{"audio", Json::array({"ep1"})}, {"virtual", "path"}};
+    check(persist_settings(journal) && pending_settings() == journal && persist_settings(nullptr) &&
+              pending_settings().is_null(), "session restore journal in isolated user registry");
     auto loaded = Profile::load();
     check(loaded.token == p.token && !loaded.allow && !loaded.target(p.id).empty(), "DPAPI read");
     check(loaded.ice_policy == p.ice_policy && loaded.stun_server == p.stun_server && !loaded.paired_udp,

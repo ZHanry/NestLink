@@ -1,0 +1,148 @@
+#include "runtime.hpp"
+
+namespace nl::win {
+bool Runtime::allow_settings() const {
+    auto channel = remote.load();
+    return can_configure(as_host && host && call == CallState::hosting && profile.allow && online() &&
+                             verified && direct_round && channel && channel->direct() &&
+                             channel->active_round() == direct_round,
+                         same_account(), controlling, !blocked() && !console, choosing, input_grant);
+}
+
+void Runtime::change_settings(const Json& msg) {
+    const auto channel = remote.load();
+    if (call != CallState::viewing || !verified || !direct_round || !channel || !channel->direct() ||
+        !session_settings.allowed || session_settings.busy || !same_account() || !controlling || locked ||
+        !desktop.empty() || !hex_id(input_grant) || !displays.revision || settings_sequence >= INT_MAX)
+        return;
+    auto command = setting_request(msg, displays.modes, displays.scales);
+    if (!command)
+        return;
+    (*command)["screen"] = screen;
+    (*command)["revision"] = displays.revision;
+    (*command)["grant"] = input_grant;
+    (*command)["sequence"] = ++settings_sequence;
+    session_settings.error.clear();
+    session_settings.busy = channel->tell(*command, direct_round);
+    if (!session_settings.busy)
+        session_settings.error = "offline";
+    notify({{"op", "display"}});
+}
+
+void Runtime::display_changed() {
+    if (host && !blocked()) {
+        control.reset();
+        host->rescan();
+    }
+}
+
+void Runtime::stop_settings(bool revoke) {
+    if (settings_guard)
+        std::exchange(settings_guard, {})->close(revoke);
+    if (host &&
+        (setting_hold || session_settings.shade || session_settings.super || session_settings.modified))
+        host->configure_display(false, false);
+    setting_hold = false;
+    session_settings = {};
+    confirm_after = -1;
+    next_change = {};
+}
+
+void Runtime::publish_settings() {
+    auto channel = remote.load();
+    if (!host || !channel || !channel->direct() || !verified || !direct_round)
+        return;
+    session_settings.allowed = allow_settings();
+    if (!settings_guard)
+        session_settings.driver = session_settings.allowed && virtual_driver_present();
+    if (!channel->tell(session_settings.message(), direct_round))
+        channel->interrupt(direct_round);
+    notify({{"op", "topology"}});
+}
+
+void Runtime::apply_settings(const Json& msg) {
+    if (!allow_settings() || str(msg, "grant") != input_grant ||
+        number(msg, "sequence") <= settings_sequence)
+        return;
+    settings_sequence = number(msg, "sequence");
+    if (desktop_status() != local_desktop) {
+        desktop_changed();
+        return;
+    }
+    auto target = host->selected_output(number(msg, "screen"), number(msg, "revision"));
+    auto change = target ? setting_request(msg, target->modes, target->scales) : std::nullopt;
+    const auto option = str(msg, "option");
+    if (!change || session_settings.busy || Clock::now() < next_change ||
+        (option == "super" && !session_settings.driver && flag(msg, "value"))) {
+        session_settings.error = !target                           ? "changed"
+                                 : session_settings.busy || change ? "busy"
+                                                                   : "unsupported";
+        publish_settings();
+        return;
+    }
+    if (!settings_guard) {
+        settings_guard = make_settings_link();
+        tasks.start([this, active = settings_guard] {
+            active->run([this, active](Json reply) {
+                post([this, active, reply = std::move(reply)] { settings_reply(active, reply); });
+            });
+        });
+    }
+    if (option == "mode" || option == "scale") {
+        // Keep PnP paths on this machine. A second inventory in the guard
+        // must still find the exact same source and attached targets.
+        (*change)["device"] = utf8(target->device);
+        (*change)["identity"] = utf8(target->identity);
+    }
+    setting_hold = changes_display(option) || option == "shade";
+    if (setting_hold) {
+        control.reset();
+        host->configure_display(true, session_settings.shade);
+    }
+    session_settings.busy = true;
+    session_settings.error.clear();
+    next_change = Clock::now() + 180ms;
+    if (!settings_guard->request(std::move(*change))) {
+        if (setting_hold)
+            host->configure_display(false, session_settings.shade);
+        setting_hold = session_settings.busy = false;
+        session_settings.error = "busy";
+    }
+    publish_settings();
+}
+
+void Runtime::settings_reply(const std::shared_ptr<SettingsLink>& active, const Json& reply) {
+    if (flag(reply, "restoreFailed"))
+        error("settings_restore");
+    if (flag(reply, "lockFailed"))
+        error("settings_lock");
+    if (settings_guard != active || !host)
+        return;
+    if (flag(reply, "emergency")) {
+        end();
+        return;
+    }
+    if (flag(reply, "closed")) {
+        stop_settings(true);
+        session_settings.error = "guard";
+        publish_settings();
+        return;
+    }
+    const bool was_shaded = session_settings.shade;
+    const bool was_super = session_settings.super;
+    const bool completed = flag(reply, "reply");
+    const bool pending = !completed && session_settings.busy;
+    session_settings = SessionSettings::read(reply);
+    session_settings.busy = pending;
+    if (completed || (!pending && (was_shaded != session_settings.shade ||
+                                   was_super != session_settings.super || flag(reply, "rollback")))) {
+        if (setting_hold || was_shaded != session_settings.shade || was_super != session_settings.super ||
+            flag(reply, "rollback")) {
+            const int serial = host->configure_display(false, session_settings.shade);
+            confirm_after = flag(reply, "confirm") ? serial : -1;
+        }
+        setting_hold = false;
+    }
+    publish_settings();
+}
+} // namespace nl::win
