@@ -75,6 +75,50 @@ async def enroll(password):
     return session, device, assigned, route
 
 
+async def revoke_on_write_error(host, password, path, action):
+    # Simulate a transient audit error during or just after the host's
+    # resume. A local revoke must still apply when the viewer returns.
+    viewer = t.login(password, "Viewer", web=True)
+    async with t.link() as a:
+        await t.attach(a, host)
+        await t.send(a, "allow", enabled=True)
+        await t.send(a, "ping")
+        await t.get(a, "pong")
+        async with t.link() as b:
+            await t.attach(b, viewer)
+            await t.send(b, "ask", id=host["id"], nonce=secrets.token_hex(16))
+            sid = (await t.get(a, "invite"))["sid"]
+            await t.send(a, "answer", sid=sid, accept=True, control=True, nonce=secrets.token_hex(16))
+            assert (await t.get(b, "start"))["control"]
+            await t.send(a, "history")
+            initial = (await t.get(a, "history"))["entries"][0]
+            assert initial["control"] == 1 and initial["accepted"]
+        assert (await t.get(a, "suspended"))["sid"] == sid
+        if action == "permission":
+            await t.send(a, "resume", sid=sid, control=True, nonce=secrets.token_hex(16))
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("""CREATE TRIGGER fail_revoke BEFORE UPDATE OF control ON access_log
+                          WHEN NEW.control=0 BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+            await t.send(a, action, sid=sid, control=False, nonce=secrets.token_hex(16))
+            error = await t.get(a, "error")
+            assert error["action"] == action and error["code"] == "conflict"
+            db.execute("DROP TRIGGER fail_revoke")
+        async with t.link() as back:
+            await t.attach(back, viewer)
+            await t.send(back, "resume", sid=sid, control=True, nonce=secrets.token_hex(16))
+            for peer in (a, back):
+                start = await t.get(peer, "start")
+                assert start["sid"] == sid and not start["control"], "stale grant after audit write failure"
+            await t.send(a, "permission", sid=sid, control=False)
+            await t.send(a, "history")
+            final = (await t.get(a, "history"))["entries"][0]
+            assert final["control"] == 0 and final["accepted"] == initial["accepted"]
+            assert final["cursor"] == initial["cursor"] and final["ended"] is None
+            await t.send(a, "end", sid=sid)
+            await t.get(a, "ended")
+    print(f"PASS: failed {action} audit write cannot restore control, retry preserves original acceptance")
+
+
 async def verify(session, device, assigned, route):
     async with t.link() as ws:
         state = await t.attach(ws, session)
@@ -108,6 +152,8 @@ def test(binary, home):
     t.PORT = t.port()
     with t.service(binary, home, t.PORT) as password:
         data = asyncio.run(enroll(password))
+        for action in ("permission", "resume"):
+            asyncio.run(revoke_on_write_error(data[0], password, home / "app.db", action))
     config = json.loads((home / "server.json").read_text())
     invalid = home / "bad-stun.json"
     for bad in ("stun://example.test:3478", "example.test:0", "host.test:3478?token=abc", 123):

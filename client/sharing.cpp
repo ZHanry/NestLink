@@ -112,13 +112,27 @@ void Window::strip_button(StripAction hit, bool down, bool local) {
     // Never dispatch an action left over from the open card.
     if (strip_folded && hit != StripAction::fold)
         hit = StripAction::none;
+    // A lost transport may prevent the rights notification. Never turn
+    // a press on Revoke into a grant if the meaning of the button changed.
+    const auto stale = [&] {
+        if (hit != StripAction::permission || strip_control == runtime.controlling)
+            return false;
+        update_viewer();
+        return true;
+    };
     if (down) {
         // Discard an outside press still queued when the transfer menu
         // closed. End and revoke must always remain available.
         const auto cutoff = std::exchange(strip_menu_closed, std::nullopt);
-        const bool dismissing = cutoff && LONG(DWORD(GetMessageTime()) - *cutoff) <= 0;
-        const bool revoking = hit == StripAction::permission && runtime.controlling;
-        const bool ready = hit != StripAction::permission || Clock::now() >= grant_ready;
+        if (stale())
+            return;
+        const auto stamp = DWORD(GetMessageTime());
+        const bool dismissing = cutoff && LONG(stamp - *cutoff) <= 0;
+        const bool revoking = hit == StripAction::permission && strip_control;
+        // A busy UI thread must not age an accidental click past the guard.
+        const auto age = std::chrono::milliseconds(std::max<LONG>(0, LONG(GetTickCount() - stamp)));
+        const bool ready = hit != StripAction::permission || grant_ready == Clock::time_point{} ||
+                           Clock::now() - age >= grant_ready;
         const bool allowed = hit == StripAction::finish || (local && (revoking || (!dismissing && ready)));
         strip_down = allowed ? hit : StripAction::none;
         if (strip_down != StripAction::none)
@@ -128,7 +142,7 @@ void Window::strip_button(StripAction hit, bool down, bool local) {
     const auto initial = std::exchange(strip_down, StripAction::none);
     if (strip && GetCapture() == strip)
         ReleaseCapture();
-    if (hit == StripAction::none || initial != hit)
+    if (hit == StripAction::none || initial != hit || stale())
         return;
     if (hit == StripAction::finish)
         runtime.end();
@@ -136,9 +150,11 @@ void Window::strip_button(StripAction hit, bool down, bool local) {
         return;
     else if (hit == StripAction::fold)
         fold_strip(!strip_folded);
-    else if (hit == StripAction::permission)
-        runtime.permission(!runtime.controlling);
-    else if (hit == StripAction::share) {
+    else if (hit == StripAction::permission) {
+        runtime.permission(!strip_control);
+        if (strip && strip_control != runtime.controlling)
+            update_viewer();
+    } else if (hit == StripAction::share) {
         const auto owner = strip;
         runtime.share_menu(owner);
         if (strip == owner)

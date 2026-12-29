@@ -147,6 +147,9 @@ void Window::set_modal(Modal which, string id) {
 void Window::event(const Json& j) {
     auto op = str(j, "op");
     if (op == "error") {
+        // Input failure can revoke control even if the rights reply failed.
+        if (strip && strip_control != runtime.controlling)
+            update_viewer();
         auto msg = explain(str(j, "code"));
         if (!runtime.signed_in() || modal == Modal::publish || modal == Modal::create ||
             modal == Modal::assist || modal == Modal::services || modal == Modal::diagnose)

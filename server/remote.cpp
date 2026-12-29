@@ -269,6 +269,14 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
     auto c = p.call;
     if (!c || c->sid != str(j, "sid"))
         return;
+    const auto update_control = [&] {
+        const bool enabled = flag(j, "control");
+        // Fail closed if writing the audit row fails. A later retry must
+        // update that row even when the in-memory permission is unchanged.
+        c->control = false;
+        db.rows("UPDATE access_log SET control=? WHERE sid=?", {enabled ? "1" : "0", c->sid});
+        c->control = enabled;
+    };
     if (op == "path")
         report_path(*c, d, j);
     else if (op == "end") {
@@ -289,8 +297,7 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         }
     } else if (op == "permission") {
         require(c->live && c->host == d.id, "forbidden");
-        c->control = flag(j, "control");
-        db.rows("UPDATE access_log SET control=? WHERE sid=?", {c->control ? "1" : "0", c->sid});
+        update_control();
     } else if (op == "resume") {
         if (!c->live || !c->suspended)
             return;
@@ -301,7 +308,9 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         }
         if (d.id == c->host) {
             c->host_nonce = str(j, "nonce");
-            c->control = flag(j, "control");
+            // The host may have revoked input locally while the signaling
+            // connection was down. Preserve the original acceptance time.
+            update_control();
         } else
             c->viewer_nonce = str(j, "nonce");
         if (!c->host_nonce.empty() && !c->viewer_nonce.empty())

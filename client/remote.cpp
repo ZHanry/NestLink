@@ -509,10 +509,23 @@ void Runtime::end(const string& reason) {
 }
 
 void Runtime::permission(bool enabled) {
-    if (!hosting() || !verified || blocked())
+    if (!as_host || (call != CallState::hosting && call != CallState::recovering))
         return;
+    // A grant must apply to the current live route. Revocation is local
+    // and remains available while reconnecting or waiting for the desktop.
+    if (enabled) {
+        const auto channel = remote.load();
+        if (call != CallState::hosting || !verified || !host || !channel || !channel->direct() ||
+            !direct_round || channel->active_round() != direct_round || blocked())
+            return;
+    }
     control.reset();
     controlling = enabled;
+    // Retire the old grant now. A lost route can prevent rights() from
+    // publishing an update until after the next UI tick.
+    input_grant.clear();
+    stop_clipboard();
+    // When offline, resume carries the host's current permission instead.
     tell({{"op", "permission"}, {"sid", sid}, {"control", enabled}});
     rights();
 }

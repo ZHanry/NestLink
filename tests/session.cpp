@@ -1217,12 +1217,41 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.ask(a.id);
     wait("auto connect", [&] { return host.starts == 2 && viewer.starts == 2; });
     check(v.controlling && !host.invites, "new same-account connection");
+    // Stop the direct route between UI ticks, before the old grant and
+    // clipboard have been retired by pause_media(). Revoke must be local
+    // and immediate even when publishing the new rights is impossible.
+    wait("clipboard before interrupted revoke", sharing);
+    const auto policy = h.profile.ice_policy;
+    const auto stun = h.profile.stun_server;
+    check(h.set_ice("missing", ""), "interrupt the host route");
+    const int old_writes = viewer.port->writes;
+    const int old_reads = host.port->reads;
+    const auto old_inputs = applied;
     h.permission(false);
-    wait("restrict before reconnect", [&] { return !v.controlling; });
-    auto id = v.sid;
+    check(!h.controlling, "interrupted revoke ignored");
+    check(!h.sharing_clipboard(), "clipboard worker survived revoke");
+    check(!host.port->listening, "clipboard listener survived revoke");
+    h.permission(true);
+    check(!h.controlling, "lost route accepted a grant before the next tick");
+    host.port->copy({"copied after interrupted revoke"});
+    h.clipboard_changed();
+    wait("offline route after revoke", [&] { return !h.direct() && !v.direct(); });
+    const auto id = v.sid;
+    check(v.controlling, "missing prior grant before transport recovery");
+    check(h.set_ice(policy, stun), "restore host route");
+    // The synthetic source sends video on the first call only. The change
+    // from control to view-only on this same session marks fresh rights.
+    wait("restrict before reconnect", [&] { return h.direct() && v.direct() && !v.controlling; });
+    check(v.sid == id && private_clipboards(), "old clipboard resumed after interrupted revoke");
+    host.port->copy({"copied while view-only"});
+    h.clipboard_changed();
+    v.input(key);
     v.suspend();
     wait("same authorized session", [&] { return host.resumes == 1 && viewer.resumes == 1; });
     check(v.sid == id && !v.controlling && host.invites == 0, "recover without widening");
+    check(private_clipboards() && viewer.port->writes == old_writes && host.port->reads == old_reads,
+          "clipboard used after interrupted revoke");
+    check(applied == old_inputs, "input after interrupted revoke");
     h.suspend();
     check(h.call == CallState::recovering, "host was not recovering");
     h.allow(false);
@@ -1356,10 +1385,55 @@ void run(const string& url, const string& password, bool measure_idle) {
     unlocked = true;
     h.desktop_changed();
     wait("temporary access resumed", [&] { return !v.locked && v.controlling; });
+    const auto assisted = h.sid;
+    const int vr = viewer.resumes, hr = host.resumes;
+    h.suspend();
+    check(h.call == CallState::recovering, "host not recovering");
+    h.permission(false);
+    check(!h.controlling, "card ignored revoke while reconnecting");
+    h.permission(true);
+    check(!h.controlling, "unverified recovery allowed a grant");
+    check(v.controlling, "missing previous temporary grant");
+    wait("reconnect as view-only after local revoke", [&] {
+        return viewer.resumes == vr + 1 && host.resumes == hr + 1 && h.direct() && v.direct() &&
+               !v.controlling;
+    });
+    check(v.sid == assisted && v.temporary && !h.controlling && private_clipboards(),
+          "recovery lost access limits");
+    host.history.clear();
+    h.tell({{"op", "history"}});
+    wait("offline revoke audit", [&] { return !host.history.empty(); });
+    check(number(host.history[0], "temporary") == 1 && number(host.history[0], "control", -1) == 0 &&
+              host.history[0]["ended"].is_null(),
+          "access history lost the offline revoke");
+    host.history.clear();
+
+    h.permission(true);
+    wait("grant after recovery", [&] { return v.controlling; });
+    v.suspend();
+    wait("host awaiting viewer", [&] { return h.call == CallState::recovering; });
+    h.permission(false);
+    wait("late revoke survives resume", [&] {
+        return viewer.resumes == vr + 2 && host.resumes == hr + 2 && h.direct() && v.direct() &&
+               !v.controlling;
+    });
+    check(v.sid == assisted && !h.controlling, "late revoke lost during resume");
+    h.permission(true);
+    wait("grant before lock", [&] { return v.controlling; });
+    unlocked = false;
+    h.desktop_changed();
+    wait("locked temporary session", [&] { return v.locked; });
+    h.permission(false);
+    check(!h.controlling, "blocked revoke ignored");
+    h.permission(true);
+    check(!h.controlling, "blocked grant accepted");
+    unlocked = true;
+    h.desktop_changed();
+    wait("view-only after unlock", [&] { return !v.locked && !v.controlling; });
     v.suspend();
     v.end();
     wait("cancel while offline", [&] { return v.online() && idle(); });
-    check(viewer.resumes == 2, "resurrected ended session");
+    check(viewer.resumes == vr + 2, "resurrected ended session");
     v.ask("", code);
     wait("spent code", idle);
     check(viewer.error == "assist", "spent code reused");

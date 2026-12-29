@@ -24,7 +24,12 @@ if bash install.sh console.example.localhost; then echo 'Replaced existing data'
 [[ $(cat /var/lib/nestlink/nestlink.db) == untouched && ! -e /etc/nestlink && ! -e /usr/lib/nestlink && ! -e /etc/caddy/Caddyfile ]]
 mv /var/lib/nestlink "$root/unrecognized"
 # Exercise a regular install with no gateway or packages prepared.
-bash install.sh console.example.localhost
+if ! bash install.sh console.example.localhost; then
+    # Diagnose a pre-existing listener without changing it or disclosing addresses.
+    ss -H -ltnp '( sport = :80 or sport = :443 )' |
+        awk '{n=split($4,a,":"); print "Gateway port",a[n],$6}' >&2
+    exit 1
+fi
 systemctl is-active --quiet caddy
 systemctl is-active --quiet nestlink.service
 python3 -I gateway.py health /etc/nestlink/server.json

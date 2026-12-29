@@ -585,6 +585,8 @@ struct ScreenTest {
         // the card, or open a second menu. Local revoke and End still work.
         start();
         app.runtime.controlling = false;
+        app.update_viewer();
+        app.grant_ready = {};
         for (auto action : {Action::permission, Action::fold, Action::share, Action::quality}) {
             app.strip_menu_closed = DWORD(GetMessageTime());
             app.strip_button(action, true, true);
@@ -597,6 +599,7 @@ struct ScreenTest {
         check(app.strip_down == Action::permission, "fresh click after popup was swallowed");
         app.strip_button(Action::none, false, true);
         app.runtime.controlling = true;
+        app.update_viewer();
         app.strip_menu_closed = DWORD(GetMessageTime());
         app.strip_button(Action::permission, true, true);
         check(app.strip_down == Action::permission, "popup blocked local revoke");
@@ -632,6 +635,42 @@ struct ScreenTest {
         app.update_viewer(true);
         SendMessageW(bar, WM_LBUTTONUP, 0, at(layout().finish));
         check(app.runtime.call == CallState::idle, "status refresh cancelled Stop");
+
+        // The host may lose control before a failing transport can publish
+        // rights. An old Revoke press must never turn into a grant.
+        for (bool held : {false, true}) {
+            start();
+            if (held) {
+                app.strip_button(Action::permission, true, true);
+                check(app.strip_down == Action::permission, "revoke press was not held");
+            }
+            const auto changed = Clock::now();
+            app.runtime.controlling = false; // no corresponding rights event
+            if (held)
+                app.strip_button(Action::permission, false, true);
+            else
+                app.strip_button(Action::permission, true, true);
+            check(app.strip_down == Action::none && !app.strip_control && app.grant_ready > changed,
+                  "stale card could reinterpret revoke as grant");
+            app.strip_button(Action::none, false, true);
+        }
+
+        // A local input error must reveal the new view-only status even
+        // when the transport was unable to publish the rights change.
+        start();
+        app.fold_strip(true);
+        app.runtime.controlling = false;
+        app.event({{"op", "error"}, {"code", "input"}});
+        check(!app.strip_control && !app.strip_folded, "input error hid a revocation");
+        // Keep the timestamp of a queued message while the UI thread stalls.
+        MSG queued{};
+        constexpr UINT marker = WM_APP + 99;
+        check(PostMessageW(bar, marker, 0, 0) && PeekMessageW(&queued, bar, marker, marker, PM_REMOVE),
+              "grant timestamp marker");
+        Sleep(60);
+        app.grant_ready = Clock::now() - 10ms;
+        app.strip_button(Action::permission, true, true);
+        check(app.strip_down == Action::none, "queued click armed a grant after a stall");
 
         // A change during a held arrow press always leaves the card open.
         for (bool folded : {false, true}) {
