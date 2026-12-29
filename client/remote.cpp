@@ -321,7 +321,8 @@ void Runtime::tick_call() {
         if (host && console) {
             const auto stage = console->stage.load();
             if (stage == ConsoleStage::failed) {
-                console_retry = Clock::now() + std::chrono::seconds(1 << std::min(console_failures++, 3u));
+                if (local_station() == Station::locked)
+                    console_retry = Clock::now() + std::chrono::seconds(1 << std::min(console_failures++, 3u));
                 desktop_changed();
             } else if (stage == ConsoleStage::streaming) {
                 console_failures = 0;
@@ -552,11 +553,10 @@ void Runtime::publish_rights(bool login) {
         return;
     }
     if (console) {
-        if (login) {
-            console->stage = ConsoleStage::starting;
-        } else if (console->stage == ConsoleStage::interrupted) {
-            console->stage = ConsoleStage::probing;
-        }
+        // A pipe failure can race the rights message. Never overwrite it
+        // with a successful acknowledgement from the UI thread.
+        auto expected = login ? ConsoleStage::ready : ConsoleStage::interrupted;
+        console->stage.compare_exchange_strong(expected, login ? ConsoleStage::starting : ConsoleStage::probing);
     }
     update_clipboard();
     notify({{"op", "rights"}});

@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      console_only:
+        description: Only build and test the Windows sign-in helper
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,8 +24,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Build native desktop, run tests and package
+        if: ${{ !inputs.console_only }}
         shell: pwsh
         run: ./packaging/windows/build.ps1
+      - name: Build the isolated console test
+        if: inputs.console_only
+        shell: pwsh
+        run: |
+          cmake -S . -B build/win -A x64
+          cmake --build build/win --target console_tests --config Release --parallel 4
+          ctest --test-dir build/win --output-on-failure -C Release -R '^console_session$'
       - name: Share the same x64 console probe with the Windows 11 test
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -32,6 +45,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Verify physical and crossed ICE pairings on loopback
+        if: ${{ !inputs.console_only }}
         shell: pwsh
         run: |
           $cases = @(
@@ -51,6 +65,7 @@ jobs:
           if ($results.Count -ne $cases.Count) { throw "Incomplete loopback suite" }
           $results | ForEach-Object { Write-Host "PASS $_" }
       - name: Verify WinHTTP certificate handling, login and WSS on a disposable runner
+        if: ${{ !inputs.console_only }}
         shell: pwsh
         env:
           NESTLINK_RUNNER: ${{ runner.environment }}
@@ -58,13 +73,21 @@ jobs:
           python -m pip install --disable-pip-version-check --quiet aiohttp==3.14.5 'cryptography>=42'
           python -B tests/tls.py build/win/client/Release/desktop_tests.exe
       - name: Test service isolation, reinstall, elevated launch, Wintun, uninstall and existing files
+        if: ${{ !inputs.console_only }}
         shell: pwsh
         env:
           NESTLINK_RUNNER: ${{ runner.environment }}
         run: |
           $file = (Get-Item -Path dist/NestLink-*-setup.exe).FullName
           ./packaging/windows/test-install.ps1 -Installer $file -Build "$pwd\build\win"
+      - name: Exercise Windows Server sign-in with the isolated helper
+        if: inputs.console_only
+        shell: pwsh
+        env:
+          NESTLINK_RUNNER: ${{ runner.environment }}
+        run: ./packaging/windows/test-console.ps1 -Tests "$pwd\build\win\client\Release"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !inputs.console_only }}
         with:
           name: windows
           path: dist/*.exe
@@ -91,6 +114,7 @@ jobs:
         run: ./packaging/windows/test-console.ps1 -Tests "$pwd\probe"
 
   linux:
+    if: ${{ !inputs.console_only }}
     strategy:
       fail-fast: false
       matrix:

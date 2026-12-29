@@ -18,7 +18,7 @@ std::vector<int> paste_keys;
 bool record_paste{};
 std::atomic<bool> send_video{};
 std::weak_ptr<ConsoleView> simulated_console;
-bool hold_login{}, fail_console_capture{};
+bool hold_login{}, fail_console_capture{}, fail_at_grant{};
 std::atomic<int> seen_video{};
 #ifdef NL_DIRECT_LOOPBACK
 std::atomic<bool> sustained{};
@@ -84,7 +84,8 @@ int Host::switch_source(bool value, const std::shared_ptr<ConsoleView>& view, bo
     paused = value;
     source = view;
     simulated_console = view;
-    if (view && std::exchange(fail_console_capture, false))
+    if (view && (std::exchange(fail_console_capture, false) ||
+                 (view->stage == ConsoleStage::ready && std::exchange(fail_at_grant, false))))
         view->stage = ConsoleStage::failed;
     if (!paused && !view) {
         desktop_fps = requested_fps;
@@ -1311,7 +1312,13 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.ask(a.id);
     wait("helper failure must not report a system prompt",
          [&] { return v.locked && v.lock_reason == "service" && advertised("service"); });
-    wait("automatically retry helper", [&] { return !v.locked && v.desktop == "console"; });
+    fail_at_grant = true;
+    wait("failure racing the login grant", [&] { return !fail_at_grant; });
+    wait("raced failure retained", [&] { return v.locked && v.lock_reason == "service" && advertised("service"); });
+    wait("automatically retry helper", [&] {
+        auto current = simulated_console.lock();
+        return current && current->stage == ConsoleStage::streaming && !v.locked && v.desktop == "console";
+    });
     auto active = simulated_console.lock();
     check(bool(active), "missing retried console");
     active->stage = ConsoleStage::failed;

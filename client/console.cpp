@@ -106,10 +106,10 @@ DWORD ConsolePermit::open(wstring_view nonce, HANDLE stop) {
     std::lock_guard guard(requests);
     check(WaitForSingleObject(stop, 0) == WAIT_TIMEOUT, "cancel");
     try {
-        check(alive() && control.send(utf8(nonce)), "service");
+        check(alive() && control.send(utf8(nonce)), "console broker request");
         // Always consume the matching reply, even if the viewer disconnects.
         int pid = decimal(control.receive(nullptr, 3000));
-        check(pid > 0, "service");
+        check(pid > 0, "console worker pid");
         return static_cast<DWORD>(pid);
     } catch (...) {
         broken = true;
@@ -122,9 +122,8 @@ void ConsoleView::connect() {
     data.create(nonce, L"D:P(A;;GA;;;SY)");
     auto pid = permit->open(nonce, cancel.value);
     ULONG caller{};
-    check(data.accept(cancel.value, 4000) && GetNamedPipeClientProcessId(data.pipe.value, &caller) &&
-              caller == pid,
-          "service");
+    check(data.accept(cancel.value, 4000), "console worker connection");
+    check(GetNamedPipeClientProcessId(data.pipe.value, &caller) && caller == pid, "console worker identity");
 }
 
 void ConsoleView::queue(const Json& command, bool reset) {
@@ -143,14 +142,14 @@ void ConsoleView::queue(const Json& command, bool reset) {
 }
 
 bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) {
-    check(cancel && WaitForSingleObject(cancel.value, 0) == WAIT_TIMEOUT && permit->alive() &&
-              local_station() == Station::locked,
-          "service");
+    check(cancel && WaitForSingleObject(cancel.value, 0) == WAIT_TIMEOUT, "console cancelled");
+    check(permit->alive(), "console authorization");
+    check(local_station() == Station::locked, "console station");
     const auto current = stage.load();
     if (current == ConsoleStage::probing) {
         if (!data.pipe)
             connect();
-        check(data.send(R"({"kind":"probe"})", cancel.value), "service");
+        check(data.send(R"({"kind":"probe"})", cancel.value), "console probe request");
         last_probe = data.receive(cancel.value, 3500);
         if (sign_in_surface(last_probe))
             stage = ConsoleStage::ready;

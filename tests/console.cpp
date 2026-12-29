@@ -38,6 +38,8 @@ int hosted_console(int argc, wchar_t** argv) {
     auto permit = std::make_shared<ConsolePermit>();
     check(permit->alive(), "unlocked permit");
     std::cout << "PASS: signed-in Windows console and local authorization" << std::endl;
+    Com com;
+    const test::HevcSupport support;
     if (!LockWorkStation()) {
         std::cout << "SKIP: hosted VM policy does not allow locking the session\n";
         return 0;
@@ -48,8 +50,6 @@ int hosted_console(int argc, wchar_t** argv) {
           "Windows session lock");
     std::cout << "PASS: Windows reported a locked console, prior authorization preserved" << std::endl;
     // The runner is discarded in the locked state. Do not attempt an unlock.
-    Com com;
-    const test::HevcSupport support;
     auto next_frame = [](ConsoleView& view, Picture& picture) {
         const auto until = Clock::now() + 12s;
         string last;
@@ -89,7 +89,18 @@ int hosted_console(int argc, wchar_t** argv) {
             ~Clear() { SecureZeroMemory(picture.bgra.data(), picture.bgra.size()); }
         } clear{picture};
 
-        next_frame(view, picture);
+        try {
+            next_frame(view, picture);
+        } catch (const Failure& fault) {
+            std::cerr << "First frame failed at " << fault.what() << std::endl;
+            for (int i = 0; i < 5; ++i) {
+                std::cerr << "Console state (0 offline, 1 unlocked, 2 locked): " << int(local_station())
+                          << " permit=" << permit->alive() << " approval=" << permit->approval->valid()
+                          << " user desktop=" << accessible_desktop() << std::endl;
+                Sleep(500);
+            }
+            throw;
+        }
         if (support.available()) {
             VideoEncoder encoder;
             auto payload = encoder.encode(picture, 1, 0, true);

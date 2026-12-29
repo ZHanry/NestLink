@@ -241,7 +241,6 @@ void console_frames(Pipe& pipe) {
     // changes, discard the rest of that burst even if LogonUI returns quickly.
     bool interrupted = false;
     auto pause = [&] {
-        input.reset();
         previous = {};
         primary = {};
         interrupted = false;
@@ -251,7 +250,12 @@ void console_frames(Pipe& pipe) {
         auto request = parse(pipe.receive(nullptr, 10000), 384);
         if (str(request, "kind") == "probe") {
             check(!previous.width, "capture");
-            check(pipe.send(login_surface()), "pipe");
+            const auto kind = login_surface();
+            // A key-down can dismiss the curtain. Release held keys only
+            // after Windows presents a verified sign-in surface again.
+            if (sign_in_surface(kind))
+                input.reset();
+            check(pipe.send(kind), "pipe");
             continue;
         }
         if (input_event(request)) {
