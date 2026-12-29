@@ -16,6 +16,7 @@ unsigned applied{};
 string last_grant;
 std::vector<int> paste_keys;
 bool record_paste{};
+std::bitset<256> released_by_reset;
 std::atomic<bool> send_video{};
 std::weak_ptr<ConsoleView> simulated_console;
 bool hold_login{}, fail_console_capture{}, fail_at_grant{};
@@ -81,6 +82,8 @@ void ConsoleView::queue(const Json& event, bool) {
 }
 
 bool Control::reset() {
+    released_by_reset |= keys;
+    keys.reset();
     return true;
 }
 
@@ -90,6 +93,7 @@ bool Control::apply(const Json& input, const RECT&) {
 #endif
     if (record_paste) {
         auto key = number(input, "key", 0);
+        keys.set(key, flag(input, "down"));
         paste_keys.push_back(flag(input, "down") ? key : -key);
         return true;
     }
@@ -1118,6 +1122,20 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("return to view only", [&] { return !v.locked && !v.controlling; });
     h.permission(true);
     wait("control granted", [&] { return v.controlling && sharing(); });
+    // New rights invalidate the viewer's key-up. On the same desktop the
+    // host must release a held modifier before accepting the new grant.
+    record_paste = true;
+    for (const int modifier : {VK_LSHIFT, VK_LWIN}) {
+        paste_keys.clear();
+        released_by_reset.reset();
+        v.input(down(modifier, true));
+        wait("held before grant rotation", [&] { return !paste_keys.empty(); });
+        check(paste_keys.front() == modifier && !released_by_reset.test(modifier), "modifier not held");
+        h.permission(true);
+        check(released_by_reset.test(modifier), "grant rotation left a modifier held");
+        wait("sharing after grant rotation", sharing);
+    }
+    record_paste = false;
     v.input(key);
     wait("one input", [&] { return applied == 1; });
     secure = true;
@@ -1353,6 +1371,25 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("trusted locked connection",
          [&] { return viewer.starts == 6 && !v.locked && v.desktop == "console"; });
     check(host.invites == 0 && v.controlling && clock_presses == 2, "no unattended grant");
+    // A local revoke can race a route change before the next media tick.
+    // Check the actual cancellation event shared with queued pipe writes.
+    auto active_login = simulated_console.lock();
+    check(active_login && active_login->stage == ConsoleStage::streaming && !active_login->cancelled(),
+          "expected an active sign-in view");
+    const auto login_sid = h.sid;
+    check(h.set_ice("missing", ""), "interrupt sign-in route");
+    check(!active_login->cancelled(), "test missed the window before media cleanup");
+    h.permission(false);
+    check(!h.controlling && active_login->cancelled(), "sign-in view survived interrupted revoke");
+    check(active_login->cancelled(), "cancellation was consumed by its first observer");
+    active_login.reset();
+    wait("offline sign-in route", [&] { return !h.direct() && !v.direct(); });
+    check(h.set_ice(policy, stun), "restore host route after sign-in");
+    wait("locked view-only after interrupted revoke",
+         [&] { return h.direct() && v.direct() && v.locked && !v.controlling && v.desktop == "locked"; });
+    check(h.sid == login_sid && v.sid == login_sid && !h.controlling && !simulated_console.lock() &&
+              private_clipboards(),
+          "restarted sign-in after interrupted revoke");
     h.allow(false);
     wait("pause all", idle);
     check(!h.console_ready(), "permit survived disabling remote access");

@@ -56,14 +56,14 @@ class Window {
     };
 
     StripAction strip_down{}, strip_hover{};
-    bool strip_folded{}, strip_control{};
+    bool strip_folded{}, strip_control{}, strip_toggled{};
     Clock::time_point grant_ready{};
     std::optional<DWORD> strip_menu_closed;
     static RECT strip_bounds(RECT work, UINT dpi, bool folded);
     void place_strip(HWND wnd, UINT dpi);
     void fold_strip(bool folded);
     void reveal_strip();
-    void strip_button(StripAction hit, bool down, bool local);
+    void strip_button(StripAction hit, UINT message, bool local);
     void paint_strip(HDC dc, RECT bounds, UINT dpi);
     Json history = Json::array();
     bool history_more{};

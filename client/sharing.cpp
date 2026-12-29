@@ -88,7 +88,7 @@ void Window::reveal_strip() {
 
 void Window::show_strip(bool on) {
     strip_hover = strip_down = StripAction::none;
-    strip_folded = false;
+    strip_folded = strip_toggled = false;
     strip_control = runtime.controlling;
     grant_ready = {};
     strip_menu_closed.reset();
@@ -108,10 +108,16 @@ void Window::show_strip(bool on) {
     ShowWindow(strip, SW_SHOWNOACTIVATE);
 }
 
-void Window::strip_button(StripAction hit, bool down, bool local) {
+void Window::strip_button(StripAction hit, UINT message, bool local) {
     // Never dispatch an action left over from the open card.
     if (strip_folded && hit != StripAction::fold)
         hit = StripAction::none;
+    // The first click may already have changed what lies under the
+    // pointer. A Windows double click is one such action, not two.
+    if (message == WM_LBUTTONDOWN)
+        strip_toggled = false;
+    else if (message == WM_LBUTTONDBLCLK && strip_toggled)
+        return;
     // A lost transport may prevent the rights notification. Never turn
     // a press on Revoke into a grant if the meaning of the button changed.
     const auto stale = [&] {
@@ -120,7 +126,7 @@ void Window::strip_button(StripAction hit, bool down, bool local) {
         update_viewer();
         return true;
     };
-    if (down) {
+    if (message != WM_LBUTTONUP) {
         // Discard an outside press still queued when the transfer menu
         // closed. End and revoke must always remain available.
         const auto cutoff = std::exchange(strip_menu_closed, std::nullopt);
@@ -133,7 +139,10 @@ void Window::strip_button(StripAction hit, bool down, bool local) {
         const auto age = std::chrono::milliseconds(std::max<LONG>(0, LONG(GetTickCount() - stamp)));
         const bool ready = hit != StripAction::permission || grant_ready == Clock::time_point{} ||
                            Clock::now() - age >= grant_ready;
-        const bool allowed = hit == StripAction::finish || (local && (revoking || (!dismissing && ready)));
+        // A second press can end or revoke. It cannot re-grant control
+        // after a revoke, toggle the arrow twice or open another menu.
+        const bool fresh = message == WM_LBUTTONDOWN && !dismissing && ready;
+        const bool allowed = hit == StripAction::finish || (local && (revoking || fresh));
         strip_down = allowed ? hit : StripAction::none;
         if (strip_down != StripAction::none)
             SetCapture(strip);
@@ -148,9 +157,11 @@ void Window::strip_button(StripAction hit, bool down, bool local) {
         runtime.end();
     else if (!local)
         return;
-    else if (hit == StripAction::fold)
+    else if (hit == StripAction::fold) {
+        strip_toggled = true;
         fold_strip(!strip_folded);
-    else if (hit == StripAction::permission) {
+    } else if (hit == StripAction::permission) {
+        strip_toggled = true;
         runtime.permission(!strip_control);
         if (strip && strip_control != runtime.controlling)
             update_viewer();
@@ -230,8 +241,6 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             return MA_NOACTIVATE;
         case WM_ERASEBKGND:
             return 1;
-        case WM_LBUTTONDBLCLK:
-            return 0;
         case WM_DISPLAYCHANGE:
         case WM_SETTINGCHANGE:
         case WM_DPICHANGED:
@@ -250,11 +259,12 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSEMOVE:
         case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
         case WM_LBUTTONUP: {
             const StripLayout layout(r.right * 96.f / dpi, r.bottom * 96.f / dpi, self->strip_folded);
             const auto hit = layout.hit(GET_X_LPARAM(lp) * 96.f / dpi, GET_Y_LPARAM(lp) * 96.f / dpi);
             if (msg != WM_MOUSEMOVE) {
-                self->strip_button(hit, msg == WM_LBUTTONDOWN, local_input());
+                self->strip_button(hit, msg, local_input());
                 return 0;
             }
             if (self->strip_hover != hit) {

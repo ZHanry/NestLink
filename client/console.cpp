@@ -157,7 +157,7 @@ void ConsoleView::queue(const Json& command, bool reset) {
     if (!input_event(command) || command.dump().size() > 384)
         return;
     std::lock_guard guard(mutex);
-    if (stage != ConsoleStage::streaming)
+    if (stage != ConsoleStage::streaming || cancelled())
         return;
     if (reset || input.size() >= 128) {
         input.clear();
@@ -169,7 +169,7 @@ void ConsoleView::queue(const Json& command, bool reset) {
 }
 
 bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) {
-    check(cancel && WaitForSingleObject(cancel.value, 0) == WAIT_TIMEOUT, "console cancelled");
+    check(!cancelled(), "console cancelled");
     check(permit->alive(), "console authorization");
     check(local_station() == Station::locked, "console station");
     const auto current = stage.load();

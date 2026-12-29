@@ -531,12 +531,14 @@ void Runtime::permission(bool enabled) {
 }
 
 void Runtime::rights() {
-    auto channel = remote.load();
-    if (!channel || !verified || !as_host || !host || !channel->direct())
-        return;
+    // A route can disappear before pause_media(). Cancel queued sign-in
+    // input locally even when we cannot publish the new permissions.
     if (console)
         console->stop();
     console.reset();
+    auto channel = remote.load();
+    if (!channel || !verified || !as_host || !host || !channel->direct())
+        return;
     if (local_desktop == "locked" && console_retry == Clock::time_point{} &&
         can_open_console(same_account(), temporary, controlling, console_ready(), local_station()))
         console = std::make_shared<ConsoleView>(permit);

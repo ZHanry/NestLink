@@ -421,8 +421,8 @@ struct ScreenTest {
         };
         auto local_click = [&](Box b) {
             const auto hit = layout().hit(b.x + b.w / 2, b.y + b.h / 2);
-            app.strip_button(hit, true, true);
-            app.strip_button(hit, false, true);
+            app.strip_button(hit, WM_LBUTTONDOWN, true);
+            app.strip_button(hit, WM_LBUTTONUP, true);
         };
         auto draw = [&](const char* name) {
             RECT r{};
@@ -473,12 +473,12 @@ struct ScreenTest {
         check(app.runtime.call == CallState::hosting, "drag off ended session");
 
         const auto old = layout();
-        app.strip_button(Action::fold, true, true);
-        app.strip_button(Action::fold, false, false);
+        app.strip_button(Action::fold, WM_LBUTTONDOWN, true);
+        app.strip_button(Action::fold, WM_LBUTTONUP, false);
         check(!app.strip_folded, "mixed-origin release collapsed the card");
-        app.strip_button(Action::fold, true, true);
+        app.strip_button(Action::fold, WM_LBUTTONDOWN, true);
         SendMessageW(bar, WM_CANCELMODE, 0, 0);
-        app.strip_button(Action::fold, false, true);
+        app.strip_button(Action::fold, WM_LBUTTONUP, true);
         check(!app.strip_folded, "cancelled press collapsed the card");
         RECT card{};
         GetWindowRect(bar, &card);
@@ -534,9 +534,9 @@ struct ScreenTest {
             tap(MAKELPARAM(int((b.x + b.w / 2) * dpi / 96) + card.left - tab.left,
                            int((b.y + b.h / 2) * dpi / 96) + card.top - tab.top));
         for (auto action : {Action::finish, Action::permission, Action::share, Action::quality}) {
-            app.strip_button(action, true, true);
+            app.strip_button(action, WM_LBUTTONDOWN, true);
             check(app.strip_down == Action::none, "hidden button accepted a press");
-            app.strip_button(action, false, true);
+            app.strip_button(action, WM_LBUTTONUP, true);
         }
         check(app.runtime.call == CallState::hosting && app.runtime.controlling && app.strip_folded,
               "hidden hit box");
@@ -569,14 +569,14 @@ struct ScreenTest {
         app.update_viewer(true);
         check(!app.strip_folded && app.grant_ready > before, "permission change must reveal the card");
         app.grant_ready = Clock::now() + 1h;
-        app.strip_button(Action::permission, true, true);
+        app.strip_button(Action::permission, WM_LBUTTONDOWN, true);
         check(app.strip_down == Action::none, "accidental grant during reveal");
         app.grant_ready = {};
-        app.strip_button(Action::permission, true, false);
+        app.strip_button(Action::permission, WM_LBUTTONDOWN, false);
         check(app.strip_down == Action::none, "non-local grant after reveal");
-        app.strip_button(Action::permission, true, true);
+        app.strip_button(Action::permission, WM_LBUTTONDOWN, true);
         check(app.strip_down == Action::permission, "local permission button stayed unavailable");
-        app.strip_button(Action::none, false, true);
+        app.strip_button(Action::none, WM_LBUTTONUP, true);
         app.grant_ready = Clock::now() + 1h;
         tap(at(layout().finish));
         check(app.runtime.call == CallState::idle, "End delayed after automatic reveal");
@@ -589,24 +589,69 @@ struct ScreenTest {
         app.grant_ready = {};
         for (auto action : {Action::permission, Action::fold, Action::share, Action::quality}) {
             app.strip_menu_closed = DWORD(GetMessageTime());
-            app.strip_button(action, true, true);
+            app.strip_button(action, WM_LBUTTONDOWN, true);
             check(app.strip_down == Action::none && !app.strip_menu_closed,
                   "dismissal clicked a card action");
-            app.strip_button(action, false, true);
+            app.strip_button(action, WM_LBUTTONUP, true);
         }
         app.strip_menu_closed = DWORD(GetMessageTime()) - 1;
-        app.strip_button(Action::permission, true, true);
+        app.strip_button(Action::permission, WM_LBUTTONDOWN, true);
         check(app.strip_down == Action::permission, "fresh click after popup was swallowed");
-        app.strip_button(Action::none, false, true);
+        app.strip_button(Action::none, WM_LBUTTONUP, true);
         app.runtime.controlling = true;
         app.update_viewer();
         app.strip_menu_closed = DWORD(GetMessageTime());
-        app.strip_button(Action::permission, true, true);
+        app.strip_button(Action::permission, WM_LBUTTONDOWN, true);
         check(app.strip_down == Action::permission, "popup blocked local revoke");
-        app.strip_button(Action::none, false, true);
+        app.strip_button(Action::none, WM_LBUTTONUP, true);
         app.strip_menu_closed = DWORD(GetMessageTime());
         tap(at(layout().finish));
         check(app.runtime.call == CallState::idle, "popup blocked End");
+
+        // A double-click press can revoke when the first click did
+        // nothing. It cannot grant, fold or launch another menu.
+        start();
+        app.strip_button(Action::permission, WM_LBUTTONDBLCLK, false);
+        check(app.strip_down == Action::none, "non-local double click armed revoke");
+        app.strip_button(Action::permission, WM_LBUTTONDBLCLK, true);
+        check(app.strip_down == Action::permission, "double click blocked revoke");
+        app.strip_button(Action::none, WM_LBUTTONUP, true);
+        app.runtime.controlling = false;
+        app.update_viewer();
+        app.grant_ready = {};
+        for (auto target : {Action::permission, Action::fold, Action::quality, Action::share}) {
+            app.strip_button(target, WM_LBUTTONDBLCLK, true);
+            check(app.strip_down == Action::none, "double click armed a second action");
+            app.strip_button(target, WM_LBUTTONUP, true);
+        }
+        // An actual first action is stable across the second press.
+        // The isolated UI has no peer. Simulate its rights notification.
+        for (bool granting : {true, false}) {
+            app.grant_ready = {};
+            check(app.strip_control != granting, "wrong permission before first click");
+            local_click(layout().permission);
+            app.runtime.controlling = granting;
+            app.update_viewer();
+            app.grant_ready = {};
+            app.strip_button(Action::permission, WM_LBUTTONDBLCLK, true);
+            check(app.strip_down == Action::none, "second press reversed first permission");
+            app.strip_button(Action::permission, WM_LBUTTONUP, true);
+            check(app.strip_control == granting, "double click changed permission twice");
+        }
+        local_click(layout().fold);
+        app.strip_button(Action::fold, WM_LBUTTONDBLCLK, true);
+        app.strip_button(Action::fold, WM_LBUTTONUP, true);
+        check(app.strip_folded, "double click reopened the arrow");
+        local_click(layout().fold);
+        app.strip_button(Action::fold, WM_LBUTTONDBLCLK, true);
+        app.strip_button(Action::fold, WM_LBUTTONUP, true);
+        check(!app.strip_folded && app.runtime.call == CallState::hosting, "double click hid the card");
+
+        // A fast second press can still end a session.
+        start();
+        SendMessageW(bar, WM_LBUTTONDBLCLK, MK_LBUTTON, at(layout().finish));
+        SendMessageW(bar, WM_LBUTTONUP, 0, at(layout().finish));
+        check(app.runtime.call == CallState::idle, "double click blocked End");
 
         // Every manual offer reveals the card, even in a burst of offers
         // and cancellations with no intervening poll.
@@ -619,10 +664,10 @@ struct ScreenTest {
             offer();
             check(!app.strip_folded, "new request did not reveal card");
         }
-        app.strip_button(Action::permission, true, true);
+        app.strip_button(Action::permission, WM_LBUTTONDOWN, true);
         offer();
         check(app.strip_down == Action::permission, "transfer interrupted revoke");
-        app.strip_button(Action::none, false, true);
+        app.strip_button(Action::none, WM_LBUTTONUP, true);
         SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, at(layout().finish));
         offer();
         SendMessageW(bar, WM_LBUTTONUP, 0, at(layout().finish));
@@ -641,18 +686,18 @@ struct ScreenTest {
         for (bool held : {false, true}) {
             start();
             if (held) {
-                app.strip_button(Action::permission, true, true);
+                app.strip_button(Action::permission, WM_LBUTTONDOWN, true);
                 check(app.strip_down == Action::permission, "revoke press was not held");
             }
             const auto changed = Clock::now();
             app.runtime.controlling = false; // no corresponding rights event
             if (held)
-                app.strip_button(Action::permission, false, true);
+                app.strip_button(Action::permission, WM_LBUTTONUP, true);
             else
-                app.strip_button(Action::permission, true, true);
+                app.strip_button(Action::permission, WM_LBUTTONDOWN, true);
             check(app.strip_down == Action::none && !app.strip_control && app.grant_ready > changed,
                   "stale card could reinterpret revoke as grant");
-            app.strip_button(Action::none, false, true);
+            app.strip_button(Action::none, WM_LBUTTONUP, true);
         }
 
         // A local input error must reveal the new view-only status even
@@ -669,17 +714,17 @@ struct ScreenTest {
               "grant timestamp marker");
         Sleep(60);
         app.grant_ready = Clock::now() - 10ms;
-        app.strip_button(Action::permission, true, true);
+        app.strip_button(Action::permission, WM_LBUTTONDOWN, true);
         check(app.strip_down == Action::none, "queued click armed a grant after a stall");
 
         // A change during a held arrow press always leaves the card open.
         for (bool folded : {false, true}) {
             start();
             app.fold_strip(folded);
-            app.strip_button(Action::fold, true, true);
+            app.strip_button(Action::fold, WM_LBUTTONDOWN, true);
             app.runtime.controlling = false;
             app.update_viewer(true);
-            app.strip_button(Action::fold, false, true);
+            app.strip_button(Action::fold, WM_LBUTTONUP, true);
             check(!app.strip_folded, "old press hid a control change");
         }
 

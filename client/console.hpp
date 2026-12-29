@@ -97,6 +97,8 @@ public:
     explicit ConsoleView(std::shared_ptr<ConsolePermit> authorization)
         : permit(std::move(authorization)) {}
 
+    bool cancelled() const { return !cancel || WaitForSingleObject(cancel.value, 0) != WAIT_TIMEOUT; }
+
     void stop() { SetEvent(cancel.value); }
 
     void queue(const Json& command, bool reset);

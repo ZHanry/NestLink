@@ -333,7 +333,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     if (stopped)
                         return;
                     if (refresh || paused || source != view || selected != monitor ||
-                        (view ? local_station() != Station::locked : !accessible_desktop())) {
+                        (view ? view->cancelled() || local_station() != Station::locked
+                              : !accessible_desktop())) {
                         previous_screen = -1;
                         break;
                     }
