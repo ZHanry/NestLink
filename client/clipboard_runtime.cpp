@@ -125,8 +125,8 @@ void Runtime::input(Json command) {
     }
     if (paste_input.empty() && sync && paste) {
         paste_sequence = clipboard->sequence();
-        sync->changed();
-        if (sync->paste(paste_sequence) != ClipboardSync::Paste::ready) {
+        sync->request_paste(paste_sequence);
+        if (sync->paste(paste_sequence, true) != ClipboardSync::Paste::ready) {
             paste_deadline = Clock::now() + 1200ms;
             paste_input.push_back(std::move(command));
             return;
@@ -145,7 +145,7 @@ void Runtime::tick_clipboard() {
         (!clip_grant.empty() && profile.share_clipboard && clip_local.empty() && Clock::now() >= clip_retry))
         update_clipboard();
     if (!paste_input.empty()) {
-        const auto result = sync ? sync->paste(paste_sequence) : ClipboardSync::Paste::blocked;
+        const auto result = sync ? sync->paste(paste_sequence, true) : ClipboardSync::Paste::blocked;
         const bool expired = Clock::now() >= paste_deadline;
         if (!sync || !exchange_allowed()) {
             reset_paste();

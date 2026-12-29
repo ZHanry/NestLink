@@ -1,6 +1,6 @@
 // Run in its own process. A desktop alone would still share WinSta0's clipboard.
 // Every clipboard call (including reads) is after the noninteractive station check.
-#include "clipboard.hpp"
+#include "clipboard_image.hpp"
 #include <shlobj.h>
 #include <iostream>
 
@@ -91,7 +91,76 @@ void copy(HWND source, UINT format, bool delayed = false, const wchar_t* marker 
     check(CloseClipboard(), "close source");
 }
 
+void app_formats(HWND source, const std::shared_ptr<ClipboardPort>& port) {
+    auto app_copy = [&](UINT format, const void* data, size_t length) {
+        check(OpenClipboard(source) && EmptyClipboard() && give(format, data, length) && CloseClipboard(),
+              "copy app content");
+        return port->sequence();
+    };
+    const wstring long_text(200000, L'界');
+    auto seq = app_copy(CF_UNICODETEXT, long_text.c_str(), (long_text.size() + 1) * sizeof(wchar_t));
+    ClipboardContent text;
+    check(port->read(text, seq) == ClipResult::ok && text.text == utf8(long_text) &&
+              port->write(text, seq, [] { return true; }) == ClipResult::ok,
+          "third-party long text");
+
+    struct Image {
+        BITMAPINFOHEADER h{sizeof(BITMAPINFOHEADER), 3, 2, 1, 32, BI_RGB};
+        DWORD pixels[6]{0x112233, 0x445566, 0x778899, 0xaabbcc, 0xddeeff, 0x123456};
+    } source_pixels;
+
+    // A spreadsheet offers a bitmap preview as well as editable cells.
+    // A screenshot tool may instead append a URL after the image.
+    for (UINT table : {UINT(CF_SYLK), UINT(CF_DIF), UINT(0)}) {
+        constexpr char sheet[] = "ID;P\nE\n";
+        check(OpenClipboard(source) && EmptyClipboard() &&
+                  give(CF_DIB, &source_pixels, sizeof(source_pixels)) &&
+                  (!table || give(table, sheet, sizeof(sheet))) && supply(CF_UNICODETEXT) &&
+                  CloseClipboard(),
+              "copy mixed formats");
+        seq = port->sequence();
+        ClipboardContent mixed;
+        check(port->read(mixed, seq) == ClipResult::ok &&
+                  (table ? mixed.image.empty() && mixed.text == utf8(sample)
+                         : !mixed.image.empty() && mixed.text.empty()),
+              "editable cells versus screenshot with URL");
+    }
+
+    seq = app_copy(CF_DIB, &source_pixels, sizeof(source_pixels));
+    ClipboardContent screenshot;
+    check(port->read(screenshot, seq) == ClipResult::ok && screenshot.image.size() > 32, "DIB screenshot");
+    check(port->write(screenshot, seq, [] { return false; }) == ClipResult::ignored &&
+              GetClipboardOwner() == source,
+          "revoked screenshot");
+    check(port->write(screenshot, seq, [] { return true; }) == ClipResult::ok && port->owns_copy() &&
+              OpenClipboard(source),
+          "publish screenshot");
+    auto bitmap = GetClipboardData(CF_DIB);
+    auto bytes = static_cast<const BYTE*>(GlobalLock(bitmap));
+    check(bytes && GlobalSize(bitmap) >= sizeof(BITMAPINFOHEADER) + 24, "published bitmap size");
+    const auto& h = *reinterpret_cast<const BITMAPINFOHEADER*>(bytes);
+    check(h.biHeight == -2 && h.biWidth == 3 && h.biBitCount == 24 && bytes[sizeof(h)] == 0xcc &&
+              bytes[sizeof(h) + 12] == 0x33 && bytes[sizeof(h) + 20] == 0x77,
+          "row order, pixels and padding");
+    GlobalUnlock(bitmap);
+    CloseClipboard();
+    auto png = screenshot.image + "do not copy metadata";
+    seq = app_copy(RegisterClipboardFormatW(L"PNG"), png.data(), png.size());
+    ClipboardContent external;
+    check(port->read(external, seq) == ClipResult::ok && external.image == screenshot.image,
+          "PNG from other application, normalized");
+    external.image.resize(14);
+    check(port->write(external, seq, [] { return true; }) == ClipResult::failed &&
+              GetClipboardOwner() == source,
+          "malformed image retained clipboard");
+    source_pixels.h.biWidth = LONG_MAX;
+    seq = app_copy(CF_DIB, &source_pixels, sizeof(source_pixels));
+    ClipboardContent invalid;
+    check(port->read(invalid, seq) == ClipResult::failed && invalid.image.empty(), "oversized header");
+}
+
 void run() {
+    Com apartment;
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpfnWndProc = callback;
@@ -155,14 +224,17 @@ void run() {
         check(!port->owns_copy() && port->read(content, at) == ClipResult::ignored && content.text.empty() && content.files.empty(),
               "privacy marker or cut");
     }
+    app_formats(source, port);
     MSG msg{};
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         DispatchMessageW(&msg);
     check(updates && port->listen(false), "clipboard listener");
     DestroyWindow(source);
     DestroyWindow(owner);
-    std::cout << "PASS private noninteractive window station, clipboard updates, real delayed text + HDROP, "
-                 "Unicode and Explorer copy, sensitive markers, cut, stale writes and echo\n";
+    std::cout
+        << "PASS private noninteractive window station, clipboard updates, real delayed text + HDROP, "
+           "long Unicode, screenshot DIB/PNG and Explorer copy, sensitive markers, cut, stale writes and "
+           "echo\n";
 }
 } // namespace
 

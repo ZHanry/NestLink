@@ -2,6 +2,8 @@
 #include "canvas.hpp"
 #include "media.hpp"
 #include "shortcuts.hpp"
+#include "signal_popup.hpp"
+#include "drop_target.hpp"
 #include <bitset>
 
 namespace nl::win {
@@ -24,13 +26,12 @@ class Viewer {
         maximize,
         fullscreen,
         stop,
-        retry,
-        signin
+        retry
     };
 
     struct Toolbar {
         Box peer, monitor, quality, status, tip, center, transfer, minimize, maximize, fullscreen, stop,
-            retry, signin;
+            retry;
         Tool at(float x, float y) const;
     } tools;
 
@@ -52,9 +53,16 @@ class Viewer {
     WPARAM curtain_key{};
     std::bitset<512> forwarded_keys;
     void reset_input();
-    int header{}, last_x{-1}, last_y{-1};
+    int header{}, bar_pixels{}, last_x{-1}, last_y{-1};
+    int bar_height() const;
+    void backdrop(HDC dc, const RECT& bounds) const;
+    bool resting_on_bar() const;
+    wstring badge;
+    Clock::time_point progress_since{};
+    bool settle_badge(Clock::time_point now);
     Clock::time_point next_move{};
-    int shape{};
+    mutable RemotePointer remote_pointer;
+    void refresh_pointer();
     bool painted_cursor{};
     HCURSOR pointer_icon(POINT point) const;
     bool set_pointer() const;
@@ -72,6 +80,20 @@ class Viewer {
     string desktop, phase;
     wstring name, route, share = L"传递";
     Canvas canvas;
+    SignalPopup metrics;
+    DropRegistration drops;
+    DropHooks drop_hooks;
+    DropState drop_state{};
+    Clock::time_point failed_drop{};
+    void drop_change(DropState next);
+    std::function<SignalView()> measure;
+    void open_metrics();
+    void close_metrics();
+    wstring status_text() const;
+    bool actual_size{};
+    POINT offset{};
+    bool pan(POINT client, RECT viewport);
+
     void toggle();
     void paint(HDC dc);
     void flush_move(Clock::time_point now = Clock::now());
@@ -80,9 +102,12 @@ class Viewer {
     LRESULT handle(UINT, WPARAM, LPARAM);
 
 public:
+    void set_drop(DropHooks hooks) { drop_hooks = std::move(hooks); }
+
+    void set_metrics(std::function<SignalView()> source) { measure = std::move(source); }
     void open(const wstring& peer, std::function<void(Json)> input, std::function<void()> end);
     void show(Picture&& p);
-    void pointer(int index);
+    void pointer(const Json& update);
     void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
               const wstring& transfer, const string& state = {}, const string& phase = "direct",
               int target_fps = default_video_rate, int target_mbps = default_video_mbps,

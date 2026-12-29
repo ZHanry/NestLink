@@ -1,5 +1,6 @@
 #pragma once
 #include "connection.hpp"
+#include "pointer.hpp"
 #include "channel.hpp"
 #include "video.hpp"
 #include "console.hpp"
@@ -10,16 +11,8 @@ bool accessible_desktop();
 std::vector<RECT> screens();
 POINT absolute_point(const RECT& screen, const RECT& desktop, int x, int y);
 
-// Stable wire indices. No handles or custom cursor images cross the link.
-inline const LPCWSTR pointer_shapes[]{IDC_ARROW,   IDC_IBEAM,  IDC_HAND,   IDC_WAIT,     IDC_APPSTARTING,
-                                      IDC_CROSS,   IDC_SIZENS, IDC_SIZEWE, IDC_SIZENWSE, IDC_SIZENESW,
-                                      IDC_SIZEALL, IDC_NO,     IDC_HELP,   IDC_UPARROW};
-
-inline bool known_pointer(int shape) {
-    return shape >= 0 && size_t(shape) < std::size(pointer_shapes);
-}
-
 class DesktopSurface {
+    PointerReader reader;
     struct Impl;
     std::unique_ptr<Impl> impl;
 
@@ -27,7 +20,9 @@ public:
     DesktopSurface();
     ~DesktopSurface();
     bool tracked() const;
-    int pointer(const RECT& area) const;
+    const PointerState& pointer(const RECT& area, Clock::time_point now);
+
+    uint64_t pointer_revision() const { return reader.revision; }
     bool capture(Picture&, const RECT&, int limit, bool force, bool local_pointer, CaptureMethod&);
 };
 

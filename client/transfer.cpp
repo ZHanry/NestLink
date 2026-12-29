@@ -5,8 +5,7 @@
 #include <new>
 
 namespace nl::win {
-namespace {
-bool valid_name(string_view name) {
+bool valid_file_name(string_view name) {
     if (name.empty() || name.size() > 192 || name.front() == ' ' || name.back() == ' ' ||
         name.back() == '.' || name.find_first_of("\\/:*?\"<>|") != string_view::npos ||
         std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; }))
@@ -26,10 +25,11 @@ bool valid_name(string_view name) {
              (iswdigit(bare[3]) || wstring_view(L"\u00b9\u00b2\u00b3").find(bare[3]) != wstring_view::npos));
 }
 
+namespace {
 bool selected_file(const wstring& path) {
     return path.size() >= 4 && iswalpha(path[0]) && path[1] == L':' && path[2] == L'\\' &&
            path.find(L':', 2) == wstring::npos && path.find(L'\0') == wstring::npos &&
-           valid_name(utf8(std::filesystem::path(path).filename().wstring()));
+           valid_file_name(utf8(std::filesystem::path(path).filename().wstring()));
 }
 
 // A clipboard can be populated by another app. Never let it trigger a
@@ -72,7 +72,8 @@ bool mark_internet(const wstring& path) {
 
 // Keep the original file locked until the download is marked and published.
 // Closing it before renaming allows another opener to block the final move.
-bool publish(HANDLE file, const wstring& partial, const wstring& destination) {
+bool publish(HANDLE file, const wstring& partial, const wstring& destination,
+             const std::function<bool()>& allowed) {
     if (destination.size() > 32767 || !FlushFileBuffers(file) || !mark_internet(partial))
         return false;
     const DWORD length = static_cast<DWORD>(destination.size() * sizeof(wchar_t));
@@ -82,7 +83,7 @@ bool publish(HANDLE file, const wstring& partial, const wstring& destination) {
     info->ReplaceIfExists = FALSE;
     info->FileNameLength = length;
     std::memcpy(info->FileName, destination.data(), length);
-    return SetFileInformationByHandle(file, FileRenameInfo, info, bytes);
+    return (!allowed || allowed()) && SetFileInformationByHandle(file, FileRenameInfo, info, bytes);
 }
 } // namespace
 
@@ -118,7 +119,7 @@ std::shared_ptr<Transfer> Transfer::offer(const Json& j) {
     if (!hex_id(result->id) || result->size < 0 ||
         (result->clipboard
              ? result->size == 0 || result->size > text_limit
-             : str(j, "type") != "file" || !valid_name(result->name) || result->size > file_limit))
+             : str(j, "type") != "file" || !valid_file_name(result->name) || result->size > file_limit))
         return {};
     result->incoming = true;
     result->deadline = Clock::now() + 90s;
@@ -154,13 +155,27 @@ std::shared_ptr<Transfer> Transfer::send_file(const wstring& path, bool automati
             !same_local_path(resolved.c_str() + 4, path.c_str()))
             return {};
         result->name = utf8(std::filesystem::path(resolved.c_str() + 4).filename().wstring());
-        if (!valid_name(result->name))
+        if (!valid_file_name(result->name))
             return {};
     } else
         result->name = utf8(std::filesystem::path(path).filename().wstring());
     result->size = static_cast<int>(length.QuadPart);
     result->deadline = Clock::now() + 90s;
     return result;
+}
+
+bool Transfer::settled() const {
+    if (!original)
+        return true;
+    // Last-write time may not be final while a writer is still open.
+    Handle quiet(ReOpenFile(file.value, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0));
+    return quiet && unchanged();
+}
+
+bool Transfer::single_link() const {
+    FILE_STANDARD_INFO info{};
+    return file && GetFileInformationByHandleEx(file.value, FileStandardInfo, &info, sizeof(info)) &&
+           info.NumberOfLinks == 1 && !info.DeletePending;
 }
 
 bool Transfer::unchanged() const {
@@ -196,7 +211,7 @@ Json Transfer::description() const {
             {"id", id}};
 }
 
-bool Transfer::accept(const wstring& path) {
+bool Transfer::accept(const wstring& path, bool defer_publish) {
     if (!incoming || opened || Clock::now() >= deadline)
         return false;
     if (!clipboard) {
@@ -209,6 +224,16 @@ bool Transfer::accept(const wstring& path) {
             return false;
         partial = std::move(tmp);
         destination = path;
+        if (defer_publish) {
+            // The worker holds the parent directories without delete sharing.
+            wchar_t actual[32768];
+            auto n = GetFinalPathNameByHandleW(file.value, actual, DWORD(std::size(actual)),
+                                               FILE_NAME_NORMALIZED);
+            if (!n || n >= std::size(actual) || !wstring_view(actual).starts_with(L"\\\\?\\") ||
+                !same_local_path(actual + 4, partial.c_str()) || !single_link())
+                return false;
+            staged = true;
+        }
     }
     opened = true;
     deadline = Clock::now() + 30s;
@@ -315,14 +340,24 @@ bool Transfer::append(string_view data) {
         if (clipboard) {
             if (text.find('\0') != string::npos || wide(text).empty())
                 return false;
-        } else {
-            if (!publish(file.value, partial, destination))
+        } else if (!staged) {
+            if (!publish(file.value, partial, destination, {}))
                 return false;
             partial.clear();
             file.reset();
         }
         complete = true;
     }
+    return true;
+}
+
+bool Transfer::commit(const std::function<bool()>& allowed) {
+    if (!staged || !complete || !allowed || !allowed() || !single_link() ||
+        !publish(file.value, partial, destination, allowed))
+        return false;
+    partial.clear();
+    file.reset();
+    staged = false;
     return true;
 }
 } // namespace nl::win

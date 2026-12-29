@@ -5,10 +5,14 @@
 namespace nl::win {
 inline constexpr size_t clipboard_files = 20;
 inline constexpr size_t clipboard_packet = text_limit + 38;
+inline constexpr size_t shared_text_limit = 1024 * 1024;
+inline constexpr size_t clipboard_png_limit = 32 * 1024 * 1024;
 
 struct ClipboardContent {
     string text;
     std::vector<wstring> files;
+    // A PNG re-encoded from pixels. No native handles, source paths or HTML.
+    string image;
 };
 
 enum class ClipResult { ok, busy, ignored, failed };
@@ -44,11 +48,12 @@ public:
     ~ClipboardSync();
     void run();
     void changed();
+    void request_paste(DWORD sequence);
     void receive(string packet);
     void cancel();
     void stop();
     int progress() const;
-    Paste paste(DWORD sequence) const;
+    Paste paste(DWORD sequence, bool for_request = false) const;
     Status status() const;
     bool alive() const;
 

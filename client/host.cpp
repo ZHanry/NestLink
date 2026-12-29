@@ -70,22 +70,24 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             Clock::time_point captured, transmitted;
             size_t bytes;
             CaptureMethod method;
-            bool key;
+            bool burst;
             Clock::time_point progress{};
             bool arrived{};
         };
 
         std::deque<Flight> pending;
         FramePacing pacing;
+        Settle settle;
+        auto last_method = CaptureMethod::gdi;
         pacing.start(channel->transport_rtt(), Clock::now());
         int retried_ack = -1;
         // A repair invalidates references, not bytes already in the ordered link.
         size_t carried_bytes{};
         int carried_until{};
         auto sent = Clock::now() - 10s;
-        Clock::time_point encoder_fault{};
+        Clock::time_point encoder_fault{}, last_input{};
         int previous_screen = -1;
-        int last_pointer = -1;
+        PointerFeed feed;
         size_t previous_count = 0;
         auto monitors = screens();
         auto checked = Clock::now();
@@ -93,6 +95,38 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         auto interval = pacing.interval();
         auto due = Clock::now();
         std::shared_ptr<ConsoleView> view;
+        auto send_pointer = [&](int monitor, bool force) {
+            if (!pointer_shapes_enabled || !surface || monitor < 0 || view || paused)
+                return;
+            auto allowed = [&] {
+                std::lock_guard lock(mutex);
+                return !stopped && !refresh && !paused && !source && client_cursor && selected == monitor;
+            };
+            if (!allowed())
+                return;
+            const auto now = Clock::now();
+            const auto& state = surface->pointer(area, now);
+            const auto revision = surface->pointer_revision();
+            if (!feed.due(revision, state.data.size(), force, now))
+                return;
+            const auto message = "J" + pointer_message(state, monitor).dump();
+            if (accessible_desktop() && allowed() && channel->send_stats(message, round))
+                feed.sent(revision, state.data.size(), now);
+        };
+        // An application can change its pointer without changing any pixels.
+        // Poll shapes even while capture backs off or the video window is full.
+        auto rest = [&](Clock::time_point until, int monitor, auto&& wake) {
+            while (Clock::now() < until) {
+                std::unique_lock lock(mutex);
+                auto next = client_cursor && pointer_shapes_enabled && !view
+                                ? std::min(until, Clock::now() + 33ms)
+                                : until;
+                if (changed.wait_until(lock, next, wake) || next == until)
+                    return;
+                lock.unlock();
+                send_pointer(monitor, false);
+            }
+        };
         for (;;) {
             auto start = Clock::now();
             if (!channel->direct() || channel->active_round() != round)
@@ -114,6 +148,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     surface.reset();
                     encoder.reset();
                     previous = {};
+                    settle = {};
                     continue;
                 }
                 local_pointer = client_cursor;
@@ -134,7 +169,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                                                   received_at - pending.front().captured)
                                                   .count());
                         channel->frame_time(last_delay, pending.front().method);
-                        if (!key && !pending.front().key && acknowledged > 1) {
+                        if (!key && !pending.front().burst && acknowledged > 1) {
                             const auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 received_at - pending.front().transmitted);
                             pacing.observe(channel->transport_rtt(), int(delay.count()), start);
@@ -144,9 +179,10 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 }
                 if (!pending.empty()) {
                     const auto age = start - pending.front().transmitted;
-                    // Recovery and resize IDRs are much larger than the normal
-                    // delta stream. A resize in response creates another IDR.
-                    if (acknowledged && !pending.front().key &&
+                    // Keyframes and one-off detail predictions can be much
+                    // larger than steady motion. Do not treat their own wire
+                    // time as sustained congestion. ACK timeouts still apply.
+                    if (acknowledged && !pending.front().burst &&
                         age > std::chrono::milliseconds(pacing.baseline * 2 + 200))
                         pacing.slow(start);
                     // A completely missed first IDR leaves no decoder error
@@ -194,6 +230,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     changed.wait_for(lock, 33ms, [&] {
                         return stopped || refresh || acknowledged >= pending.front().serial;
                     });
+                    lock.unlock();
+                    send_pointer(previous_screen, false);
                     continue;
                 }
             }
@@ -203,6 +241,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 encoder.reset();
                 pending.clear();
                 previous = {};
+                settle = {};
                 errors = 0;
                 std::unique_lock lock(mutex);
                 active = {};
@@ -240,8 +279,10 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             key = key || switched;
             bool force = key || start - sent >= 4s;
             const bool interaction = input_pending.exchange(false);
-            if (interaction)
+            if (interaction) {
                 interval = pacing.interval();
+                last_input = start;
+            }
             auto delay = interval;
             const int limit = pacing.edge();
             bool captured = false;
@@ -256,20 +297,12 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                         pending.clear();
                     }
                 } else {
-                    if (!surface)
+                    if (!surface) {
                         surface.emplace();
+                        feed = {};
+                    }
                     captured = surface->capture(previous, area, limit, force, local_pointer, method);
-                    if (pointer_shapes_enabled && local_pointer && !paused) {
-                        const auto shape = surface->pointer(area);
-                        if (shape != last_pointer || force) {
-                            if (channel->send_stats(
-                                    "J" + Json{{"kind", "pointer"}, {"shape", shape}, {"screen", monitor}}
-                                              .dump(),
-                                    round))
-                                last_pointer = shape;
-                        }
-                    } else
-                        last_pointer = -1;
+                    send_pointer(monitor, force);
                     if (surface->tracked())
                         delay = pacing.interval();
                     errors = 0;
@@ -295,21 +328,43 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     lock.unlock();
                     encoder.reset();
                     previous = {};
+                    settle = {};
                     pending.clear();
                     lock.lock();
                 }
                 changed.wait_for(lock, capture_lost ? 1000ms : 350ms, [&] { return stopped || refresh; });
                 continue;
             }
-            if (captured) {
+            // A single IDR is often too coarse for desktop text. Only repeat
+            // the most recent validated pixels in an idle, healthy pipeline.
+            // Real captures always win and every send repeats the grant check.
+            settle.refill(pacing.budget(), start);
+            const bool quiet = !view && !key && !captured && previous.width && pending.empty();
+            const bool still = quiet && pacing.roomy();
+            const bool sharpen = still && encoder && encoder->sharpens() && pacing.detailed_key() &&
+                                 settle.sharpen(start, start < last_input + 400ms);
+            const bool pass = sharpen || (still && settle.ready(start, interaction));
+            const bool probe = quiet && !pass && encoder &&
+                               pacing.needs_probe(encoder->sharpens(), start) &&
+                               settle.probe(start, interaction);
+            const bool refine = pass || probe;
+            const bool detail = !view && (sharpen || (key && pacing.detailed_key() && pending.empty()));
+            if (captured)
+                last_method = method;
+            else if (refine)
+                method = last_method;
+            size_t motion_bytes{};
+            if (captured || refine) {
                 if (!encoder)
                     encoder.emplace();
                 check(serial < INT_MAX, "frame");
                 string payload;
                 try {
-                    payload =
-                        encoder->encode(previous, serial + 1, monitor, key,
-                                        view ? 3500000u : pacing.budget(), view ? 10 : pacing.requested);
+                    const bool force_key =
+                        key || (sharpen && !predictive_detail(previous.width, previous.height));
+                    payload = encoder->encode(previous, serial + 1, monitor, force_key,
+                                              view ? 3500000u : pacing.budget(),
+                                              view ? 10 : pacing.requested, detail);
                 } catch (const Failure& e) {
                     // A device reset can temporarily remove a working MFT.
                     // Recheck the desktop and permissions before trying again.
@@ -359,23 +414,41 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 }
                 if (!delivered)
                     continue;
-                pending.push_back({serial, start, Clock::now(), payload.size(), method, bool(payload[6] & 1)});
-                sent = start;
-                interval = pacing.interval();
+                const bool intra = (payload[6] & 1) != 0;
+                pending.push_back(
+                    {serial, start, Clock::now(), payload.size(), method, intra || encoder->boosted});
+                if (probe)
+                    settle.probed(payload.size(), start);
+                else if (refine)
+                    settle.refined(payload.size(), intra || sharpen, start);
+                else if (!view && pacing.mbps == 30) {
+                    settle.changed(previous, intra, encoder->boosted, start);
+                    if (pacing.roomy() && !intra)
+                        motion_bytes = payload.size();
+                }
+                // Recovery probes do not postpone the periodic full recapture.
+                if (!probe) {
+                    sent = start;
+                    interval = pacing.interval();
+                }
             } else
                 interval = std::min(160000us, interval + 16ms);
-            if (captured) {
+            if (captured || pass) {
                 const auto period = view ? 100ms : pacing.interval();
                 // Account for timer jitter without trying to replay a long stall.
                 if (due + period <= start || due > start)
                     due = start;
                 due += period;
-                video_wait_until(due);
+                if (motion_bytes)
+                    due = std::max(due, pacing.charge(motion_bytes, start));
+                if (due - Clock::now() > 40ms) {
+                    rest(due, monitor, [&] { return stopped || refresh || paused; });
+                } else
+                    video_wait_until(due);
             } else {
-                std::unique_lock lock(mutex);
                 // Wake an idle capture loop for an actual accepted input.
                 // A busy stream is still paced by the encoder and ACK window.
-                changed.wait_until(lock, start + delay, [&] {
+                rest(start + delay, monitor, [&] {
                     return stopped || refresh || input_pending ||
                            (repair_pending && Clock::now() >= request_after);
                 });

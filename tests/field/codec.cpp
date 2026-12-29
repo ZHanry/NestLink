@@ -133,11 +133,72 @@ void measure(unsigned w, unsigned h, int target, int fps, int count, bool softwa
               << " bits_Mbps=" << bytes * 8. * fps / count / 1e6 << " text_PSNR_Y=" << psnr << std::endl;
     check(keys > 0 && psnr > 22 && (!software || !hardware), "HEVC fidelity or software encoder");
 }
+
+// How well does a paused desktop recover? The third scene ends on an
+// abrupt change. Print individual frame sizes as well as text error so
+// that repeating skipped blocks cannot masquerade as an improvement.
+void detail(unsigned width, unsigned height, int fps, int mbps, bool software) {
+    VideoEncoder encoder(software);
+    VideoDecoder decoder;
+    const auto sheet = text_sheet(width, height * 2);
+    Picture image{width, height, std::vector<BYTE>(size_t(width) * height * 4)}, decoded;
+    size_t total{};
+    const auto large = predictive_detail(width, height);
+    // Compare cold start, abrupt scene change and the settled desktop.
+    // Large frames get an early prediction. Never discard the sharper
+    // reference chain just to send a coarse key after motion has stopped.
+    double settled{};
+    for (int frame = 1; frame <= 112; ++frame) {
+        const int age = frame <= 16 ? frame : frame <= 96 ? frame - 64 : frame - 96;
+        const int offset = frame <= 16 ? 0 : frame <= 64 ? frame * 7 : 913;
+        memcpy(image.bgra.data(), &sheet.bgra[size_t(offset % height) * width * 4], image.bgra.size());
+        const bool force = frame == 1 || (!large && frame == 97);
+        const bool detail = force || (large && (frame == 2 || frame == 66 || frame == 97));
+        const auto data =
+            encoder.encode(image, frame, 0, force, mbps * 1000000u, fps, detail && mbps == 30);
+        auto view = VideoFrame::parse(data);
+        check(view.has_value(), "detail frame");
+        decoded = decoder.decode(*view, std::move(decoded));
+        check(decoded.width == width && decoded.height == height, "detail resolution");
+        if (age == 1)
+            total = 0;
+        total += data.size();
+        if (age != 1 && age != 2 && age != 3 && age != 4 && age != 6 && age != 8 && age != 12 &&
+            age != 16 && age != 32 && age != 0)
+            continue;
+        uint64_t error{}, count{}, severe{};
+        for (size_t p = 0; p < image.bgra.size(); p += 4) {
+            const auto y = luma(&image.bgra[p]);
+            const int delta = y - luma(&decoded.bgra[p]);
+            if (y < 225) {
+                error += delta * delta;
+                ++count;
+                severe += std::abs(delta) >= 32;
+            }
+        }
+        check(count != 0, "no glyphs");
+        const auto psnr = 10. * log10(255. * 255. * count / std::max<uint64_t>(1, error));
+        if (frame == 96)
+            settled = psnr;
+        if (frame == 97 && view->hardware)
+            check(psnr + 2 >= settled, "detail pass blurred settled text");
+        std::cout << width << "x" << height << " fps=" << fps << " mbps=" << mbps << " frame=" << frame
+                  << " key=" << view->key << " hw=" << view->hardware << " bytes=" << data.size()
+                  << " total=" << total << " glyph_PSNR=" << psnr << " severe_pct=" << 100. * severe / count
+                  << std::endl;
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         Com apartment;
+        if (argc == 2 && string_view(argv[1]) == "--detail") {
+            for (auto size : {SIZE{2560, 1440}, SIZE{3440, 1440}, SIZE{3840, 2160}})
+                for (int fps : {60, 144})
+                    detail(size.cx, size.cy, fps, 30, false);
+            return 0;
+        }
         if (argc == 2 && string_view(argv[1]) == "--switch") {
             measure(1920, 1080, 30, 60, 600, false, true);
             return 0;

@@ -2,7 +2,7 @@
 
 **自建远程控制、虚拟组网和内网穿透服务。** 在 Windows 上接入设备，在另一台电脑或浏览器里打开远程桌面。账号、设备和授权由自己的 Ubuntu 服务器管理。
 
-[English](README.en.md) · [下载 1.3.0](https://github.com/ZHanry/NestLink/releases/tag/v1.3.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [下载 1.4.0](https://github.com/ZHanry/NestLink/releases/tag/v1.4.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 客户端的远程控制页，设备与账号为演示数据](docs/images/remote.png)
 
@@ -16,11 +16,11 @@
 
 ## 下载与安装
 
-| 平台 | 1.3.0 正式版 |
+| 平台 | 1.4.0 正式版 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.3.0/NestLink-1.3.0-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.3.0/NestLink-1.3.0-ubuntu-server.tar.gz) |
-| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.3.0/NestLink-1.3.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
+| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-ubuntu-server.tar.gz) |
+| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
 
 已有配套服务器域名和账号时，只需安装 Windows 客户端。自行搭建请先部署服务端。
 
@@ -34,7 +34,7 @@ Windows 安装程序未做发行者签名。请从本页下载，安装前核对
 2. 在 Ubuntu 的空目录中运行下方命令。需要 curl、Python 3 和可用的软件源。脚本从 GitHub 下载并校验服务端包，选择架构，安装 systemd 服务，接入系统 Caddy。已有自管反向代理时，请先看[自有网关](docs/guide.md#自有网关)。
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.3.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.4.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. 在服务器执行 `sudo cat /var/lib/nestlink/initial-password`。打开 `https://console.example.com`，用 `admin` 和初始密码登录，在「账号设置」改密。给其他使用者创建独立账号。
@@ -43,15 +43,16 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/
 
 1. 在被控电脑安装并打开 NestLink，填入服务器域名和账号，确认「允许远程控制本机」已开启。个人电脑可选保持登录和随 Windows 登录启动。
 2. 在另一台支持 HEVC 解码的 Windows 电脑或支持 HEVC WebCodecs 的新版 Edge、Chrome 登录同一账号，点击目标设备旁的「连接」。Windows 在标题栏的「控制中心」切换全屏，网页直接点「全屏」。全屏时将鼠标移到上边缘中央稍停，即可唤出操作栏。
-3. 被控端可以在右下角共享卡片收回键鼠或结束连接。点右箭头收起后只显示一个左箭头，点它即可展开。也可右键单击托盘图标，选择「结束远控」。允许远控时，同账号默认支持[锁屏连接](docs/guide.md#锁屏与身份验证)，遇到 Win+L 后的时间和壁纸页，点「显示 Windows 登录界面」，再按系统提示验证身份。开机未登录或已注销时设备离线，UAC 安全桌面需要本机确认。
+3. 被控端可以在右下角共享卡片收回键鼠或结束连接。点右箭头收起后只显示一个左箭头，点它即可展开。也可右键单击托盘图标，选择「结束远控」。允许远控时，同账号默认支持[锁屏连接](docs/guide.md#锁屏与身份验证)，连接后自动从 Win+L 的时间和壁纸页转到登录界面，仍须按 Windows 提示验证身份。开机未登录或已注销时设备离线，UAC 安全桌面需要本机确认。
 
 ![Windows 远控标题栏，包含显示器、连接时间、控制中心和窗口按钮](docs/images/caption.png)
 
 ### 调节画面、快捷键与剪贴板
 
-- **画面**　在 Windows 标题栏点「控制中心」，分别选择「画质上限」和「帧率上限」。网页使用画质、帧率菜单。帧率上限可选 30、60、90、120、144 FPS。高清、超清、原画的视频码率上限分别为 8、14、30 Mbps。默认超清 60 FPS。点「连接质量」可查看实测帧率、编解码和两端 IP，复制的脱敏诊断会省略地址。
+- **画面**　在 Windows 标题栏点「控制中心」，分别选择「画质上限」和「帧率上限」。网页使用画质、帧率菜单。帧率上限可选 30、60、90、120、144 FPS。高清、超清、原画的视频码率上限分别为 8、14、30 Mbps。默认超清 60 FPS。原画在画面停稳后按余量补清文字。查看小字可选择「原始大小 1:1」，移到边缘平移。点信号图标就地查看实测帧率、编解码和显示比例。
 - **快捷键**　Windows 远控窗口有焦点且获准操作普通桌面时，Win、Win+Shift+S、Print Screen、Alt+Tab、Alt+F4 和 F11 等发往远端。按 **Ctrl+左 Alt+Home** 最小化窗口，回到本机。Windows 保留的组合键和浏览器快捷键有[例外](docs/guide.md#会话中的操作)。
-- **共享剪贴板**　同账号 Windows 两端获准操作后默认双向同步新复制的文字和本地文件。复制后等到显示「可粘贴」，再在另一台电脑粘贴。即使切到本地其他窗口，复制的内容也可能同步。复制密码等敏感内容前，可在控制端「控制中心 → 剪贴板与传输」、被控端共享卡片或任一端「账号设置 → 共享剪贴板」关闭。详见[范围和限制](docs/guide.md#共享剪贴板)。
+- **共享剪贴板**　同账号 Windows 两端获准操作后，其他应用写入的纯文字、截图和本地文件也可双向同步。切到其他窗口时仍有效。控制端按 Ctrl+V 或 Shift+Insert 还可发送连接前或共享关闭期间复制的内容。复制敏感信息前请在任一端「账号设置」关闭共享。详见[范围和限制](docs/guide.md#共享剪贴板)。
+- **文件传输**　在「控制中心」打开[双栏窗口](docs/guide.md#文件传输)，或将文件从资源管理器直接拖入远控窗口。同账号、获准操作且两端均使用普通权限时，默认可向被控端的「下载」文件夹发送或从中取回文件。被控端可在「账号设置」关闭目录访问。普通启动支持拖放，需要操作管理员应用时，请在被控电脑本机从托盘退出，再右键以管理员身份运行。退出会断开远控并使设备离线。
 
 仅帮别人处理一次问题时，使用[临时协助](docs/guide.md#临时协助与传递)。双方登录同一服务器上的各自账号。协助码 5 分钟内有效，双方核对安全码后，由被协助者在本机选择权限。无需共享账号密码。
 
@@ -80,7 +81,7 @@ flowchart LR
 ### 从屏幕变化到鼠标反馈
 
 - **采集与编码**　Windows 使用 DXGI 桌面复制或 GDI 采集，支持 GPU 缩放和颜色转换。普通桌面、Windows 登录画面和网页远控都只用 H.265（HEVC）。被控端优先尝试硬件 HEVC 编码，也可用系统软件 HEVC 编码。缺少编码或解码能力时会提示哪一端需要处理。
-- **发送与恢复**　帧率和画质可在会话中独立切换。静止时减少发帧，拥塞时调整分辨率、帧率和码率。发送端依据累计回执限制积压，首帧丢失时主动补发关键帧。回执暂时变慢时仍可保留双向心跳正常的路径。
+- **发送与恢复**　帧率和画质可在会话中独立切换。桌面停稳后原画可在有限预算内补充细节，随后减少发帧。拥塞时调整分辨率、帧率和码率。发送端依据累计回执限制积压，首帧丢失时主动补发关键帧。回执暂时变慢时仍可保留双向心跳正常的路径。
 - **呈现与操作**　Windows 在独立线程解码，用 Direct2D 绘制最新画面。浏览器用 WebCodecs 解码。获准操作时显示响应即时的本地指针。仅查看时，若画面已包含被控端的指针，控制端在视频区域隐藏本地指针。标题栏、网页工具栏和黑边仍显示本地指针。
 
 ### 组网与服务分享

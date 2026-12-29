@@ -60,6 +60,7 @@ python @lab --media-link --signaling-ms 320 sustain
 python @lab motion-5ms motion-5ms-1440p motion-5ms-4k motion-pause motion-repair motion-lost motion-broken
 python @lab motion-5ms-rates motion-5ms-levels-4k motion-5ms-busy motion-5ms-slow motion-5ms-cut motion-5ms-files
 python @lab motion-5ms-repair motion-5ms-repair-p
+python @lab motion-15ms-detail motion-15ms-still motion-15ms-caret
 & "$bin/video_quality_test.exe"
 & "$bin/video_quality_test.exe" --switch
 python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
@@ -74,6 +75,8 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
 五项 `dns-*` 用例沿用 `auto-wlan` 的双重干扰，只让 WLAN 端模拟第二站解析不可用，按上面的顺序分别等待 0、3、6、8.3 和 10.8 秒。测试验证仍能完成端口复核、双向认证、视频传输、输入和撤权。常规 ICE 仍与测量并行。单次增强测量默认限时 24 秒，只有确认一端端口随目标变化、需要继续测量时，才为超过 4 秒的准备阶段补回最多 8 秒。此上限针对每次测量，不含后续 ICE 和画面启动时间。
 
 `outage` 同时阻断查看端信令和媒体 20 秒。`quiet` 模拟网卡枚举、候选回调和队列读数缺失。`sustain` 在断流恢复后继续发送一分钟合成画面并检查权限。网关退出前会核对临时设备和未结束通话已清零。测试程序、模拟网络和调试开关均不进入 Windows 安装包。
+
+在具备硬件 HEVC 编码和解码的 Windows 机器上，另行构建目标 `video_sharpness_test`，运行时加 `--compare` 可在当前目录保存同一合成文字页的前后对照位图。`motion-15ms-detail` 在双客户端链路上验证 2560 × 1440 原画、3 秒滚动后每秒 4 次的光标闪动以及完全静止后的亮度信噪比和边缘。`motion-15ms-still` 停滚后不再改动画面，`motion-15ms-caret` 连续闪动 15 秒。`motion-15ms-detail-4k` 用 3840 × 2160 画面检验停稳后保留参考帧。`video_quality_test.exe --detail` 对照冷启动、画面突变和停稳时的字形误差。四项双端测试还会在无新图像时核对自定义指针的样式、热点和切换。
 
 [动画和虚拟输入](tests/field/motion.hpp)使用真实的采集调度、编码、数据通道、解码和隐藏查看窗口。`motion-5ms` 、`motion-5ms-1440p` 和 `motion-5ms-4k` 分别对 1080p、1440p 和 4K 源模拟单向 2.5 毫秒传输，记录输入到达、对应画面提交、画面间隔、纹理读取和编码耗时的分位值，同时报告实际接收尺寸、硬编帧数、关键帧数与视频字节数。它们不测物理屏幕或实际桌面复制耗时。`motion-pause` 暂停 UI 绘制 300 毫秒。`motion-repair` 损坏静止画面首帧，`motion-lost` 还会丢弃首次补帧请求。`motion-broken` 持续损坏视频，检查双方都收到明确的 HEVC 解码失败提示。
 
@@ -238,7 +241,7 @@ python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 
 浏览器验收使用加密测试端模拟普通桌面、安全桌面和已授权的 Windows 登录画面。检查显示器消息先于解锁授权到达时，登录提示不被遮盖、正常桌面恢复后屏幕信息仍可用。在 Windows 上运行 `tests/browser.py` 和 `tests/native_browser.py`，以日志确认实际 HEVC 解码。无 HEVC 的 Linux 浏览器只覆盖界面和信令。
 
-`curtain_tests.exe` 通过替身核对时间壁纸页的单次请求、过期、撤权、前台切换和重试限制。`console_tests.exe` 验证登录界面的核验顺序、本机管道、像素上限、授权切换和取消。`session_tests.exe` 另测已锁屏连接、拒绝操作后恢复、服务故障、断线恢复和临时协助限制。日常测试不操作真实桌面。
+`curtain_tests.exe` 通过替身核对时间壁纸页的自动请求、过期、撤权、前台切换和重试限制。`console_tests.exe` 验证登录界面的核验顺序、本机管道、像素上限、授权切换和取消。`session_tests.exe` 另测已锁屏连接、拒绝操作后恢复、服务故障、断线恢复和临时协助限制。日常测试不操作真实桌面。
 
 手动调度 [构建工作流](.github/workflows/build.yml) 可在一次性 Windows 运行器执行锁屏验收。选中 `console_only` 可单独构建并验证这部分。Windows Server 在内存核对真实登录帧、服务重启恢复、伪造与首次授权拒绝。Windows 11 复用同一份 x64 测试程序。若运行器在辅助进程启动前自动解锁，验证禁止读取登录画面，并明确跳过持续锁屏检查。没有 HEVC 组件时单独报告跳过编解码。测试不向系统登录界面发送输入或保存图像。Win+L 时间壁纸页、真实 Windows 认证、UAC、开机和注销请按[实机验收](docs/acceptance.md#实机验收)在专用测试机完成。
 

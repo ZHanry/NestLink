@@ -2,7 +2,7 @@
 
 **Self-hosted remote desktop, private networking and service publishing.** Connect a Windows PC, then open its desktop from another PC or a browser. Your Ubuntu server manages accounts, devices and permissions.
 
-[简体中文](README.md) · [Download 1.3.0](https://github.com/ZHanry/NestLink/releases/tag/v1.3.0) · [Setup guide](docs/guide.md) · [How it works](#how-it-works) · [Security](SECURITY.md) · [Development](CONTRIBUTING.md)
+[简体中文](README.md) · [Download 1.4.0](https://github.com/ZHanry/NestLink/releases/tag/v1.4.0) · [Setup guide](docs/guide.md) · [How it works](#how-it-works) · [Security](SECURITY.md) · [Development](CONTRIBUTING.md)
 
 ![Remote control in the Windows client with example devices](docs/images/remote.png)
 
@@ -16,15 +16,15 @@ Remote desktop and virtual networking require **direct P2P connectivity**. Some 
 
 ## Downloads
 
-| Platform | 1.3.0 stable release |
+| Platform | 1.4.0 stable release |
 | --- | --- |
-| Windows 10 22H2 or Windows 11 x64 | [Windows installer](https://github.com/ZHanry/NestLink/releases/download/v1.3.0/NestLink-1.3.0-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | [Server and web console](https://github.com/ZHanry/NestLink/releases/download/v1.3.0/NestLink-1.3.0-ubuntu-server.tar.gz) |
-| Both packages | [SHA-256 checksums](https://github.com/ZHanry/NestLink/releases/download/v1.3.0/NestLink-1.3.0-sha256.txt) |
+| Windows 10 22H2 or Windows 11 x64 | [Windows installer](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | [Server and web console](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-ubuntu-server.tar.gz) |
+| Both packages | [SHA-256 checksums](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-sha256.txt) |
 
 If you already have a matching server address and account, install only the Windows client. Otherwise set up the server first.
 
-The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha256sum` to verify your download. **Use matching 1.3.0 packages for a fresh installation.** Back up any existing deployment, install the server in a clean environment and uninstall any other client before installing this one. Create accounts, register devices and set permissions again.
+The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha256sum` to verify your download. **Use matching 1.4.0 packages for a fresh installation.** Back up any existing deployment, install the server in a clean environment and uninstall any other client before installing this one. Create accounts, register devices and set permissions again.
 
 **Remote desktop requires H.265 support.** Check that the host can encode HEVC and the viewer can decode it before retiring your existing deployment. Keep another way to reach unattended PCs. On Windows, check the HEVC Video Extensions and graphics driver. A browser must expose HEVC decoding through WebCodecs over HTTPS.
 
@@ -34,7 +34,7 @@ The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha25
 2. Run this command in an empty directory on Ubuntu with curl, Python 3 and access to Ubuntu packages. The installer checks the GitHub asset digest, selects the CPU architecture, sets up systemd and integrates with the system Caddy service. For a self-managed proxy, see the [external gateway instructions](docs/guide.md#自有网关).
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.3.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.4.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. Run `sudo cat /var/lib/nestlink/initial-password` on the server. Open `https://console.example.com`, sign in as `admin` and change the password in account settings. Create separate accounts for other people.
@@ -43,15 +43,16 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/
 
 1. Open NestLink on the Windows host. Enter your server domain and sign in. Make sure remote control is enabled. On a personal PC you can stay signed in and start NestLink at Windows sign-in.
 2. Sign in to the same account on another Windows PC with HEVC decoding, or use a current Edge or Chrome browser with HEVC WebCodecs support. Click **Connect** beside the device. On Windows, open **Control Center** in the title bar and select full screen. On the web, use the full-screen button. Hover at the top center to reveal the controls.
-3. The host can revoke control or end the session from the sharing card in the bottom-right corner. Click the right arrow to collapse it to a single left arrow. Click that arrow to reopen it. You can also end the session from the system tray. After Win+L, an authorized viewer on the same account can choose **Show Windows sign-in** to dismiss the clock, then authenticate with Windows. The PC is offline before Windows sign-in and after sign-out. UAC secure desktop prompts require local confirmation.
+3. The host can revoke control or end the session from the sharing card in the bottom-right corner. Click the right arrow to collapse it to a single left arrow. Click that arrow to reopen it. You can also end the session from the system tray. After Win+L, an authorized viewer on the same account proceeds automatically from the clock to Windows sign-in. Windows still requires authentication. The PC is offline before Windows sign-in and after sign-out. UAC secure desktop prompts require local confirmation.
 
 ![Windows viewer title bar with display selection, elapsed time and Control Center](docs/images/caption.png)
 
 ### Video, shortcuts and clipboard
 
-- **Video**　Use Control Center in the Windows title bar or the quality and FPS menus in the web viewer. Choose a frame rate limit of 30, 60, 90, 120 or 144 FPS and a video bitrate limit of 8, 14 or 30 Mbps. The default is 60 FPS at 14 Mbps. Connection quality shows actual performance, the codec and the IP addresses of the selected path. Copied diagnostics omit the addresses.
+- **Video**　Use Control Center in the Windows title bar or the quality and FPS menus in the web viewer. Choose a frame rate limit of 30, 60, 90, 120 or 144 FPS and a video bitrate limit of 8, 14 or 30 Mbps. The default is 60 FPS at 14 Mbps. At 30 Mbps, the encoder can refine small text after scrolling stops. Select 1:1 to see actual pixels and move to an edge to pan. Click the signal icon for live measurements and the display scale.
 - **Shortcuts**　On an ordinary desktop with control granted, the focused Windows viewer forwards Win, Win+Shift+S, Print Screen, Alt+Tab, Alt+F4 and F11 to the host. Press **Ctrl+Left Alt+Home** to minimize the viewer and return to your PC. Windows, device drivers and browsers can reserve some shortcuts.
-- **Clipboard**　Same-account Windows sessions with control granted share new text and local file copies in both directions by default. Wait for the ready indicator before pasting. Sharing continues even if you change windows. Turn it off on either PC in Control Center, the host sharing card or account settings before copying sensitive information. Text is limited to 64 KiB in UTF-8. A batch can contain up to 20 files totaling 128 MiB. Web, assistance and view-only sessions use manual transfers with receiver confirmation.
+- **Clipboard**　Windows PCs on the same account share new plain text (1 MiB in UTF-8), screenshots and local files (20 files totaling up to 128 MiB) in both directions while control is granted. Sharing continues across apps. Pressing Ctrl+V or Shift+Insert in the viewer may send the current copy even if it was copied before connecting or while sharing was off. Turn off sharing in Account settings on either PC before copying sensitive information.
+- **Files**　Open File Transfer in Control Center or drag files from Explorer onto the viewer. With control granted on the same account, two Windows clients running at standard privileges can send and retrieve files in the host’s Downloads folder by default. Disable folder access in the host’s account settings. Each file can be up to 128 MiB. Assistance, view-only, web and elevated sessions use manual transfers with receiver confirmation. To control elevated applications, exit NestLink from the tray on the host PC and relaunch it as administrator. Do this locally. Exiting NestLink disconnects the session and takes the PC offline.
 
 For temporary assistance, sign in with your own accounts on the same server. Share a one-time code valid for five minutes. Compare the security codes over a trusted channel. The person at the host chooses whether to allow viewing or control. Keep account passwords private.
 

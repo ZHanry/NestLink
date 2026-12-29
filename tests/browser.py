@@ -1,4 +1,5 @@
 """Use a separate browser profile and the disposable gateway in tests/gateway.py."""
+import base64
 import http.client
 from concurrent.futures import ThreadPoolExecutor
 import struct
@@ -279,12 +280,13 @@ def browser(ws):
         send(ws, "answer", sid=sid, accept=True, control=True, nonce=secrets.token_hex(16))
         channel = Channel(identity, host_id, receive(ws, "start"))
         channel.connect(tab, ws)
+        assert channel.hello["pointerShapes"] is True
         assert (channel.hello["fps"], channel.hello["mbps"]) == (60, 14)
         tab.evaluate("() => { RTCPeerConnection.prototype.getStats = window.readStats; }")
         def waiting_for_logon(first):
             channel.send(dict(kind="rights", control=True, locked=True, desktop="locked",
                               lockState="waiting", grant="", first=first))
-            tab.locator("#cover").filter(has_text="正在等待 Windows 登录界面").wait_for()
+            tab.locator("#cover").filter(has_text="正在打开 Windows 登录界面").wait_for()
             assert tab.evaluate("locked && !firstFrame && !inputGrant")
             assert tab.locator("#transfer").is_disabled() and tab.locator("#monitor").is_hidden()
             assert tab.locator("#video-quality").is_disabled() and tab.locator("#frame-rate").is_disabled()
@@ -292,36 +294,26 @@ def browser(ws):
             assert tab.evaluate("inputSequence") == 0
 
         waiting_for_logon(1)
-        ticket = secrets.token_hex(16)
-        channel.send(dict(kind="curtain", ticket=ticket))
-        reveal = tab.get_by_role("button", name="显示 Windows 登录界面")
-        reveal.wait_for()
+        assert not tab.locator("#cover button").count()
         channel.send(dict(kind="display", count=2, screen=1, first=1))
         expect(tab.locator("#monitor")).to_have_text("屏幕 2/2")
-        assert reveal.is_visible()
         assert tab.evaluate("locked && !inputGrant && !firstFrame")
-        assert tab.locator("#transfer").is_disabled() and tab.locator("#monitor").is_hidden()
-        tab.keyboard.press("a")
-        assert tab.evaluate("inputSequence") == 0
-        reveal.evaluate("b => b.click()")
-        assert reveal.is_visible()
+        # A later return to the clock has a Space retry, no approval button.
+        ticket = secrets.token_hex(16)
+        channel.send(dict(kind="curtain", ticket=ticket))
+        tab.locator("#cover").filter(has_text="按空格键").wait_for()
+        assert not tab.locator("#cover button").count()
         channel.send(dict(kind="curtain", ticket=""))
-        reveal.wait_for(state="detached")
+        tab.locator("#cover").filter(has_text="正在打开 Windows 登录界面").wait_for()
         ticket = secrets.token_hex(16)
         channel.send(dict(kind="curtain", ticket=ticket))
-        reveal.click()
+        tab.locator("#cover").filter(has_text="按空格键").wait_for()
+        tab.keyboard.press("Space")
         assert channel.event("showLogin") == {"kind": "showLogin", "ticket": ticket}
-        reveal.wait_for(state="detached")
-        waiting_for_logon(1)
-        # Enter activates a focused HTML button on keydown. Keep it held as
-        # the cover moves focus to the canvas and sign-in becomes visible.
-        ticket = secrets.token_hex(16)
-        channel.send(dict(kind="curtain", ticket=ticket))
-        reveal.focus()
-        tab.keyboard.down("Enter")
-        assert channel.event("showLogin") == {"kind": "showLogin", "ticket": ticket}
-        reveal.wait_for(state="detached")
+        assert tab.evaluate("inputSequence") == 0
+        # Held keys must not cross from the protected cover to sign-in.
         expect(tab.locator("#screen")).to_be_focused()
+        tab.keyboard.down("Enter")
         tab.keyboard.down("a")
         initial_grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False, desktop="console", grant=initial_grant))
@@ -613,9 +605,34 @@ def browser(ws):
         channel.send(video(6, 1))
         assert channel.event("seen")["frame"] == 6
         expect(canvas).to_have_css("cursor", "default")
+        # No movement or new video is needed to replace an application cursor.
+        channel.send(dict(kind="pointer", screen=1, shape=7))
+        expect(canvas).to_have_css("cursor", "ew-resize")
+        pixels = bytes([142, 0x90, 0x22, 0x55, 255])
+        custom = dict(kind="pointer", screen=1, shape=-2, w=4, h=4, x=1, y=2,
+                      scale=1, dpi=96, span=640, data=base64.b64encode(pixels).decode())
+        channel.send(custom)
+        tab.wait_for_function("() => getComputedStyle(screenCanvas).cursor.includes('blob:')")
+        assert tab.evaluate("() => getComputedStyle(screenCanvas).cursor.includes('1 2')")
+        assert tab.evaluate("""async () => {
+            const image = new Image();
+            image.src = cursorBlob;
+            await image.decode();
+            return image.naturalWidth === 4 && image.naturalHeight === 4;
+        }""")
+        # Resending the same application cursor must keep the decoded image.
+        assert tab.evaluate("""async message => {
+            const previous = cursorBlob;
+            receivePointer(message);
+            await new Promise(resolve => document.createElement('canvas').toBlob(resolve));
+            return previous === cursorBlob;
+        }""", custom)
+        assert tab.evaluate("p => !pointerPixels({...p,w:900}) && !pointerPixels({...p,y:4}) && !pointerPixels({...p,data:'///'})",custom)
+        channel.send(dict(kind="pointer",screen=0,shape=1))
         channel.send(dict(kind="rights", control=False, locked=False, first=7))
         channel.send(video(7, 1, cursor=True))
         assert channel.event("seen")["frame"] == 7
+        assert tab.evaluate("() => !cursorBlob && !cursorStyle")
         expect(canvas).to_have_css("cursor", "none")
         # Cut the viewer's control link, keep its tab and host running, then require a fresh
         # encrypted proof and another picture on the original session.

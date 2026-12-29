@@ -481,27 +481,53 @@ VideoEncoder::VideoEncoder(bool software_only)
 
 VideoEncoder::~VideoEncoder() = default;
 
+bool VideoEncoder::sharpens() const {
+    return boost_available && impl && impl->hardware;
+}
+
 string VideoEncoder::encode(const Picture& picture, int serial, int monitor, bool force, unsigned cap,
-                            int fps) {
+                            int fps, bool detail) {
     check(serial > 0 && monitor >= 0 && monitor < 16 && dimensions(picture.width, picture.height) &&
               (picture.nv12.empty() ? picture.bgra.size() == size_t(picture.width) * picture.height * 4
                                     : picture.nv12.size() == size_t(picture.width) * picture.height * 3 / 2)
               && fps > 0 && fps <= 144,
           "frame");
     auto w = picture.width, h = picture.height;
-    // The selected rate is a ceiling. A still desktop and small sources
-    // do not need to fill the link, even at a high refresh rate.
-    const auto rate = std::clamp(std::min(cap, w * h * 20u), 400000u, 30000000u);
-    if (impl && (impl->width != w || impl->height != h || impl->fps != fps || !impl->retune(rate)))
+    // MFTs size a frame from the nominal rate even after a long pause.
+    // Scale by FPS to keep the same one-picture allowance at 60 and 144 Hz.
+    // The next ordinary sample restores the motion rate. Never enlarge
+    // the packet or traffic limit for high refresh rates.
+    const auto normal = std::clamp(std::min(cap, w * h * 20u), 400000u, 30000000u);
+    // Leave headroom for driver-specific headers under the 1.5 MB bound.
+    const auto allowance = w * h > 2560u * 1440u ? 1400000u : 1000000u;
+    const auto peak = std::min(unsigned(fps) * allowance, (w * h / 3u) * unsigned(std::max(60, fps)));
+    boosted = detail && boost_available && !software_only && normal == 30000000u && peak > normal;
+    constexpr size_t detail_limit = 1500000;
+    if (impl && (impl->width != w || impl->height != h || impl->fps != fps))
         impl.reset();
+    if (impl) {
+        if (!impl->hardware)
+            boosted = false;
+        if (!impl->retune(boosted ? peak : normal)) {
+            // A transform without runtime rate changes must not be rebuilt
+            // twice for every pause. Fall back to the ordinary rate.
+            if (boosted || impl->target > 30000000u)
+                boost_available = boosted = false;
+            impl.reset();
+        }
+    }
     if (impl) {
         try {
             auto packet = impl->encode(picture, serial, monitor, force);
+            check(!boosted || packet.size() <= detail_limit, "large detail frame");
             if (++impl->delivered >= 30)
                 faults[impl->hardware][impl->index] = 0;
             return packet;
         } catch (const Failure&) {
-            ++faults[impl->hardware][impl->index];
+            if (boosted)
+                boost_available = boosted = false;
+            else
+                ++faults[impl->hardware][impl->index];
             impl.reset();
         }
     }
@@ -520,13 +546,23 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
             if (attempts[i] >= 3)
                 continue;
             found = true;
-            try {
-                auto candidate = std::make_unique<Impl>(w, h, encoders.list[i], hardware, rate, fps);
-                auto packet = candidate->encode(picture, serial, monitor, true);
-                candidate->index = i;
-                impl = std::move(candidate);
-                return packet;
-            } catch (const Failure&) {
+            // A detailed IDR can exceed the message budget on noisy desktops.
+            // Retry this driver at the normal rate before changing modes.
+            for (;;) {
+                boosted &= hardware;
+                try {
+                    auto candidate = std::make_unique<Impl>(w, h, encoders.list[i], hardware,
+                                                            boosted ? peak : normal, fps);
+                    auto packet = candidate->encode(picture, serial, monitor, true);
+                    check(!boosted || packet.size() <= detail_limit, "large detail frame");
+                    candidate->index = i;
+                    impl = std::move(candidate);
+                    return packet;
+                } catch (const Failure&) {
+                    if (!boosted)
+                        break;
+                    boost_available = boosted = false;
+                }
             }
         }
     }

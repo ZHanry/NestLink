@@ -240,7 +240,10 @@ struct Client {
             auto op = str(event, "op");
 #ifdef NL_NATIVE_MOTION
             if (op == "pointer") {
-                check(known_pointer(number(event, "shape")) && app.controlling, "invalid cursor");
+                check(pointer_update(event) && app.controlling, "invalid cursor");
+                if (number(event, "shape") == pointer_custom)
+                    check(PointerImage::parse(event) == motion::resize.image, "cursor pixels or hotspot");
+                motion::on_pointer(event);
                 ++motion::shapes;
             }
 #endif
@@ -288,7 +291,7 @@ struct Client {
         };
         if (clipboard)
             port = std::make_shared<test::TestClipboard>();
-        app.init(window, port);
+        app.init(window, port, port ? port->dir.wstring() : wstring{});
         check(app.profile.id == profile.id, "wrong profile");
     }
 
@@ -455,6 +458,7 @@ void run(const string& url, const string& password, bool measure_idle) {
         const bool drop_first = scenario == "motion-first";
         const bool late = scenario == "motion-delay";
         const bool busy = scenario == "motion-5ms-busy";
+        const bool revoke_detail = scenario == "motion-15ms-still";
         const bool cut = scenario == "motion-5ms-cut";
         const bool slow = scenario == "motion-5ms-slow" || cut;
         static std::atomic<unsigned> blocked{};
@@ -480,6 +484,24 @@ void run(const string& url, const string& password, bool measure_idle) {
         static std::atomic<Clock::time_point> first_tx, first_seen, second_tx;
         if (!repair)
             synthetic_wire = motion::record;
+        static std::atomic<bool> hold_after_key{}, retired{}, stale{};
+        if (revoke_detail) {
+            synthetic_video_busy = [] {
+                if (!hold_video)
+                    return false;
+                ++blocked;
+                return true;
+            };
+            synthetic_wire = [](string_view& packet) {
+                if (packet.starts_with('V') && packet.size() > 6) {
+                    if (retired && !(packet[6] & 8))
+                        stale = true;
+                    if ((packet[6] & 1) && hold_after_key.exchange(false))
+                        hold_video = true;
+                }
+                return motion::record(packet);
+            };
+        }
         if (slow) {
             synthetic_wire = [](string_view& packet) {
                 if (packet.starts_with('V') && packet.size() > 6 && (packet[6] & 1) && ++frames_sent == 1) {
@@ -686,9 +708,22 @@ void run(const string& url, const string& password, bool measure_idle) {
                 h.permission(true); // force a fresh picture into the busy queue
                 wait("hold old picture", [&] { return blocked.load() > prior; });
             }
+            if (revoke_detail) {
+                // A new grant gets a keyframe, then an idle refinement pass.
+                // Block the latter in the real video queue until revocation.
+                hold_after_key = true;
+                h.permission(true);
+                wait("hold idle refinement", [&] { return blocked.load() > 0; });
+                retired = true;
+            }
             h.permission(false);
             wait("motion revoked", [&] { return !v.controlling; });
             hold_video = false;
+            if (revoke_detail) {
+                wait("new grant picture", [&] { return surface.embedded_pointer(); });
+                check(!stale, "idle refinement outlived input grant");
+                std::cout << "PASS: blocked detail frame retired on revoke" << std::endl;
+            }
             if (busy || scenario == "motion-5ms") {
                 const auto start = Clock::now();
                 wait("view-only pointer on still frame", [&] { return surface.embedded_pointer(); });
@@ -926,6 +961,65 @@ void run(const string& url, const string& password, bool measure_idle) {
                                           !host.port->listening && !viewer.port->listening; };
     wait("default clipboard sharing after mutual consent", sharing);
     check(!host.port->reads && !viewer.port->reads, "read clipboard before new copy");
+    {
+        auto session = v.open_files();
+        check(session && session->automatic() == !v.administrator && !h.open_files(), "file permissions");
+        if (session->automatic()) {
+            const string data(7 * chunk + 53, 'Z');
+            const auto local = viewer.port->dir / L"exchange.bin";
+            std::ofstream(local, std::ios::binary).write(data.data(), data.size());
+            FileState files;
+            session->browse(false);
+            session->browse(true, {}, L"新文件夹");
+            wait("remote Downloads", [&] {
+                session->snapshot(files);
+                return files.panes[1] && !files.panes[1]->loading && !files.panes[1]->rows.empty();
+            });
+            session->enqueue(
+                {{{}, false, viewer.port->dir.wstring(), L"新文件夹", L"exchange.bin"},
+                 {{}, true, L"新文件夹", viewer.port->dir.wstring(), L"exchange.bin", {}, data.size()}});
+            wait("file push and pull", [&] {
+                session->snapshot(files);
+                return files.jobs.size() == 2 && files.jobs.back().status == FileStatus::done;
+            });
+            std::ifstream received(viewer.port->dir / L"exchange (2).bin", std::ios::binary);
+            check(string(std::istreambuf_iterator<char>(received), {}) == data, "wire file contents");
+            // A viewer-only desktop interruption retires our worker while
+            // the host can keep its grant. A reopened pane must be usable.
+            const auto old_ticket = v.file_ticket();
+            const auto old_job = files.jobs.back().id;
+            session->stop();
+            wait("file ticket retired",
+                 [&] { return !v.file_ticket().empty() && v.file_ticket() != old_ticket; });
+            auto again = v.open_files();
+            check(again && again != session && again->alive() && again->automatic(),
+                  "dead viewer file session reused");
+            session = std::move(again);
+            files = {};
+            session->browse(true, L"新文件夹");
+            wait("new viewer folder session", [&] {
+                session->snapshot(files);
+                return files.panes[1] && !files.panes[1]->loading && !files.panes[1]->rows.empty();
+            });
+            session->enqueue(
+                {{{}, true, L"新文件夹", viewer.port->dir.wstring(), L"exchange.bin", {}, data.size()}});
+            wait("new viewer file pull", [&] {
+                session->snapshot(files);
+                return files.jobs.size() == 1 && files.jobs[0].status == FileStatus::done;
+            });
+            check(files.jobs[0].id != old_job &&
+                      test::bytes(viewer.port->dir / L"exchange (3).bin") == data,
+                  "replacement viewer file contents or job identity");
+            h.set_downloads(false);
+            wait("folder access withdrawn", [&] { return !session->alive() && sharing(); });
+            auto manual = v.open_files();
+            check(manual && !manual->automatic() && !Profile::load().share_downloads,
+                  "withdrawn file permission");
+            h.set_downloads(true);
+            wait("folder access restored", [&] { return !manual->alive() && sharing(); });
+        } else
+            std::cout << "SKIP: automatic folder access is disabled for elevated clients\n";
+    }
     host.port->copy({"来自被控端"});
     h.clipboard_changed();
     wait("host to viewer", [&] { return viewer.port->value().text == "来自被控端"; });
@@ -967,6 +1061,9 @@ void run(const string& url, const string& password, bool measure_idle) {
         }
     };
     repeat_paste(true);
+    check(host.port->writes == 1 && host.port->value().text == "private while disabled",
+          "explicit cross-device paste did not use the current viewer copy");
+    const int previous_writes = host.port->writes;
     v.set_clipboard(false);
     wait("disable for repeats", private_clipboards);
     repeat_paste(false);
@@ -979,7 +1076,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.input(down('V', false));
     v.input(down(VK_CONTROL, false));
     wait("paste was held", [&] { return host.port->busy_writes < 10 && !paste_keys.empty(); });
-    check(paste_keys == std::vector<int>{VK_CONTROL} && !host.port->writes, "pasted an old clipboard");
+    check(paste_keys == std::vector<int>{VK_CONTROL} && host.port->writes == previous_writes,
+          "pasted an old clipboard");
     wait("paste after destination commit", [&] { return paste_keys.size() == 4; });
     check(paste_keys == std::vector<int>{VK_CONTROL, 'V', -'V', -VK_CONTROL} &&
               host.port->value().text == "paste now", "paste order or contents");
@@ -1002,7 +1100,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.input(down('V', false));
     v.input(down(VK_CONTROL, false));
     wait("release on failed paste", [&] { return paste_keys.size() >= 3; });
-    check(paste_keys == std::vector<int>{VK_CONTROL, -'V', -VK_CONTROL} && host.port->writes == 1,
+    check(paste_keys == std::vector<int>{VK_CONTROL, -'V', -VK_CONTROL} &&
+              host.port->writes == previous_writes + 1,
           "stale paste or stuck key after exclusion");
     for (int modifier : {VK_CONTROL, VK_SHIFT, VK_RCONTROL, VK_LSHIFT}) {
         const int key = modifier == VK_CONTROL || modifier == VK_RCONTROL ? 'V' : VK_INSERT;
@@ -1051,11 +1150,31 @@ void run(const string& url, const string& password, bool measure_idle) {
     auto first_files = test::documents(*viewer.port);
     viewer.port->copy(first_files);
     v.clipboard_changed();
-    wait("viewer to host files", [&] { return host.port->writes == 2; });
+    wait("viewer to host files", [&] { return host.port->writes == previous_writes + 2; });
     test::verify_documents(first_files, *host.port);
     auto more_files = test::documents(*host.port);
+    std::ofstream(std::filesystem::path(more_files.files[0]), std::ios::binary)
+        << string(6 * 1024 * 1024 + 3, 'z');
     host.port->copy(more_files);
     h.clipboard_changed();
+    wait("reverse clipboard streaming", [&] {
+        const auto label = h.transfer_label();
+        return label.ends_with(L"%") && label != L"0%" && label != L"100%";
+    });
+    check(viewer.port->writes == 1, "reverse paste must exercise an active transfer");
+    paste_keys.clear();
+    record_paste = true;
+    v.input(down(VK_CONTROL, true));
+    v.input(down('V', true, true));
+    v.input(down('V', false));
+    v.input(down(VK_CONTROL, false));
+    wait("host paste during reverse download",
+         [&] { return paste_keys.size() >= 3 && paste_keys.back() == -VK_CONTROL; });
+    record_paste = false;
+    check(paste_keys == std::vector<int>{VK_CONTROL, 'V', -'V', -VK_CONTROL} &&
+              host.port->value().files == more_files.files,
+          "host paste blocked by reverse stream");
+    paste_keys.clear();
     wait("host to viewer files", [&] { return viewer.port->writes == 2; });
     test::verify_documents(more_files, *viewer.port);
     std::cout << "PASS: default sharing, both opt-outs, paste order and bidirectional multi-file clipboard\n";
@@ -1161,22 +1280,16 @@ void run(const string& url, const string& password, bool measure_idle) {
         check(!console_inputs && v.locked && simulated_console.lock() == pending, "early input or restart");
         return Clock::now() - held > 1200ms;
     });
-    clock_visible = true;
-    wait("clock on the user desktop", [&] { return v.locked && v.lock_reason == "curtain"; });
-    check(private_clipboards() && !clock_presses && !console_inputs && applied == 1,
-          "clock exposed normal desktop");
     accept_clock = false;
-    v.show_login();
-    check(v.lock_reason == "waiting", "request pending");
-    wait("button returns after refused input", [&] { return v.lock_reason == "curtain"; });
-    check(clock_presses == 1 && v.locked && !console_inputs, "refused press");
+    clock_visible = true;
+    wait("automatic attempt on a verified Windows clock", [&] { return clock_presses == 1; });
+    check(private_clipboards() && v.locked && v.lock_reason == "waiting" && !console_inputs && applied == 1,
+          "clock exposed normal desktop");
     accept_clock = true;
     clock_presses = 0;
     v.input(key);
     v.input({{"kind", "button"}, {"button", 0}, {"x", 200}, {"y", 100}, {"down", true}});
-    v.show_login();
-    v.show_login();
-    wait("one explicit request to show sign-in", [&] { return !clock_visible && clock_presses == 1; });
+    wait("automatic retry without a viewer click", [&] { return !clock_visible && clock_presses == 1; });
     check(v.locked && v.lock_reason == "waiting" && !console_inputs && applied == 1 &&
               simulated_console.lock() == pending,
           "clock input reached protected or user desktop");
@@ -1353,21 +1466,21 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.suspend();
     check(!h.online() && h.console_ready(), "transport loss revoked console approval");
     wait("locked host reconnected", [&] { return h.online() && h.console_ready() && ready_locked(); });
-    clock_visible = true;
+    hold_login = true;
+    clock_visible = false;
     v.ask(a.id);
-    wait("already locked clock",
-         [&] { return viewer.starts == 6 && v.locked && v.lock_reason == "curtain"; });
-    check(clock_presses == 1 && private_clipboards(), "reconnect clicked the clock automatically");
+    wait("already locked without a trusted surface",
+         [&] { return viewer.starts == 6 && v.locked && v.lock_reason == "waiting"; });
+    check(clock_presses == 1 && private_clipboards(), "unverified clock action");
     auto failed_view = simulated_console.lock();
     check(bool(failed_view), "clock view");
     failed_view->stage = ConsoleStage::failed;
     wait("clock interrupted", [&] { return v.locked && v.lock_reason == "service"; });
-    v.show_login();
-    wait("clock restored",
-         [&] { return v.lock_reason == "curtain" && simulated_console.lock() != failed_view; });
-    check(clock_presses == 1, "old clock ticket survived retry");
+    clock_visible = true;
+    wait("clock restored automatically",
+         [&] { return !clock_visible && clock_presses == 2 && simulated_console.lock() != failed_view; });
     failed_view.reset();
-    v.show_login();
+    hold_login = false;
     wait("trusted locked connection",
          [&] { return viewer.starts == 6 && !v.locked && v.desktop == "console"; });
     check(host.invites == 0 && v.controlling && clock_presses == 2, "no unattended grant");

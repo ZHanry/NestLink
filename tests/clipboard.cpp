@@ -1,4 +1,5 @@
 #include "test_clipboard.hpp"
+#include "clipboard_image.hpp"
 #include "clipboard_cache.hpp"
 #include <iostream>
 #include <winioctl.h>
@@ -120,6 +121,127 @@ void basic() {
     check(pair.texts == 4 && pair.a->writes == 1 && pair.b->writes == 3, "reflection or spurious deduplication");
 }
 
+void image_pixels() {
+    Com apartment;
+
+    struct Bitmap {
+        BITMAPINFOHEADER info{sizeof(BITMAPINFOHEADER), 3, 2, 1, 32, BI_RGB};
+        DWORD pixels[6]{0x112233, 0x445566, 0x778899, 0xaabbcc, 0xddeeff, 0x123456};
+    } bitmap;
+
+    auto encode = [&] { return clipboard_png({reinterpret_cast<char*>(&bitmap), sizeof(bitmap)}, true); };
+    const auto png = encode();
+    auto rgb = clipboard_dib(png);
+    check(!png.empty() && rgb.size() == sizeof(BITMAPINFOHEADER) + 24, "DIB and PNG round trip");
+    const auto* pixels = reinterpret_cast<const BYTE*>(rgb.data() + sizeof(BITMAPINFOHEADER));
+    check(pixels[0] == 0xcc && pixels[8] == 0x12 && pixels[12] == 0x33 && pixels[20] == 0x77 &&
+              clipboard_png(rgb, true) == png && clipboard_png(png + "metadata", false) == png,
+          "orientation and cleanup");
+    bitmap.info.biHeight = LONG_MIN;
+    check(encode().empty() && clipboard_dib(png.substr(0, 10)).empty(), "invalid image");
+    bitmap.info.biHeight = -4;
+    check(encode().empty(), "truncated DIB");
+}
+
+void app_updates() {
+    Pair p;
+    p.start();
+    p.viewer.request_paste(p.a->sequence());
+    until([&] { return p.b->writes == 1 && p.can_paste(p.viewer); }, "first deliberate paste");
+    check(p.b->value().text == "before consent", "first paste used stale host data");
+    p.a->busy_reads = 75;
+    p.copy_text(true, "late producer");
+    const auto pressed = p.a->sequence();
+    p.copy_text(true, "late producer");
+    check(p.viewer.paste(pressed) == ClipboardSync::Paste::ready, "late format rejected the same text");
+    p.copy_text(true, "another copy");
+    check(p.viewer.paste(pressed) == ClipboardSync::Paste::blocked, "stale press");
+    p.copy_text(false, string(shared_text_limit, 'z'));
+    ClipboardContent capture;
+    capture.image = string(chunk * 12 + 15, 'I');
+    auto writes = p.b->writes.load();
+    p.a->copy(capture);
+    p.viewer.changed();
+    until([&] { return p.b->writes > writes && p.can_paste(p.viewer); }, "chunked screenshot");
+    check(p.b->value().image == capture.image && p.b->value().text.empty(), "image bytes");
+}
+
+void paste_while_rendering() {
+    Pair pair;
+    std::atomic<bool> pending{};
+    pair.start();
+    pair.copy_text(true, "previous");
+    // Paste can arrive from the UI thread while the receiving worker is
+    // waiting to commit a newer remote text, before its sequence advances.
+    const auto prior = pair.a->sequence();
+    pair.a->before_write = [&] { pending = pair.viewer.paste(prior) == ClipboardSync::Paste::pending; };
+    pair.copy_text(false, "replacement");
+    check(pending && pair.viewer.paste(prior) == ClipboardSync::Paste::blocked,
+          "old paste escaped during remote write");
+    check(pair.can_paste(pair.viewer), "new clipboard unavailable");
+}
+
+void paste_after_failed_download() {
+    Pair pair;
+    pair.start();
+    pair.copy_text(true, "previous local copy");
+    const auto prior = pair.a->sequence();
+    pair.viewer.request_paste(prior);
+    pair.a->busy_writes = 1000;
+    pair.b->copy({"on the remote desktop"});
+    pair.host.changed();
+    until(
+        [&] { return pair.viewer.status() == ClipboardSync::Status::failed && !pair.waiting(pair.viewer); },
+        "viewer did not fail to publish", 8s);
+    check(pair.viewer.paste(prior, true) == ClipboardSync::Paste::blocked, "queued old paste escaped");
+    pair.viewer.request_paste(prior);
+    check(pair.viewer.paste(prior, true) == ClipboardSync::Paste::ready &&
+              pair.b->value().text == "on the remote desktop",
+          "fresh remote paste after failure");
+}
+
+void paste_during_download() {
+    Pair pair;
+    // Hold the viewer's acceptance, but deliver the host's file offer.
+    pair.hold = true;
+    pair.start();
+    const auto prior = pair.a->sequence();
+    pair.b->copy(documents(*pair.b));
+    pair.host.changed();
+    until([&] { return pair.sent == 1; }, "remote file offer");
+    {
+        std::lock_guard lock(pair.mutex);
+        pair.viewer.receive(std::move(pair.network.front().second));
+        pair.network.pop_front();
+    }
+    until([&] { return pair.viewer.status() == ClipboardSync::Status::receiving && pair.sent >= 2; },
+          "viewer not receiving");
+    pair.viewer.request_paste(prior);
+    until([&] { return pair.viewer.paste(prior, true) == ClipboardSync::Paste::ready; },
+          "fresh remote paste during download");
+    pair.viewer.cancel();
+    until([&] { return pair.viewer.status() == ClipboardSync::Status::failed; }, "cancel download");
+    pair.viewer.request_paste(prior);
+    check(pair.viewer.paste(prior, true) == ClipboardSync::Paste::ready && !pair.a->writes,
+          "fresh remote paste after canceled download");
+}
+
+void busy_retry() {
+    Pair pair;
+    pair.a->busy_reads = 1000;
+    pair.start();
+    pair.a->copy({"producer released clipboard"});
+    const auto seq = pair.a->sequence();
+    pair.viewer.changed();
+    until([&] { return !pair.waiting(pair.viewer); }, "locked clipboard timeout", 8s);
+    check(!pair.can_paste(pair.viewer) && !pair.b->writes, "old paste after timeout");
+    pair.a->busy_reads = 0;
+    pair.viewer.request_paste(seq);
+    until([&] { return pair.b->writes == 1 && pair.can_paste(pair.viewer); },
+          "manual retry after busy owner");
+    check(pair.b->value().text == "producer released clipboard", "wrong retry copy");
+}
+
 void ignored() {
     for (bool side : {true, false}) {
         Pair pair;
@@ -133,6 +255,71 @@ void ignored() {
         }
         check(!pair.texts && !pair.can_paste(stream), "exclusion leaked or pasted old content");
         pair.copy_text(!side, "other side after protected copies");
+    }
+}
+
+void copy_after_receipt() {
+    auto launch = [](Pair& pair, bool viewer) {
+        (viewer ? pair.left : pair.right) =
+            std::thread([&pair, viewer] { (viewer ? pair.viewer : pair.host).run(); });
+    };
+    auto queue = [](Pair& pair, bool viewer, const char* text, ClipResult result) {
+        const int before = pair.sent;
+        (viewer ? pair.a : pair.b)->copy({text}, result);
+        (viewer ? pair.viewer : pair.host).changed();
+        until([&] { return pair.sent == before + 1; }, "copy not queued");
+    };
+    { // The original failure: both copies are private.
+        Pair pair;
+        launch(pair, true);
+        queue(pair, true, "skipped", ClipResult::ignored);
+        const auto press = pair.a->sequence();
+        pair.viewer.request_paste(press);
+        pair.b->copy({"host only"}, ClipResult::ignored);
+        launch(pair, false);
+        until([&] { return pair.sent >= 2 && pair.can_paste(pair.viewer) && !pair.waiting(pair.host); },
+              "later remote-only copy lost");
+        check(!pair.can_paste(pair.host), "older revision preferred");
+        check(pair.viewer.paste(press, true) == ClipboardSync::Paste::blocked,
+              "stale key pasted a private item");
+        pair.viewer.request_paste(press);
+        check(pair.viewer.paste(press, true) == ClipboardSync::Paste::ready, "new paste was blocked");
+        check(!pair.texts && !pair.a->writes && !pair.b->writes, "private copy leaked");
+    }
+    // Several queued revisions, in both directions.
+    for (bool viewer : {true, false}) {
+        Pair pair;
+        auto& earlier = viewer ? pair.a : pair.b;
+        auto& later = viewer ? pair.b : pair.a;
+        auto& stream = viewer ? pair.host : pair.viewer;
+        launch(pair, viewer);
+        for (int i = 0; i < 3; ++i)
+            queue(pair, viewer, "never share this", ClipResult::ignored);
+        later->copy({"later copy"});
+        launch(pair, !viewer);
+        until([&] { return earlier->writes == 1 && !pair.waiting(stream); }, "later copy lost to queue");
+        check(earlier->value().text == "later copy" && !later->writes && pair.texts == 1 &&
+                  pair.can_paste(stream),
+              "wrong copy after queued packets");
+    }
+    // Host copy before arrival: a tie, viewer wins. After arrival: host wins.
+    for (bool tie : {true, false}) {
+        Pair pair;
+        if (tie)
+            pair.b->copy({"host"});
+        launch(pair, true);
+        queue(pair, true, "viewer", ClipResult::ok);
+        if (!tie)
+            pair.b->copy({"host"});
+        launch(pair, false);
+        const string winner = tie ? "viewer" : "host";
+        until(
+            [&] {
+                return !pair.waiting(pair.viewer) && !pair.waiting(pair.host) &&
+                       pair.a->value().text == winner && pair.b->value().text == winner;
+            },
+            "arrival order or tie rule");
+        check(pair.a->writes == int(!tie) && pair.b->writes == int(tie), "unexpected overwrite");
     }
 }
 
@@ -316,11 +503,15 @@ void invalid() {
     Pair pair;
     pair.start();
     auto one = documents(*pair.a);
-    for (const ClipboardContent& content : std::vector<ClipboardContent>{
-             {string(text_limit + 1, 'o')}, {string("a\0b", 3)}, {string("\xff", 1)},
-             {{}, {one.files[1], one.files[1]}}, {{}, {pair.a->dir.wstring()}},
-             {{}, {one.files[1] + L":unwanted"}}, {{}, {L"\\\\invalid.invalid\\share\\file.txt"}},
-             {{}, std::vector<wstring>(clipboard_files + 1, one.files[0])}}) {
+    for (const ClipboardContent& content :
+         std::vector<ClipboardContent>{{string(shared_text_limit + 1, 'o')},
+                                       {string("a\0b", 3)},
+                                       {string("\xff", 1)},
+                                       {{}, {one.files[1], one.files[1]}},
+                                       {{}, {pair.a->dir.wstring()}},
+                                       {{}, {one.files[1] + L":unwanted"}},
+                                       {{}, {L"\\\\invalid.invalid\\share\\file.txt"}},
+                                       {{}, std::vector<wstring>(clipboard_files + 1, one.files[0])}}) {
         int previous = pair.a->reads;
         pair.a->copy(content);
         pair.viewer.changed();
@@ -476,6 +667,13 @@ int main() {
     run("simultaneous copies", simultaneous);
     run("missed change after publish", after_write);
     run("clipboard changes immediately before publish", before_write);
+    run("Win32 DIB and PNG pixels", image_pixels);
+    run("app updates, busy producers, long text and screenshots", app_updates);
+    run("paste waits during remote text commit", paste_while_rendering);
+    run("ordered exclusions with a delayed recipient", copy_after_receipt);
+    run("paste on the host after a failed download", paste_after_failed_download);
+    run("paste on the host during and after a canceled download", paste_during_download);
+    run("retry after a producer holds the clipboard", busy_retry);
     run("late synthesized formats", synthetic_format);
     run("synthesized format during receipt", format_during_transfer);
     run("synthesized format while busy", format_while_busy);

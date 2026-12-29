@@ -37,9 +37,29 @@ void curtain_tests() {
     using namespace std::chrono_literals;
     Clock::time_point t{};
     t += 1h;
+    { // One budget across grants, temporary outages and clock restarts.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        check(!gate.tick(0, t) && !gate.advance(0, t), "no eligibility");
+        for (unsigned i = 0; i < CurtainGate::limit; ++i) {
+            auto now = t + i * 4s;
+            check(gate.tick(i + 1, now).has_value() && gate.advance(i + 1, now), "no automatic lift");
+            check(!gate.advance(i + 1, now) && !gate.tick(i + 1, now + 1s), "repeated lift");
+            gate.tick(0, now + 1s);
+        }
+        auto fallback = gate.tick(44, t + 20s);
+        check(fallback && !gate.advance(44, t + 20s) && os.presses == 3, "unattended loop");
+        check(gate.use(*fallback, 44, t + 20s), "manual retry after exhaustion");
+        gate.tick(0, t + 21s);
+        gate.reset();
+        check(gate.tick(45, t + 23s) && gate.advance(45, t + 23s), "fresh lock");
+        gate.arrived();
+        check(gate.tick(46, t + 1h) && !gate.advance(46, t + 1h), "clock came back while idle");
+    }
     { // One gesture, one press, no replay.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         check(gate.tick(7, t) == "offer-1" && !gate.tick(7, t + 1s), "one offer");
         check(gate.use("offer-1", 7, t) && os.presses == 1 && !os.down, "press");
         check(!gate.use("offer-1", 7, t) && os.presses == 1, "replay");
@@ -51,6 +71,7 @@ void curtain_tests() {
     { // Nothing is offered without eligibility or the exact curtain.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         check(!gate.tick(0, t), "ineligible");
         for (LoginSurface other : {LoginSurface{"logon", 41}, LoginSurface{"other"},
                                    LoginSurface{"foreground"}, LoginSurface{"curtain", 0}}) {
@@ -66,6 +87,7 @@ void curtain_tests() {
     { // Expiry, renewal, another session and lost permission.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         gate.tick(7, t);
         check(!gate.use("offer-1", 7, t + 30s), "expired");
         check(gate.tick(7, t + 30s) == "offer-2" && gate.tick(7, t + 60s) == "offer-3", "renew");
@@ -78,6 +100,7 @@ void curtain_tests() {
     { // The surface changes between the click and the input.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         gate.tick(7, t);
         os.on_release = [&] { os.now.pid = 42; };
         check(!gate.use("offer-1", 7, t) && !os.presses, "surface race");
@@ -85,6 +108,7 @@ void curtain_tests() {
     { // Never turn a held modifier into a shortcut or release it on behalf of its owner.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         os.clean = false;
         for (unsigned i = 0; i < CurtainGate::limit + 2; ++i, t += CurtainGate::settle) {
             const auto ticket = gate.tick(7, t).value();
@@ -98,6 +122,7 @@ void curtain_tests() {
     { // Another window of the same process cannot use a previous ticket.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         os.now.window = reinterpret_cast<HWND>(INT_PTR{1});
         gate.tick(7, t);
         os.on_release = [&] { os.now.window = reinterpret_cast<HWND>(INT_PTR{2}); };
@@ -106,6 +131,7 @@ void curtain_tests() {
     { // Refused input stays bounded. New rights start again.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         os.accepts = 0;
         for (unsigned i = 0; i < CurtainGate::limit; ++i, t += 3s)
             check(!gate.use(gate.tick(7, t).value(), 7, t) && !os.down, "refused");
@@ -115,6 +141,7 @@ void curtain_tests() {
     { // The release for a partial write still targets the same authorized window.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         gate.tick(7, t);
         os.accepts = 1;
         os.liftable = false;
@@ -132,6 +159,7 @@ void curtain_tests() {
     { // Bounded attempts until the curtain really leaves.
         FakeCurtain os;
         CurtainGate gate(os);
+        gate.arrived();
         for (unsigned i = 0; i < CurtainGate::limit; ++i, t += 3s)
             check(gate.use(gate.tick(7, t).value(), 7, t), "attempt");
         check(!gate.tick(7, t + 100s) && os.presses == CurtainGate::limit, "limit");

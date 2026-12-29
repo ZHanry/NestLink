@@ -108,9 +108,12 @@ function waitingFor(j) {
   });
 }
 
+let clockRetry;
 function cover(message) {
+  clockRetry = null;
   if (forwardedKeys.size) releaseInput();
   firstFrame = false;
+  clearPointer();
   showFrameCursor(false);
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
   const refocus = $("cover").contains(document.activeElement);
@@ -122,20 +125,13 @@ function cover(message) {
 
 // The clock runs on the user's desktop on some Windows versions. Never
 // expose that desktop, or give the browser a general input grant to it.
-const waitingForLogin = "正在等待 Windows 登录界面… 若长时间没有变化，请重新连接或在被控电脑上按键唤醒。";
+const waitingForLogin = "正在打开 Windows 登录界面…";
+// After an automatic wake, Windows may return to the clock. Only a fresh
+// physical Space pair, on this cover, can spend the single-use retry.
 function signInPrompt(current, ticket) {
-  cover("对方电脑已锁屏");
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "primary";
-  button.textContent = "显示 Windows 登录界面";
-  button.addEventListener("click", event => {
-    if (!event.isTrusted || !button.isConnected || current !== channel || !current.direct || recovering ||
-        !control || !locked || desktopState !== "locked" || inputGrant || !session) return;
-    current.tell({kind:"showLogin", ticket});
-    cover(waitingForLogin);
-  });
-  $("cover").append(button);
+  cover("按空格键继续 Windows 登录");
+  clockRetry = {current, ticket, down:false};
+  screenCanvas.focus({preventScroll:true});
 }
 
 function access() {
@@ -264,7 +260,12 @@ async function remoteData(current, data) {
       return;
     }
     if (["offer","accept","cancel","receipt"].includes(j.kind)) return transferEvent(j);
+    if (j.kind === "pointer") {
+      if (control && !locked && !desktopState && j.screen === monitor) receivePointer(j);
+      return;
+    }
     if (j.kind === "rights") {
+      clearPointer();
       current.observedIp = displayIp(j.peerIp);
       clearTimeout(proofDeadline);
       control = j.control === true;
@@ -290,7 +291,7 @@ async function remoteData(current, data) {
         lastFrame = j.first - 1;
       if (locked || desktopState) clearTransfer();
       else updateTransfer();
-      if (locked || !firstFrame) cover(!locked ? (desktopState === "console" ? "正在连接 Windows 登录界面…" : "等待画面…") :
+      if (locked || !firstFrame) cover(!locked ? (desktopState === "console" ? waitingForLogin : "等待画面…") :
         desktopState === "secure" ? "请在对方电脑完成系统确认，随后自动继续" :
         desktopState === "display" ? "暂时无法获取显示画面，正在重试" :
         desktopState === "offline" ? "对方已切换用户，等待原会话恢复" :
@@ -465,11 +466,12 @@ class RemoteVideo {
               if (!(shown & 1) && ++this.goodDeltas >= 30) this.decodeFailures = 0;
               this.hardware = Boolean(shown & 2);
               this.owner.frames++;
+              const first = !firstFrame;
               firstFrame = true;
               monitor = screen;
               lastFrame = id;
               $("cover").hidden = true;
-              showFrameCursor(Boolean(shown & 8), resized);
+              showFrameCursor(Boolean(shown & 8), first || resized);
               $("frame-status").textContent = w + " × " + h;
               this.owner.tell({kind: "seen", frame: id});
             } catch { this.repair(true); }
@@ -507,6 +509,7 @@ function closeViewer() {
   channel = host = null;
   if (waiting || checkingVideo) hideModal();
   checkingVideo = null;
+  clearPointer();
   showFrameCursor(false);
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $("viewer").hidden = true;
@@ -531,20 +534,92 @@ function input(kind, args = {}, repeat = false) {
 }
 // Only hide the local pointer over pixels that contain the remote pointer.
 // Changing permissions alone does not change the last picture on screen.
-let frameCursor = false, pointerPosition;
+let frameCursor = false, pointerPosition, cursorStyle = "", cursorBlob, cursorImage, cursorGeneration = 0;
+const systemCursors = ["default", "text", "pointer", "wait", "progress", "crosshair",
+  "ns-resize", "ew-resize", "nwse-resize", "nesw-resize", "move", "not-allowed", "help", "default"];
 function updateCursor() {
-  const hide = frameCursor && pointerPosition && point(pointerPosition, true);
-  screenCanvas.style.cursor = hide ? "none" : "";
+  const inside = pointerPosition && point(pointerPosition, true);
+  const custom = inside || (pointerPosition && screenCanvas.hasPointerCapture(pointerPosition.pointerId));
+  screenCanvas.style.cursor = frameCursor && inside ? "none" : custom && control && !locked && firstFrame ? cursorStyle : "";
 }
-function showFrameCursor(embedded, resized = false) {
-  if (embedded === frameCursor && !resized) return;
+function clearPointer(style = "") {
+  ++cursorGeneration;
+  cursorStyle = style;
+  updateCursor();
+  if (cursorBlob) URL.revokeObjectURL(cursorBlob);
+  cursorBlob = cursorImage = null;
+}
+// Decode only the application's bounded BGRA run lengths. Never accept a URL,
+// cursor file or CSS from a peer. The resulting PNG is created in this tab.
+function pointerPixels({w,h,x,y,scale,dpi,span,data}) {
+  if (![w,h,x,y,scale,dpi,span].every(Number.isInteger) || w < 1 || h < 1 || w > 128 || h > 128 ||
+      x < 0 || y < 0 || x >= w || y >= h || scale < 1 || scale > 64 || (scale & (scale-1)) ||
+      dpi < 96 || dpi > 960 || span < 1 || span > 32768 || typeof data !== "string" ||
+      data.length > 15020) return;
+  let bytes;
+  try { bytes = atob(data); } catch { return; }
+  if (bytes.length > 11264) return;
+  const image = new ImageData(w,h);
+  let transparent = true, at = 0;
+  for (let i = 0; i < bytes.length;) {
+    const token = bytes.charCodeAt(i++), repeat = token >= 128;
+    const n = repeat ? token - 126 : token + 1;
+    const length = repeat ? 4 : n * 4;
+    if (i + length > bytes.length || at + n * 4 > image.data.length) return;
+    for (let pixel = 0; pixel < n; ++pixel) {
+      const offset = repeat ? i : i + pixel * 4;
+      for (const component of [2,1,0,3]) image.data[at++] = bytes.charCodeAt(offset + component);
+      if (image.data[at-1]) transparent = false;
+    }
+    i += length;
+  }
+  if (at === image.data.length && !transparent) return image;
+}
+function receivePointer(message) {
+  const {shape,w,h,x,y,dpi,scale} = message;
+  if (!Number.isInteger(shape)) return;
+  if (shape >= 0 && shape < systemCursors.length) return clearPointer(systemCursors[shape]);
+  if (shape === -1) return clearPointer("crosshair");
+  if (shape !== -2) return;
+  // A repeat can cross an asynchronous encode of another shape. Keep the
+  // decoded image and invalidate any newer, unfinished canvas callback.
+  if (cursorImage && cursorImage.w === w && cursorImage.h === h &&
+      cursorImage.x === x && cursorImage.y === y && cursorImage.dpi === dpi &&
+      cursorImage.scale === scale && cursorImage.data === message.data) {
+    ++cursorGeneration;
+    return;
+  }
+  const image = pointerPixels(message);
+  if (!image) return;
+  const source = document.createElement("canvas");
+  source.width = w;
+  source.height = h;
+  source.getContext("2d").putImageData(image,0,0);
+  const edge = Math.max(w,h);
+  const ratio = Math.min(128 / edge, Math.max(scale * 96 / dpi, Math.min(scale, 32 / edge)));
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(w * ratio));
+  out.height = Math.max(1, Math.round(h * ratio));
+  out.getContext("2d").drawImage(source,0,0,out.width,out.height);
+  const revision = ++cursorGeneration;
+  out.toBlob(blob => {
+    if (!blob || revision !== cursorGeneration || !control || locked || desktopState || recovering) return;
+    const hot = (pos, n, length) => Math.min(length-1, Math.floor((pos+.5)*length/n));
+    const url = URL.createObjectURL(blob);
+    clearPointer(`url("${url}") ${hot(x,w,out.width)} ${hot(y,h,out.height)}, default`);
+    cursorBlob = url;
+    cursorImage = {w,h,x,y,dpi,scale,data:message.data};
+  });
+}
+function showFrameCursor(embedded, refresh = false) {
+  if (embedded === frameCursor && !refresh) return;
   frameCursor = embedded;
   updateCursor();
 }
 function trackPointer(event) {
   if (!event.isPrimary || event.pointerType === "touch") return;
   pointerPosition = event.type === "pointerleave" ? null : event;
-  if (frameCursor) updateCursor();
+  if (frameCursor || cursorStyle) updateCursor();
 }
 for (const type of ["pointerenter", "pointermove", "pointerleave"])
   screenCanvas.addEventListener(type, trackPointer);
@@ -593,10 +668,21 @@ screenCanvas.addEventListener("wheel", (event) => {
 for (const type of ["keydown", "keyup"]) screenCanvas.addEventListener(type, (event) => {
   if (event.key === "F11" || (event.key === "Escape" && document.fullscreenElement)) return;
   event.preventDefault();
+  if (event.key === " " && clockRetry && locked) {
+    if (event.isTrusted && !event.repeat && type === "keydown") clockRetry.down = true;
+    if (type === "keyup" && event.isTrusted && clockRetry.down && clockRetry.current === channel &&
+        channel.direct && control && !recovering && desktopState === "locked" && !inputGrant &&
+        host?.temporary === false && host.user === state.user && session) {
+      channel.tell({kind:"showLogin", ticket:clockRetry.ticket});
+      cover(waitingForLogin);
+    }
+    return;
+  }
   if (event.keyCode >= 8 && event.keyCode <= 254)
     input("key", { key: event.keyCode, down: type === "keydown", extended: event.location === 2 }, event.repeat);
 });
 function releaseInput() {
+  if (clockRetry) clockRetry.down = false;
   forwardedKeys.clear();
   cancelAnimationFrame(moveHandle);
   moveHandle = 0;

@@ -66,6 +66,7 @@ void Window::fold_strip(bool folded) {
     if (!strip || folded == strip_folded)
         return;
     // No press survives a mode change. The tab has no End to keep.
+    strip_metrics.close();
     strip_folded = folded;
     strip_hover = strip_down = StripAction::none;
     if (strip && GetCapture() == strip)
@@ -87,6 +88,10 @@ void Window::reveal_strip() {
 }
 
 void Window::show_strip(bool on) {
+    strip_metrics.close();
+    strip_local = strip_controller = false;
+    strip_local_until = strip_notice = {};
+    strip_activity = {};
     strip_hover = strip_down = StripAction::none;
     strip_folded = strip_toggled = false;
     strip_control = runtime.controlling;
@@ -108,7 +113,27 @@ void Window::show_strip(bool on) {
     ShowWindow(strip, SW_SHOWNOACTIVATE);
 }
 
-void Window::strip_button(StripAction hit, UINT message, bool local) {
+void Window::strip_button(StripAction hit, UINT message, bool local, bool controller) {
+    // Local presses always take precedence. A click from the other endpoint
+    // cannot complete or replace a local grant, revoke or End press.
+    const auto now = Clock::now();
+    if (!local && strip_down != StripAction::none && strip_local)
+        return;
+    if (local)
+        strip_local_until = now + 3s;
+    if (controller &&
+        (now < strip_local_until || !runtime.controlling || runtime.call != CallState::hosting))
+        return;
+    if (controller && hit == StripAction::permission) {
+        strip_notice = now + 2s;
+        InvalidateRect(strip, nullptr, FALSE);
+    }
+    auto remote_tool = [&] {
+        return controller &&
+               (hit == StripAction::quality ||
+                (hit == StripAction::share && !runtime.web_peer && runtime.transfer_label() != L"待接收") ||
+                (hit == StripAction::fold && (strip_folded || runtime.transfer_label() != L"待接收")));
+    };
     // Never dispatch an action left over from the open card.
     if (strip_folded && hit != StripAction::fold)
         hit = StripAction::none;
@@ -142,20 +167,24 @@ void Window::strip_button(StripAction hit, UINT message, bool local) {
         // A second press can end or revoke. It cannot re-grant control
         // after a revoke, toggle the arrow twice or open another menu.
         const bool fresh = message == WM_LBUTTONDOWN && !dismissing && ready;
-        const bool allowed = hit == StripAction::finish || (local && (revoking || fresh));
+        const bool allowed =
+            hit == StripAction::finish || (local && (revoking || fresh)) || (fresh && remote_tool());
+        strip_local = local;
+        strip_controller = controller;
         strip_down = allowed ? hit : StripAction::none;
         if (strip_down != StripAction::none)
             SetCapture(strip);
         return;
     }
+    const bool same = strip_local == local && strip_controller == controller;
     const auto initial = std::exchange(strip_down, StripAction::none);
     if (strip && GetCapture() == strip)
         ReleaseCapture();
-    if (hit == StripAction::none || initial != hit || stale())
+    if (!same || hit == StripAction::none || initial != hit || stale())
         return;
     if (hit == StripAction::finish)
         runtime.end();
-    else if (!local)
+    else if (!local && !remote_tool())
         return;
     else if (hit == StripAction::fold) {
         strip_toggled = true;
@@ -166,12 +195,26 @@ void Window::strip_button(StripAction hit, UINT message, bool local) {
         if (strip && strip_control != runtime.controlling)
             update_viewer();
     } else if (hit == StripAction::share) {
+        strip_metrics.close();
+        if (controller) {
+            runtime.request_files();
+            return;
+        }
         const auto owner = strip;
         runtime.share_menu(owner);
         if (strip == owner)
             strip_menu_closed = GetTickCount();
-    } else if (hit == StripAction::quality)
-        command("quality");
+    } else if (hit == StripAction::quality && strip) {
+        if (strip_metrics.is_open())
+            strip_metrics.close();
+        else {
+            MONITORINFO monitor{sizeof(monitor)};
+            RECT card{};
+            if (GetMonitorInfoW(MonitorFromWindow(strip, MONITOR_DEFAULTTONEAREST), &monitor) &&
+                GetWindowRect(strip, &card))
+                strip_metrics.open(strip, card, monitor.rcWork, [this] { return signal(); });
+        }
+    }
     invalidate();
 }
 
@@ -199,10 +242,16 @@ void Window::paint_strip(HDC dc, RECT bounds, UINT dpi) {
         c.icon(Icon::monitor, 20, 21, 20, purple);
         c.text(layout.peer, wide(runtime.peer), 15, ink, true);
         c.circle(61.5f, 42.5f, 3.5f, recovering ? amber : runtime.controlling ? red : green);
+        const auto activity = runtime.file_activity();
         c.text(layout.status,
-               recovering            ? L"等待重连"
-               : runtime.controlling ? L"受控中"
-                                     : L"仅查看",
+               recovering                            ? L"等待重连"
+               : Clock::now() < strip_notice         ? L"请在本机操作"
+               : activity == FileActivity::listing   ? L"受控中 · 正在浏览下载"
+               : activity == FileActivity::sending   ? L"受控中 · 正在发送文件"
+               : activity == FileActivity::receiving ? L"受控中 · 正在接收文件"
+               : !runtime.controlling                ? L"仅查看"
+               : runtime.administrator               ? L"受控中 · 管理员"
+                                                     : L"受控中",
                12, mid);
     }
 
@@ -217,8 +266,10 @@ void Window::paint_strip(HDC dc, RECT bounds, UINT dpi) {
     const bool offer = transfer == L"待接收";
     const Color solid = strip_hover == StripAction::share ? purple_dark : purple;
     c.rect(layout.share, offer ? solid : fill(StripAction::share), 7);
-    c.text(layout.share, transfer == L"传递" ? L"传输" : transfer, 13, offer ? white : ink, true,
-           Align::center);
+    c.text(layout.share,
+           (transfer == L"传递" || transfer == L"剪贴板开" || transfer == L"剪贴板关") ? L"文件传输"
+                                                                                       : transfer,
+           13, offer ? white : ink, true, Align::center);
 
     c.rect(layout.finish, strip_hover == StripAction::finish ? 0xb02c46 : red, 7);
     c.text(layout.finish, L"结束远控", 13, white, true, Align::center);
@@ -244,6 +295,7 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DISPLAYCHANGE:
         case WM_SETTINGCHANGE:
         case WM_DPICHANGED:
+            self->strip_metrics.close();
             self->place_strip(wnd, msg == WM_DPICHANGED ? HIWORD(wp) : dpi);
             return 0;
         case WM_CLOSE:
@@ -264,7 +316,8 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             const StripLayout layout(r.right * 96.f / dpi, r.bottom * 96.f / dpi, self->strip_folded);
             const auto hit = layout.hit(GET_X_LPARAM(lp) * 96.f / dpi, GET_Y_LPARAM(lp) * 96.f / dpi);
             if (msg != WM_MOUSEMOVE) {
-                self->strip_button(hit, msg, local_input());
+                const bool local = local_input();
+                self->strip_button(hit, msg, local, !local && self->runtime.card_control());
                 return 0;
             }
             if (self->strip_hover != hit) {

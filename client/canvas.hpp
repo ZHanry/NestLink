@@ -80,7 +80,7 @@ public:
     bool begin_video(HWND window, const RECT& bounds, float dpi, const RECT& content, unsigned width,
                      unsigned height, const BYTE* pixels);
     void reset_target();
-    void end();
+    bool end();
     void push(Box b);
     void pop();
     void rect(Box b, Color c, float radius = 0, float alpha = 1);

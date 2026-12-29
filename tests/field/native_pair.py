@@ -22,7 +22,8 @@ DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion
 MOTION = {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
           "motion-switch", "motion-5ms-rates", "motion-5ms-levels-4k", "motion-5ms-repair",
           "motion-5ms-repair-p", "motion-5ms-busy", "motion-5ms-slow", "motion-5ms-cut",
-          "motion-5ms-files", "motion-long-4k"}
+          "motion-5ms-files", "motion-long-4k", "motion-15ms-detail",
+          "motion-15ms-still", "motion-15ms-caret", "motion-15ms-detail-4k"}
 WAN_LOSS = {"wan-loss", "wan-stall"}
 SWAP = {"swap", "swap-busy"}
 WLAN_DNS = {"dns-zero": 0, "dns-three": 3000, "dns-six": 6000, "dns-wlan": 8300, "dns-full": 10800}
@@ -80,6 +81,8 @@ class NativeLab(SequenceLab):
         self.measured_asks = 0
         if case.startswith("motion-5ms"):
             self.peer_delay, self.drop_every, media = .0025, 0, True
+        if case.startswith("motion-15ms"):
+            self.peer_delay, self.drop_every, media = .0075, 0, True
         self.blocked = {}
         self.pending = []
         self.paced = {}
@@ -429,12 +432,15 @@ class NativeLab(SequenceLab):
         if self.proxy:
             env["NESTLINK_FIXTURE_PROXY"] = str(self.proxy.server_address[1])
         before = {}
+        detail_size = None
         with subprocess.Popen([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace", env=env) as child:
             timeout = threading.Timer(245, child.kill)
             timeout.start()
             try:
                 for line in child.stdout:
+                    if line.startswith("detail ") and " keys=" in line:
+                        detail_size = line.split()[1]
                     if line.strip() in {"CUT", "RESUME", "OUTAGE"}:
                         before = self.tx.copy()
                         self.cut = line.strip() != "RESUME"
@@ -457,6 +463,9 @@ class NativeLab(SequenceLab):
         if status and self.allocations:
             print("NAT allocation history (order, binding, site)", self.allocations, flush=True)
         assert status == 0
+        if self.case.startswith("motion-15ms"):
+            expected = "3840x2160" if self.case.endswith("-4k") else "2560x1440"
+            assert detail_size == expected, "missing detail measurement: rebuild native_motion_test"
         if self.case not in {"ordinary", "standard", "assist-denied"} | DAMAGED:
             assert self.normal == {LOCAL, "127.0.0.2"}
         if self.case in NO_EXTRA:

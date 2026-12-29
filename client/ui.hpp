@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime.hpp"
 #include "viewer.hpp"
+#include "file_window.hpp"
 #include <commctrl.h>
 
 namespace nl::win {
@@ -57,13 +58,15 @@ class Window {
 
     StripAction strip_down{}, strip_hover{};
     bool strip_folded{}, strip_control{}, strip_toggled{};
-    Clock::time_point grant_ready{};
+    bool strip_local{}, strip_controller{};
+    Clock::time_point grant_ready{}, strip_local_until{}, strip_notice{};
+    FileActivity strip_activity{};
     std::optional<DWORD> strip_menu_closed;
     static RECT strip_bounds(RECT work, UINT dpi, bool folded);
     void place_strip(HWND wnd, UINT dpi);
     void fold_strip(bool folded);
     void reveal_strip();
-    void strip_button(StripAction hit, UINT message, bool local);
+    void strip_button(StripAction hit, UINT message, bool local, bool controller = false);
     void paint_strip(HDC dc, RECT bounds, UINT dpi);
     Json history = Json::array();
     bool history_more{};
@@ -76,6 +79,10 @@ class Window {
     HINSTANCE instance{};
     Runtime runtime;
     Viewer viewer;
+    FileWindow file_window;
+    bool open_files(std::vector<wstring> paths = {});
+    SignalPopup strip_metrics;
+    SignalView signal() const;
     Canvas canvas;
     HFONT font{};
     std::array<HWND, 3> edits{};
@@ -155,6 +162,7 @@ class Window {
     static LRESULT CALLBACK strip_proc(HWND, UINT, WPARAM, LPARAM);
 
 public:
+    bool translate(MSG& message) { return file_window.translate(message); }
     bool can_hide() const { return tray_present && runtime.signed_in(); }
 
     HWND create(HINSTANCE app, bool preview = false);

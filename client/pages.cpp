@@ -529,9 +529,7 @@ void Window::draw_modal() {
             auto user = wide(runtime.profile.user);
             canvas.text({x + 30, y + 70, w - 60, 25}, user, 16, ink, true);
             canvas.text({x + 30, y + 99, w - 60, 24}, wide(runtime.profile.address), 13, muted);
-            button({x + 30, y + 144, w - 60, 42}, "console", L"打开网页控制台", Style::quiet, Icon::globe);
-            canvas.text({x + 30, y + 189, w - 60, 26}, L"在控制台修改密码、管理设备和登录权限。", 12.5f,
-                        muted);
+            button({x + 30, y + 126, w - 60, 40}, "console", L"打开网页控制台", Style::quiet, Icon::globe);
             auto row = [&](float offset, const string& key, Icon icon, wstring_view label) {
                 Box area{x + 30, y + offset, w - 60, 44};
                 const bool over = hover == key || pressed == key;
@@ -544,19 +542,25 @@ void Window::draw_modal() {
                 return area;
             };
             auto startup = !testing && starts_at_login();
-            const auto boot = row(226, "startup", Icon::power, L"随 Windows 登录启动");
+            const auto boot = row(176, "startup", Icon::power, L"随 Windows 登录启动");
             switch_track(canvas, {boot.right() - 8 - 42, boot.y + 10, 42, 24}, startup);
             const auto& policy = runtime.profile.ice_policy;
             auto mode = policy == "system"           ? L"跟随系统路由"
                         : policy != "auto"           ? L"指定网卡"
                         : runtime.profile.paired_udp ? L"智能直连（推荐）"
                                                      : L"智能直连 · 仅常规探测";
-            const auto link = row(276, "connection", Icon::network, L"直连设置");
+            const auto link = row(222, "connection", Icon::network, L"直连设置");
             canvas.text({link.x + 140, link.y, link.w - 170, link.h}, mode, 13, purple, true, Align::right);
             canvas.icon(Icon::chevron, link.right() - 22, link.y + 14, 16, purple);
-            const auto share = row(324, "share_clipboard", Icon::copy, L"共享剪贴板");
+            const auto share = row(268, "share_clipboard", Icon::copy, L"共享剪贴板");
             switch_track(canvas, {share.right() - 50, share.y + 10, 42, 24}, runtime.profile.share_clipboard);
-            canvas.text({x + 30, y + 368, w - 60, 24}, L"同账号 Windows 获准操作后，双向同步新复制的文字和文件。", 12.5f, muted);
+            const auto folders = row(314, "share_downloads", Icon::box, L"开放“下载”文件夹");
+            switch_track(canvas, {folders.right() - 50, folders.y + 10, 42, 24},
+                         runtime.profile.share_downloads);
+            canvas.text({x + 30, y + 362, w - 60, 28},
+                        runtime.administrator ? L"管理员模式下暂停目录访问，仍可手动传输文件。"
+                                              : L"仅同账号 Windows 获准操作后可共享剪贴板和访问文件。",
+                        12.5f, muted);
             canvas.rect({x + 30, y + 401, w - 60, 1}, palette::line);
             canvas.text({x + 30, y + 418, 252, 40}, build_label(), 12.5f, muted);
             button({x + w - 148, y + 420, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);

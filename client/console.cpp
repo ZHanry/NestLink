@@ -175,8 +175,8 @@ bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) 
     const auto current = stage.load();
     if (current == ConsoleStage::probing) {
         // Win+L can leave LockApp on the locked user desktop for minutes.
-        // No worker is needed there. Let Runtime present its one-shot
-        // action without depending on an inactive Winlogon desktop.
+        // No worker is needed there. The host can advance the verified
+        // clock without depending on an inactive Winlogon desktop.
         if (!data.pipe && default_input_desktop()) {
             last_probe = "desktop";
             return false;

@@ -1732,9 +1732,9 @@ Channel::Delivery Channel::write(string_view data, bool required, int round) {
     // or handing any fragment to SCTP. Never retry a partial transmission.
     constexpr size_t media_limit = link_queue_bytes - link_queue_bytes / 8;
     static_assert(max_frame <= media_limit);
-    const auto limit = !required && data.front() == 'C' ? link_queue_bytes / 8
-                       : video || !required             ? media_limit
-                                                        : link_queue_bytes;
+    const auto limit = !required && (data.front() == 'C' || data.front() == 'F') ? link_queue_bytes / 8
+                       : video || !required                                      ? media_limit
+                                                                                 : link_queue_bytes;
     auto backlog = rtcGetBufferedAmount(dc);
 #ifdef NL_DIRECT_LOOPBACK
     if (GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))

@@ -2,7 +2,8 @@
 #include "clipboard_cache.hpp"
 
 namespace nl::win {
-void Runtime::init(HWND owner, std::shared_ptr<ClipboardPort> port) {
+void Runtime::init(HWND owner, std::shared_ptr<ClipboardPort> port, wstring downloads) {
+    download_path = std::move(downloads);
     clipboard = std::move(port);
     if (clipboard)
         tasks.start([source = clipboard] {

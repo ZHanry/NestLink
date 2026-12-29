@@ -23,7 +23,7 @@ class CurtainGate {
     uint64_t scope{};
     string offer;
     Clock::time_point expires{}, quiet{};
-    unsigned presses{};
+    unsigned presses{}, automatic{limit}, manual{};
     bool owed{};
 
     void lift() {
@@ -47,23 +47,42 @@ public:
     explicit CurtainGate(CurtainPort& target)
         : port(target) {}
 
-    // A value must be sent to the viewer; an empty one withdraws the button.
+    // A grant refresh or a temporary route loss must not keep waking an
+    // unattended machine. Only a real unlock or a new call resets this.
+    void reset() { automatic = limit; }
+
+    void arrived() { automatic = 0; }
+
+    // Keep a single-use fallback only for a clock that returns after
+    // sign-in or remains visible after the automatic attempts.
+    bool automatic_pending() const { return automatic != 0; }
+
+    bool advance(uint64_t current, Clock::time_point now) {
+        if (!automatic || offer.empty() || !current || current != scope || now >= expires)
+            return false;
+        const auto ticket = offer;
+        const auto before = presses;
+        use(ticket, current, now);
+        if (presses > before)
+            --automatic;
+        return true;
+    }
+
     std::optional<string> tick(uint64_t current, Clock::time_point now) {
+        lift();
         if (!current || current != scope) {
-            owed = false;
-            presses = 0;
+            presses = manual = 0;
             if (!current)
                 return withdraw();
         }
-        lift();
         const auto seen = port.surface();
         if (!seen.valid() || seen.kind != "curtain") {
-            presses = 0;
+            presses = manual = 0;
             return withdraw();
         }
         if (!offer.empty() && seen == bound && current == scope && now < expires)
             return std::nullopt;
-        if (owed || now < quiet || presses >= limit)
+        if (owed || now < quiet || manual >= limit)
             return withdraw();
         bound = seen;
         scope = current;
@@ -83,6 +102,8 @@ public:
         quiet = now + settle;
         if (!port.idle() || port.surface() != bound)
             return false;
+        if (!automatic)
+            ++manual;
         ++presses;
         const auto sent = port.press();
         owed = sent == 1;

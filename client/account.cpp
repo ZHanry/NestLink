@@ -186,6 +186,7 @@ Profile Profile::device(const string& url, const string& account) {
     profile.device_key = str(record, "proof");
     profile.id = str(record, "id");
     profile.allow = flag(record, "allow");
+    profile.share_downloads = !record.contains("shareDownloads") || flag(record, "shareDownloads");
     profile.share_clipboard = !record.contains("shareClipboard") || flag(record, "shareClipboard");
     profile.load_routes(record);
     const auto routes = protected_read((device_value(profile.address, account) + L"-Routes").c_str());
@@ -250,6 +251,7 @@ bool Profile::save() const {
                                                                    {"stunServer", stun_server},
                                                                    {"smartDirect", paired_udp},
                                                                    {"shareClipboard", share_clipboard},
+                                                                   {"shareDownloads", share_downloads},
                                                                    {"tunnels", tunnels}}))
             return false;
         if (remember)

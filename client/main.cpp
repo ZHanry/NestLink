@@ -21,29 +21,29 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
          wstring_view(args[1]) == L"--remove-service"))
         return installed() && elevated() ? service_setup(args[1]) : 1;
     bool startup = count == 2 && wstring_view(args[1]) == L"--tray";
-    const bool relaunched = count == 2 && wstring_view(args[1]) == L"--elevated";
-    if (count != 1 && !startup && !relaunched)
+    if (count != 1 && !startup)
         return 1;
-    // Ask Windows once, only on interactive launch from the protected installation.
-    // A cancelled prompt keeps this process and its own per-user DPAPI profile.
-    if (count == 1 && installed() && !elevated() && !FindWindowW(window_class, nullptr)) {
-        auto path = executable();
-        SHELLEXECUTEINFOW launch{sizeof(launch)};
-        launch.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-        launch.lpVerb = L"runas";
-        launch.lpFile = path.c_str();
-        launch.lpParameters = L"--elevated";
-        launch.nShow = SW_SHOWNORMAL;
-        if (ShellExecuteExW(&launch))
-            return 0;
-    }
+
+    // Explorer and the drop target need the same integrity level. Explicit
+    // administrator launches are still supported by Windows.
+    struct Ole {
+        HRESULT result{OleInitialize(nullptr)};
+
+        ~Ole() {
+            if (SUCCEEDED(result))
+                OleUninitialize();
+        }
+    } ole;
     Handle single(CreateMutexW(nullptr, FALSE, LR"(Local\NestLink.Native.Desktop)"));
     if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (auto window = FindWindowW(window_class, nullptr); window && !startup)
-            PostMessageW(window, bring_message, 0, 0);
+        if (auto window = FindWindowW(window_class, nullptr); window && !startup) {
+            if (!PostMessageW(window, bring_message, 0, 0) || elevated())
+                MessageBoxW(nullptr, L"NestLink 已在运行。切换权限前，请先从托盘退出，再重新启动。",
+                            L"NestLink", MB_OK | MB_ICONINFORMATION);
+        }
         return 0;
     }
-    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
     InitCommonControlsEx(&controls);
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa))
@@ -59,6 +59,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
     UpdateWindow(window);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (app.translate(msg))
+            continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

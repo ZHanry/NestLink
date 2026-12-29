@@ -8,6 +8,7 @@ struct ScreenTest {
     Window app;
     std::filesystem::path out;
     Picture example;
+    bool isolated{};
 
     void preview(const char* name, const BITMAPINFO& info, const void* pixels) const {
         if (out.empty())
@@ -22,6 +23,95 @@ struct ScreenTest {
         image.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
         image.write(static_cast<const char*>(pixels), bytes);
         check(image.good(), "preview");
+    }
+
+    void file_manager() {
+        // Only create visible native children on the private preview desktop.
+        if (!isolated)
+            return;
+        FileWindow f;
+        auto fixture = std::make_shared<FileSession>(
+            false, "1122334411223344", L"", [](string_view) { return true; }, [] { return true; });
+        check(f.open(app.window, fixture, L"Studio-PC", L"Office-PC", L"", false), "file window");
+        auto local = std::make_shared<FileListing>();
+        local->path = LR"(C:\Users\Demo\Downloads)";
+        SYSTEMTIME time{2026, 12, 0, 29, 6, 30};
+        FILETIME modified{};
+        SystemTimeToFileTime(&time, &modified);
+        auto ticks = uint64_t(modified.dwHighDateTime) << 32 | modified.dwLowDateTime;
+        local->rows = {{L"项目资料", true, 0, ticks},
+                       {L"年度汇总.xlsx", false, 83000, ticks},
+                       {L"会议纪要.docx", false, 528000, ticks},
+                       {L"示例图片.png", false, 2289000, ticks}};
+        auto remote = std::make_shared<FileListing>();
+        remote->rows = {{L"设计稿", true, 0, ticks},
+                        {L"报价单.pdf", false, 218170, ticks},
+                        {L"文档.zip", false, 1880000, ticks}};
+        f.state.panes[0] = local;
+        f.state.panes[1] = remote;
+        f.state.jobs = {
+            {"1", false, local->path, L"", L"示例图片.png", {}, 2289000, FileStatus::running, 63},
+            {"2", true, L"", local->path, L"报价单.pdf", {}, 218170, FileStatus::done, 100}};
+        f.update(true);
+        auto left = f.panes[0].list, right = f.panes[1].list;
+        check(ListView_GetItemCount(left) == 4 && ListView_GetItemCount(right) == 3 &&
+                  ListView_GetItemCount(f.queue) == 2,
+              "dual listings and queue");
+        ListView_SetCheckState(left, 1, TRUE);
+        ListView_SetCheckState(right, 2, TRUE);
+        check(f.panes[0].checked == 1 && f.panes[1].checked == 1 &&
+                  IsWindowEnabled(GetDlgItem(f.window, FileWindow::upload)) &&
+                  IsWindowEnabled(GetDlgItem(f.window, FileWindow::download)),
+              "file selection");
+        auto render_files = [&](const char* label, int w, int h, UINT dpi) {
+            RECT bounds{0, 0, MulDiv(w, dpi, 96), MulDiv(h, dpi, 96)};
+            AdjustWindowRectExForDpi(&bounds, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(f.window));
+            SetWindowPos(f.window, nullptr, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top,
+                         SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+            f.scale(dpi);
+            GetClientRect(f.window, &bounds);
+            check(f.panes[0].bounds.right() + 10 < f.panes[1].bounds.x &&
+                      f.panes[1].bounds.bottom() < f.queue_top,
+                  "pane layout");
+            const auto dc = CreateCompatibleDC(nullptr);
+            BITMAPINFO info{};
+            info.bmiHeader = {sizeof(BITMAPINFOHEADER), bounds.right, -bounds.bottom, 1, 32, BI_RGB};
+            void* pixels{};
+            auto surface = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+            auto previous = SelectObject(dc, surface);
+            RedrawWindow(f.window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+            f.paint(dc);
+            for (HWND child = GetWindow(f.window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                if (!IsWindowVisible(child))
+                    continue;
+                RECT r{};
+                GetWindowRect(child, &r);
+                MapWindowPoints(nullptr, f.window, reinterpret_cast<POINT*>(&r), 2);
+                auto saved = SaveDC(dc);
+                SetViewportOrgEx(dc, r.left, r.top, nullptr);
+                IntersectClipRect(dc, 0, 0, r.right - r.left, r.bottom - r.top);
+                SendMessageW(child, WM_PRINT, reinterpret_cast<WPARAM>(dc),
+                             PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
+                RestoreDC(dc, saved);
+            }
+            GdiFlush();
+            preview(label, info, pixels);
+            SelectObject(dc, previous);
+            DeleteObject(surface);
+            DeleteDC(dc);
+        };
+        render_files("files", 964, 620, GetDpiForWindow(f.window));
+        render_files("files-small", 820, 520, 96);
+        render_files("files-large", 964, 620, 144);
+        render_files("files-200", 820, 520, 192);
+        f.command(FileWindow::upload);
+        check(!f.panes[0].checked && f.panes[1].checked == 1, "independent pane checks");
+        remote->error = L"目录不可用";
+        check(!f.add_files({LR"(C:\Demo\Report.pdf)"}) && f.warning == L"请先打开可用的接收目录",
+              "destination error");
+        f.close();
+        check(!f.window && fixture->alive(), "closing files kept queue");
+        fixture->stop();
     }
 
     void viewer_layout() {
@@ -50,6 +140,37 @@ struct ScreenTest {
         v.name = L"Office-PC";
         v.sync(false, false, false, L"直连失败", 0, 1, L"传递", "negotiating", "failed");
         draw("viewer-retry");
+        auto protected_header = [&] {
+            RECT surface{0, 0, w, h};
+            RECT band{0, 0, w, v.header};
+            check(v.header && v.bar_pixels == v.header, "missing toolbar composition");
+            auto marker = CreateSolidBrush(RGB(255, 0, 255));
+            FillRect(dc, &band, marker);
+            DeleteObject(marker);
+            v.backdrop(dc, surface);
+            GdiFlush();
+            auto data = static_cast<const DWORD*>(pixels);
+            check(std::all_of(data, data + size_t(w) * v.header,
+                              [](DWORD p) { return (p & 0xffffff) == 0xff00ff; }),
+                  "software update overwrote toolbar before presentation");
+            v.paint(dc);
+        };
+        protected_header();
+        for (auto phase : {"checking", "retry", "checking", "direct", "failed"}) {
+            v.sync(false, false, false, L"连接中", 0, 1, L"传递", "negotiating", phase);
+            v.paint(dc);
+            protected_header();
+        }
+        ValidateRect(v.window, nullptr);
+        v.sync(false, false, false, L"新的路径诊断", 0, 1, L"传递", "negotiating", "failed");
+        check(!GetUpdateRect(v.window, nullptr, FALSE), "redundant connection refresh");
+        draw("viewer-waiting");
+        v.hovered = Viewer::Tool::stop;
+        v.handle(WM_MOUSELEAVE, 0, 0);
+        check(v.hovered == Viewer::Tool::stop, "late client leave");
+        v.handle(WM_NCMOUSELEAVE, 0, 0);
+        check(v.hovered == Viewer::Tool::none, "caption leave");
+        v.paint(dc);
         string action;
         Json sent;
         v.input = [&](Json event) {
@@ -69,6 +190,7 @@ struct ScreenTest {
         v.connected = Clock::now() - 70s;
         v.handle(WM_TIMER, 1, 0);
         draw("viewer-connected");
+        protected_header();
         check(v.elapsed == 70 && v.header == MulDiv(38, dpi, 96), "single caption and timer");
         auto hit = [&](Box box) {
             POINT p{LONG((box.x + box.w / 2) * dpi / 96), LONG((box.y + box.h / 2) * dpi / 96)};
@@ -93,8 +215,48 @@ struct ScreenTest {
         v.menu_choice(GetMenuItemID(GetSubMenu(menu, 2), 0));
         check(action == "video" && number(sent, "fps") == 30 && number(sent, "mbps") == v.mbps, "rate");
         DestroyMenu(menu);
+        action.clear();
+        int reads = 0;
+        v.set_metrics([&] {
+            ++reads;
+            SignalView view;
+            view.latency = L"15 ms";
+            view.fps = L"4 FPS";
+            view.delay = L"27 ms";
+            view.loss = L"0%";
+            view.throughput = L"16 Kbps";
+            view.jitter = L"4 ms";
+            view.route = L"智能直连 · 增强路径";
+            view.viewer = L"192.0.2.1";
+            view.host = L"192.0.2.2";
+            view.encoder = L"H.265 硬件编码 / Media Foundation";
+            view.capture = L"DXGI 桌面复制";
+            view.resolution = L"2560 × 1440 · 原画 30M";
+            return view;
+        });
         click(v.tools.quality);
-        check(action == "quality", "quality click");
+        check(v.metrics.is_open() && reads == 1 && action.empty(), "quality must stay inside viewer");
+        check(GetWindow(v.metrics.window, GW_OWNER) == v.window &&
+                  GetForegroundWindow() != v.metrics.window &&
+                  SendMessageW(v.metrics.window, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE,
+              "signal popup stole input");
+        SendMessageW(v.metrics.window, WM_TIMER, 1, 0);
+        check(reads == 2, "signal popup refresh");
+        v.metrics.paint(dc,
+                        {0, 0, MulDiv(SignalPopup::width, dpi, 96), MulDiv(SignalPopup::height, dpi, 96)});
+        GdiFlush();
+        preview("viewer-metrics", info, pixels);
+        v.key(VK_ESCAPE | ViewerKeys::down);
+        v.key(VK_ESCAPE);
+        check(!v.metrics.is_open() && action.empty(), "Esc reached peer");
+        click(v.tools.quality);
+        const auto outside = MAKELPARAM(w / 2, h / 2);
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, outside);
+        v.mouse(WM_LBUTTONUP, 0, outside);
+        check(!v.metrics.is_open() && action.empty(), "quality dismissal reached peer");
+        click(v.tools.quality);
+        click(v.tools.quality);
+        check(!v.metrics.is_open(), "quality toggle");
         v.handle(WM_ENTERMENULOOP, TRUE, 0);
         action.clear();
         auto picture_click = MAKELPARAM(w / 2, h / 2);
@@ -144,6 +306,7 @@ struct ScreenTest {
         v.paint(dc);
         const auto area = v.content;
         draw("viewer-fullscreen");
+        protected_header();
         check(hit(v.tools.peer) == HTCLIENT && v.tools.fullscreen.w && !v.tools.maximize.w,
               "fullscreen must not drag or maximize a local window");
         v.auto_hide(start + 3s);
@@ -154,6 +317,9 @@ struct ScreenTest {
         check(v.hide_bar, "toolbar covered a remote corner");
         v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, 0), start + 4s);
         v.auto_hide(start + 4400ms);
+        // A queued move at the edge can precede the first visible paint.
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, 0), start + 4401ms);
+        check(v.over_bar, "edge reveal lost before repaint");
         v.paint(dc);
         check(v.header && v.tools.stop.w && EqualRect(&v.content, &area), "toolbar changed mapping");
         v.auto_hide(start + 7s);
@@ -161,6 +327,23 @@ struct ScreenTest {
         v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, h / 2), start + 7500ms);
         v.auto_hide(start + 8500ms);
         check(v.hide_bar, "toolbar did not close after leaving");
+        action.clear();
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(w / 2, v.header / 2));
+        v.mouse(WM_LBUTTONUP, 0, MAKELPARAM(w / 2, h / 2));
+        check(action.empty(), "queued bar press reached remote");
+        v.paint(dc);
+        v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, 0), start + 8600ms);
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(w / 2, h / 2), start + 8650ms);
+        v.mouse(WM_LBUTTONUP, 0, MAKELPARAM(w / 2, h / 2), start + 9050ms);
+        v.auto_hide(start + 9060ms);
+        check(v.hide_bar, "remote drag summoned toolbar");
+        v.hide_bar = false;
+        v.paint(dc);
+        v.local_menu(true);
+        v.auto_hide(start + 9200ms);
+        v.local_menu(false);
+        v.auto_hide(start + 9300ms);
+        check(!v.hide_bar, "menu close dropped toolbar");
         v.sync(true, false, false, L"直连", 0, 2, L"待接收");
         v.auto_hide(start + 10s);
         check(!v.hide_bar, "transfer notice hidden");
@@ -171,20 +354,52 @@ struct ScreenTest {
         v.sync(false, false, false, L"直连 · 5 ms", 0, 2, L"传递", "", "direct", 144, 30);
         draw("viewer-narrow");
         auto check_status = [&] {
-            check(v.tools.monitor.w && v.tools.quality.x > v.tools.monitor.right() && v.tools.status.w &&
-                      v.tools.status.right() <= v.tools.center.x &&
+            check(v.tools.monitor.w && v.tools.quality.x > v.tools.monitor.right() &&
+                      bool(v.tools.status.w) == !v.control && v.tools.status.right() <= v.tools.center.x &&
                       v.tools.center.right() <= v.tools.minimize.x,
                   "compact caption overlap");
         };
         check_status();
         v.sync(true, false, false, L"直连 · 5 ms", 0, 2, L"剪贴板开", "", "direct", 144, 30);
         draw("viewer-sharing");
+        check(!v.tools.status.w && !v.tools.transfer.w && v.tools.quality.w == 90, "idle badges");
+        auto saved = std::move(v.picture);
+        v.actual_size = true;
+        v.picture.width = 2560;
+        v.picture.height = 1440;
+        const RECT viewport{0, 38, 1280, 758};
+        for (int i = 0; i < 100; ++i)
+            v.pan({1279, 757}, viewport);
+        check(v.offset.x == 1280 && v.offset.y == 720, "pan to far corner");
+        v.full = true;
+        v.pan({1279, 757}, viewport);
+        check(v.offset.y == 682 && !v.pan({1279, 757}, viewport), "fullscreen overlay panned past bottom");
+        v.full = false;
+        const auto old_content = v.content;
+        v.content = {-1280, -682, 1280, 758};
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(115, 118));
+        check(action == "button" && number(sent, "x") == MulDiv(1395, 65535, 2559) &&
+                  number(sent, "y") == MulDiv(800, 65535, 1439),
+              "panned click");
+        v.mouse(WM_LBUTTONUP, 0, MAKELPARAM(115, 118));
+        v.content = old_content;
+        for (int i = 0; i < 100; ++i)
+            v.pan({0, 38}, viewport);
+        check(!v.offset.x && !v.offset.y, "pan to origin");
+        v.actual_size = false;
+        v.picture = std::move(saved);
         check_status();
+        v.share = L"12%";
+        v.settle_badge(start);
+        v.share = L"剪贴板开";
+        v.settle_badge(start + 50ms);
+        check(!v.layout(800).transfer.w, "short copy flashed a badge");
         for (auto label : {L"可粘贴", L"未同步", L"未粘贴", L"100%", L"等待接收"}) {
             v.sync(true, false, false, L"直连", 0, 2, label);
+            v.settle_badge(Clock::now() + 410ms);
             for (int width = 544; width <= 960; ++width) {
                 auto bar = v.layout(float(width));
-                check(bar.transfer.w && bar.status.w && bar.transfer.x >= bar.status.right() &&
+                check(bar.transfer.w && !bar.status.w && bar.transfer.x >= bar.quality.right() &&
                           bar.transfer.right() < bar.center.x,
                       "narrow transfer status");
             }
@@ -215,23 +430,22 @@ struct ScreenTest {
         SetWindowPos(v.window, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         v.sync(true, true, false, L"直连 · 5 ms", 0, 1, L"传递", "lock_curtain");
         draw("viewer-clock");
-        check(v.tools.signin.w > 0 && !v.may_type() && !v.media_available(), "clock prompt");
+        v.show(Picture{2, 2, std::vector<BYTE>(16)});
+        check(!v.picture.width, "late picture shown over lock state");
+        check(!v.may_type() && !v.media_available(), "clock prompt");
         v.key('A' | ViewerKeys::down);
         v.handle(WM_KEYDOWN, VK_SPACE, 1 << 30);
         v.handle(WM_KEYUP, VK_SPACE, 0);
         check(action.empty(), "typing while waiting activated sign-in");
-        click(v.tools.signin);
-        check(action == "showLogin" && sent.size() == 1, "clock action exposed raw input");
-        action.clear();
         v.handle(WM_KEYDOWN, VK_SPACE, 0);
         v.handle(WM_KEYUP, VK_SPACE, 0);
         check(action == "showLogin", "clock prompt keyboard activation");
         action.clear();
-        auto old_button = v.tools.signin;
+        v.handle(WM_KEYDOWN, VK_SPACE, 0);
         v.sync(false, true, false, L"直连", 0, 1, L"传递", "lock_waiting", "direct", 60, 14, true);
         v.paint(dc);
-        click(old_button);
-        check(!v.tools.signin.w && action.empty(), "stale prompt after revocation");
+        v.handle(WM_KEYUP, VK_SPACE, 0);
+        check(action.empty(), "stale clock action after revocation");
         for (auto peer : {L"HL", L"张三的电脑", L"DESKTOP-OFFICE-LONG-LABEL", L"客户端开发工作站"}) {
             v.name = peer;
             for (auto state : {"", "console", "secure"}) {
@@ -241,7 +455,8 @@ struct ScreenTest {
                 for (int width = 544; width <= 2000; ++width) {
                     auto bar = v.layout(float(width));
                     check(bar.monitor.x >= bar.peer.right() && bar.quality.x >= bar.monitor.right() &&
-                              bar.status.w && bar.status.x >= bar.quality.right() &&
+                              bool(bar.status.w) != normal &&
+                              (!bar.status.w || bar.status.x >= bar.quality.right()) &&
                               bar.status.right() <= bar.center.x && bar.center.right() <= bar.minimize.x &&
                               bar.stop.right() == width && (!normal || bar.quality.w >= 90),
                           "responsive title bar");
@@ -257,7 +472,7 @@ struct ScreenTest {
     void caption_window() {
         // Opening a real top-level viewer is restricted to the private
         // preview desktop. Never take focus on the user's own desktop.
-        if (out.empty())
+        if (!isolated)
             return;
         Viewer v;
         bool closed{};
@@ -460,7 +675,33 @@ struct ScreenTest {
         draw("sharing-long");
         app.runtime.peer = "Office-PC";
         app.runtime.controlling = true;
-        // Input that is not local cannot hide the card or change permission.
+        // Authenticated controllers may use non-privileged card actions.
+        const auto remote_tool = [&](Action action) {
+            app.strip_button(action, WM_LBUTTONDOWN, false, true);
+            app.strip_button(action, WM_LBUTTONUP, false, true);
+        };
+        remote_tool(Action::fold);
+        check(app.strip_folded, "controller fold");
+        remote_tool(Action::fold);
+        check(!app.strip_folded, "controller expand");
+        remote_tool(Action::permission);
+        check(app.runtime.controlling && app.strip_down == Action::none, "controller changed local right");
+        app.strip_button(Action::finish, WM_LBUTTONDOWN, true);
+        remote_tool(Action::fold);
+        check(app.strip_down == Action::finish && !app.strip_folded, "controller displaced local End");
+        app.strip_button(Action::none, WM_LBUTTONUP, true);
+        remote_tool(Action::fold);
+        check(!app.strip_folded, "controller folded during local activity");
+        app.strip_local_until = {};
+        app.strip_notice = {};
+        if (isolated) {
+            remote_tool(Action::quality);
+            check(app.strip_metrics.is_open(), "controller metrics");
+            remote_tool(Action::fold);
+            check(!app.strip_metrics.is_open() && app.strip_folded, "metrics survived fold");
+            remote_tool(Action::fold);
+        }
+        // Unattributed window messages cannot hide the card or change permission.
         tap(at(layout().fold));
         check(!app.strip_folded, "non-local input folded the card");
         SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, at(layout().permission));
@@ -740,10 +981,37 @@ struct ScreenTest {
         v.content = {0, 48, 800, 648};
         v.header = 48;
         v.picture.width = 800;
-        v.pointer(1);
-        check(v.shape == 1 && v.pointer_icon({300, 265}) == LoadCursorW(nullptr, IDC_IBEAM), "text cursor");
-        v.pointer(INT_MAX);
-        check(v.shape == 1, "unrecognized pointer shape");
+        // A user's system scheme may replace all stock glyphs with blank
+        // cursors. Exercise real application HCURSORs independently of that
+        // theme and still check the stock shape indices in both directions.
+        for (bool vertical : {false, true}) {
+            PointerImage art{32, 32, 16, 15, 1, 96, 1920, std::vector<uint32_t>(32 * 32)};
+            auto dot = [&](int x, int y) { art.bgra[vertical ? x * 32 + y : y * 32 + x] = 0xff102030; };
+            for (int x = 2; x <= 29; ++x)
+                dot(x, 15);
+            for (int i = -5; i <= 5; ++i) {
+                dot(2 + std::abs(i), 15 + i);
+                dot(29 - std::abs(i), 15 + i);
+            }
+            auto source = make_cursor(art, {32, 32});
+            const auto app_pointer = read_pointer(source.get(), 96, 1920);
+            check(app_pointer.shape == pointer_custom && app_pointer.image == art, "custom resize source");
+            v.pointer(pointer_message(app_pointer, 0));
+            const auto shown = read_pointer(v.pointer_icon({300, 265}), 96, 1920);
+            check(shown.shape == pointer_custom && shown.image == art, "custom cursor pixels and hotspot");
+            v.pointer({{"shape", vertical ? 6 : 7}});
+            check(v.pointer_icon({300, 265}) == LoadCursorW(nullptr, vertical ? IDC_SIZENS : IDC_SIZEWE),
+                  "stock resize direction");
+        }
+        v.pointer({{"shape", 1}});
+        check(v.remote_pointer.index() == 1 &&
+                  v.pointer_icon({300, 265}) == LoadCursorW(nullptr, IDC_IBEAM),
+              "text cursor");
+        v.drag = true;
+        check(v.pointer_icon({-1, 0}) == LoadCursorW(nullptr, IDC_IBEAM), "drag lost offscreen cursor");
+        v.drag = false;
+        v.pointer({{"shape", INT_MAX}});
+        check(v.remote_pointer.index() == 1, "unrecognized pointer shape");
         const auto start = Clock::now();
         for (int i = 0; i < 4000; ++i)
             v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(i % 800, 647), start);
@@ -789,9 +1057,9 @@ struct ScreenTest {
         check(!ended && sent.size() == 4 && number(sent.front(), "key") == VK_F11 &&
                   number(sent.back(), "key") == VK_F4, "local action stole F11 or Alt+F4");
         v.sync(false, false, false, L"直连", 0, 1, L"传递");
-        v.pointer(2);
+        v.pointer({{"shape", 2}});
         v.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(300, 265));
-        check(v.shape == 0 && sent.size() == 4, "view-only pointer does not control host");
+        check(v.remote_pointer.index() == 0 && sent.size() == 4, "view-only pointer does not control host");
         v.painted_cursor = true;
         check(!v.pointer_icon({300, 265}) && v.pointer_icon({30, 15}) && v.pointer_icon({810, 265}),
               "embedded cursor hidden only inside video, not on toolbar or margins");
@@ -1011,6 +1279,7 @@ struct ScreenTest {
         auto window = app.create(GetModuleHandleW(nullptr), true);
         check(window != nullptr, "window");
         sharing_card();
+        file_manager();
         render("login", 1060, 664);
         check(GetWindowLongPtrW(app.edits[2], GWL_STYLE) & ES_PASSWORD, "password field");
         app.command("eye");
@@ -1171,6 +1440,10 @@ struct ScreenTest {
               "unexpected account settings controls");
         check(clickable("share_clipboard") == 1 && runtime.profile.share_clipboard,
               "default clipboard preference");
+        check(clickable("share_downloads") == 1 && runtime.profile.share_downloads, "downloads preference");
+        app.command("share_downloads");
+        check(!runtime.profile.share_downloads, "disable downloads");
+        app.command("share_downloads");
         app.command("share_clipboard");
         check(!runtime.profile.share_clipboard, "disable clipboard sharing");
         runtime.profile.allow = false;
@@ -1385,10 +1658,21 @@ int wmain(int argc, wchar_t** argv) {
             check(desktop && SetThreadDesktop(desktop.get()), "preview desktop");
         }
         Com com(COINIT_APARTMENTTHREADED);
-        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
+
+        struct Ole {
+            HRESULT hr{OleInitialize(nullptr)};
+
+            ~Ole() {
+                if (SUCCEEDED(hr))
+                    OleUninitialize();
+            }
+        } ole;
+
+        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
         InitCommonControlsEx(&controls);
         ScreenTest test;
-        if (argc == 2) {
+        test.isolated = bool(desktop);
+        if (argc == 2 && wstring_view(argv[1]) != L"--isolated") {
             test.out = argv[1];
             std::filesystem::create_directories(test.out);
         }

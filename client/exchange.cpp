@@ -87,6 +87,13 @@ void Runtime::finish_transfer(const string& reason, bool cancel) {
     if (!transfer)
         return;
     auto t = std::exchange(transfer, {});
+    if (t->id == manual_file) {
+        if (files)
+            files->manual_update(t->id, reason == "done"     ? FileStatus::done
+                                        : reason == "cancel" ? FileStatus::canceled
+                                                             : FileStatus::failed);
+        manual_file.clear();
+    }
     if (cancel)
         if (auto channel = remote.load())
             channel->tell({{"kind", "cancel"}, {"id", t->id}});
@@ -134,7 +141,8 @@ void Runtime::share_menu(HWND owner) {
     const auto grant = clip_grant;
     const auto active = sync;
     if (!grant.empty()) {
-        AppendMenuW(menu, MF_STRING | (profile.share_clipboard ? MF_CHECKED : 0), 5, L"共享剪贴板（文字和文件）");
+        AppendMenuW(menu, MF_STRING | (profile.share_clipboard ? MF_CHECKED : 0), 5,
+                    L"共享剪贴板（文字、截图和文件）");
         if (profile.share_clipboard && !sharing_clipboard())
             AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, clip_peer.empty() ? L"对方未开启共享" : L"本机剪贴板不可用");
         if (active && (active->status() == ClipboardSync::Status::sending ||
@@ -229,8 +237,11 @@ void Runtime::exchange_event(const Json& j) {
         finish_transfer("failed", true);
     else if (transfer->done())
         finish_transfer("done");
-    else if (percent != transfer->percent() || receipt < 0)
+    else if (percent != transfer->percent() || receipt < 0) {
+        if (files && id == manual_file)
+            files->manual_update(id, FileStatus::running, transfer->percent());
         notify({{"op", "transfer"}, {"status", "progress"}});
+    }
 }
 
 void Runtime::exchange_data(string_view packet) {

@@ -1,6 +1,7 @@
 #pragma once
 #include "texture.hpp"
 #include "viewer.hpp"
+#include "text_page.hpp"
 
 // The motion executable replaces only OS-facing calls at link time. It
 // never opens a desktop duplication output or delivers a real input event.
@@ -11,6 +12,30 @@ inline unsigned width{1920}, height{1080};
 inline std::atomic<unsigned> latest{};
 inline std::atomic<bool> captured_local{};
 inline int shapes{};
+inline Picture sheet;
+inline PointerState resize;
+inline std::atomic<int> cursor{};
+inline std::atomic<unsigned> caret{};
+inline std::function<void(const Json&)> on_pointer;
+
+inline unsigned offset(unsigned frame) {
+    return frame * 7 % height;
+}
+
+inline void prepare_detail(bool uhd) {
+    width = uhd ? 3840 : text_page::W;
+    height = uhd ? 2160 : text_page::H;
+    sheet = text_page::sheet(width, height);
+    // A custom hotspot and shape, distinct from all shared system handles.
+    PointerImage image{32, 32, 15, 12, 1, 96, int(width), std::vector<uint32_t>(1024)};
+    for (int n = 1; n < 31; ++n) {
+        image.bgra[n * 32 + 15] = 0xff102030;
+        image.bgra[12 * 32 + n] = 0xff102030;
+    }
+    auto handle = make_cursor(image, {32, 32});
+    resize = read_pointer(handle.get(), 96, int(width));
+    check(resize.shape == pointer_custom && resize.image == image, "fixture cursor");
+}
 inline std::vector<Time> sent{Time{}};
 inline std::vector<int> input_ms;
 inline std::function<void(Picture&&)> show;
@@ -93,7 +118,7 @@ struct DesktopSurface::Impl {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11Texture2D> texture;
     std::vector<unsigned> region;
-    unsigned previous{UINT_MAX};
+    unsigned previous{UINT_MAX}, blink{};
 
     Impl() {
         for (auto driver : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
@@ -123,8 +148,12 @@ bool DesktopSurface::tracked() const {
     return true;
 }
 
-int DesktopSurface::pointer(const RECT&) const {
-    return int((motion::latest / 60) % 3);
+const PointerState& DesktopSurface::pointer(const RECT&, Clock::time_point) {
+    if (motion::sheet.width) {
+        const int shape = motion::cursor.load();
+        return reader.set(shape == pointer_custom ? motion::resize : PointerState{shape});
+    }
+    return reader.set({int((motion::latest / 60) % 3)});
 }
 
 bool DesktopSurface::capture(Picture& pic, const RECT&, int limit, bool force, bool local,
@@ -132,8 +161,16 @@ bool DesktopSurface::capture(Picture& pic, const RECT&, int limit, bool force, b
     motion::captured_local = local;
     method = CaptureMethod::duplication;
     const auto value = motion::latest.load();
-    if (!force && value == impl->previous)
+    const auto blink = motion::caret.load();
+    if (!force && value == impl->previous && blink == impl->blink)
         return false;
+    if (motion::sheet.width && (force || value != impl->previous)) {
+        const auto offset = motion::offset(value);
+        const auto pitch = motion::width * 4;
+        impl->context->UpdateSubresource(impl->texture.Get(), 0, nullptr,
+                                         motion::sheet.bgra.data() + offset * pitch, pitch, 0);
+    }
+    impl->blink = blink;
     impl->previous = value;
     // Encode the last applied input in the pixels, independently of the
     // encrypted frame header. Also move an opaque band across the picture.
@@ -149,6 +186,9 @@ bool DesktopSurface::capture(Picture& pic, const RECT&, int limit, bool force, b
         else
             std::fill_n(row + left, 240, 0xff28c2b5u);
     }
+    if (blink % 2)
+        for (unsigned y = 100; y < 122; ++y)
+            std::fill_n(pixels.data() + y * w + 100, 2, 0xffeeeeeeu);
     D3D11_BOX box{0, 0, 0, w, 160, 1};
     impl->context->UpdateSubresource(impl->texture.Get(), 0, &box, pixels.data(), w * 4, 0);
     motion::capture_start = Clock::now();
@@ -167,11 +207,16 @@ struct ScreenTest {
     Viewer viewer;
     std::vector<int> visual_ms, gaps;
     Clock::time_point previous{};
-    bool pending{}, pause{}, rates{}, levels{}, extended{};
+    bool pending{}, pause{}, rates{}, levels{}, extended{}, caret{}, continuous{};
     unsigned latest_frame{};
 
     ScreenTest(Runtime& runtime, const string& mode) {
-        if (mode.ends_with("-4k")) {
+        continuous = mode == "motion-15ms-caret";
+        const bool uhd = mode == "motion-15ms-detail-4k";
+        caret = continuous || mode == "motion-15ms-detail" || uhd;
+        if (caret || mode == "motion-15ms-still")
+            motion::prepare_detail(uhd);
+        else if (mode.ends_with("-4k")) {
             motion::width = 3840;
             motion::height = 2160;
         } else if (mode.ends_with("-1440p")) {
@@ -195,6 +240,7 @@ struct ScreenTest {
             runtime.input(std::move(command));
         };
         viewer.sync(true, false, false, L"直连", 0, 1, L"传递");
+        motion::on_pointer = [&](const Json& event) { viewer.pointer(event); };
         motion::show = [&](Picture&& p) {
             viewer.show(std::move(p));
             pending = true;
@@ -203,6 +249,7 @@ struct ScreenTest {
 
     ~ScreenTest() {
         motion::show = {};
+        motion::on_pointer = {};
         viewer.close();
     }
 
@@ -244,7 +291,104 @@ struct ScreenTest {
         viewer.flush_move();
     }
 
+    template <class Pump> void detail(Runtime& host, Runtime& remote, Pump pump) {
+        using text_page::Score;
+        remote.set_video(60, 30);
+        const auto start = Clock::now();
+        auto serve = [&] {
+            pump();
+            check(remote.direct() && host.direct() && remote.controlling, "detail path lost");
+            paint();
+            video_wait_until(Clock::now() + 1ms);
+        };
+        int moves{};
+        auto next = start;
+        while (Clock::now() - start < 3s) {
+            if (Clock::now() >= next) {
+                viewer.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(260 + (++moves * 7) % 1024, 435));
+                viewer.flush_move();
+                next = Clock::now() + 16ms;
+            }
+            serve();
+        }
+        viewer.flush_move();
+        const auto stopped = Clock::now();
+        while (latest_frame + 1 < motion::sent.size() && Clock::now() - stopped < 3s)
+            serve();
+        check(latest_frame + 1 == motion::sent.size() && visual_ms.size() > 10 &&
+                  remote.video_fps() == 60 && remote.video_mbps() == 30,
+              "detail motion");
+        const auto expected = text_page::page(motion::sheet, motion::offset(latest_frame), false);
+        auto score = [&](const char* stage) {
+            Score sample;
+            sample.add(expected, viewer.picture, 160); // exclude the motion marker
+            std::cout << "detail " << stage << " ms=" << motion::ms(Clock::now() - stopped)
+                      << " PSNR_Y=" << sample.psnr() << " edge=" << sample.edge()
+                      << " network_rtt=" << utf8(host.quality().at(0).second) << std::endl;
+            return sample;
+        };
+        const auto initial = score("last_move");
+        const auto keys = [&] {
+            std::lock_guard lock(motion::samples_mutex);
+            return motion::keys;
+        }();
+        const auto still = Clock::now();
+        for (unsigned i = 1; i <= 12; ++i) {
+            while (Clock::now() < still + i * 250ms)
+                serve();
+            if (caret)
+                motion::caret = i;
+        }
+        const auto rest = score(caret ? "caret_4fps" : "no_updates");
+        if (continuous) {
+            for (unsigned i = 13; i <= 60; ++i) {
+                while (Clock::now() < still + i * 250ms)
+                    serve();
+                motion::caret = i;
+            }
+            score("caret_15s");
+        }
+        while (Clock::now() - still < (continuous ? 17s : 6s))
+            serve();
+
+        // The capture fixture now returns "unchanged" until the 4s refresh.
+        // A cursor can still change without a new picture or local move.
+        const auto before = motion::nv12.load();
+        for (int shape : {pointer_custom, 6, 0}) {
+            const auto sent = Clock::now();
+            motion::cursor = shape;
+            while (viewer.remote_pointer.index() != shape && Clock::now() - sent < 600ms)
+                serve();
+            check(viewer.remote_pointer.index() == shape && local_pointer(), "still cursor lost");
+            if (shape == pointer_custom)
+                check(viewer.pointer_icon({800, 450}) != LoadCursorW(nullptr, IDC_ARROW),
+                      "custom cursor fell back to arrow");
+            std::cout << "still cursor " << shape << " ms=" << motion::ms(Clock::now() - sent) << std::endl;
+        }
+        check(motion::nv12 == before, "pointer refresh forced a video frame");
+        while (Clock::now() - still < (continuous ? 20s : 12s))
+            serve();
+        const auto final = score("idle_refresh");
+        std::lock_guard lock(motion::samples_mutex);
+        std::cout << "detail " << viewer.picture.width << "x" << viewer.picture.height
+                  << " keys=" << motion::keys << " hw=" << motion::hardware << " hevc=" << motion::hevc
+                  << " nv12=" << motion::nv12.load() << " bytes=" << motion::compressed_bytes
+                  << " submitted=" << visual_ms.size() << std::endl;
+        check(rest.psnr() >= initial.psnr() - .5, "detail regression");
+        if (predictive_detail(motion::width, motion::height)) {
+            check(final.psnr() >= 32 && final.edge() >= .85, "4K detail convergence");
+            check(motion::keys == keys, "4K detail should preserve the reference");
+        } else {
+            check(final.psnr() >= 37 && final.edge() >= .92, "detail convergence");
+            check(motion::keys == keys + 1, "expected one detail key");
+        }
+        check(final.psnr() >= rest.psnr() - .5 && final.edge() >= rest.edge() - .01,
+              "detail lost on static refresh");
+    }
+
     template <class Pump> void run(Runtime& host, Runtime& remote, Pump pump) {
+        if (motion::sheet.width)
+            return detail(host, remote, pump);
         paint();
         auto start = Clock::now(), next = start, timer = start;
         bool paused{};

@@ -20,7 +20,8 @@ INPUT key_input(WORD key, bool down, bool extended = false) {
 } // namespace
 
 bool CurtainDesk::idle() {
-    for (int key : {VK_SPACE, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
+    for (int key :
+         {VK_SPACE, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_LBUTTON, VK_RBUTTON, VK_MBUTTON})
         if (GetAsyncKeyState(key) & 0x8000)
             return false;
     return true;

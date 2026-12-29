@@ -208,12 +208,12 @@ void Window::event(const Json& j) {
                 wide(runtime.peer),
                 [this](Json input) {
                     auto kind = str(input, "kind");
-                    if (kind == "quality")
-                        command("quality");
-                    else if (kind == "retry_direct")
+                    if (kind == "retry_direct")
                         command("retry_direct");
                     else if (kind == "showLogin")
                         runtime.show_login();
+                    else if (kind == "files")
+                        open_files();
                     else if (kind == "share")
                         runtime.share_menu(viewer.owner());
                     else if (kind == "video")
@@ -226,6 +226,8 @@ void Window::event(const Json& j) {
                 [this] { runtime.end(); });
         }
         update_viewer();
+    } else if (op == "open_files") {
+        open_files();
     } else if (op == "clipboard") {
         update_viewer();
     } else if (op == "transfer") {
@@ -244,7 +246,7 @@ void Window::event(const Json& j) {
         else if (status == "failed")
             notice(explain("transfer"), true);
     } else if (op == "pointer") {
-        viewer.pointer(number(j, "shape"));
+        viewer.pointer(j);
         return;
     } else if (op == "quality") {
         if (viewer.path() != runtime.route_label())
@@ -258,6 +260,7 @@ void Window::event(const Json& j) {
     } else if (op == "call_closed") {
         show_visitor(false);
         show_strip(false);
+        file_window.close();
         viewer.close();
         if (modal == Modal::waiting || modal == Modal::quality)
             set_modal(Modal::none);
@@ -275,8 +278,55 @@ void Window::event(const Json& j) {
     invalidate();
 }
 
+bool Window::open_files(std::vector<wstring> paths) {
+    auto current = runtime.open_files();
+    if (!current || !file_window.open(viewer.owner(), current, wide(machine_name()), wide(runtime.peer),
+                                      runtime.file_hint(), paths.empty()))
+        return false;
+    return paths.empty() || file_window.add_files(std::move(paths));
+}
+
+// Use the same range-checked, formatted diagnostics as the full report.
+SignalView Window::signal() const {
+    SignalView result;
+    if (!runtime.direct() || runtime.route_phase() != "direct") {
+        result.route = runtime.route_label();
+        return result;
+    }
+    const auto rows = runtime.quality();
+    auto field = [&](wstring_view label) {
+        for (const auto& [key, value] : rows)
+            if (key == label)
+                return value;
+        return wstring(L"—");
+    };
+    result.latency = field(L"网络往返");
+    result.fps = field(L"帧率");
+    result.delay = field(L"帧往返");
+    result.throughput = field(L"接收带宽");
+    result.loss = field(L"心跳丢失率");
+    result.jitter = field(L"抖动");
+    auto route = field(L"连接方式");
+    result.route = route.substr(0, route.find(L"  ·  "));
+    result.viewer = field(L"控制端 IP");
+    result.host = field(L"被控端 IP");
+    result.encoder = field(L"编码 / 解码");
+    result.capture = field(L"屏幕采集");
+    auto format = field(L"传输画面");
+    result.resolution = format.substr(0, format.find(L" · 上限"));
+    return result;
+}
+
 void Window::update_viewer(bool new_grant) {
     if (strip) {
+        if (new_grant || runtime.call == CallState::recovering) {
+            strip_metrics.close();
+            if (strip_controller && strip_down != StripAction::none) {
+                strip_down = StripAction::none;
+                if (GetCapture() == strip)
+                    ReleaseCapture();
+            }
+        }
         if (strip_control != runtime.controlling)
             reveal_strip();
         strip_control = runtime.controlling;
@@ -501,6 +551,11 @@ void Window::command(const string& key) {
             notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);
         else
             validation.clear();
+    } else if (action == "share_downloads" && modal == Modal::settings) {
+        if (testing)
+            runtime.profile.share_downloads = !runtime.profile.share_downloads;
+        else if (!runtime.hosting() || local_input())
+            runtime.set_downloads(!runtime.profile.share_downloads);
     } else if (action == "share_clipboard" && modal == Modal::settings) {
         if (testing)
             runtime.profile.share_clipboard = !runtime.profile.share_clipboard;

@@ -5,6 +5,7 @@
 #include "mesh.hpp"
 #include "tunnel.hpp"
 #include "clipboard.hpp"
+#include "files.hpp"
 
 namespace nl::win {
 bool write_clipboard(HWND owner, const wstring& text);
@@ -28,6 +29,17 @@ class Runtime {
     bool choosing{};
     std::shared_ptr<Transfer> transfer;
     bool exchange_allowed() const;
+    std::shared_ptr<FileSession> files;
+    wstring download_path;
+    string manual_file;
+    uint64_t file_epoch{};
+    bool file_ready{}, peer_folders{}, peer_admin{};
+    Clock::time_point files_opened{};
+    bool host_folders() const;
+    void stop_files(bool reset = true);
+    void file_packet(string packet);
+    std::shared_ptr<FileSession> start_files(bool automatic);
+    void manual_file_offer(uint64_t epoch, const string& id, std::shared_ptr<Transfer> item);
     std::shared_ptr<ClipboardPort> clipboard;
     std::shared_ptr<ClipboardSync> sync;
     string clip_grant, clip_local, clip_peer;
@@ -181,6 +193,17 @@ public:
 
     bool fake_stun() const { return ice.dns == "fake"; }
 
+    void set_downloads(bool enabled);
+    string file_ticket() const;
+    std::shared_ptr<FileSession> open_files();
+    wstring file_hint() const;
+    FileActivity file_activity() const;
+    void request_files();
+
+    bool card_control() const {
+        return as_host && call == CallState::hosting && !choosing && controlling && hex_id(input_grant) &&
+               exchange_allowed();
+    }
     void set_clipboard(bool enabled);
     bool sharing_clipboard() const { return sync && sync->alive(); }
     void clipboard_changed();
@@ -202,7 +225,7 @@ public:
 
     bool signed_in() const { return !profile.token.empty(); }
 
-    void init(HWND owner, std::shared_ptr<ClipboardPort> port = {});
+    void init(HWND owner, std::shared_ptr<ClipboardPort> port = {}, wstring downloads = {});
     void shutdown();
     void dispatch();
     unsigned tick();

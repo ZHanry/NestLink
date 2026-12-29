@@ -24,6 +24,9 @@ struct Batch {
     std::vector<Item> items;
     size_t index{};
     int bytes{}, completed{};
+    char format{};
+    string blob;
+    size_t next{}, confirmed{};
     Clock::time_point deadline = Clock::now() + 30s;
 
     bool add(Item item) {
@@ -57,8 +60,19 @@ struct ClipboardSync::Impl {
     std::atomic<int> percent{};
     std::mutex mutex;
     std::condition_variable wake;
-    std::deque<string> packets;
+
+    struct Packet {
+        string data;
+        DWORD at{}; // Clipboard sequence when the packet arrived.
+    };
+
+    std::deque<Packet> packets;
     bool changed{};
+    std::optional<DWORD> requested;
+    bool can_request{true}, displaced{};
+    string recent_text;
+    uint32_t recent_revision{}, retry_revision{};
+    Clock::time_point forget_text{};
     size_t queued{};
 
     // Only the worker accesses the batch and logical clock. The low bit
@@ -159,11 +173,12 @@ struct ClipboardSync::Impl {
     }
 
     bool publish() {
-        for (int retry = 0; retry < 50 && current(); ++retry) {
+        for (int retry = 0; retry < 150 && current(); ++retry) {
             if (!live(true))
                 return false;
             auto expected = observed;
-            const auto result = port->write(batch->stage.content, expected, [&] { return !stopped && !canceled; });
+            const auto result =
+                port->write(batch->stage.content, expected, [&] { return !canceled && live(true); });
             if (result == ClipResult::ok) {
                 batch->stage.published = true;
                 paste_ready = true;
@@ -193,6 +208,46 @@ struct ClipboardSync::Impl {
 
     bool send_block(string block) { return current() && transmit(block); }
 
+    // Large text and screenshots stay in memory. The four-chunk window is
+    // independent of the number of frames being drawn by the viewer.
+    bool blob_command(string_view data) {
+        auto& b = *batch;
+        if (data.size() < 5)
+            return false;
+        const auto pos = size_t(read_word(data.substr(1)));
+        const size_t bytes = b.bytes;
+        b.deadline = Clock::now() + 30s;
+        if (b.outbound) {
+            if (data[0] != 'R' || data.size() != 5 || pos < b.confirmed || pos > b.next || pos >= bytes ||
+                pos % chunk)
+                return false;
+            b.confirmed = pos;
+            percent = int(pos * 100 / bytes);
+            while (b.next < bytes && b.next < pos + chunk * 4) {
+                auto n = std::min(chunk, bytes - b.next);
+                if (!transmit("P" + word(uint32_t(b.next)) + b.blob.substr(b.next, n)))
+                    return false;
+                b.next += n;
+            }
+            return true;
+        }
+        if (data[0] != 'P' || pos != b.blob.size() || pos >= bytes ||
+            data.size() - 5 != std::min(chunk, bytes - pos))
+            return false;
+        b.blob.append(data.substr(5));
+        percent = int(b.blob.size() * 100 / bytes);
+        if (b.blob.size() < bytes)
+            return transmit("R" + word(uint32_t(b.blob.size())));
+        if (b.format == 'I')
+            b.stage.content.image = std::move(b.blob);
+        else {
+            if (b.blob.find('\0') != string::npos || wide(b.blob).empty())
+                return false;
+            b.stage.content.text = std::move(b.blob);
+        }
+        return publish();
+    }
+
     bool command(string_view data) {
         if (!batch || !current())
             return false;
@@ -200,11 +255,14 @@ struct ClipboardSync::Impl {
             finish(Status::failed);
             return true;
         }
-        if (batch->outbound && data == "Y" && !batch->current()) {
+        if (batch->outbound && data == "Y" && !batch->current() &&
+            (!batch->format || batch->next == batch->blob.size())) {
             paste_ready = true;
             finish(batch->items.empty() ? Status::idle : Status::ready);
             return true;
         }
+        if (batch->format)
+            return blob_command(data);
         if (!batch->outbound && data == "D" && !batch->current() && !batch->items.empty())
             return publish();
         // The sender can retry the last window while a disk flush is in
@@ -253,6 +311,18 @@ struct ClipboardSync::Impl {
         batch = std::make_unique<Batch>();
         batch->outbound = true;
         state = Status::sending;
+        if (!content.image.empty() || content.text.size() > text_limit) {
+            const bool image = !content.image.empty();
+            if (!content.files.empty() ||
+                (image ? !content.text.empty() || content.image.size() > clipboard_png_limit
+                       : content.text.size() > shared_text_limit ||
+                             content.text.find('\0') != string::npos || wide(content.text).empty()))
+                return false;
+            batch->format = image ? 'I' : 'L';
+            batch->blob = std::move(image ? content.image : content.text);
+            batch->bytes = int(batch->blob.size());
+            return current() && transmit(string(1, batch->format) + word(batch->bytes));
+        }
         if (content.files.empty()) {
             // Send short-lived text as binary UTF-8. JSON escaping must not
             // truncate a large copy or impose an extra round trip on paste.
@@ -272,14 +342,41 @@ struct ClipboardSync::Impl {
         return current() && transmit("F" + Json{{"files", std::move(list)}}.dump());
     }
 
-    void local_copy() {
+    // A local copy is later than all notices that were already in the queue.
+    // Preserve the viewer tie-break only for copies made before delivery.
+    uint32_t clock_before(DWORD copy, const Packet& next) {
+        uint32_t latest = revision;
+        auto hear = [&](const Packet& packet) {
+            if (packet.data.size() <= incoming.size() + 4 || !packet.at || int32_t(copy - packet.at) <= 0)
+                return;
+            const auto body = string_view(packet.data).substr(incoming.size());
+            const auto rev = read_word(body);
+            const auto op = body.substr(4);
+            const bool notice = op == "S" || (bool(rev & 1) != viewer &&
+                                              string_view("TIFL").find(op.front()) != string_view::npos);
+            if (notice && rev < 0xfffffff0)
+                latest = std::max(latest, rev);
+        };
+        hear(next);
+        std::lock_guard lock(mutex);
+        for (const auto& packet : packets)
+            hear(packet);
+        return latest;
+    }
+
+    void local_copy(std::optional<DWORD> paste, const Packet& next) {
         auto seq = port->sequence();
-        if (same_copy(seq))
+        // Pre-existing contents or a copy held busy beyond the retry window
+        // require a fresh paste in this grant. Never retry excluded formats.
+        const bool explicit_paste =
+            viewer && revision == retry_revision && paste && *paste == seq && !port->owns_copy();
+        if (!explicit_paste && same_copy(seq))
             return;
-        origin = observed = seq;
+        const auto start = seq;
+        observed = seq;
         ClipboardContent content;
         auto result = ClipResult::ignored;
-        for (int retry = 0; seq && retry < 50 && current(); ++retry) {
+        for (int retry = 0; seq && retry < 150 && current(); ++retry) {
             if (!live(true))
                 return;
             content = {};
@@ -289,15 +386,42 @@ struct ClipboardSync::Impl {
                 break;
             std::this_thread::sleep_for(20ms);
         }
+        // A clipboard manager may republish another delayed format between
+        // Ctrl+V and the acknowledgement. Keep the original press valid only
+        // for the exact same text, never for another file or a private copy.
+        if (result != ClipResult::ok || content.text.empty() || !content.files.empty() ||
+            !content.image.empty() || recent_revision != revision || content.text != recent_text)
+            origin = start;
+        string{}.swap(recent_text);
         paste_ready = false;
         if (batch)
             finish(Status::idle, true);
         // Supersede the previous clipboard even if this copy is excluded.
-        revision = ((revision >> 1) + 1) * 2 + uint32_t(viewer);
-        if (result == ClipResult::ok && offer(content))
-            return;
+        revision = ((clock_before(start, next) >> 1) + 1) * 2 + uint32_t(viewer);
+        if (result == ClipResult::busy)
+            retry_revision = revision;
+        if (result == ClipResult::ok) {
+            if (content.text.size() <= shared_text_limit && content.files.empty() &&
+                content.image.empty()) {
+                recent_text = content.text;
+                recent_revision = revision;
+                forget_text = Clock::now() + 1500ms;
+            }
+            if (offer(content))
+                return;
+        }
         finish(result == ClipResult::ignored ? Status::idle : Status::skipped);
         transmit("S");
+    }
+
+    void remote_copy(uint32_t rev) {
+        revision = rev;
+        // The sender already has this clipboard, even when the viewer cannot
+        // publish it locally. Allow a new paste on the host, never a key that
+        // was queued for an earlier copy.
+        paste_ready = true;
+        std::lock_guard lock(mutex);
+        displaced = true;
     }
 
     void message(string_view packet) {
@@ -312,14 +436,12 @@ struct ClipboardSync::Impl {
             if (rev > revision) {
                 if (batch)
                     finish(Status::failed);
-                revision = rev;
-                // A newer remote-only clipboard (for example an image)
-                // can always be pasted on the remote desktop itself.
-                paste_ready = true;
+                remote_copy(rev);
             }
             return;
         }
-        if (packet.front() == 'T' || packet.front() == 'F') {
+        if (packet.front() == 'T' || packet.front() == 'F' || packet.front() == 'I' ||
+            packet.front() == 'L') {
             if (bool(rev & 1) == viewer)
                 return;
             if (rev <= revision) {
@@ -328,8 +450,7 @@ struct ClipboardSync::Impl {
                 return;
             }
             finish(Status::idle, true);
-            revision = rev;
-            paste_ready = true;
+            remote_copy(rev);
             if (!current()) {
                 transmit("X");
                 return;
@@ -343,8 +464,21 @@ struct ClipboardSync::Impl {
                     if (publish())
                         return;
                 }
-            } else if (receive_files(data))
-                return;
+            } else if (packet.front() == 'F') {
+                if (receive_files(data))
+                    return;
+            } else if (data.size() == 4) {
+                const auto n = read_word(data);
+                const bool image = packet.front() == 'I';
+                if (n > (image ? 0u : unsigned(text_limit)) &&
+                    n <= (image ? clipboard_png_limit : shared_text_limit)) {
+                    batch->bytes = int(n);
+                    batch->format = packet.front();
+                    state = Status::receiving;
+                    if (transmit("R" + word(0)))
+                        return;
+                }
+            }
             finish(Status::failed, true);
         } else if (batch && rev == revision && !command(packet))
             finish(Status::failed, true);
@@ -353,7 +487,8 @@ struct ClipboardSync::Impl {
     void run() {
         Com apartment;
         while (!stopped) {
-            string packet;
+            Packet packet;
+            std::optional<DWORD> paste;
             {
                 std::unique_lock lock(mutex);
                 wake.wait_for(lock, batch ? 100ms : 500ms, [&] {
@@ -362,9 +497,10 @@ struct ClipboardSync::Impl {
                 if (stopped)
                     break;
                 changed = false;
+                paste = std::exchange(requested, std::nullopt);
                 if (!packets.empty()) {
                     packet = std::move(packets.front());
-                    queued -= packet.size();
+                    queued -= packet.data.size();
                     packets.pop_front();
                 }
             }
@@ -375,10 +511,12 @@ struct ClipboardSync::Impl {
                     finish(Status::failed, true);
                 // Sequence numbers are cheap and also repair a missed
                 // notification or a copy racing the end of our own write.
-                local_copy();
-                if (!packet.empty() && live())
-                    message(packet);
+                local_copy(paste, packet);
+                if (!packet.data.empty() && live())
+                    message(packet.data);
                 const auto now = Clock::now();
+                if (!recent_text.empty() && (now >= forget_text || recent_revision != revision))
+                    string{}.swap(recent_text);
                 if (batch) {
                     auto pending = batch->current();
                     if (now >= batch->deadline ||
@@ -392,9 +530,12 @@ struct ClipboardSync::Impl {
                 finish(Status::failed, true);
             }
             std::lock_guard lock(mutex);
+            can_request = revision == retry_revision;
             initial = origin;
             settled = observed;
-            outcome = state == Status::sending ? Paste::pending : paste_ready ? Paste::ready : Paste::blocked;
+            outcome = (requested || !packets.empty() || state == Status::sending) ? Paste::pending
+                      : paste_ready                                               ? Paste::ready
+                                                                                  : Paste::blocked;
         }
         stopped = true;
         batch.reset();
@@ -417,19 +558,34 @@ void ClipboardSync::changed() {
     impl->wake.notify_one();
 }
 
+void ClipboardSync::request_paste(DWORD sequence) {
+    std::lock_guard lock(impl->mutex);
+    impl->displaced = false;
+    if (impl->viewer && impl->can_request && sequence == impl->settled) {
+        impl->requested = sequence;
+        impl->outcome = Paste::pending;
+    }
+    impl->changed = true;
+    impl->wake.notify_one();
+}
+
 void ClipboardSync::receive(string packet) {
     if (packet.size() < 38 || packet.size() > clipboard_packet || !packet.starts_with(impl->incoming))
         return;
+    const auto at = impl->port->sequence();
     std::lock_guard lock(impl->mutex);
     if (impl->stopped)
         return;
+    // The worker may block in delayed rendering or OpenClipboard before the
+    // sequence changes. Don't let a key cross that commit with stale content.
+    impl->outcome = Paste::pending;
     if (impl->packets.size() >= 32 || impl->queued + packet.size() > 1024 * 1024) {
         impl->canceled = true;
         impl->packets.clear();
         impl->queued = 0;
     } else {
         impl->queued += packet.size();
-        impl->packets.push_back(std::move(packet));
+        impl->packets.push_back({std::move(packet), at});
     }
     impl->wake.notify_one();
 }
@@ -452,10 +608,10 @@ ClipboardSync::Status ClipboardSync::status() const { return impl->state; }
 
 bool ClipboardSync::alive() const { return !impl->stopped; }
 
-ClipboardSync::Paste ClipboardSync::paste(DWORD sequence) const {
+ClipboardSync::Paste ClipboardSync::paste(DWORD sequence, bool for_request) const {
     const auto current = impl->port->sequence();
     std::lock_guard lock(impl->mutex);
-    if (impl->stopped)
+    if (impl->stopped || (for_request && impl->displaced))
         return Paste::blocked;
     if (current != impl->settled)
         return Paste::pending;

@@ -31,6 +31,11 @@ void Viewer::open(const wstring& peer, std::function<void(Json)> send, std::func
     // Let the remote user's IME compose the forwarded physical keys. Do
     // not change the input method of any other local window.
     ImmAssociateContextEx(handle, nullptr, 0);
+    if (drop_hooks.ticket) {
+        auto hooks = drop_hooks;
+        hooks.changed = [this](DropState next) { drop_change(next); };
+        drops.attach(handle, std::move(hooks));
+    }
     SetWindowPos(handle, nullptr, 0, 0, 0, 0,
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(handle, SW_SHOWNORMAL);
@@ -45,17 +50,17 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     if (new_grant)
         keys.stop();
     const bool switched = desktop != state;
+    const bool repaint = switched || new_grant || control != operate || locked != hidden ||
+                         recovering != offline || monitor != selected || displays != count ||
+                         phase != stage;
+    if (switched || new_grant || monitor != selected || offline || hidden) {
+        close_metrics();
+        offset = {};
+    }
     if (switched || new_grant || !operate || hidden || offline)
         forwarded_keys.reset();
-    if (switched || new_grant) {
+    if (switched || new_grant)
         curtain_key = 0;
-        if (pressed == Tool::signin) {
-            pressed = Tool::none;
-            tool_down = false;
-            if (window && GetCapture() == window)
-                ReleaseCapture();
-        }
-    }
     if (switched)
         picture = {};
     desktop = state;
@@ -63,6 +68,9 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     if (phase == "direct" && connected == Clock::time_point{})
         connected = Clock::now();
     share = transfer;
+    if (switched || new_grant)
+        progress_since = {};
+    const bool changed_badge = settle_badge(Clock::now());
     control = operate;
     locked = hidden;
     recovering = offline;
@@ -72,10 +80,10 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     mbps = target_mbps;
     if (locked || recovering || monitor != selected)
         picture = {};
-    if (switched || !control || locked || recovering || monitor != selected) {
+    if (new_grant || switched || !control || locked || recovering || monitor != selected) {
         const bool remote_drag = std::exchange(drag, false);
         pending_move = false;
-        shape = 0;
+        remote_pointer.reset();
         next_move = {};
         last_x = last_y = -1;
         // Windows also captures this HWND for caption clicks, moves and
@@ -84,18 +92,21 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
             ReleaseCapture();
     }
     monitor = selected;
+    refresh_pointer();
     update_keys();
     if (!picture.width || locked || recovering || share == L"待接收") {
         hide_bar = false;
         hide_after = Clock::now() + 2s;
     }
-    if (window)
+    if (window && (repaint || changed_badge))
         InvalidateRect(window, nullptr, FALSE);
 }
 
 void Viewer::show(Picture&& p) {
-    if (!window)
+    if (!window || locked || recovering)
         return;
+    if (picture.width != p.width || picture.height != p.height)
+        offset = {};
     std::swap(picture, p);
     if (!p.width)
         update_keys();
@@ -104,7 +115,26 @@ void Viewer::show(Picture&& p) {
     // first. Never synchronously scale every queued frame in Runtime::dispatch.
 }
 
+void Viewer::drop_change(DropState next) {
+    const auto active = [](DropState state) {
+        return state == DropState::ready || state == DropState::refused;
+    };
+    if (active(drop_state) != active(next))
+        local_menu(active(next));
+    drop_state = next;
+    if (next == DropState::failed)
+        failed_drop = Clock::now() + 2s;
+    if (window)
+        InvalidateRect(window, nullptr, FALSE);
+}
+
 void Viewer::close() {
+    drops.reset();
+    drop_state = {};
+    failed_drop = {};
+    metrics.close();
+    actual_size = false;
+    offset = {};
     keys.stop();
     local_menus = 0;
     menu_closed.reset();
@@ -120,16 +150,69 @@ void Viewer::close() {
     hide_bar = over_bar = tool_down = full_tip = false;
     hovered = pressed = Tool::none;
     edge_since = hide_after = connected = {};
-    elapsed = header = 0;
+    elapsed = header = bar_pixels = 0;
+    progress_since = {};
+    badge.clear();
     tools = {};
-    shape = 0;
+    remote_pointer.reset();
     painted_cursor = false;
     next_move = {};
     content = {};
     last_x = last_y = -1;
 }
 
+void Viewer::close_metrics() {
+    if (metrics.is_open()) {
+        metrics.close();
+        hide_after = Clock::now() + 800ms;
+        if (window)
+            InvalidateRect(window, nullptr, FALSE);
+    }
+}
+
+void Viewer::open_metrics() {
+    if (!window || !tools.quality.w)
+        return;
+    const int dpi = GetDpiForWindow(window);
+    const LONG x = MulDiv(int(tools.quality.x) + 14, dpi, 96);
+    POINT origin{};
+    MONITORINFO monitor_info{sizeof(monitor_info)};
+    if (!ClientToScreen(window, &origin) ||
+        !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor_info))
+        return;
+    RECT anchor{origin.x + x, origin.y, origin.x + x, origin.y + header};
+    metrics.open(window, anchor, full ? monitor_info.rcMonitor : monitor_info.rcWork, [this] {
+        auto view = measure ? measure() : SignalView{};
+        if (picture.width && !locked && !recovering && content.right > content.left) {
+            auto scale = MulDiv(content.right - content.left, 100, picture.width);
+            view.scale = actual_size ? L"原始大小 1:1" : L"适应窗口 · " + std::to_wstring(scale) + L"%";
+        }
+        return view;
+    });
+    InvalidateRect(window, nullptr, FALSE);
+}
+
+bool Viewer::pan(POINT client, RECT viewport) {
+    if (!actual_size || !picture.width || !media_available() || tool_down || local_menus ||
+        metrics.is_open() || !PtInRect(&viewport, client))
+        return false;
+    const auto start = offset;
+    const auto shift = [](LONG at, LONG span, LONG image, LONG current) {
+        constexpr LONG margin = 24;
+        LONG step = at < margin ? at - margin : at >= span - margin ? at + margin + 1 - span : 0;
+        return std::clamp(current + step, 0L, std::max(0L, image - span));
+    };
+    offset.x = shift(client.x - viewport.left, viewport.right - viewport.left, picture.width, offset.x);
+    // The fullscreen bar overlays the picture. Its pixels are out of bounds
+    // for input but do not reduce the height of the displayed image.
+    const LONG overlay = full ? viewport.top : 0;
+    offset.y = shift(client.y - viewport.top, viewport.bottom - viewport.top,
+                     LONG(picture.height) - overlay, offset.y);
+    return start.x != offset.x || start.y != offset.y;
+}
+
 void Viewer::toggle() {
+    close_metrics();
     if (!full) {
         if (!GetWindowPlacement(window, &restore))
             return;
@@ -153,6 +236,61 @@ void Viewer::toggle() {
     InvalidateRect(window, nullptr, FALSE);
 }
 
+int Viewer::bar_height() const {
+    return full && hide_bar && picture.width
+               ? 0
+               : MulDiv(caption_height, window ? GetDpiForWindow(window) : 96, 96);
+}
+
+bool Viewer::settle_badge(Clock::time_point now) {
+    // Don't move the controls for a one-frame clipboard progress report.
+    // Offers, errors and cancelable manual transfers stay actionable.
+    if (share.ends_with(L'%')) {
+        if (progress_since == Clock::time_point{})
+            progress_since = now;
+        if (now - progress_since < 400ms && badge != L"等待接收" && badge != L"待接收")
+            return false;
+    } else
+        progress_since = {};
+    const wstring next =
+        share == L"剪贴板开" || share == L"剪贴板关" || share == L"传递" ? wstring{} : share;
+    if (badge == next)
+        return false;
+    badge = next;
+    return true;
+}
+
+void Viewer::backdrop(HDC dc, const RECT& bounds) const {
+    // Only the completed D2D composition may replace an existing toolbar.
+    // This also protects it from fullscreen and panned 1:1 software blits.
+    const auto saved = SaveDC(dc);
+    if (saved)
+        ExcludeClipRect(dc, 0, 0, bounds.right, std::min(bar_pixels, header));
+    auto background = CreateSolidBrush(RGB(22, 22, 36));
+    RECT visible{};
+    if (!picture.width || !IntersectRect(&visible, &bounds, &content))
+        FillRect(dc, &bounds, background);
+    else {
+        for (auto area :
+             {RECT{0, 0, bounds.right, visible.top}, RECT{0, visible.top, visible.left, visible.bottom},
+              RECT{visible.right, visible.top, bounds.right, visible.bottom},
+              RECT{0, visible.bottom, bounds.right, bounds.bottom}})
+            if (!IsRectEmpty(&area))
+                FillRect(dc, &area, background);
+        BITMAPINFO info{};
+        info.bmiHeader = {
+            sizeof(BITMAPINFOHEADER), LONG(picture.width), -LONG(picture.height), 1, 32, BI_RGB};
+        SetStretchBltMode(dc, HALFTONE);
+        SetBrushOrgEx(dc, 0, 0, nullptr);
+        StretchDIBits(dc, content.left, content.top, content.right - content.left,
+                      content.bottom - content.top, 0, 0, picture.width, picture.height,
+                      picture.bgra.data(), &info, DIB_RGB_COLORS, SRCCOPY);
+    }
+    DeleteObject(background);
+    if (saved)
+        RestoreDC(dc, saved);
+}
+
 void Viewer::paint(HDC dc) {
     RECT bounds{};
     GetClientRect(window, &bounds);
@@ -161,18 +299,24 @@ void Viewer::paint(HDC dc) {
     // Full-screen controls float above the image. Revealing them must not
     // rescale the picture or change the mapping of remote coordinates.
     const auto old_header = header;
-    header = full && hide_bar && picture.width ? 0 : MulDiv(caption_height, dpi, 96);
+    header = bar_height();
     const int inset = full ? 0 : header;
     int w = bounds.right, h = bounds.bottom - inset;
     if (w <= 0 || h <= 0)
         return;
     int pw = 0, ph = 0;
     if (picture.width) {
-        double factor = std::min(double(w) / picture.width, double(h) / picture.height);
-        pw = std::max(1, int(picture.width * factor));
-        ph = std::max(1, int(picture.height * factor));
+        const auto size = actual_size && media_available()
+                              ? SIZE{LONG(picture.width), LONG(picture.height)}
+                              : present_size(picture.width, picture.height, w, h);
+        pw = size.cx;
+        ph = size.cy;
     }
-    RECT updated{(w - pw) / 2, inset + (h - ph) / 2, (w - pw) / 2 + pw, inset + (h - ph) / 2 + ph};
+    offset.x = std::clamp(offset.x, 0L, LONG(std::max(0, pw - w)));
+    offset.y = std::clamp(offset.y, 0L, LONG(std::max(0, ph - h)));
+    const LONG left = std::max(0, w - pw) / 2 - offset.x;
+    const LONG top = inset + std::max(0, h - ph) / 2 - offset.y;
+    RECT updated{left, top, left + pw, top + ph};
     bool redraw = memcmp(&updated, &content, sizeof(RECT)) != 0 || !picture.width;
     content = updated;
     // Present the picture and toolbar together. A memory DC or unavailable
@@ -180,33 +324,8 @@ void Viewer::paint(HDC dc) {
     const bool gpu = picture.width && WindowFromDC(dc) == window &&
                      canvas.begin_video(window, bounds, float(dpi), content, picture.width, picture.height,
                                         picture.bgra.data());
-    if (!gpu && redraw) {
-        auto background = CreateSolidBrush(RGB(22, 22, 36));
-        FillRect(dc, &bounds, background);
-        DeleteObject(background);
-    } else if (!gpu) {
-        auto background = CreateSolidBrush(RGB(22, 22, 36));
-        for (auto area :
-             {RECT{0, inset, w, content.top}, RECT{0, content.top, content.left, content.bottom},
-              RECT{content.right, content.top, w, content.bottom},
-              RECT{0, content.bottom, w, bounds.bottom}})
-            FillRect(dc, &area, background);
-        DeleteObject(background);
-    }
-    if (picture.width && !gpu) {
-        BITMAPINFO info{};
-        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        info.bmiHeader.biWidth = static_cast<LONG>(picture.width);
-        info.bmiHeader.biHeight = -static_cast<LONG>(picture.height);
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        SetStretchBltMode(dc, HALFTONE);
-        SetBrushOrgEx(dc, 0, 0, nullptr);
-        [[maybe_unused]] const auto rows =
-            StretchDIBits(dc, content.left, content.top, pw, ph, 0, 0, picture.width, picture.height,
-                          picture.bgra.data(), &info, DIB_RGB_COLORS, SRCCOPY);
-    }
+    if (!gpu)
+        backdrop(dc, bounds);
     RECT bar{0, 0, w, picture.width ? header : bounds.bottom};
     float width = w / scale;
     tools = header ? layout(width) : Toolbar{};
@@ -221,25 +340,14 @@ void Viewer::paint(HDC dc) {
         tools.retry = {width / 2 - 70, cy + 35, 140, 40};
         canvas.rect(tools.retry, hovered == Tool::retry ? purple_dark : purple, 9);
         canvas.text(tools.retry, L"重新连接", 14, white, true, Align::center);
-    } else if (!picture.width && curtain()) {
-        // This is local UI. Nothing on the locked user's desktop is mirrored.
+    } else if (!picture.width && (desktop == "lock_waiting" || curtain() || desktop == "console") &&
+               !recovering) {
         const float cy = (bounds.bottom + header) / (2 * scale);
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
-        canvas.circle(width / 2, cy - 70, 25, 0x322b51);
-        canvas.icon(Icon::lock, width / 2 - 12, cy - 82, 24, 0xc6b7ff);
-        canvas.text({0, cy - 36, width, 30}, L"对方电脑已锁屏", 19, white, true, Align::center);
-        canvas.text({10, cy - 2, width - 20, 26}, L"点击下方按钮或按空格键，然后按 Windows 提示验证身份。",
-                    13, 0xc4c6da, false, Align::center);
-        tools.signin = {width / 2 - 104, cy + 43, 208, 42};
-        canvas.rect(tools.signin, hovered == Tool::signin ? purple_dark : purple, 8);
-        canvas.text(tools.signin, L"显示 Windows 登录界面", 14, white, true, Align::center);
-    } else if (!picture.width && desktop == "lock_waiting" && !recovering) {
-        const float cy = (bounds.bottom + header) / (2 * scale);
-        canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
-        canvas.text({0, cy - 29, width, 27}, L"正在等待 Windows 登录界面…", 16, white, false,
+        canvas.text({0, cy - 19, width, 38}, L"正在打开 Windows 登录界面…", 16, white, false,
                     Align::center);
-        canvas.text({10, cy + 5, width - 20, 24}, L"若长时间没有变化，请重新连接或在被控电脑上按键唤醒。",
-                    13, 0xc4c6da, false, Align::center);
+        if (curtain())
+            canvas.text({0, cy + 20, width, 26}, L"按空格键继续", 13, 0xc4c6da, false, Align::center);
     } else if (!picture.width) {
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
         canvas.text({0, 0, width, bounds.bottom / scale},
@@ -247,7 +355,6 @@ void Viewer::paint(HDC dc) {
                     : desktop == "negotiating"  ? (phase == "disabled" ? L"所选网卡不可用，请检查直连设置"
                                                    : phase == "retry"  ? L"正在恢复连接…"
                                                                        : L"正在建立直连…")
-                    : desktop == "console"      ? L"正在连接 Windows 登录界面…"
                     : desktop == "offline"      ? L"等待对方的 Windows 用户会话恢复"
                     : desktop == "secure"       ? L"请在对方电脑完成系统确认，随后自动继续"
                     : desktop == "display"      ? L"暂时无法获取显示画面，正在重试"
@@ -261,22 +368,53 @@ void Viewer::paint(HDC dc) {
     }
     if (header)
         draw_toolbar(width);
-    if (gpu || bar.bottom)
-        canvas.end();
+    const bool feedback = drop_state != DropState::none;
+    const bool ready = drop_state == DropState::ready;
+    auto label = !feedback                         ? wstring{}
+                 : ready                           ? L"松开发送文件到 " + name
+                 : drop_state == DropState::failed ? wstring(L"未能发送，请检查连接或分批拖入文件")
+                                                   : wstring(L"当前无法接收文件");
+    const auto panel = Box{width / 2 - 155, (bounds.bottom / scale - 46) / 2, 310, 46};
+    if (gpu && feedback) {
+        if (ready)
+            canvas.stroke({3, header / scale + 3, width - 6, (bounds.bottom - header) / scale - 6}, purple,
+                          6, 3);
+        canvas.rect(panel, ready ? purple : ink, 14);
+        canvas.text(panel.inset(8), label, 14, white, true, Align::center);
+    }
+    bar_pixels = (gpu || bar.bottom) && canvas.end() ? header : 0;
+    if (!gpu && feedback) {
+        RECT box{LONG(panel.x * scale), LONG(panel.y * scale), LONG(panel.right() * scale),
+                 LONG(panel.bottom() * scale)};
+        SetDCBrushColor(dc, RGB(106, 70, 216));
+        FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, label.c_str(), -1, &box,
+                  DT_VCENTER | DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
     // Permission messages can precede the new picture. Keep the cursor
     // paired with the pixels that are actually on screen, including when
     // the mouse has not moved since a grant or a display change.
     const bool embedded = picture.width && picture.cursor;
     if (painted_cursor != embedded || redraw || old_header != header) {
         painted_cursor = embedded;
-        set_pointer();
+        refresh_pointer();
     }
 }
 
+bool Viewer::resting_on_bar() const {
+    POINT point{};
+    return window && GetCursorPos(&point) && WindowFromPoint(point) == window &&
+           ScreenToClient(window, &point) && point.y >= 0 && point.y < header;
+}
+
 void Viewer::auto_hide(Clock::time_point now) {
-    if (!full || drag || tool_down || local_menus || !picture.width || recovering || locked ||
-        share == L"待接收")
+    if (!full || drag || tool_down || local_menus || metrics.is_open() || !picture.width || recovering ||
+        locked || share == L"待接收") {
+        hide_after = std::max(hide_after, now + 800ms);
         return;
+    }
     if (hide_bar && edge_since != Clock::time_point{} && now - edge_since >= 300ms) {
         hide_bar = false;
         over_bar = true;
@@ -293,32 +431,47 @@ void Viewer::auto_hide(Clock::time_point now) {
 }
 
 HCURSOR Viewer::pointer_icon(POINT point) const {
-    if (hovered == Tool::signin && curtain())
-        return LoadCursorW(nullptr, IDC_HAND);
-    if (point.y < header)
-        return LoadCursorW(nullptr, hovered != Tool::none && !drag ? IDC_HAND : IDC_ARROW);
-    if (locked || recovering || !picture.width || !PtInRect(&content, point))
-        return LoadCursorW(nullptr, IDC_ARROW);
-    if (painted_cursor)
+    const bool live = !locked && !recovering && picture.width;
+    const bool inside = PtInRect(&content, point);
+    if (!(live && control && drag)) {
+        if (point.y < header)
+            return LoadCursorW(nullptr, hovered != Tool::none ? IDC_HAND : IDC_ARROW);
+        if (!live || !inside)
+            return LoadCursorW(nullptr, IDC_ARROW);
+    }
+    if (painted_cursor && inside)
         return nullptr;
-    return LoadCursorW(nullptr, control ? pointer_shapes[shape] : IDC_ARROW);
+    return control
+               ? remote_pointer.icon(window ? GetDpiForWindow(window) : 96, content.right - content.left)
+               : LoadCursorW(nullptr, IDC_ARROW);
 }
 
 bool Viewer::set_pointer() const {
     POINT point{};
     RECT bounds{};
-    if (!window || !GetCursorPos(&point) || WindowFromPoint(point) != window ||
-        !ScreenToClient(window, &point) || !GetClientRect(window, &bounds) || !PtInRect(&bounds, point))
+    const bool captured = drag && window && GetCapture() == window;
+    if (!window || !GetCursorPos(&point) || (!captured && WindowFromPoint(point) != window) ||
+        !ScreenToClient(window, &point) || !GetClientRect(window, &bounds) ||
+        (!captured && !PtInRect(&bounds, point)))
         return false;
     SetCursor(pointer_icon(point));
     return true;
 }
 
-void Viewer::pointer(int index) {
-    if (!control || locked || recovering || !known_pointer(index))
+void Viewer::refresh_pointer() {
+    if (!window || local_menus)
         return;
-    shape = index;
+    if (!drag) {
+        POINT at{};
+        if (GetCapture() || !GetCursorPos(&at) || hit_test(at) != HTCLIENT)
+            return;
+    }
     set_pointer();
+}
+
+void Viewer::pointer(const Json& update) {
+    if (control && !locked && !recovering && remote_pointer.update(update))
+        refresh_pointer();
 }
 
 void Viewer::flush_move(Clock::time_point now) {
@@ -345,6 +498,7 @@ void Viewer::update_keys() {
 
 void Viewer::local_menu(bool enter) {
     if (enter) {
+        close_metrics();
         curtain_key = 0;
         const bool reset = may_type();
         pending_move = false;
@@ -352,8 +506,10 @@ void Viewer::local_menu(bool enter) {
         keys.stop();
         if (reset)
             reset_input();
-    } else if (local_menus && !--local_menus)
+    } else if (local_menus && !--local_menus) {
+        hide_after = std::max(hide_after, Clock::now() + 800ms);
         update_keys();
+    }
 }
 
 void Viewer::reset_input() {
@@ -363,6 +519,12 @@ void Viewer::reset_input() {
 }
 
 void Viewer::key(unsigned event) {
+    if (metrics.is_open() && (event & 255u) == VK_ESCAPE && (event & ViewerKeys::down) &&
+        !(event & ViewerKeys::repeat) && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
+        GetKeyState(VK_MENU) >= 0) {
+        close_metrics();
+        return;
+    }
     if (!may_type())
         return;
     // Windows may keep repeating a key first pressed on the lock screen.
@@ -419,7 +581,20 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
         return;
     const int x = position.x, y = position.y;
     const float scale = window ? GetDpiForWindow(window) / 96.f : 1.f;
+    // During a pending show or hide, reserve both old and new bar rows.
+    // A press on either belongs to the viewer, never to the host.
+    const int band = window ? std::max(header, bar_height()) : header;
     const auto tool = tools.at(x / scale, y / scale);
+    if (metrics.is_open()) {
+        if (msg == WM_MOUSEWHEEL && metrics.contains({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}))
+            return;
+        const bool press = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN;
+        if (press && tool != Tool::quality) {
+            close_metrics();
+            if (tool == Tool::none)
+                return;
+        }
+    }
     if (msg == WM_MOUSEMOVE && !drag && window) {
         if (!(wp & MK_LBUTTON) && GetCapture() != window)
             tool_down = false;
@@ -434,8 +609,8 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
             }
         } else
             edge_since = {};
-        if (over_bar != (y < header)) {
-            over_bar = y < header;
+        if (over_bar != (y >= 0 && y < band)) {
+            over_bar = y >= 0 && y < band;
             if (over_bar) {
                 TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
                 TrackMouseEvent(&track);
@@ -455,7 +630,7 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
             activate(tool);
         return;
     }
-    if ((y < header || tool == Tool::retry || tool == Tool::signin) && !drag) {
+    if ((y < band || tool == Tool::retry) && !drag) {
         if (msg == WM_LBUTTONDOWN) {
             pending_move = false;
             edge_since = {};
@@ -469,6 +644,10 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
     if (!picture.width || !input || !control || recovering || locked || tool_down)
         return;
     auto w = content.right - content.left, h = content.bottom - content.top;
+    RECT viewport{};
+    if (actual_size && window && !drag && GetClientRect(window, &viewport) &&
+        !PtInRect(&viewport, position))
+        return;
     if (w < 2 || h < 2 || (!drag && !PtInRect(&content, position)))
         return;
     int rx = std::clamp(MulDiv(x - content.left, 65535, w - 1), 0, 65535);
@@ -508,11 +687,13 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
     last_x = rx;
     last_y = ry;
     if (down) {
+        edge_since = {};
         SetCapture(window);
         drag = true;
     } else if (!(wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) {
         drag = false;
         ReleaseCapture();
+        refresh_pointer();
     }
     input({{"kind", "button"}, {"x", rx}, {"y", ry}, {"button", key}, {"down", down}});
 }
@@ -563,6 +744,8 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_NCLBUTTONDOWN:
         case WM_NCLBUTTONDBLCLK:
         case WM_NCLBUTTONUP:
+            if (msg != WM_NCLBUTTONUP)
+                close_metrics();
             if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE) {
                 POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 if (!full && !drag && ScreenToClient(window, &p))
@@ -584,10 +767,14 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             EndPaint(window, &ps);
             return 0;
         }
+        case WM_MOVE:
+            close_metrics();
+            break;
         case WM_SIZE:
+            close_metrics();
             if (wp != SIZE_MINIMIZED) {
                 auto dpi = GetDpiForWindow(window);
-                header = full && hide_bar && picture.width ? 0 : MulDiv(caption_height, dpi, 96);
+                header = bar_height();
                 tools = header ? layout(LOWORD(lp) * 96.f / dpi) : Toolbar{};
             }
             update_keys();
@@ -612,8 +799,15 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             shortcut(wp, lp);
             return 0;
         case WM_NCMOUSELEAVE:
-        case WM_MOUSELEAVE:
-            hovered = Tool::none;
+        case WM_MOUSELEAVE: {
+            const bool nc = msg == WM_NCMOUSELEAVE;
+            const bool caption =
+                !full && (hovered == Tool::minimize || hovered == Tool::maximize || hovered == Tool::stop);
+            if (hovered != Tool::none && nc != caption) {
+                if (nc)
+                    return 0;
+            } else if (std::exchange(hovered, Tool::none) != Tool::none)
+                InvalidateRect(window, nullptr, FALSE);
             over_bar = false;
             if (GetCapture() != window) {
                 tool_down = false;
@@ -621,8 +815,8 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             }
             edge_since = {};
             hide_after = Clock::now() + 800ms;
-            InvalidateRect(window, nullptr, FALSE);
             return 0;
+        }
         case WM_TIMER: {
             if (keys.unavailable()) {
                 keys.stop();
@@ -636,7 +830,26 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             update_keys();
             flush_move();
             auto now = Clock::now();
+            if (drop_state == DropState::failed && now >= failed_drop)
+                drop_change(DropState::none);
+            if (progress_since != Clock::time_point{} && badge != share && settle_badge(now) && header)
+                InvalidateRect(window, nullptr, FALSE);
+            if (full && !hide_bar && !over_bar && now >= hide_after && resting_on_bar()) {
+                over_bar = true;
+                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+                TrackMouseEvent(&track);
+            }
             auto_hide(now);
+            if (actual_size && picture.width && !local_menus && !IsIconic(window)) {
+                POINT pt{};
+                RECT bounds{};
+                if (GetCursorPos(&pt) && WindowFromPoint(pt) == window && ScreenToClient(window, &pt) &&
+                    GetClientRect(window, &bounds)) {
+                    bounds.top = header;
+                    if (pan(pt, bounds))
+                        InvalidateRect(window, nullptr, FALSE);
+                }
+            }
             if (connected != Clock::time_point{}) {
                 const int seconds =
                     int(std::chrono::duration_cast<std::chrono::seconds>(now - connected).count());
@@ -669,6 +882,7 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KILLFOCUS:
             curtain_key = 0;
             if (msg == WM_KILLFOCUS) {
+                close_metrics();
                 keys.stop();
                 if (window)
                     InvalidateRect(window, nullptr, FALSE);
@@ -707,12 +921,12 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP: {
             bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            if (curtain() && !local_menus && (wp == VK_SPACE || wp == VK_RETURN) &&
+            if (curtain() && input && !local_menus && wp == VK_SPACE &&
                 (msg == WM_KEYDOWN || msg == WM_KEYUP)) {
                 if (down && !(lp & (1 << 30)))
                     curtain_key = wp;
                 else if (!down && std::exchange(curtain_key, WPARAM{}) == wp)
-                    activate(Tool::signin);
+                    input({{"kind", "showLogin"}});
                 return 0;
             }
             const bool local = !may_type() || !desktop.empty();
@@ -734,6 +948,7 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED: {
+            close_metrics();
             RECT r{};
             if (full) {
                 MONITORINFO info{sizeof(info)};

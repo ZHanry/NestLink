@@ -67,8 +67,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Filename: "{app}\NestLink.exe"; Description: "{cm:LaunchProgram,NestLink}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Messages]
-chinesesimp.WelcomeLabel2=默认允许同账号设备直接操作本机，可在「远程控制」关闭。取消启动时的管理员提示仍可使用。%n%n远控和组网仅走直连。智能直连可能绕过代理或 VPN。对端和探测服务可见公网 IP。增强探测默认开启，可能使用 Stuntman STUN 和 Cloudflare DNS，可在「直连设置 → 高级设置」关闭。%n%n将安装本机控制台服务。登录 NestLink 并允许远控后，同账号默认可连接锁屏，仍须通过 Windows 身份验证。
-english.WelcomeLabel2=Same-account devices can control this PC without asking each time. Turn this off in Remote Control. Declining elevation keeps your current privileges.%n%nDirect connections may bypass proxies or VPNs and expose your IP to peers and services. Extra probes may use Stuntman STUN and Cloudflare DNS. Disable them in Connection settings > Advanced.%n%nSetup installs a console service. Remote control includes same-account lock screen access after NestLink sign-in. Windows authentication is still required.
+chinesesimp.WelcomeLabel2=默认允许同账号设备直接操作本机，可在「远程控制」关闭。普通启动支持拖放。获准操作时默认共享剪贴板和“下载”文件夹，可在账号设置关闭。%n%n远控和组网仅走直连。智能直连可能绕过代理或 VPN。对端和探测服务可见公网 IP。增强探测默认开启，可能使用 Stuntman STUN 和 Cloudflare DNS，可在「直连设置 → 高级设置」关闭。%n%n将安装本机控制台服务。登录 NestLink 并允许远控后，同账号默认可连接锁屏，仍须通过 Windows 身份验证。
+english.WelcomeLabel2=Same-account devices can control this PC without asking each time. Turn this off in Remote Control. Standard mode supports drag and drop. Clipboard and Downloads sharing are on by default for authorized control. Disable them in Account settings.%n%nDirect connections may bypass proxies or VPNs and expose your IP to peers and services. Extra probes may use Stuntman STUN and Cloudflare DNS. Disable them in Connection settings > Advanced.%n%nSetup installs a console service. Remote control includes same-account lock screen access after NestLink sign-in. Windows authentication is still required.
 chinesesimp.SetupAppRunningError=%1 正在运行。%n%n请右键点击托盘图标，选择「退出 NestLink」，再点「确定」继续安装。
 english.SetupAppRunningError=%1 is running.%n%nRight-click its system tray icon, choose Exit NestLink, then click OK to continue.
 

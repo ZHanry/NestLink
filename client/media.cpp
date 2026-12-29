@@ -321,20 +321,8 @@ bool DesktopSurface::tracked() const {
     return impl->desktop && impl->desktop->available();
 }
 
-int DesktopSurface::pointer(const RECT& area) const {
-    CURSORINFO cursor{sizeof(CURSORINFO)};
-    if (!GetCursorInfo(&cursor) || !(cursor.flags & CURSOR_SHOWING) || !PtInRect(&area, cursor.ptScreenPos))
-        return 0;
-    static const auto known = [] {
-        std::array<HCURSOR, std::size(pointer_shapes)> result{};
-        for (size_t i = 0; i < result.size(); ++i)
-            result[i] = LoadCursorW(nullptr, pointer_shapes[i]);
-        return result;
-    }();
-    for (size_t i = 0; i < known.size(); ++i)
-        if (cursor.hCursor && cursor.hCursor == known[i])
-            return int(i);
-    return 0;
+const PointerState& DesktopSurface::pointer(const RECT& area, Clock::time_point now) {
+    return reader.read(area, now);
 }
 
 bool DesktopSurface::capture(Picture& picture, const RECT& area, int limit, bool force, bool local_pointer,

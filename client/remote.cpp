@@ -187,6 +187,7 @@ void Runtime::stop_media() {
 
 void Runtime::pause_media() {
     ++path_epoch;
+    stop_files();
     stop_clipboard();
     if (auto active = playback.exchange(nullptr))
         active->stop();
@@ -223,6 +224,7 @@ void Runtime::pause_media() {
 
 void Runtime::clear_call() {
     stop_media();
+    curtain.reset();
     direct_session.reset();
     auto previous = std::exchange(call, CallState::idle);
     if (previous != CallState::idle && !quitting)
@@ -282,12 +284,16 @@ void Runtime::announce() {
 
 void Runtime::desktop_changed() {
     local_desktop = desktop_status();
+    if (local_desktop.empty())
+        curtain.reset();
     if (local_desktop != "locked") {
         console_failures = 0;
         console_retry = {};
     }
     refresh_console();
     announce();
+    if (blocked())
+        stop_files(false);
     if (blocked() && transfer)
         finish_transfer("cancel", true);
     if (blocked() && call == CallState::invited)
@@ -299,6 +305,11 @@ void Runtime::desktop_changed() {
 }
 
 void Runtime::tick_call() {
+    if (files && !files->alive()) {
+        stop_files(false);
+        if (as_host)
+            rights();
+    }
     if (transfer) {
         auto channel = remote.load();
         auto now = Clock::now();
@@ -524,6 +535,7 @@ void Runtime::permission(bool enabled) {
     // Retire the old grant now. A lost route can prevent rights() from
     // publishing an update until after the next UI tick.
     input_grant.clear();
+    stop_files();
     stop_clipboard();
     // When offline, resume carries the host's current permission instead.
     tell({{"op", "permission"}, {"sid", sid}, {"control", enabled}});
@@ -549,7 +561,10 @@ void Runtime::publish_rights(bool login) {
     auto channel = remote.load();
     if (!channel || !verified || !as_host || !host || !channel->direct())
         return;
+    if (login)
+        curtain.arrived();
     ++rights_serial;
+    stop_files();
     stop_clipboard();
     // A delayed input from a previous grant (including before locking) must never
     // be applied after re-enabling control. Do not reuse the grant across suspension.
@@ -566,6 +581,8 @@ void Runtime::publish_rights(bool login) {
                         {"peerIp", channel->selected_ips().second},
                         {"grant", input_grant},
                         {"control", controlling},
+                        {"folders", !hidden && !login && host_folders()},
+                        {"admin", administrator},
                         {"locked", hidden},
                         {"desktop", login ? "console" : local_desktop},
                         {"lockState", temporary || !controlling ? "" : reason},
@@ -606,6 +623,12 @@ void Runtime::tick_curtain() {
     // A new rights message implicitly withdraws the old ticket.
     if (!change || !scope)
         return;
+    // Resolve the verified Windows clock locally. No frame or general
+    // keystroke is available until the service confirms the logon surface.
+    if (!change->empty() && curtain.automatic_pending()) {
+        curtain.advance(curtain_scope(), Clock::now());
+        return;
+    }
     auto channel = remote.load();
     if (channel && !channel->tell({{"kind", "curtain"}, {"ticket", *change}}, direct_round))
         channel->interrupt(direct_round);
@@ -767,6 +790,16 @@ void Runtime::remote_data(uint64_t epoch, string data) {
     auto path = path_epoch.load();
     if (data.empty() || epoch != media_epoch)
         return;
+    if (data.front() == 'F' && data.size() >= 19 && data.size() <= max_text) {
+        auto size = data.size();
+        post(
+            [this, epoch, path, data = std::move(data)]() mutable {
+                if (epoch == media_epoch && path == path_epoch && verified && direct_round)
+                    file_packet(std::move(data));
+            },
+            size);
+        return;
+    }
     if (data.front() == 'C' && data.size() >= 38 && data.size() <= clipboard_packet) {
         auto size = data.size();
         post(
@@ -810,7 +843,7 @@ void Runtime::begin_host(const Json& hello) {
     if (!channel || !channel->direct())
         return;
     local_desktop = desktop_status();
-    host = std::make_shared<Host>(sid, channel->active_round(), flag(hello, "pointerShapes") && !web_peer);
+    host = std::make_shared<Host>(sid, channel->active_round(), flag(hello, "pointerShapes"));
     observed_ip = display_ip(str(hello, "peerIp"));
     host->request_video(number(hello, "fps"), number(hello, "mbps"));
     rights();
@@ -838,6 +871,7 @@ void Runtime::remote_command(const Json& j) {
         return;
     }
     if (call == CallState::viewing && kind == "rights") {
+        stop_files();
         stop_clipboard();
         curtain_ticket.clear();
         observed_ip = display_ip(str(j, "peerIp"));
@@ -868,6 +902,10 @@ void Runtime::remote_command(const Json& j) {
         }
         if (transfer && !exchange_allowed())
             finish_transfer("cancel", true);
+        file_ready = !locked && desktop.empty();
+        peer_admin = flag(j, "admin");
+        peer_folders = file_ready && same_account() && controlling && !web_peer && !peer_admin &&
+                       hex_id(input_grant) && flag(j, "folders");
         update_clipboard();
         notify({{"op", "rights"}});
         return;
@@ -885,6 +923,14 @@ void Runtime::remote_command(const Json& j) {
         }
         return;
     }
+    if (kind == "open_files") {
+        if (call == CallState::viewing && controlling && hex_id(input_grant) &&
+            input_grant == str(j, "grant") && !file_ticket().empty() && Clock::now() >= files_opened) {
+            files_opened = Clock::now() + 2s;
+            notify({{"op", "open_files"}});
+        }
+        return;
+    }
     if (kind == "clip_state") {
         receive_clipboard(j);
         return;
@@ -894,10 +940,12 @@ void Runtime::remote_command(const Json& j) {
         return;
     }
     if (call == CallState::viewing && kind == "pointer") {
-        int shape = number(j, "shape");
         if (controlling && !locked && desktop.empty() && number(j, "screen") == screen &&
-            known_pointer(shape))
-            notify({{"op", "pointer"}, {"shape", shape}});
+            pointer_update(j)) {
+            auto event = j;
+            event["op"] = "pointer";
+            notify(event);
+        }
     } else if (call == CallState::viewing && kind == "display") {
         screen_count = std::clamp(number(j, "count"), 1, 16);
         auto first = number(j, "first");

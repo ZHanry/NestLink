@@ -65,6 +65,12 @@ void Window::setup() {
         SendMessageW(e, EM_SETLIMITTEXT, i == 1 ? 64 : 256, 0);
         SendMessageW(e, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
     }
+    viewer.set_metrics([this] { return signal(); });
+    viewer.set_drop({[this] { return runtime.file_ticket(); },
+                     {},
+                     [this](const string& ticket, std::vector<wstring> paths) {
+                         return ticket == runtime.file_ticket() && open_files(std::move(paths));
+                     }});
     runtime.notify = [this](const Json& j) { event(j); };
     runtime.frame = [this](Picture&& p) { viewer.show(std::move(p)); };
     if (!testing) {
@@ -307,6 +313,16 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 timer_ms = interval;
             if (visitor)
                 InvalidateRect(visitor, nullptr, FALSE);
+            if (strip) {
+                auto activity = runtime.file_activity();
+                if (activity != strip_activity ||
+                    (strip_notice != Clock::time_point{} && Clock::now() >= strip_notice)) {
+                    strip_activity = activity;
+                    if (Clock::now() >= strip_notice)
+                        strip_notice = {};
+                    InvalidateRect(strip, nullptr, FALSE);
+                }
+            }
             if (runtime.status != previous)
                 invalidate();
             if (!toast.empty() && Clock::now() >= toast_until) {
@@ -368,6 +384,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             }
             show_visitor(false);
             show_strip(false);
+            file_window.close();
             viewer.close();
             runtime.shutdown();
             if (font) {

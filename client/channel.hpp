@@ -47,7 +47,7 @@ public:
 
     // Clipboard synchronization has its own cancellation path. A busy
     // clipboard must never turn a healthy remote session into a reconnect.
-    bool try_send(string_view data) { return write(data, false) == Delivery::sent; }
+    bool try_send(string_view data, int round = 0) { return write(data, false, round) == Delivery::sent; }
 
     // Optional statistics may be skipped when the direct send queue is full.
     bool send_stats(string_view data, int round) { return write(data, false, round) == Delivery::sent; }

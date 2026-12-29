@@ -93,18 +93,24 @@ bool Canvas::begin_video(HWND window, const RECT& bounds, float dpi, const RECT&
     const auto factor = 96.f / dpi;
     const auto rect = D2D1::RectF(content.left * factor, content.top * factor, content.right * factor,
                                   content.bottom * factor);
-    target->DrawBitmap(video.Get(), rect, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    const bool exact =
+        LONG(width) == content.right - content.left && LONG(height) == content.bottom - content.top;
+    target->DrawBitmap(video.Get(), rect, 1.f,
+                       exact ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                             : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     return true;
 }
 
-void Canvas::end() {
+bool Canvas::end() {
     if (FAILED(target->EndDraw())) {
         if (window_target) {
             InvalidateRect(window_target->GetHwnd(), nullptr, FALSE);
             retry_video = Clock::now() + 3s;
         }
         reset_target();
+        return false;
     }
+    return true;
 }
 
 ID2D1SolidColorBrush* Canvas::color(Color c, float alpha) {

@@ -287,7 +287,7 @@ class SecureChannel {
     this.reason = "";
     this.lastStage = "";
     this.update("direct");
-    this.tell({kind: "hello", fps: this.targetFps, mbps: this.mbps, peerIp: route.remoteIp || ""});
+    this.tell({kind: "hello", pointerShapes: true, fps: this.targetFps, mbps: this.mbps, peerIp: route.remoteIp || ""});
     route.stats();
   }
 
