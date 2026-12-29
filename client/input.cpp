@@ -19,32 +19,40 @@ INPUT key_input(WORD key, bool down, bool extended = false) {
 } // namespace
 
 bool Control::allowed() const {
-    return console ? login_desktop() : accessible_desktop();
+    return console ? expected.valid() && login_identity() == expected : accessible_desktop();
 }
 
-void Control::reset() {
-    // Never deliver releases to a different desktop after the session changes.
-    if ((keys.any() || buttons.any()) && !allowed()) {
+bool Control::reset() {
+    if (keys.none() && buttons.none())
+        return true;
+    // Never deliver releases to a different desktop or sign-in window.
+    if (allowed()) {
+        for (size_t i = 0; i < keys.size(); ++i)
+            if (keys.test(i)) {
+                auto key = key_input(static_cast<WORD>(i), false, extended_keys.test(i));
+                if (SendInput(1, &key, sizeof(INPUT)) == 1) {
+                    keys.reset(i);
+                    extended_keys.reset(i);
+                }
+            }
+        for (size_t i = 0; i < buttons.size(); ++i)
+            if (buttons.test(i)) {
+                INPUT mouse{};
+                mouse.type = INPUT_MOUSE;
+                mouse.mi.dwFlags = release[i];
+                if (SendInput(1, &mouse, sizeof(INPUT)) == 1)
+                    buttons.reset(i);
+            }
+    }
+    const bool released = keys.none() && buttons.none();
+    // The sign-in helper keeps the rest for the next verified surface.
+    // The user-desktop control forgets them, as before.
+    if (!console) {
         keys.reset();
         extended_keys.reset();
         buttons.reset();
-        return;
     }
-    for (size_t i = 0; i < keys.size(); ++i)
-        if (keys.test(i)) {
-            auto key = key_input(static_cast<WORD>(i), false, extended_keys.test(i));
-            SendInput(1, &key, sizeof(INPUT));
-        }
-    for (size_t i = 0; i < buttons.size(); ++i)
-        if (buttons.test(i)) {
-            INPUT mouse{};
-            mouse.type = INPUT_MOUSE;
-            mouse.mi.dwFlags = release[i];
-            SendInput(1, &mouse, sizeof(INPUT));
-        }
-    keys.reset();
-    extended_keys.reset();
-    buttons.reset();
+    return released;
 }
 
 POINT absolute_point(const RECT& screen, const RECT& desktop, int x, int y) {
@@ -61,10 +69,8 @@ bool Control::apply(const Json& j, const RECT& screen) {
     const auto kind = str(j, "kind");
     bool down = flag(j, "down");
     INPUT item{};
-    if (kind == "reset") {
-        reset();
-        return true;
-    }
+    if (kind == "reset")
+        return reset() || !console;
     if (kind == "key") {
         int key = number(j, "key");
         if (!down && !keys.test(key))

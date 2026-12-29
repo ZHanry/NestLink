@@ -11,16 +11,28 @@ inline constexpr auto console_pipe = L"Console-Direct";
 enum class Station { offline, normal, locked };
 Station station(DWORD session);
 Station local_station();
+
 // Only fixed classifications cross the worker pipe. Never send window
 // titles, process names, credentials or screenshots as diagnostics.
-string_view login_surface();
-
 inline bool sign_in_surface(string_view surface) {
     return surface == "curtain" || surface == "logon";
 }
 
+// One verified sign-in window owner. `kind` is always a string literal. Only
+// `kind` may cross the worker pipe; the pid stays inside the helper.
+struct LoginSurface {
+    string_view kind = "session";
+    DWORD pid{};
+
+    bool valid() const { return pid && sign_in_surface(kind); }
+
+    bool operator==(const LoginSurface&) const = default;
+};
+
+LoginSurface login_identity();
+
 inline bool login_desktop() {
-    return sign_in_surface(login_surface());
+    return login_identity().valid();
 }
 
 bool service_process(DWORD pid);

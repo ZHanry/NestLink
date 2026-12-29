@@ -1,6 +1,6 @@
 # Only the manually dispatched, disposable hosted Windows jobs can lock a session.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Tests)
+param([Parameter(Mandatory)][string]$Tests, [switch]$Transition)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
@@ -15,5 +15,9 @@ New-Item -ItemType Directory -Path $probe | Out-Null
 foreach ($name in @('console_tests.exe','datachannel.dll')) {
     Copy-Item -LiteralPath "$tests\$name" -Destination $probe
 }
-& "$probe\console_tests.exe" --hosted-console
+if ($Transition) {
+    & "$probe\console_tests.exe" --hosted-transition
+} else {
+    & "$probe\console_tests.exe" --hosted-console
+}
 if (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue) { throw 'Test service left behind' }

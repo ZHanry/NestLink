@@ -40,39 +40,39 @@ bool on_logon_desktop(HDESK desk) {
 
 // UAC, secure attention and sign-in can all use the same desktop. Require the
 // real Windows sign-in UI in the foreground as well as the locked WTS state.
-string_view sign_in_window(HWND window) {
+LoginSurface sign_in_window(HWND window) {
     DWORD pid{};
     if (!window || !GetWindowThreadProcessId(window, &pid) || !pid)
-        return "foreground";
+        return {"foreground"};
     Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     wchar_t path[MAX_PATH]{}, root[MAX_PATH]{};
     DWORD length = MAX_PATH;
     auto size = GetSystemWindowsDirectoryW(root, MAX_PATH);
     if (!process || !size || size >= MAX_PATH ||
         !QueryFullProcessImageNameW(process.value, 0, path, &length))
-        return "identity";
+        return {"identity"};
     if (!_wcsicmp(path, (wstring(root) + LR"(\System32\LogonUI.exe)").c_str()))
-        return "logon";
+        return {"logon", pid};
     if (!_wcsicmp(path,
                   (wstring(root) + LR"(\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe)").c_str()))
-        return "curtain";
-    return "other";
+        return {"curtain", pid};
+    return {"other"};
 }
 } // namespace
 
-string_view login_surface() {
+LoginSurface login_identity() {
     if (local_station() != Station::locked || !on_logon_desktop(GetThreadDesktop(GetCurrentThreadId())))
-        return "session";
+        return {"session"};
     auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     if (!desk)
-        return "unavailable";
+        return {"unavailable"};
     const bool active = on_logon_desktop(desk);
     CloseDesktop(desk);
     if (!active)
-        return "desktop";
+        return {"desktop"};
     auto foreground = GetForegroundWindow();
     const auto surface = sign_in_window(foreground);
-    return foreground == GetForegroundWindow() ? surface : "foreground";
+    return foreground == GetForegroundWindow() ? surface : LoginSurface{"foreground"};
 }
 
 ConsolePermit::ConsolePermit(std::shared_ptr<ConsoleApproval> previous) {
@@ -123,7 +123,8 @@ void ConsoleView::connect() {
     auto pid = permit->open(nonce, cancel.value);
     ULONG caller{};
     check(data.accept(cancel.value, 4000), "console worker connection");
-    check(GetNamedPipeClientProcessId(data.pipe.value, &caller) && caller == pid, "console worker identity");
+    check(GetNamedPipeClientProcessId(data.pipe.value, &caller) && caller == pid,
+          "console worker identity");
 }
 
 void ConsoleView::queue(const Json& command, bool reset) {

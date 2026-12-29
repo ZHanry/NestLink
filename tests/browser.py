@@ -281,6 +281,17 @@ def browser(ws):
         channel.connect(tab, ws)
         assert (channel.hello["fps"], channel.hello["mbps"]) == (60, 14)
         tab.evaluate("() => { RTCPeerConnection.prototype.getStats = window.readStats; }")
+        def waiting_for_logon(first):
+            channel.send(dict(kind="rights", control=True, locked=True, desktop="locked",
+                              lockState="waiting", grant="", first=first))
+            tab.locator("#cover").filter(has_text="正在等待 Windows 登录界面").wait_for()
+            assert tab.evaluate("locked && !firstFrame && !inputGrant")
+            assert tab.locator("#transfer").is_disabled() and tab.locator("#monitor").is_hidden()
+            assert tab.locator("#video-quality").is_disabled() and tab.locator("#frame-rate").is_disabled()
+            tab.keyboard.press("Space")
+            assert tab.evaluate("inputSequence") == 0
+
+        waiting_for_logon(1)
         initial_grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False, desktop="console", grant=initial_grant))
         # Synthetic 640x360 HEVC Main IDR from the Windows encoder. No browser encoder required.
@@ -483,6 +494,7 @@ def browser(ws):
         channel.send(dict(kind="rights", control=True, locked=True, desktop="secure"))
         tab.get_by_text("请在对方电脑完成系统确认", exact=False).wait_for()
         assert tab.locator("#transfer").is_disabled() and quality.is_disabled() and fps.is_disabled()
+        waiting_for_logon(4)
         login_grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False,
                                   desktop="console", grant=login_grant, first=4))

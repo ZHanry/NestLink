@@ -33,6 +33,7 @@ public:
 
 class Control {
     const bool console;
+    LoginSurface expected; // Sign-in helper only.
     bool allowed() const;
     std::bitset<256> keys, extended_keys;
     std::bitset<3> buttons;
@@ -43,7 +44,9 @@ public:
 
     ~Control() { reset(); }
 
-    void reset();
+    void expect(const LoginSurface& surface) { expected = surface; }
+
+    bool reset(); // True when nothing is held any more.
     bool apply(const Json& command, const RECT& screen);
 };
 

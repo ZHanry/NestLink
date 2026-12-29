@@ -107,11 +107,11 @@ jobs:
         with:
           name: console-probe
           path: probe
-      - name: Exercise Windows 11 sign-in surfaces with the x64 console helper
+      - name: Check Windows 11 lock transitions and deny sign-in capture after automatic unlock
         shell: pwsh
         env:
           NESTLINK_RUNNER: ${{ runner.environment }}
-        run: ./packaging/windows/test-console.ps1 -Tests "$pwd\probe"
+        run: ./packaging/windows/test-console.ps1 -Tests "$pwd\probe" -Transition
 
   linux:
     if: ${{ !inputs.console_only }}

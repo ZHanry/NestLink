@@ -57,7 +57,7 @@ void ConsoleView::queue(const Json& event, bool) {
     console_approval = permit->approval;
 }
 
-void Control::reset() {}
+bool Control::reset() { return true; }
 
 bool Control::apply(const Json& input, const RECT&) {
 #ifdef NL_NATIVE_MOTION

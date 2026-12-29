@@ -1,4 +1,5 @@
 #include "media.hpp"
+#include "signin.hpp"
 #include "texture.hpp"
 #include <dxgi1_2.h>
 
@@ -228,65 +229,54 @@ struct Surface {
         return true;
     }
 };
+
+class LoginDesk final : public SignInDesk {
+    std::optional<Surface> pixels;
+    Control input{true};
+    RECT primary{};
+
+public:
+    LoginSurface surface() override { return login_identity(); }
+
+    bool release(const LoginSurface& target) override {
+        input.expect(target);
+        return input.reset();
+    }
+
+    // Control compares the exact surface again right before SendInput.
+    bool apply(const Json& event, const LoginSurface& target) override {
+        input.expect(target);
+        return input.apply(event, primary);
+    }
+
+    bool capture(Picture& picture, int limit, bool force, bool cursor) override {
+        primary = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        if (!pixels)
+            pixels.emplace();
+        try {
+            return pixels->capture(picture, limit, force, primary, cursor);
+        } catch (const Failure&) {
+            pixels.reset();
+            throw;
+        }
+    }
+};
 } // namespace
 
 // Runs only in the job-bound local helper. No sockets, account profile,
 // codecs, clipboard, file access or Windows credential handling in this loop.
 void console_frames(Pipe& pipe) {
-    Surface surface;
-    Picture previous;
-    Control input(true);
-    RECT primary{};
-    // An input burst is followed by one frame request. Once the foreground
-    // changes, discard the rest of that burst even if LogonUI returns quickly.
-    bool interrupted = false;
-    auto pause = [&] {
-        previous = {};
-        primary = {};
-        interrupted = false;
-        check(pipe.send("wait"), "pipe");
-    };
+    LoginDesk desk;
+    SignInSession session(desk);
     while (local_station() == Station::locked) {
-        auto request = parse(pipe.receive(nullptr, 10000), 384);
-        if (str(request, "kind") == "probe") {
-            check(!previous.width, "capture");
-            const auto kind = login_surface();
-            // A key-down can dismiss the curtain. Release held keys only
-            // after Windows presents a verified sign-in surface again.
-            if (sign_in_surface(kind))
-                input.reset();
-            check(pipe.send(kind), "pipe");
+        const auto reply = session.handle(parse(pipe.receive(nullptr, 10000), 384));
+        if (reply.text.empty())
             continue;
+        check(pipe.send(reply.text), "pipe");
+        if (reply.pixels) {
+            const auto& bgra = session.picture().bgra;
+            check(pipe.send(string_view(reinterpret_cast<const char*>(bgra.data()), bgra.size())), "pipe");
         }
-        if (input_event(request)) {
-            if (!previous.width || interrupted)
-                continue;
-            if (!input.apply(request, primary))
-                interrupted = true;
-            continue;
-        }
-        const auto limit = number(request, "limit");
-        check(str(request, "kind") == "frame" && limit >= 320 && limit <= 1280, "capture");
-        if (interrupted || !login_desktop()) {
-            pause();
-            continue;
-        }
-        primary = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-        const bool changed =
-            surface.capture(previous, limit, flag(request, "force"), primary, flag(request, "cursor"));
-        if (!login_desktop()) {
-            pause();
-            continue;
-        }
-        if (!changed) {
-            check(pipe.send("same"), "pipe");
-            continue;
-        }
-        Json header{{"width", previous.width}, {"height", previous.height}, {"cursor", previous.cursor}};
-        check(pipe.send(header.dump()) &&
-                  pipe.send(string_view(reinterpret_cast<const char*>(previous.bgra.data()),
-                                        previous.bgra.size())),
-              "pipe");
     }
 }
 

@@ -1,6 +1,8 @@
 #include "console.hpp"
 #include "network.hpp"
-#include "media.hpp"
+#include "signin.hpp"
+#include <functional>
+#include <utility>
 #include "hosted.hpp"
 #include "hevc.hpp"
 #include <iostream>
@@ -10,6 +12,179 @@ using namespace nl;
 using namespace nl::win;
 
 namespace {
+// Scripts only what Windows would report. The state machine is production code.
+struct ScriptedDesk final : SignInDesk {
+    LoginSurface now{"curtain", 10};
+    std::function<void()> capturing; // One shot, runs inside capture.
+    std::vector<string> actions;
+    bool held{}, releasable = true;
+
+    LoginSurface surface() override { return now; }
+
+    bool release(const LoginSurface& target) override {
+        check(target.valid() && target == now, "release on an unverified surface");
+        if (releasable && std::exchange(held, false))
+            actions.push_back(string(now.kind) + ":release");
+        return releasable;
+    }
+
+    bool apply(const Json& event, const LoginSurface& target) override {
+        check(target.valid() && target == now, "stale input reached another surface");
+        held = flag(event, "down");
+        actions.push_back(string(now.kind) + ":" + string(str(event, "kind")));
+        return true;
+    }
+
+    bool capture(Picture& picture, int, bool, bool) override {
+        picture.width = picture.height = 2;
+        picture.bgra.resize(16);
+        if (auto hook = std::exchange(capturing, nullptr))
+            hook();
+        return true;
+    }
+};
+
+void sign_in_transitions() {
+    using Actions = std::vector<string>;
+    const LoginSurface curtain{"curtain", 10}, logon{"logon", 20};
+    const Json probe{{"kind", "probe"}};
+    const Json frame{{"kind", "frame"}, {"limit", 640}, {"force", true}, {"cursor", false}};
+    const Json click{{"kind", "button"}, {"button", 0}, {"down", true}, {"x", 100}, {"y", 100}};
+    const Json press{{"kind", "key"}, {"key", 65}, {"down", true}, {"extended", false}};
+    const Json lift{{"kind", "key"}, {"key", 65}, {"down", false}, {"extended", false}};
+    check(input_event(click) && input_event(press) && input_event(lift) && !input_event(probe) &&
+              !input_event(frame),
+          "test events");
+    auto reply = [](SignInSession& session, const Json& request, string_view text, const char* what) {
+        const auto result = session.handle(request);
+        check(result.text == text && !result.pixels, what);
+    };
+    auto prime = [&](SignInSession& session, const char* what) {
+        const auto result = session.handle(frame);
+        check(result.pixels && session.picture().width == 2, what);
+    };
+    {
+        // Curtain to logon with no null foreground ever sampled.
+        ScriptedDesk desk;
+        SignInSession session(desk);
+        reply(session, probe, "curtain", "curtain probe");
+        session.handle(click);
+        check(desk.actions.empty(), "input before the first frame");
+        prime(session, "curtain frame");
+        desk.now = logon;
+        session.handle(click);
+        desk.now = curtain; // Returning must not revive the burst.
+        session.handle(click);
+        desk.now = logon;
+        reply(session, frame, "wait", "transition kept the old grant");
+        session.handle(click);
+        check(desk.actions.empty(), "input while suspended");
+        reply(session, probe, "logon", "logon probe");
+        prime(session, "logon frame");
+        session.handle(click);
+        session.handle(press);
+        session.handle(lift);
+        const Actions expected{"logon:button", "logon:key", "logon:key"};
+        check(desk.actions == expected, "input after the new grant");
+    }
+    {
+        // One press dismisses the curtain; its release waits for logon.
+        ScriptedDesk desk;
+        SignInSession session(desk);
+        reply(session, probe, "curtain", "dismiss probe");
+        prime(session, "dismiss frame");
+        session.handle(press);
+        session.handle(lift);
+        session.handle(click);
+        const Actions once{"curtain:key"}, released{"curtain:key", "logon:release"};
+        check(desk.actions == once, "more than one press on the curtain");
+        reply(session, frame, "wait", "dismissal kept the old grant");
+        desk.now = LoginSurface{"foreground"};
+        reply(session, probe, "foreground", "null foreground");
+        check(desk.actions == once, "release without a surface");
+        desk.now = logon;
+        desk.releasable = false;
+        reply(session, probe, "foreground", "ready before release");
+        desk.releasable = true;
+        reply(session, probe, "logon", "release probe");
+        check(desk.actions == released, "release exactly once");
+        prime(session, "frame after dismissal");
+    }
+    {
+        // A grant is tied to the successful probe, including the first frame.
+        ScriptedDesk desk;
+        SignInSession session(desk);
+        reply(session, frame, "wait", "frame without probe");
+        reply(session, probe, "curtain", "early probe");
+        desk.now = logon;
+        reply(session, frame, "wait", "surface changed before the first frame");
+        session.handle(click);
+        check(desk.actions.empty(), "unprimed input accepted");
+        reply(session, frame, "wait", "unprobed retry");
+        reply(session, probe, "logon", "re-probe before first frame");
+        prime(session, "first frame after change");
+        session.handle(click);
+        const Actions expected{"logon:button"};
+        check(desk.actions == expected, "input on the bound surface");
+    }
+    const std::vector<std::pair<LoginSurface, LoginSurface>> changes{{curtain, logon},
+                                                                     {logon, curtain},
+                                                                     {logon, LoginSurface{"logon", 21}},
+                                                                     {logon, LoginSurface{"other"}}};
+    for (const auto& change : changes) {
+        ScriptedDesk desk;
+        SignInSession session(desk);
+        auto begin = [&] {
+            desk.now = change.first;
+            reply(session, probe, change.first.kind, "transition probe");
+        };
+        begin();
+        prime(session, "steady frame");
+        desk.now = change.second;
+        reply(session, frame, "wait", "stale frame between samples");
+        begin();
+        desk.capturing = [&] { desk.now = change.second; };
+        reply(session, frame, "wait", "stale first frame");
+        begin();
+        prime(session, "steady frame");
+        desk.capturing = [&] { desk.now = change.second; };
+        reply(session, frame, "wait", "stale later frame");
+        begin();
+        desk.capturing = [&] {
+            desk.now = change.second;
+            throw Failure("capture");
+        };
+        reply(session, frame, "wait", "transition dropped the helper");
+    }
+    {
+        ScriptedDesk desk;
+        SignInSession session(desk);
+        reply(session, probe, "curtain", "failure probe");
+        desk.capturing = [] { throw Failure("capture"); };
+        bool failed = false;
+        try {
+            session.handle(frame);
+        } catch (const Failure&) {
+            failed = true;
+        }
+        check(failed, "steady capture failure hidden");
+    }
+    for (auto unknown : {"desktop", "foreground", "identity", "other", "session", "unavailable"}) {
+        ScriptedDesk desk;
+        desk.now = logon;
+        SignInSession session(desk);
+        reply(session, probe, "logon", "known probe");
+        prime(session, "known frame");
+        desk.now = LoginSurface{unknown, 20};
+        session.handle(click);
+        check(desk.actions.empty(), "input on an unknown surface");
+        reply(session, frame, "wait", "frame of an unknown surface");
+        reply(session, probe, unknown, "unknown surface accepted");
+        desk.now = LoginSurface{"logon"};
+        reply(session, probe, "foreground", "surface without an owner");
+    }
+}
+
 // Isolated CI only. Use the production broker and the same local capture path,
 // without a network connection, account profile, simulated input or credentials.
 int hosted_console(int argc, wchar_t** argv) {
@@ -22,12 +197,11 @@ int hosted_console(int argc, wchar_t** argv) {
         return service_main();
     if (argc == 4 && wstring_view(argv[1]) == L"--console")
         return console_main(argv[2], argv[3]);
-    check(argc == 2 && wstring_view(argv[1]) == L"--hosted-console" && test::hosted_runner() && elevated(),
+    const bool transition = argc == 2 && wstring_view(argv[1]) == L"--hosted-transition";
+    check(argc == 2 && (transition || wstring_view(argv[1]) == L"--hosted-console") &&
+              test::hosted_runner() && elevated(),
           "manual disposable runner required");
-    if (local_station() != Station::normal) {
-        std::cout << "SKIP: runner has no unlocked interactive console\n";
-        return 0;
-    }
+    check(local_station() == Station::normal, "unlocked interactive console required");
     check(accessible_desktop() && !login_desktop(), "user desktop boundary");
     check(service_setup(L"--install-service") == 0, "test service installation");
 
@@ -40,15 +214,42 @@ int hosted_console(int argc, wchar_t** argv) {
     std::cout << "PASS: signed-in Windows console and local authorization" << std::endl;
     Com com;
     const test::HevcSupport support;
-    if (!LockWorkStation()) {
-        std::cout << "SKIP: hosted VM policy does not allow locking the session\n";
-        return 0;
-    }
-    for (int i = 0; i < 100 && local_station() != Station::locked; ++i)
-        Sleep(100);
+    check(LockWorkStation() != FALSE, "hosted VM policy must allow locking the session");
+    for (int i = 0; i < 500 && (local_station() != Station::locked || accessible_desktop()); ++i)
+        Sleep(20);
     check(local_station() == Station::locked && permit->alive() && !accessible_desktop(),
           "Windows session lock");
     std::cout << "PASS: Windows reported a locked console, prior authorization preserved" << std::endl;
+    // The Windows 11 Arm image can immediately unlock itself even on a fresh
+    // VM with no test program. Observe this before opening ANY worker pipe.
+    // Never classify a helper or capture failure as a successful unlock test.
+    if (transition) {
+        const auto start = Clock::now();
+        while (Clock::now() - start < 5s && local_station() == Station::locked)
+            Sleep(20);
+        if (local_station() != Station::locked) {
+            for (int i = 0; i < 100 && !accessible_desktop(); ++i)
+                Sleep(20);
+            check(local_station() == Station::normal && accessible_desktop() && !login_desktop() &&
+                      permit->alive() && permit->approval->valid(),
+                  "Windows did not return to the authorized user desktop");
+            ConsoleView view(permit);
+            Picture picture;
+            bool denied = false;
+            try {
+                view.capture(picture, 1280, true, false);
+            } catch (const Failure& e) {
+                denied = string_view(e.what()) == "console station";
+            }
+            check(denied && picture.bgra.empty() && view.last_probe.empty() && permit->alive() &&
+                      !can_open_console(true, false, true, true, local_station()),
+                  "login capture must stop when the system unlocks");
+            std::cout
+                << "PASS: Windows auto-unlocked before worker launch, login access denied, permit intact\n"
+                << "SKIP: sustained sign-in frames and service restart on this auto-unlocking VM\n";
+            return 0;
+        }
+    }
     // The runner is discarded in the locked state. Do not attempt an unlock.
     auto next_frame = [](ConsoleView& view, Picture& picture) {
         const auto until = Clock::now() + 12s;
@@ -176,6 +377,8 @@ int wmain(int argc, wchar_t** argv) {
         for (auto unknown :
              {"", "desktop", "foreground", "identity", "other", "session", "unavailable", "logon "})
             check(!sign_in_surface(unknown), "unknown sign-in UI");
+        sign_in_transitions();
+        std::cout << "PASS: sign-in transitions, input consumption, re-prime and denial\n";
         check(console_size(1280, 720) && console_size(720, 1280) && !console_size(1279, 720) &&
                   !console_size(-2, 4) && !console_size(2, INT_MAX),
               "pixel bounds");
