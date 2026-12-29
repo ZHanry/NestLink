@@ -92,6 +92,14 @@ bool lock_desktop() {
     return false;
 }
 
+template <class F> bool attempt(F&& f) noexcept {
+    try {
+        return f();
+    } catch (...) {
+        return false;
+    }
+}
+
 class Guard {
     WindowsPort io;
     SessionChanges changes{io};
@@ -100,6 +108,15 @@ class Guard {
     SessionSettings state;
     Clock::time_point confirm_by{};
     bool shortcut{}, closing{};
+    Clock::time_point next_audio{};
+
+    bool refresh_cover(bool force = false) {
+        if (!shade.active() || shade.ensure(state.lock, force) || shade.ensure(state.lock, true))
+            return true;
+        shade.clear();
+        state.error = "shade";
+        return false;
+    }
 
     bool hotkey() {
         if (!shortcut)
@@ -117,17 +134,22 @@ class Guard {
     }
 
     bool stop_super() {
+        if (!screen.pending() && !changes.attached().empty()) {
+            const auto owner = screen.adopt(changes.attached());
+            if (owner == Ownership::shared || owner == Ownership::unknown)
+                return false;
+            if (owner != Ownership::ours)
+                return changes.detached();
+        }
         if (!screen.pending())
             return true;
+        const auto id = changes.attached();
         bool ok = true;
-        if (screen.active()) {
-            const auto sources = io.outputs();
-            if (sources.size() == 1 && !sources.front().identity.empty())
-                ok = changes.restore_displays(sources.front().identity);
-        }
-        if (!screen.stop())
+        if (!id.empty() && screen.owner() == Ownership::ours)
+            ok = changes.restore_displays(id.identity());
+        if (!screen.stop([&] { refresh_cover(true); }))
             return false;
-        return changes.attached({}) && ok;
+        return changes.detached() && ok;
     }
 
     bool rollback() {
@@ -137,8 +159,12 @@ class Guard {
     }
 
     bool display_choice(const Json& request) {
+        changes.settle(true);
         const auto id = wide(str(request, "identity"));
         const auto device = wide(str(request, "device"));
+        if (!changes.attached().empty() && id == changes.attached().identity() &&
+            (!screen.active() || screen.owner() != Ownership::ours))
+            return false;
         for (const auto& current : scan_outputs(true))
             if (!id.empty() && current.identity == id && current.device == device)
                 return changes.change(current, request);
@@ -161,14 +187,23 @@ public:
         auto record = pending_settings();
         if (record.is_null())
             return true;
-        if (!changes.load(record))
+        if (!changes.load(record)) {
+            // A failed parse must not let the destructor erase the record.
+            closing = true;
             return false;
-        if (!changes.attached().empty() && screen.recover(changes.attached()))
-            changes.attached({});
+        }
+        const bool removed = !changes.attached().empty() && stop_super();
         changes.sound();
         changes.restore_displays();
-        return changes.empty();
+        // Re-enumeration after virtual unplug can lag behind CCD.
+        for (int i = 0; removed && i < 20 && changes.deferred(); ++i) {
+            Sleep(100);
+            changes.settle();
+        }
+        return true;
     }
+
+    bool cover_changed() const { return shade.changed(); }
 
     Json apply(const Json& msg, const std::function<bool()>& cancelled) {
         const auto option = str(msg, "option");
@@ -199,18 +234,20 @@ public:
             ok = !enabled || shade.ensure(state.lock, true);
         } else if (option == "super") {
             if (enabled) {
-                ok = screen.start(cancelled, [&](const wstring& id) { return changes.attached(id); });
-                if (!ok && !screen.pending())
-                    changes.attached({});
+                if (screen.active())
+                    ok = screen.exclusive();
+                else if (stop_super()) {
+                    ok = screen.start(cancelled,
+                                      [&](const VirtualMark& id) { return changes.attached(id); });
+                    if (!ok && !screen.pending())
+                        changes.detached();
+                }
             } else
                 ok = stop_super();
         }
         if (!ok && state.error.empty())
             state.error = option;
-        if (shade.active() && !shade.ensure(state.lock, changes_display(option))) {
-            shade.clear();
-            state.error = "shade";
-        }
+        refresh_cover(changes_display(option));
         update();
         const bool confirm =
             ok && (option == "mode" || option == "scale" || (option == "super" && enabled));
@@ -232,9 +269,13 @@ public:
             state.error = rollback() ? "changed" : "restore";
             reverted = true;
         }
-        if (shade.active() && !shade.ensure(state.lock)) {
-            shade.clear();
-            state.error = "shade";
+        refresh_cover();
+        if (!screen.pending() && !changes.settle())
+            state.error = "restore";
+        if (!state.mute && changes.pending_audio() && Clock::now() >= next_audio) {
+            next_audio = Clock::now() + 2s;
+            if (!changes.sound())
+                state.error = "restore";
         }
         if (state.mute && !changes.silence()) {
             changes.sound();
@@ -252,15 +293,26 @@ public:
     Json finish(bool revoke) {
         // Windows can deny display changes on Winlogon. Restore first,
         // while the shade is still up, then wait for a real lock transition.
-        const bool display_ok = rollback();
-        const bool lock_ok = revoke || !state.lock || lock_desktop();
+        bool display_ok = attempt([&] { return rollback(); });
+        if (!revoke && state.lock) {
+            // A temporary secure prompt is not a lock or a local revocation.
+            // Allow the interactive desktop to return, without holding a
+            // stale helper indefinitely if the console goes away.
+            for (int i = 0; i < 50 && local_station() == Station::normal && !default_input_desktop(); ++i)
+                Sleep(100);
+            if (!display_ok)
+                display_ok = attempt([&] { return rollback(); });
+            attempt([&] { return refresh_cover(); });
+        }
+        const bool lock_ok = revoke || !state.lock || attempt(lock_desktop);
         shade.clear();
-        const bool audio_ok = changes.sound();
+        const bool audio_ok = attempt([&] { return changes.sound(); });
         update();
         closing = true;
         return {{"finished", true},
                 {"lockFailed", !lock_ok},
-                {"restoreFailed", !display_ok || !audio_ok || !changes.empty()}};
+                {"deferred", changes.deferred() || changes.pending_audio()},
+                {"restoreFailed", !display_ok || !audio_ok || !changes.attached().empty()}};
     }
 };
 
@@ -277,8 +329,8 @@ void recover_settings() {
         return;
     if (auto owner = claim()) {
         Guard recovery;
-        recovery.recover();
-        recovery.finish(true);
+        if (recovery.recover())
+            recovery.finish(true);
     }
 }
 
@@ -303,8 +355,18 @@ int settings_main(wstring_view parent, wstring_view nonce) {
         bool revoke = false;
         auto next = Clock::now() + 500ms;
         auto cancelled = [&] {
-            return WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT ||
-                   !PeekNamedPipe(pipe.pipe.value, nullptr, 0, nullptr, nullptr, nullptr);
+            MSG key{};
+            char next_command[7]{};
+            DWORD count{};
+            if (PeekMessageW(&key, nullptr, WM_HOTKEY, WM_HOTKEY, PM_NOREMOVE) ||
+                WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT ||
+                !PeekNamedPipe(pipe.pipe.value, next_command, sizeof(next_command), &count, nullptr,
+                               nullptr))
+                return true;
+            // No read is outstanding inside apply(). Leave a queued stop
+            // in the pipe so the main loop can distinguish revoke from end.
+            const string_view queued(next_command, count);
+            return queued == "revoke" || queued == "end";
         };
         for (;;) {
             HANDLE waits[] = {process.value, pipe.read()};
@@ -334,10 +396,14 @@ int settings_main(wstring_view parent, wstring_view nonce) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            if (Clock::now() >= next) {
-                if (local_station() != Station::normal || !default_input_desktop()) {
+            if (Clock::now() >= next || guard.cover_changed()) {
+                if (local_station() != Station::normal) {
                     revoke = true;
                     break;
+                }
+                if (!default_input_desktop()) {
+                    next = Clock::now() + 250ms;
+                    continue;
                 }
                 auto report = guard.check_state();
                 if (!report.is_null() && !pipe.send(report.dump(), process.value))

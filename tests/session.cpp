@@ -104,28 +104,126 @@ bool Control::apply(const Json& input, const RECT&) {
 
 int desktop_fps{}, desktop_mbps{};
 
+// Keep real direct-channel framing, authorization, monitor selection,
+// worker dispatch and grant changes. Never start an OS settings helper.
+std::atomic<int> settings_calls{}, settings_revoked{}, settings_ended{};
+std::atomic<bool> selected_identity{};
+
+class FakeSettings final : public SettingsLink {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<Json> commands;
+    bool done{};
+
+public:
+    bool request(Json cmd) override {
+        std::lock_guard lock(mutex);
+        if (done)
+            return false;
+        commands.push_back(std::move(cmd));
+        wake.notify_one();
+        return true;
+    }
+    void close(bool revoke) override {
+        std::lock_guard lock(mutex);
+        if (!std::exchange(done, true))
+            ++(revoke ? settings_revoked : settings_ended);
+        wake.notify_one();
+    }
+    void run(const Notify& notify) override {
+        SessionSettings state;
+        for (;;) {
+            Json command;
+            {
+                std::unique_lock lock(mutex);
+                wake.wait(lock, [&] { return done || !commands.empty(); });
+                if (done)
+                    return;
+                command = std::move(commands.front());
+                commands.pop_front();
+            }
+            const auto option = str(command, "option");
+            if (option == "decoded")
+                continue;
+            ++settings_calls;
+            if (option == "lock")
+                state.lock = flag(command, "value");
+            else if (option == "mute")
+                state.mute = flag(command, "value");
+            else if (option == "mode") {
+                selected_identity = str(command, "identity") == "fixture-other" &&
+                                    number(command, "width") == 1280 && number(command, "height") == 720;
+                state.modified = true;
+            } else
+                state.error = "unsupported";
+            auto result = state.message();
+            result["reply"] = true;
+            notify(std::move(result));
+        }
+    }
+};
+
+void recover_settings() {}
+
+std::shared_ptr<SettingsLink> make_settings_link() {
+    return std::make_shared<FakeSettings>();
+}
+
+std::atomic<bool> hold_catalog{};
 #ifndef NL_NATIVE_MOTION
-void Host::select(int index) {
+std::weak_ptr<Channel> test_channel;
+
+void Host::rescan() {
+    std::lock_guard lock(mutex);
+    auto channel = test_channel.lock();
+    if (paused || source || stopped || hold_catalog || !channel || catalog.empty())
+        return;
+    active = catalog.at(selected).area;
+    display_dirty = false;
+    check(channel->tell(display_list(catalog, selected, ++revision, 1)), "synthetic displays");
+}
+
+bool Host::select(int index, int generation) {
+    std::lock_guard lock(mutex);
+    if (generation != revision || index < 0 || index >= int(catalog.size()) || index == selected)
+        return false;
+    auto channel = test_channel.lock();
+    if (!channel)
+        return false;
     selected = index;
+    active = catalog.at(index).area;
+    return channel->tell(display_list(catalog, index, ++revision, 7));
 }
 
 int Host::switch_source(bool value, const std::shared_ptr<ConsoleView>& view, bool) {
-    paused = value;
-    source = view;
-    simulated_console = view;
-    if (view && (std::exchange(fail_console_capture, false) ||
-                 (view->stage == ConsoleStage::ready && std::exchange(fail_at_grant, false))))
-        view->stage = ConsoleStage::failed;
-    if (!paused && !view) {
-        desktop_fps = requested_fps;
-        desktop_mbps = requested_mbps;
+    bool need_catalog = false;
+    {
+        std::lock_guard lock(mutex);
+        paused = value;
+        source = view;
+        simulated_console = view;
+        if (view && (std::exchange(fail_console_capture, false) ||
+                     (view->stage == ConsoleStage::ready && std::exchange(fail_at_grant, false))))
+            view->stage = ConsoleStage::failed;
+        if (paused || view) {
+            display_dirty = true;
+            active = {};
+            selected = 0;
+        } else {
+            desktop_fps = requested_fps;
+            desktop_mbps = requested_mbps;
+            need_catalog = display_dirty;
+        }
     }
+    if (need_catalog)
+        rescan();
     return 1;
 }
 
 void Host::stop() {
     std::lock_guard lock(mutex);
     stopped = true;
+    test_channel.reset();
     changed.notify_one();
 }
 
@@ -142,15 +240,37 @@ void Host::keyframe() {
     changed.notify_one();
 }
 
-RECT Host::bounds() {
-    return {0, 0, 1920, 1080};
+std::optional<RECT> Host::input_area(int index, int generation) {
+    std::lock_guard lock(mutex);
+    if (index != selected || stopped || paused ||
+        (!source && (!revision || generation != revision || display_dirty || IsRectEmpty(&active))))
+        return {};
+    return active;
 }
 
 void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify) {
-    if (!send_video.exchange(false))
-        return;
     Com com;
     try {
+        {
+            std::lock_guard lock(mutex);
+            if (stopped)
+                return;
+            Output first;
+            first.area = {0, 0, 1920, 1080};
+            first.info = {L"Main", {1920, 1080}, 100};
+            first.modes = {{1920, 1080}, {1280, 720}};
+            first.scales = {100, 125};
+            first.identity = L"fixture-main";
+            Output other = first;
+            other.area = {-1920, -100, 0, 980};
+            other.info.name = L"Left";
+            other.identity = L"fixture-other";
+            catalog = {first, other};
+            test_channel = channel;
+        }
+        rescan();
+        if (!send_video.exchange(false))
+            return;
         VideoEncoder encoder(true);
         Picture image{640, 360, std::vector<BYTE>(640 * 360 * 4, 72)};
         for (int i = 1; i <= 6; ++i) {
@@ -1178,8 +1298,39 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("host to viewer files", [&] { return viewer.port->writes == 2; });
     test::verify_documents(more_files, *viewer.port);
     std::cout << "PASS: default sharing, both opt-outs, paste order and bidirectional multi-file clipboard\n";
+    wait("host settings capability", [&] {
+        return v.displays.revision == 1 && v.session_settings.allowed && viewer.frames == 4 && seen_video == 6;
+    });
+    check(v.displays.monitors.size() == 2 && v.displays.monitors.at(1).name == L"Left",
+          "named multi-monitor inventory");
+    v.select_screen(1);
+    wait("select left monitor", [&] { return v.screen == 1 && v.displays.revision == 2; });
+    --v.displays.revision;
+    v.change_settings({{"option", "mute"}, {"value", true}});
+    wait("stale monitor rejected", [&] { return v.session_settings.error == "changed"; });
+    check(!settings_calls && !v.session_settings.mute, "stale monitor mutated host");
+    ++v.displays.revision;
+    v.change_settings({{"option", "mute"}, {"value", true}});
+    wait("confirmed mute", [&] { return !v.session_settings.busy && v.session_settings.mute; });
+    check(settings_calls == 1 && !v.session_settings.lock, "mute coupled to lock");
+    auto next_request = Clock::now() + 220ms;
+    wait("settle mute", [&] { return Clock::now() >= next_request; });
+    v.change_settings({{"option", "lock"}, {"value", true}});
+    wait("confirmed lock", [&] { return !v.session_settings.busy && v.session_settings.lock; });
+    check(settings_calls == 2 && v.session_settings.mute, "state not preserved across requests");
+    next_request = Clock::now() + 220ms;
+    wait("settle lock", [&] { return Clock::now() >= next_request; });
+    v.change_settings({{"option", "mode"}, {"width", 1280}, {"height", 720}});
+    wait("selected resolution", [&] { return !v.session_settings.busy && v.session_settings.modified; });
+    check(selected_identity && settings_calls == 3, "resolution targeted the wrong display");
     h.permission(false);
     wait("view only", [&] { return !v.controlling; });
+    v.change_settings({{"option", "mute"}, {"value", true}});
+    check(settings_revoked == 1 && !settings_ended && !v.session_settings.allowed &&
+              !v.session_settings.lock && !v.session_settings.mute && settings_calls == 3,
+          "local revoke did not disarm guard");
+    std::cout << "PASS: named monitor switching, stale topology rejection, scoped settings and local revoke"
+              << std::endl;
     check(private_clipboards(), "view-only clipboard access");
     wait("native H.265 playback and repair", [&] { return seen_video == 6 && viewer.frames == 4; });
     wait("native direct", [&] { return h.direct() && v.direct(); });
@@ -1222,7 +1373,8 @@ void run(const string& url, const string& password, bool measure_idle) {
 #else
     check(v.set_ice("system", ""), "enable direct");
 #endif
-    wait("live opt-in", [&] { return h.direct() && v.direct(); });
+    wait("live opt-in", [&] { return h.direct() && v.direct() && v.displays.revision > 0; });
+    const auto before_lock = v.displays.revision;
     check(unchanged == v.sid && host.invites == 0 && !v.controlling, "route change widened access");
     std::cout << "PASS: native H.265 playback, missing frame repair and live route changes\n";
     auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
@@ -1236,14 +1388,31 @@ void run(const string& url, const string& password, bool measure_idle) {
               v.lock_reason != "curtain" && !simulated_console.lock(),
           "view only reached console");
     clock_visible = false;
+    hold_catalog = true;
     unlocked = true;
     h.desktop_changed();
     wait("return to view only", [&] { return !v.locked && !v.controlling; });
     h.permission(true);
     wait("control granted", [&] { return v.controlling && sharing(); });
+    check(v.screen == 0 && v.screen_count == 1 && !v.displays.revision,
+          "stale display ordinal survived the route and desktop transition");
+    record_paste = true;
+    paste_keys.clear();
+    v.input(down('Q', true));
+    v.input(down('Q', false));
+    hold_catalog = false;
+    h.display_changed();
+    wait("catalog after rights", [&] { return v.displays.revision > before_lock; });
+    const int fresh = v.displays.revision;
+    v.select_screen(1);
+    wait("reselect left", [&] { return v.screen == 1 && v.displays.revision > fresh; });
+    v.input(down('W', true));
+    v.input(down('W', false));
+    wait("input on left", [&] { return paste_keys.size() >= 2; });
+    check(paste_keys == std::vector<int>{'W', -'W'}, "input crossed missing catalog");
+    std::cout << "PASS: missing and late catalog block input until a new selected desktop" << std::endl;
     // New rights invalidate the viewer's key-up. On the same desktop the
     // host must release a held modifier before accepting the new grant.
-    record_paste = true;
     for (const int modifier : {VK_LSHIFT, VK_LWIN}) {
         paste_keys.clear();
         released_by_reset.reset();
@@ -1403,8 +1572,14 @@ void run(const string& url, const string& password, bool measure_idle) {
                 return flag(row, "allow");
         return false;
     });
+    const auto prior_frames = viewer.frames;
+    send_video = true;
+    seen_video = 0;
     v.ask(a.id);
-    wait("new full grant", [&] { return viewer.starts == 4 && v.controlling; });
+    wait("new full grant", [&] {
+        return viewer.starts == 4 && v.controlling && v.displays.revision &&
+               viewer.frames > prior_frames && seen_video == 6;
+    });
     v.input(key);
     wait("first input in fresh call", [&] { return applied == 2; });
     const string old_grant = last_grant;
@@ -1421,7 +1596,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(console_grant != old_grant, "desktop input grant survived lock");
     unlocked = true;
     h.desktop_changed();
-    wait("continue after lock", [&] { return !v.locked && v.desktop.empty(); });
+    wait("continue after lock", [&] { return !v.locked && v.desktop.empty() && v.displays.revision; });
     check(v.video_fps() == 144 && desktop_fps == 144 && v.video_mbps() == 30 && desktop_mbps == 30,
           "latest video preferences lost across lock");
     check(applied == 2 && v.call == CallState::viewing, "lock preserves call without input");
@@ -1429,9 +1604,23 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("input after unlock", [&] { return applied == 3; });
     check(hex_id(last_grant) && last_grant != old_grant, "reused input grant after lock");
     const string unlocked_grant = last_grant, active_call = v.sid;
+    wait("post-unlock settings", [&] { return v.session_settings.allowed; });
+    v.change_settings({{"option", "lock"}, {"value", true}});
+    wait("arm on new session", [&] { return v.session_settings.lock && !v.session_settings.busy; });
+    secure = true;
+    h.desktop_changed();
+    wait("settings suspended by secure prompt", [&] { return v.locked && !v.session_settings.allowed; });
+    check(h.session_settings.lock && settings_revoked == 1, "secure prompt disarmed auto-lock");
+    secure = false;
+    h.desktop_changed();
+    wait("resume settings after secure prompt", [&] { return v.session_settings.allowed && v.session_settings.lock; });
     h.suspend();
+    check(settings_ended == 1 && !h.session_settings.lock, "disconnect lost armed guard");
     check(!h.sharing_clipboard() && !host.port->listening, "clipboard live after suspend");
-    wait("resume with control", [&] { return host.resumes == 2 && viewer.resumes == 2 && sharing(); });
+    wait("resume with control", [&] {
+        return host.resumes == 2 && viewer.resumes == 2 && sharing() && v.displays.revision;
+    });
+    check(!v.session_settings.lock && settings_calls == 4, "setting revived after resume");
     check(v.sid == active_call && v.controlling && host.invites == 0, "resume with existing permission");
     v.input(key);
     wait("input after resume", [&] { return applied == 4; });
@@ -1520,6 +1709,9 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(!v.controlling && !h.same_account() && host.invites == 1, "temporary trust");
     h.permission(true);
     wait("temporary operator", [&] { return v.controlling && v.temporary; });
+    v.change_settings({{"option", "lock"}, {"value", true}});
+    check(!v.session_settings.allowed && !h.session_settings.allowed && settings_calls == 4,
+          "temporary assistance received settings access");
     check(private_clipboards(), "automatic clipboard access for temporary control");
     wait("local permission restored", [&] { return h.console_ready(); });
     clock_visible = true;

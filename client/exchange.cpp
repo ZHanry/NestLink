@@ -123,11 +123,16 @@ void Runtime::share_menu(HWND owner) {
     choosing = true;
     control.reset();
 
+    if (as_host)
+        publish_settings();
     struct Reset {
-        bool& flag;
-
-        ~Reset() { flag = false; }
-    } guard{choosing};
+        Runtime& runtime;
+        ~Reset() {
+            runtime.choosing = false;
+            if (runtime.as_host)
+                runtime.publish_settings();
+        }
+    } guard{*this};
 
     // Remote input stays suspended until after the last dialog and focus
     // restoration. Never disable the host's End and revoke controls.

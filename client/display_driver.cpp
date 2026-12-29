@@ -204,16 +204,38 @@ bool virtual_driver_present() {
     return bool(virtual_adapter());
 }
 
-bool matches_adapter(const LUID& adapter, const wstring& instance) {
+std::optional<bool> matches_adapter(const LUID& adapter, const wstring& instance) {
     DISPLAYCONFIG_ADAPTER_NAME name{};
     name.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, sizeof(name), adapter, 0};
     if (DisplayConfigGetDeviceInfo(&name.header))
-        return false;
+        return {};
     wchar_t id[MAX_DEVICE_ID_LEN]{};
     ULONG bytes = sizeof(id);
     DEVPROPTYPE type{};
-    return CM_Get_Device_Interface_PropertyW(name.adapterDevicePath, &DEVPKEY_Device_InstanceId, &type,
-                                             reinterpret_cast<BYTE*>(id), &bytes, 0) == CR_SUCCESS &&
-           type == DEVPROP_TYPE_STRING && !_wcsicmp(id, instance.c_str());
+    if (CM_Get_Device_Interface_PropertyW(name.adapterDevicePath, &DEVPKEY_Device_InstanceId, &type,
+                                          reinterpret_cast<BYTE*>(id), &bytes, 0) != CR_SUCCESS ||
+        type != DEVPROP_TYPE_STRING)
+        return {};
+    return !_wcsicmp(id, instance.c_str());
+}
+
+uint64_t monitor_arrival(const wstring& path) {
+    wchar_t id[MAX_DEVICE_ID_LEN]{};
+    ULONG bytes = sizeof(id);
+    DEVPROPTYPE type{};
+    DEVINST node{};
+    if (path.empty() ||
+        CM_Get_Device_Interface_PropertyW(path.c_str(), &DEVPKEY_Device_InstanceId, &type,
+                                          reinterpret_cast<BYTE*>(id), &bytes, 0) != CR_SUCCESS ||
+        type != DEVPROP_TYPE_STRING ||
+        CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS)
+        return 0;
+    FILETIME at{};
+    bytes = sizeof(at);
+    if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_LastArrivalDate, &type, reinterpret_cast<BYTE*>(&at),
+                                 &bytes, 0) != CR_SUCCESS ||
+        type != DEVPROP_TYPE_FILETIME || bytes != sizeof(at))
+        return 0;
+    return uint64_t(at.dwHighDateTime) << 32 | at.dwLowDateTime;
 }
 } // namespace nl::win

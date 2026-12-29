@@ -11,7 +11,7 @@ Handle open_adapter(const VirtualAdapter& adapter) {
 }
 } // namespace
 
-bool SuperScreen::command(bool attach) {
+std::optional<bool> SuperScreen::command(bool attach) {
     // The driver accepts only add-one / remove-one. It has no "ours" bit.
     // Never iterate remove and never remove a monitor on an ambiguous adapter.
     if (!device)
@@ -20,8 +20,11 @@ bool SuperScreen::command(bool attach) {
     DWORD input = attach ? 0x10 : 0, bytes{};
     if (DeviceIoControl(device.value, 0x23340c, &input, sizeof(input), nullptr, 0, &bytes, &io.ov))
         return true;
-    return GetLastError() == ERROR_IO_PENDING && io.wait(device.value, nullptr, 2500) &&
-           GetOverlappedResult(device.value, &io.ov, &bytes, FALSE);
+    if (GetLastError() != ERROR_IO_PENDING)
+        return false;
+    if (!io.wait(device.value, nullptr, 2500))
+        return {}; // An interrupted IOCTL may already have reached the driver.
+    return GetOverlappedResult(device.value, &io.ov, &bytes, FALSE) != FALSE;
 }
 
 std::optional<std::vector<display::Target>> SuperScreen::connected() {
@@ -34,25 +37,45 @@ std::optional<std::vector<display::Target>> SuperScreen::connected() {
         const auto& t = p.targetInfo;
         if (!t.targetAvailable || !seen.emplace(t.adapterId.HighPart, t.adapterId.LowPart, t.id).second)
             continue;
-        if (matches_adapter(t.adapterId, adapter.instance))
+        const auto match = matches_adapter(t.adapterId, adapter.instance);
+        if (!match)
+            return {};
+        if (*match)
             targets.push_back({t.adapterId, t.id});
     }
     return targets;
 }
 
-bool SuperScreen::sole_target(const display::Target& id) const {
-    return id.adapter.LowPart == target.adapter.LowPart && id.adapter.HighPart == target.adapter.HighPart &&
-           id.id == target.id;
+Ownership SuperScreen::owner() {
+    const bool present = monitor_arrival(mark.path) != 0;
+    auto now = connected();
+    if (!now)
+        return Ownership::unknown;
+    if (!mark.arrival) {
+        // Only the live creator can reach this case, between ADD and
+        // positive identification. Never adopt an unmarked target.
+        if (!added || now->size() > 1)
+            return Ownership::unknown;
+        return now->empty() && removing ? Ownership::gone : Ownership::ours;
+    }
+    std::vector<VirtualMark> seen;
+    for (const auto& t : *now) {
+        auto path = ccd.monitor(t);
+        const auto arrival = monitor_arrival(path);
+        seen.push_back({std::move(path), arrival});
+    }
+    return owner_of(seen, mark, present);
 }
 
 bool SuperScreen::exclusive() {
     display::Config now;
     return active() && !ccd.query(display::query_active, now) && now.paths.size() == 1 &&
-           display::is(now.paths.front(), target) && ccd.monitor(target) == path;
+           display::is(now.paths.front(), target) && ccd.monitor(target) == mark.path &&
+           monitor_arrival(mark.path) == mark.arrival;
 }
 
 bool SuperScreen::start(const std::function<bool()>& cancelled,
-                        const std::function<bool(const wstring&)>& journal) {
+                        const std::function<bool(const VirtualMark&)>& journal) {
     if (pending())
         return exclusive();
     adapter = virtual_adapter();
@@ -69,11 +92,14 @@ bool SuperScreen::start(const std::function<bool()>& cancelled,
             return false;
     device = open_adapter(adapter);
     display::Config before;
-    if (!device || ccd.query(display::query_active, before) || before.paths.empty() || cancelled() ||
-        !command(true))
+    if (!device || ccd.query(display::query_active, before) || before.paths.empty() || cancelled())
+        return false;
+    const auto attached = command(true);
+    if (attached == false)
         return false;
     added = true;
-    path.clear();
+    removing = false;
+    mark = {};
     const auto deadline = Clock::now() + 8s;
     while (Clock::now() < deadline && !cancelled()) {
         auto now = connected();
@@ -81,13 +107,18 @@ bool SuperScreen::start(const std::function<bool()>& cancelled,
             break;
         if (now && now->size() == 1) {
             target = now->front();
-            path = ccd.monitor(target);
-            if (!path.empty()) {
-                if (!journal(path))
+            auto path = ccd.monitor(target);
+            if (auto arrival = monitor_arrival(path)) {
+                const VirtualMark current{path, arrival};
+                if (!mark.empty() && mark != current)
                     break;
-                // Allow PnP to publish the new source before validation.
-                Sleep(200);
-                if (cancelled())
+                if (mark.empty()) {
+                    mark = current;
+                    if (!journal(mark) || !attached)
+                        break;
+                    Sleep(200); // Let PnP publish the new display source.
+                }
+                if (cancelled() || owner() != Ownership::ours)
                     break;
                 const auto result = layout.activate(before, target, path, {1920, 1080});
                 if (result.error == display::Error::none) {
@@ -109,58 +140,51 @@ bool SuperScreen::start(const std::function<bool()>& cancelled,
 bool SuperScreen::remove() {
     if (!added)
         return true;
-    auto now = connected();
-    if (now && now->size() > 1)
-        return false;
-    if (!path.empty()) {
-        if (!now)
-            return false;
-        if (now->empty()) {
-            added = false;
-            return true;
-        }
-        if (!sole_target(now->front()) || ccd.monitor(target) != path)
-            return false;
-    }
-    // If ADD was acknowledged but the monitor never became enumerable,
-    // immediately undo the single creation while still owning its handle.
-    if (!command(false))
-        return false;
-    for (int i = 0; i < 25; ++i) {
-        Sleep(80);
-        auto remaining = connected();
-        if (remaining && remaining->empty()) {
-            added = false;
+    for (int i = 0; i < 26; ++i) {
+        const auto state = owner();
+        if (state == Ownership::gone || state == Ownership::foreign) {
+            added = removing = false;
+            mark = {};
             device.reset();
             return true;
         }
+        if (!removing && state == Ownership::ours) {
+            if (command(false) == false)
+                return false;
+            removing = true; // Never issue two REMOVEs on a slow unplug.
+        }
+        if (state == Ownership::shared)
+            return false;
+        Sleep(80);
     }
     return false;
 }
 
-bool SuperScreen::stop() {
+bool SuperScreen::stop(const std::function<void()>& cover) {
     auto result = layout.undo();
+    if (cover && result != display::Undo::idle)
+        cover();
     const bool removed = remove();
-    if (result == display::Undo::failed && removed)
+    if (result == display::Undo::failed && removed) {
         result = layout.undo();
+        if (cover)
+            cover();
+    }
     return removed && result != display::Undo::failed;
 }
 
-bool SuperScreen::recover(wstring_view identity) {
-    if (identity.empty())
-        return true;
+Ownership SuperScreen::adopt(const VirtualMark& saved) {
+    if (pending() || !saved.arrival || saved.empty())
+        return Ownership::unknown;
     adapter = virtual_adapter();
-    if (!adapter)
-        return true;
-    auto now = connected();
-    if (!now || now->size() > 1)
-        return false;
-    if (now->empty() || ccd.monitor(now->front()) != identity)
-        return true;
-    target = now->front();
-    path = identity;
-    device = open_adapter(adapter);
-    added = true;
-    return remove();
+    mark = saved;
+    const auto state = owner();
+    if (state == Ownership::ours) {
+        device = open_adapter(adapter);
+        if (!device)
+            return Ownership::unknown;
+        added = true;
+    }
+    return state;
 }
 } // namespace nl::win

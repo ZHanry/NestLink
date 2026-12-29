@@ -17,7 +17,10 @@ bool known_scale(int n) {
 bool SessionChanges::save() const {
     if (empty())
         return port.save(nullptr);
-    Json data = {{"virtual", utf8(virtual_id)}, {"audio", Json::array()}, {"displays", Json::array()}};
+    Json data = {{"virtual", utf8(virtual_id.path)},
+                 {"arrival", virtual_id.arrival},
+                 {"audio", Json::array()},
+                 {"displays", Json::array()}};
     for (const auto& endpoint : muted)
         data["audio"].push_back(utf8(endpoint));
     for (const auto& [id, e] : edits)
@@ -26,6 +29,9 @@ bool SessionChanges::save() const {
                                     {"h", e.initial.height},
                                     {"nextW", e.applied.width},
                                     {"nextH", e.applied.height},
+                                    {"priorW", e.prior.width},
+                                    {"priorH", e.prior.height},
+                                    {"priorDpi", e.prior_dpi},
                                     {"dpi", e.dpi},
                                     {"set", e.set_dpi}});
     return port.save(data);
@@ -36,6 +42,13 @@ bool SessionChanges::load(const Json& data) {
         !data["audio"].is_array() || !data["displays"].is_array() || data["audio"].size() > 64 ||
         data["displays"].size() > 32 || str(data, "virtual").size() > 1024)
         return false;
+    VirtualMark mark{wide(str(data, "virtual")), 0};
+    if (!mark.empty()) {
+        if (!data.contains("arrival") || !data["arrival"].is_number_unsigned() ||
+            !(mark.arrival = data["arrival"].get<uint64_t>()) ||
+            mark.path.find_first_of(L"\r\n") != wstring::npos)
+            return false;
+    }
     std::set<wstring> endpoints;
     std::map<wstring, Previous> entries;
     for (const auto& j : data["audio"]) {
@@ -48,18 +61,42 @@ bool SessionChanges::load(const Json& data) {
         const auto id = wide(str(j, "id"));
         Previous e{{number(j, "w"), number(j, "h")},
                    {number(j, "nextW"), number(j, "nextH")},
+                   {number(j, "priorW"), number(j, "priorH")},
                    number(j, "dpi"),
-                   number(j, "set")};
+                   number(j, "set"),
+                   number(j, "priorDpi")};
         if (id.empty() || id.size() > 1024 || !e.initial.valid() ||
             (e.applied != Resolution{} && !e.applied.valid()) ||
-            (e.set_dpi && (!known_scale(e.set_dpi) || !known_scale(e.dpi))))
+            (e.prior != Resolution{} && !e.prior.valid()) ||
+            (e.prior_dpi && (!known_scale(e.prior_dpi) || !known_scale(e.dpi))) ||
+            (e.set_dpi && (!known_scale(e.set_dpi) || !known_scale(e.dpi))) || entries.contains(id))
             return false;
         entries.emplace(id, e);
     }
     muted = std::move(endpoints);
     edits = std::move(entries);
-    virtual_id = wide(str(data, "virtual"));
+    for (const auto& entry : edits)
+        carried.insert(entry.first);
+    virtual_id = std::move(mark);
     return true;
+}
+
+bool SessionChanges::attached(VirtualMark id) {
+    if (id.empty() || !id.arrival || !virtual_id.empty())
+        return false;
+    virtual_id = std::move(id);
+    return save();
+}
+
+bool SessionChanges::detached() {
+    if (virtual_id.empty())
+        return true;
+    // A later virtual display can reuse the same path. Its settings
+    // don't belong to us, even if its mode matches the old one.
+    edits.erase(virtual_id.identity());
+    carried.erase(virtual_id.identity());
+    virtual_id = {};
+    return save();
 }
 
 bool SessionChanges::silence() {
@@ -76,8 +113,12 @@ bool SessionChanges::silence() {
         observed.insert(id);
         if (silent)
             continue;
+        if (id.empty() || utf8(id).size() > 1024 || (muted.size() >= 64 && !muted.contains(id))) {
+            sound();
+            return false;
+        }
         muted.insert(id);
-        if (muted.size() > 64 || !save() || !port.mute(id, true)) {
+        if (!save() || !port.mute(id, true)) {
             sound();
             return false;
         }
@@ -92,16 +133,24 @@ bool SessionChanges::sound() {
     auto endpoints = port.audio();
     if (!endpoints)
         return false;
+    bool ok = true;
+    const auto count = muted.size();
     std::erase_if(muted, [&](const wstring& id) {
         auto it = endpoints->find(id);
-        return it != endpoints->end() && (!it->second || port.mute(id, false));
+        if (it == endpoints->end())
+            return false; // Unplugged. Retain for its next arrival.
+        if (!it->second || port.mute(id, false))
+            return true;
+        ok = false;
+        return false;
     });
-    return save() && muted.empty();
+    return (muted.size() == count || save()) && ok;
 }
 
 bool SessionChanges::change(const Output& target, const Json& choice) {
     const auto id = target.identity;
-    if (id.empty() || id.size() > 1024 || (edits.size() >= 32 && !edits.contains(id)))
+    if (id.empty() || id.size() > 1024 || carried.contains(id) ||
+        (edits.size() >= 32 && !edits.contains(id)))
         return false;
     auto requested = setting_request(choice, target.modes, target.scales);
     if (!requested)
@@ -113,82 +162,138 @@ bool SessionChanges::change(const Output& target, const Json& choice) {
         return false;
     if (mode ? target.info.size == next : target.info.scale == dpi)
         return true;
-    auto [it, inserted] = edits.try_emplace(id, Previous{target.info.size, {}, target.info.scale, 0});
+    auto [it, inserted] = edits.try_emplace(id, Previous{target.info.size, {}, {}, target.info.scale});
     const Previous old = it->second;
     auto& e = it->second;
-    if (mode)
+    if (mode) {
+        e.prior = e.applied;
         e.applied = next;
-    else {
-        if (!e.set_dpi)
+    } else {
+        if (!known_scale(e.dpi))
             e.dpi = target.info.scale;
+        e.prior_dpi = e.set_dpi;
         e.set_dpi = dpi;
     }
-    if (!save() || !(mode ? port.mode(target, next) : port.scale(target, dpi))) {
+    // Preserve both possible states if the process dies between preparing
+    // the journal and completing a second change on this display.
+    if (!save()) {
         it->second = old;
         if (inserted)
             edits.erase(it);
-        save();
         return false;
     }
-    // Windows can finish a DPI notification after the setter returns.
-    for (int attempt = 0; attempt < 12; ++attempt) {
+    const bool accepted = mode ? port.mode(target, next) : port.scale(target, dpi);
+    for (int attempt = 0; attempt < 16; ++attempt) {
         auto list = port.outputs();
-        auto now = find_display(list, id);
-        if (now && (mode ? now->info.size == next : now->info.scale == dpi))
-            return true;
+        const auto* now = find_display(list, id);
+        if (now && (mode ? now->info.size == next : now->info.scale == dpi)) {
+            e.prior = {};
+            e.prior_dpi = 0;
+            // Windows can choose a different recommended scale after a
+            // resolution change. Keep the first baseline, in either order.
+            if (mode && now->info.scale != target.info.scale && known_scale(e.dpi) &&
+                known_scale(now->info.scale))
+                e.set_dpi = now->info.scale;
+            if (accepted && save())
+                return true;
+            break;
+        }
+        if (!accepted && now && now->info == target.info) {
+            it->second = old;
+            if (inserted)
+                edits.erase(it);
+            save();
+            return false;
+        }
         Sleep(65);
     }
     restore_displays(id);
     return false;
 }
 
-bool SessionChanges::restore(const wstring& id) {
+SessionChanges::Result SessionChanges::restore(const wstring& id) {
     auto list = port.outputs();
     const auto* current = find_display(list, id);
     if (!current)
-        return false;
+        return list.empty() ? Result::failed : Result::absent;
     auto& change = edits.at(id);
-    // A local monitor change takes precedence. Never apply an old mode to
-    // a newly connected output with a reused DISPLAY number.
-    if (change.applied.valid() && current->info.size == change.applied &&
+    auto own_dpi = [&] {
+        return current->info.scale &&
+               (current->info.scale == change.set_dpi || current->info.scale == change.prior_dpi);
+    };
+    bool ours = own_dpi();
+    // Preserve local overrides. A reused DISPLAY number cannot stand in
+    // for an absent monitor, even when both offer the same mode.
+    if ((current->info.size == change.applied || current->info.size == change.prior) &&
         current->info.size != change.initial) {
         if (!port.mode(*current, change.initial))
-            return false;
-        list = port.outputs();
-        current = find_display(list, id);
-        if (!current || current->info.size != change.initial)
-            return false;
-    }
-    change.applied = {};
-    if (change.set_dpi && current->info.scale == change.set_dpi && current->info.scale != change.dpi) {
-        if (!port.scale(*current, change.dpi))
-            return false;
-        for (int attempt = 0; attempt < 12; ++attempt) {
+            return Result::failed;
+        for (int i = 0; i < 16; ++i) {
             list = port.outputs();
             current = find_display(list, id);
-            if (current && current->info.scale == change.dpi)
-                return true;
+            if (current && current->info.size == change.initial)
+                break;
             Sleep(65);
         }
-        return false;
+        if (!current || current->info.size != change.initial)
+            return Result::failed;
     }
-    return true;
+    change.applied = change.prior = {};
+    if ((change.set_dpi || change.prior_dpi) && !current->info.scale)
+        return Result::failed;
+    if (!(ours || own_dpi()) || current->info.scale == change.dpi)
+        return Result::done;
+    if (!known_scale(current->info.scale))
+        return Result::failed;
+    change.set_dpi = current->info.scale;
+    change.prior_dpi = 0;
+    if (!save() || !port.scale(*current, change.dpi))
+        return Result::failed;
+    for (int i = 0; i < 16; ++i) {
+        list = port.outputs();
+        current = find_display(list, id);
+        if (current && current->info.scale == change.dpi)
+            return Result::done;
+        Sleep(65);
+    }
+    return Result::failed;
 }
 
 bool SessionChanges::restore_displays(const wstring& only) {
     bool ok = true;
     for (auto it = edits.begin(); it != edits.end();) {
-        if (!only.empty() && it->first != only) {
+        // Only the caller which just established ownership of the virtual
+        // target may restore its mode. Unresolved ownership is never guessed.
+        if ((!only.empty() && it->first != only) ||
+            (only.empty() && !virtual_id.empty() && it->first == virtual_id.identity())) {
             ++it;
             continue;
         }
-        if (restore(it->first))
+        const auto result = restore(it->first);
+        if (result == Result::done) {
+            carried.erase(it->first);
             it = edits.erase(it);
-        else {
-            ok = false;
+        } else {
+            carried.insert(it->first);
+            ok = ok && result == Result::absent;
             ++it;
         }
     }
     return save() && ok;
+}
+
+bool SessionChanges::settle(bool force) {
+    if (carried.empty())
+        return true;
+    std::set<wstring> present;
+    for (const auto& o : port.outputs())
+        present.insert(o.identity);
+    if (present == std::exchange(last, present) && !force)
+        return true;
+    bool ok = true;
+    for (const auto& id : std::set<wstring>(carried))
+        if (present.contains(id) && (virtual_id.empty() || id != virtual_id.identity()))
+            ok = restore_displays(id) && ok;
+    return ok;
 }
 } // namespace nl::win

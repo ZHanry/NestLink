@@ -66,6 +66,19 @@ struct DisplayList {
     static std::optional<DisplayList> parse(const Json& msg);
 };
 
+// The same connector can be reused by a new monitor. A PnP arrival
+// timestamp binds rollback to a single lifetime of the virtual target.
+struct VirtualMark {
+    wstring path;
+    uint64_t arrival{};
+    bool operator==(const VirtualMark&) const = default;
+
+    bool empty() const { return path.empty(); }
+
+    // A clone group has more than one path and must never match.
+    wstring identity() const { return path + L'\n'; }
+};
+
 struct SessionSettings {
     bool allowed{}, shade{}, mute{}, lock{}, super{}, driver{}, modified{}, busy{};
     string error;

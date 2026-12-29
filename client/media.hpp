@@ -57,7 +57,7 @@ class Host {
     std::atomic<bool> input_pending{};
     RECT active{};
     std::vector<Output> catalog;
-    int revision{};
+    int revision{}, display_first{};
     bool display_dirty{true}, configuring{}, shaded{};
 
     std::shared_ptr<ConsoleView> source;
@@ -100,17 +100,11 @@ public:
 
     void keyframe();
     int switch_source(bool pause, const std::shared_ptr<ConsoleView>& view, bool local_pointer);
-    void select(int index);
+    bool select(int index, int generation);
 
     bool unavailable() const { return capture_lost; }
 
     int monitor() const { return selected; }
-
-    bool can_select(int index, int generation) {
-        std::lock_guard lock(mutex);
-        return !configuring && !display_dirty && revision == generation && index >= 0 &&
-               index < int(catalog.size());
-    }
 
     std::optional<Output> selected_output(int index, int generation) {
         std::lock_guard lock(mutex);
@@ -120,11 +114,8 @@ public:
         return catalog[index];
     }
 
-    bool accepts_display(int generation) {
-        std::lock_guard lock(mutex);
-        return !configuring && (source || (!revision && !generation) ||
-               (!display_dirty && generation == revision && !IsRectEmpty(&active)));
-    }
+    // Check all selectors and copy the associated input area together.
+    std::optional<RECT> input_area(int index, int generation);
 
     // Invalidate the old rectangle before reconfiguring the desktop. Resume
     // from a new IDR and a new display revision even for same-sized panels.
@@ -138,21 +129,13 @@ public:
         return serial;
     }
 
-    void rescan() {
-        std::lock_guard lock(mutex);
-        if (source || stopped)
-            return;
-        active = {};
-        display_dirty = refresh = true;
-        changed.notify_one();
-    }
+    void rescan();
 
     bool decoded_after(int first) {
         std::lock_guard lock(mutex);
         return acknowledged > first;
     }
 
-    RECT bounds();
     void stop();
     void stream(const std::shared_ptr<Channel>& channel, const Notify& notify);
 };

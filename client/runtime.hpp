@@ -29,10 +29,11 @@ class Runtime {
     Control control;
     std::shared_ptr<SettingsLink> settings_guard;
     int settings_sequence{}, confirm_after{-1};
-    Clock::time_point next_change{};
+    Clock::time_point next_change{}, settings_timeout{}, recovery_due{};
     bool setting_hold{};
     void stop_settings(bool revoke);
     void publish_settings();
+    void confirm_display();
     void apply_settings(const Json&);
     void settings_reply(const std::shared_ptr<SettingsLink>&, const Json&);
     bool allow_settings() const;
@@ -175,8 +176,10 @@ public:
     string peer_id, peer_key, peer_user, assist_code, desktop;
     int screen{}, screen_count{1};
     DisplayList displays;
+    bool waiting_display{};
     SessionSettings session_settings;
     void change_settings(const Json& command);
+    void retry_settings();
     void display_changed();
 
     bool direct() const { return direct_round != 0; }

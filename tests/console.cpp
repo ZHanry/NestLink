@@ -4,6 +4,8 @@
 #include <functional>
 #include <utility>
 #include "hosted.hpp"
+#include "settings.hpp"
+#include "test_profile.hpp"
 #include "hevc.hpp"
 #include <iostream>
 #include <shlobj.h>
@@ -214,6 +216,11 @@ int hosted_console(int argc, wchar_t** argv) {
         return service_main();
     if (argc == 4 && wstring_view(argv[1]) == L"--console")
         return console_main(argv[2], argv[3]);
+    if (argc == 4 && wstring_view(argv[1]) == L"--session-settings" && test::hosted_runner()) {
+        TemporaryUser isolated;
+        Com com(COINIT_APARTMENTTHREADED);
+        return settings_main(argv[2], argv[3]);
+    }
     const bool transition = argc == 2 && wstring_view(argv[1]) == L"--hosted-transition";
     check(argc == 2 && (transition || wstring_view(argv[1]) == L"--hosted-console") &&
               test::hosted_runner() && elevated(),
@@ -231,7 +238,25 @@ int hosted_console(int argc, wchar_t** argv) {
     std::cout << "PASS: signed-in Windows console and local authorization" << std::endl;
     Com com;
     const test::HevcSupport support;
-    check(LockWorkStation() != FALSE, "hosted VM policy must allow locking the session");
+    if (transition) {
+        check(LockWorkStation() != FALSE, "hosted VM policy must allow locking the session");
+    } else {
+        // Exercise the product's actual same-user helper on the disposable
+        // server. The short Windows 11 transition probe above remains direct.
+        auto link = make_settings_link();
+        check(link->request({{"option", "lock"}, {"value", true}}), "arm auto lock");
+        bool armed{}, finished{};
+        link->run([&](Json reply) {
+            if (flag(reply, "reply")) {
+                armed = flag(reply, "lock") && local_station() == Station::normal;
+                link->close(!armed);
+            }
+            if (flag(reply, "finished"))
+                finished = !flag(reply, "lockFailed") && !flag(reply, "restoreFailed");
+        });
+        check(armed && finished, "auto lock on disconnect failed");
+        std::cout << "PASS: session guard armed auto lock and confirmed lock on disconnect" << std::endl;
+    }
     for (int i = 0; i < 500 && (local_station() != Station::locked || accessible_desktop()); ++i)
         Sleep(20);
     check(local_station() == Station::locked && permit->alive() && !accessible_desktop(),

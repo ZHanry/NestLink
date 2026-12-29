@@ -209,6 +209,15 @@ void Runtime::reconnect() {
 unsigned Runtime::tick() {
     tasks.collect();
     auto now = Clock::now();
+    if (recovery_due != Clock::time_point{} && now >= recovery_due) {
+        recovery_due = {};
+        if (!settings_guard && !pending_settings().is_null()) {
+            tasks.start([] {
+                Com com(COINIT_APARTMENTTHREADED);
+                recover_settings();
+            });
+        }
+    }
     if ((remote.load() || mesh.load()) && now >= check_interfaces) {
         check_interfaces = now + 5s;
         if (ice.refresh_local())

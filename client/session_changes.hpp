@@ -18,17 +18,19 @@ struct ChangesPort {
 
 class SessionChanges {
     struct Previous {
-        Resolution initial{}, applied{};
-        int dpi{}, set_dpi{};
+        Resolution initial{}, applied{}, prior{};
+        int dpi{}, set_dpi{}, prior_dpi{};
     };
+
+    enum class Result { done, absent, failed };
 
     ChangesPort& port;
     std::map<wstring, Previous> edits;
-    std::set<wstring> muted, observed;
-    wstring virtual_id;
+    std::set<wstring> muted, observed, carried, last;
+    VirtualMark virtual_id;
 
     bool save() const;
-    bool restore(const wstring& id);
+    Result restore(const wstring& id);
 
 public:
     explicit SessionChanges(ChangesPort& io)
@@ -38,18 +40,20 @@ public:
 
     bool empty() const { return edits.empty() && muted.empty() && virtual_id.empty(); }
 
-    bool modified() const { return !edits.empty(); }
+    bool modified() const { return edits.size() > carried.size(); }
 
-    const wstring& attached() const { return virtual_id; }
+    bool deferred() const { return !carried.empty(); }
 
-    bool attached(wstring id) {
-        virtual_id = std::move(id);
-        return save();
-    }
+    bool pending_audio() const { return !muted.empty(); }
 
+    const VirtualMark& attached() const { return virtual_id; }
+
+    bool attached(VirtualMark id);
+    bool detached();
     bool silence();
     bool sound();
     bool change(const Output& target, const Json& choice);
     bool restore_displays(const wstring& only = {});
+    bool settle(bool force = false);
 };
 } // namespace nl::win

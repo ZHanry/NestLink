@@ -339,7 +339,7 @@ void Window::update_viewer(bool new_grant) {
         strip_control = runtime.controlling;
         InvalidateRect(strip, nullptr, FALSE);
     }
-    viewer.configure(runtime.displays, runtime.session_settings, runtime.temporary);
+    viewer.configure(runtime.displays, runtime.session_settings, runtime.temporary, runtime.waiting_display);
     viewer.sync(runtime.controlling && runtime.direct(), runtime.locked,
                 runtime.call == CallState::recovering, runtime.route_label(), runtime.screen,
                 runtime.screen_count, runtime.transfer_label(),

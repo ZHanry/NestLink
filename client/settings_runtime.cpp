@@ -26,10 +26,18 @@ void Runtime::change_settings(const Json& msg) {
     session_settings.busy = channel->tell(*command, direct_round);
     if (!session_settings.busy)
         session_settings.error = "offline";
+    else
+        settings_timeout = Clock::now() + 20s;
     notify({{"op", "display"}});
 }
 
+void Runtime::retry_settings() {
+    if (!settings_guard && !quitting)
+        recovery_due = Clock::now() + 1s;
+}
+
 void Runtime::display_changed() {
+    retry_settings();
     if (host && !blocked()) {
         control.reset();
         host->rescan();
@@ -45,7 +53,7 @@ void Runtime::stop_settings(bool revoke) {
     setting_hold = false;
     session_settings = {};
     confirm_after = -1;
-    next_change = {};
+    next_change = settings_timeout = {};
 }
 
 void Runtime::publish_settings() {
@@ -55,9 +63,21 @@ void Runtime::publish_settings() {
     session_settings.allowed = allow_settings();
     if (!settings_guard)
         session_settings.driver = session_settings.allowed && virtual_driver_present();
-    if (!channel->tell(session_settings.message(), direct_round))
+    auto outgoing = session_settings;
+    outgoing.busy |= confirm_after >= 0;
+    if (!channel->tell(outgoing.message(), direct_round))
         channel->interrupt(direct_round);
     notify({{"op", "topology"}});
+}
+
+// Enqueue the confirmation ahead of any subsequent setting. Until the
+// viewer has decoded a post-change picture, keep the previous lease pending.
+void Runtime::confirm_display() {
+    if (settings_guard && host && confirm_after >= 0 && host->decoded_after(confirm_after) &&
+        settings_guard->request({{"option", "decoded"}})) {
+        confirm_after = -1;
+        publish_settings();
+    }
 }
 
 void Runtime::apply_settings(const Json& msg) {
@@ -72,11 +92,9 @@ void Runtime::apply_settings(const Json& msg) {
     auto target = host->selected_output(number(msg, "screen"), number(msg, "revision"));
     auto change = target ? setting_request(msg, target->modes, target->scales) : std::nullopt;
     const auto option = str(msg, "option");
-    if (!change || session_settings.busy || Clock::now() < next_change ||
-        (option == "super" && !session_settings.driver && flag(msg, "value"))) {
-        session_settings.error = !target                           ? "changed"
-                                 : session_settings.busy || change ? "busy"
-                                                                   : "unsupported";
+    const bool busy = session_settings.busy || confirm_after >= 0 || Clock::now() < next_change;
+    if (!change || busy || (option == "super" && !session_settings.driver && flag(msg, "value"))) {
+        session_settings.error = !target ? "changed" : busy ? "busy" : "unsupported";
         publish_settings();
         return;
     }
@@ -101,7 +119,7 @@ void Runtime::apply_settings(const Json& msg) {
     }
     session_settings.busy = true;
     session_settings.error.clear();
-    next_change = Clock::now() + 180ms;
+    next_change = Clock::now() + 60ms;
     if (!settings_guard->request(std::move(*change))) {
         if (setting_hold)
             host->configure_display(false, session_settings.shade);
@@ -114,6 +132,9 @@ void Runtime::apply_settings(const Json& msg) {
 void Runtime::settings_reply(const std::shared_ptr<SettingsLink>& active, const Json& reply) {
     if (flag(reply, "restoreFailed"))
         error("settings_restore");
+    if ((flag(reply, "deferred") || flag(reply, "restoreFailed") || flag(reply, "closed")) &&
+        settings_guard != active)
+        retry_settings();
     if (flag(reply, "lockFailed"))
         error("settings_lock");
     if (settings_guard != active || !host)
@@ -122,8 +143,13 @@ void Runtime::settings_reply(const std::shared_ptr<SettingsLink>& active, const 
         end();
         return;
     }
+    if (flag(reply, "finished")) {
+        stop_settings(true);
+        return;
+    }
     if (flag(reply, "closed")) {
         stop_settings(true);
+        retry_settings();
         session_settings.error = "guard";
         publish_settings();
         return;
@@ -134,15 +160,18 @@ void Runtime::settings_reply(const std::shared_ptr<SettingsLink>& active, const 
     const bool pending = !completed && session_settings.busy;
     session_settings = SessionSettings::read(reply);
     session_settings.busy = pending;
-    if (completed || (!pending && (was_shaded != session_settings.shade ||
-                                   was_super != session_settings.super || flag(reply, "rollback")))) {
-        if (setting_hold || was_shaded != session_settings.shade || was_super != session_settings.super ||
-            flag(reply, "rollback")) {
-            const int serial = host->configure_display(false, session_settings.shade);
-            confirm_after = flag(reply, "confirm") ? serial : -1;
-        }
-        setting_hold = false;
+    const bool moved = was_shaded != session_settings.shade || was_super != session_settings.super ||
+                       flag(reply, "rollback");
+    if (moved || (completed && setting_hold)) {
+        const bool holding = pending && setting_hold;
+        const int serial = host->configure_display(holding, session_settings.shade);
+        if (flag(reply, "rollback") || was_super != session_settings.super)
+            confirm_after = -1;
+        if (!holding && (flag(reply, "confirm") || confirm_after >= 0))
+            confirm_after = serial;
     }
+    if (completed)
+        setting_hold = false;
     publish_settings();
 }
 } // namespace nl::win

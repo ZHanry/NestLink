@@ -274,6 +274,7 @@ async function remoteData(current, data) {
       clearPointer();
       current.observedIp = displayIp(j.peerIp);
       clearTimeout(proofDeadline);
+      const wasLocked = locked;
       control = j.control === true;
       locked = j.locked === true;
       cancelAnimationFrame(moveHandle);
@@ -292,12 +293,13 @@ async function remoteData(current, data) {
       desktopState = next;
       resetOptions(locked || !!desktopState);
       if (locked || desktopState) showPanel(null);
-      if (desktopState === "console") {
+      if (locked || desktopState) {
         screens = 1;
         monitor = 0;
       }
       if (Number.isSafeInteger(j.first) && j.first > lastFrame && j.first <= 2147483647)
         lastFrame = j.first - 1;
+      if (wasLocked && !locked) current.tell({kind: "keyframe"});
       if (locked || desktopState) clearTransfer();
       else updateTransfer();
       if (locked || !firstFrame) cover(!locked ? (desktopState === "console" ? waitingForLogin : "等待画面…") :

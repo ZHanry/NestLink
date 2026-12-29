@@ -1,6 +1,9 @@
+#include "account.hpp"
 #include "console.hpp"
 #include "hosted.hpp"
 #include "pipe.hpp"
+#include "media.hpp"
+#include <dwmapi.h>
 #include "settings.hpp"
 #include "test_profile.hpp"
 #include "virtual_display.hpp"
@@ -25,7 +28,7 @@ int echo(wstring_view parent, wstring_view nonce) {
     return pipe.send(R"({"finished":true})") ? 0 : 1;
 }
 
-struct Link {
+struct GuardClient {
     std::shared_ptr<SettingsLink> link = make_settings_link();
     std::mutex mutex;
     std::condition_variable changed;
@@ -38,7 +41,7 @@ struct Link {
         });
     }};
 
-    ~Link() {
+    ~GuardClient() {
         if (worker.joinable()) {
             link->close(true);
             worker.join();
@@ -73,6 +76,71 @@ struct Link {
     }
 };
 
+// Draw a marker entirely inside the synthetic VM desktop. No captured
+// image leaves memory. Only the known marker and the capture method matter.
+void visibility(GuardClient& guard, RECT area) {
+    constexpr COLORREF color = RGB(42, 181, 97);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"NestLink.GuardMarker";
+    wc.hbrBackground = CreateSolidBrush(color);
+    check(RegisterClassW(&wc) != 0, "marker class");
+    auto marker = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, wc.lpszClassName,
+                                  L"", WS_POPUP | WS_VISIBLE, area.left + 48, area.top + 48, 128, 128,
+                                  nullptr, nullptr, wc.hInstance, nullptr);
+    check(marker && UpdateWindow(marker) && SUCCEEDED(DwmFlush()), "marker");
+    auto check_pixels = [&](bool shaded) {
+        DesktopSurface capture;
+        capture.shaded = shaded;
+        Picture image;
+        CaptureMethod method{};
+        check(capture.capture(image, area, 3840, true, true, method) && image.width && image.height,
+              "no desktop image");
+        const auto x = MulDiv(100, image.width, area.right - area.left);
+        const auto y = MulDiv(100, image.height, area.bottom - area.top);
+        const size_t pos = (size_t(y) * image.width + x) * 4;
+        const bool visible = image.bgra.size() > pos + 2 && std::abs(int(image.bgra[pos]) - 97) < 10 &&
+                             std::abs(int(image.bgra[pos + 1]) - 181) < 10 &&
+                             std::abs(int(image.bgra[pos + 2]) - 42) < 10;
+        SecureZeroMemory(image.bgra.data(), image.bgra.size());
+        check(visible && (!shaded || method == CaptureMethod::gdi), "marker missing in remote capture");
+    };
+    check_pixels(false);
+    const auto state = guard.send({{"option", "shade"}, {"value", true}});
+    check(flag(state, "shade") && !flag(state, "lock"), "privacy cover not enabled");
+    check_pixels(true);
+    check(!flag(guard.send({{"option", "shade"}, {"value", false}}), "shade"), "clear privacy");
+    DestroyWindow(marker);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    DeleteObject(wc.hbrBackground);
+    std::cout << "PASS: physical overlay excluded, remote capture sees the original marker" << std::endl;
+}
+
+// A short-lived parent leaves its guard running. Only the disposable
+// runner may reach this branch. No destructors or explicit End are used.
+int abandon() {
+    check(test::hosted_runner(), "disposable runner required");
+    GuardClient child;
+    check(flag(child.send({{"option", "super"}, {"value", true}}), "super"), "orphan setup");
+    ExitProcess(0);
+}
+
+void parent_loss() {
+    auto path = executable();
+    auto command = L"\"" + path + L"\" --abandon";
+    STARTUPINFOW start{sizeof(start)};
+    PROCESS_INFORMATION info{};
+    check(CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                         nullptr, &start, &info) != FALSE,
+          "start disposable parent");
+    Handle process(info.hProcess), thread(info.hThread);
+    DWORD code{};
+    check(WaitForSingleObject(process.value, 30000) == WAIT_OBJECT_0 &&
+              GetExitCodeProcess(process.value, &code) && !code,
+          "unexpected parent exit");
+}
+
 void hosted() {
     check(test::hosted_runner(), "use a disposable GitHub-hosted VM");
     for (int i = 0; i < 40 && !virtual_driver_present(); ++i)
@@ -101,18 +169,62 @@ void hosted() {
     std::cout << "Active sources=" << baseline.size() << " paths=" << before.paths.size()
               << " modes=" << baseline.front().modes.size() << " scales=" << baseline.front().scales.size()
               << std::endl;
-    Link guard;
+    {
+        TemporaryUser registry;
+        VirtualMark first;
+        {
+            SuperScreen lost;
+            check(lost.start([] { return false; },
+                             [&](const VirtualMark& mark) {
+                                 first = mark;
+                                 return persist_settings({{"virtual", utf8(mark.path)},
+                                                          {"arrival", mark.arrival},
+                                                          {"audio", Json::array()},
+                                                          {"displays", Json::array()}});
+                             }),
+                  "prepare virtual recovery");
+            check(first.arrival && scan_outputs(false).at(0).identity == first.identity(),
+                  "virtual identity mismatch");
+            // Drop the screen object without stop(). A new owner has just
+            // the protected journal and the current device inventory.
+        }
+        recover_settings();
+        check(pending_settings().is_null() && restored(), "recover interrupted virtual desktop");
+        std::cout << "PASS: restored a virtual-only layout from the protected journal" << std::endl;
+        SuperScreen replacement;
+        VirtualMark second;
+        check(replacement.start([] { return false; },
+                                [&](const VirtualMark& mark) {
+                                    second = mark;
+                                    return true;
+                                }),
+              "recreate virtual monitor");
+        check(first != second && second.arrival &&
+                  persist_settings({{"virtual", utf8(first.path)},
+                                    {"arrival", first.arrival},
+                                    {"audio", Json::array()},
+                                    {"displays", Json::array()}}),
+              "stale arrival marker");
+        recover_settings();
+        check(pending_settings().is_null() && replacement.exclusive(), "removed another monitor");
+        check(replacement.stop() && restored(), "replacement cleanup");
+        std::cout << "PASS: a stale journal did not remove a newly created target" << std::endl;
+    }
+    parent_loss();
+    check(restored(), "parent loss rollback");
+    std::cout << "PASS: unexpected parent exit restored baseline topology" << std::endl;
+    for (int i = 0; i < 60; ++i) {
+        Handle previous(OpenMutexW(SYNCHRONIZE, FALSE, LR"(Local\NestLink.SettingsGuard)"));
+        if (!previous)
+            break;
+        Sleep(100);
+    }
+    GuardClient guard;
     const auto toggle = [&](const string& name, bool on) {
         return guard.send({{"option", name}, {"value", on}});
     };
     check(!flag(toggle("lock", false), "lock"), "lock disarm");
-    const auto shade = toggle("shade", true);
-    if (flag(shade, "shade")) {
-        check(!flag(shade, "lock") && !flag(toggle("shade", false), "shade"), "clear privacy");
-        std::cout << "PASS: capture exclusion and GDI witness" << std::endl;
-    } else {
-        std::cout << "SKIP: the DWM/GDI witness was not available on this VM" << std::endl;
-    }
+    visibility(guard, baseline.front().area);
     const auto mute = toggle("mute", true);
     if (flag(mute, "mute")) {
         check(!flag(toggle("mute", false), "mute"), "unmute");
@@ -125,11 +237,12 @@ void hosted() {
     check(guard.link->request({{"option", "decoded"}}), "display confirmation");
     auto virtual_only = scan_outputs(true);
     check(virtual_only.size() == 1 && !ccd.query(display::query_active, after) && after.paths.size() == 1 &&
-              matches_adapter(after.paths[0].targetInfo.adapterId, virtual_adapter().instance),
+              matches_adapter(after.paths[0].targetInfo.adapterId, virtual_adapter().instance) == true,
           "physical output still active");
     std::cout << "PASS: virtual-only desktop, modes=" << virtual_only.front().modes.size()
               << " scales=" << virtual_only.front().scales.size() << std::endl;
     auto panel = virtual_only.front();
+    visibility(guard, panel.area);
     auto change = [&](Json command) {
         command["identity"] = utf8(panel.identity);
         command["device"] = utf8(panel.device);
@@ -158,14 +271,20 @@ void hosted() {
         std::cout << "PASS: temporary scale " << value << "%" << std::endl;
         break;
     }
-    check(!flag(toggle("super", false), "super") && restored(), "virtual output not restored");
+    check(flag(toggle("shade", true), "shade"), "cover while undoing super screen");
+    auto undo = toggle("super", false);
+    check(!flag(undo, "super") && flag(undo, "shade") && str(undo, "error").empty() && restored(),
+          "virtual output not restored or privacy cover lost");
+    check(!flag(toggle("shade", false), "shade"), "remove restored cover");
     check(flag(toggle("super", true), "super"), "second virtual display");
     auto rollback = guard.wait("rollback", 35s);
     check(str(rollback, "error") == "noFrame" && !flag(rollback, "super") && restored(), "unseen frame");
     std::cout << "PASS: no decoded frame within 15 seconds restores original desktop" << std::endl;
     check(flag(toggle("super", true), "super"), "final virtual display");
+    check(guard.link->request({{"option", "decoded"}}), "final confirm");
+    check(flag(toggle("lock", true), "lock"), "prepare local revoke");
     guard.finish();
-    check(restored(), "disconnect restore");
+    check(restored() && local_station() == Station::normal, "local revoke must disarm lock");
     std::cout << "PASS: session end restored baseline topology" << std::endl;
 }
 } // namespace
@@ -181,11 +300,13 @@ int wmain(int argc, wchar_t** argv) {
             return settings_main(argv[2], argv[3]);
         }
         check(argc == 2, "guard test argument");
+        if (wstring_view(argv[1]) == L"--abandon")
+            return abandon();
         if (wstring_view(argv[1]) == L"--hosted") {
             hosted();
         } else {
             check(wstring_view(argv[1]) == L"--pipe" && !test::hosted_runner(), "unexpected test mode");
-            Link guard;
+            GuardClient guard;
             guard.send({{"option", "probe"}});
             guard.finish();
             std::cout << "PASS: authenticated child and explicit disarm" << std::endl;

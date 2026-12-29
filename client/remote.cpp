@@ -136,6 +136,7 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
                             return;
                         if (serial > last_frame && !locked) {
                             last_frame = serial;
+                            waiting_display = false;
                             if (screen != monitor) {
                                 screen = monitor;
                                 notify({{"op", "display"}});
@@ -151,9 +152,9 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
                                 std::lock_guard lock(video->mutex);
                                 video->spare = std::move(*picture);
                             }
+                            if (auto channel = remote.load())
+                                channel->tell({{"kind", "seen"}, {"frame", serial}}, direct_round);
                         }
-                        if (auto channel = remote.load())
-                            channel->tell({{"kind", "seen"}, {"frame", serial}});
                     },
                     sizeof(std::weak_ptr<Picture>)))
                 latest = std::move(decoded);
@@ -189,6 +190,8 @@ void Runtime::pause_media() {
     ++path_epoch;
     stop_settings(false);
     displays = {};
+    screen = 0;
+    screen_count = 1;
     settings_sequence = 0;
     stop_files();
     stop_clipboard();
@@ -217,6 +220,7 @@ void Runtime::pause_media() {
         lock_reason = "waiting";
     curtain.tick(0, Clock::now());
     input_sequence = last_frame = 0;
+    waiting_display = false;
     received_frames = frame_rate = kbps = 0;
     video_bytes = 0;
     hardware_video = false;
@@ -287,8 +291,10 @@ void Runtime::announce() {
 
 void Runtime::desktop_changed() {
     local_desktop = desktop_status();
-    if (local_desktop.empty())
+    if (local_desktop.empty()) {
         curtain.reset();
+        retry_settings();
+    }
     if (local_desktop != "locked") {
         console_failures = 0;
         console_retry = {};
@@ -296,7 +302,10 @@ void Runtime::desktop_changed() {
     refresh_console();
     announce();
     if (blocked()) {
-        stop_settings(true);
+        // UAC and a transient display outage suspend the grant. Neither
+        // is a local revocation of the already armed disconnect lock.
+        if (local_desktop == "locked" || local_desktop == "offline")
+            stop_settings(true);
         stop_files(false);
     }
     if (blocked() && transfer)
@@ -363,9 +372,11 @@ void Runtime::tick_call() {
             rights();
         }
     }
-    if (settings_guard && host && confirm_after >= 0 && host->decoded_after(confirm_after)) {
-        if (settings_guard->request({{"option", "decoded"}}))
-            confirm_after = -1;
+    confirm_display();
+    if (call == CallState::viewing && session_settings.busy && Clock::now() >= settings_timeout) {
+        session_settings.busy = false;
+        session_settings.error = "timeout";
+        notify({{"op", "display"}});
     }
     tick_curtain();
     if (auto channel = remote.load()) {
@@ -668,7 +679,7 @@ void Runtime::send_input(Json command) {
         command["grant"] = input_grant;
         command["sequence"] = ++input_sequence;
         if (auto channel = remote.load())
-            channel->tell(command);
+            channel->tell(command, direct_round);
     }
 }
 
@@ -896,6 +907,7 @@ void Runtime::remote_command(const Json& j) {
         stop_clipboard();
         curtain_ticket.clear();
         observed_ip = display_ip(str(j, "peerIp"));
+        const bool was_locked = locked;
         controlling = flag(j, "control");
         locked = flag(j, "locked");
         desktop = str(j, "desktop");
@@ -916,8 +928,12 @@ void Runtime::remote_command(const Json& j) {
         }
         input_sequence = settings_sequence = 0;
         session_settings = {};
-        if (locked || !desktop.empty())
+        if (locked || !desktop.empty()) {
             displays = {};
+            screen = 0;
+            screen_count = 1;
+            waiting_display = false;
+        }
         input_grant = locked || !controlling ? "" : str(j, "grant");
         if (!locked && controlling && !hex_id(input_grant)) {
             end();
@@ -926,6 +942,11 @@ void Runtime::remote_command(const Json& j) {
         }
         if (transfer && !exchange_allowed())
             finish_transfer("cancel", true);
+        // On unlock the first IDR can race the rights notification. In
+        // particular a static desktop may not produce a second frame.
+        if (was_locked && !locked)
+            if (auto channel = remote.load())
+                channel->tell({{"kind", "keyframe"}}, direct_round);
         file_ready = !locked && desktop.empty();
         peer_admin = flag(j, "admin");
         peer_folders = file_ready && same_account() && controlling && !web_peer && !peer_admin &&
@@ -972,12 +993,20 @@ void Runtime::remote_command(const Json& j) {
         }
     } else if (call == CallState::viewing && kind == "settingsState") {
         session_settings = SessionSettings::read(j);
+        if (session_settings.busy)
+            settings_timeout = Clock::now() + 20s;
         session_settings.allowed &= same_account() && controlling && !locked && desktop.empty() && hex_id(input_grant);
         notify({{"op", "display"}});
     } else if (call == CallState::viewing && kind == "display") {
         auto list = DisplayList::parse(j);
         if (!list || list->revision < displays.revision)
             return;
+        if (list->revision != displays.revision || number(j, "screen") != screen) {
+            reset_paste();
+            // An IDR can beat the display message. Keep such a picture,
+            // but never send input over a stale, same-index desktop.
+            waiting_display = number(j, "first") > last_frame;
+        }
         displays = std::move(*list);
         screen_count = int(displays.monitors.size());
         auto first = number(j, "first");
@@ -990,9 +1019,10 @@ void Runtime::remote_command(const Json& j) {
     } else if (host && call == CallState::hosting) {
         if (kind == "showLogin") {
             curtain.use(str(j, "ticket"), curtain_scope(), Clock::now());
-        } else if (kind == "seen")
+        } else if (kind == "seen") {
             host->ack(number(j, "frame"));
-        else if (kind == "peerIp" && web_peer)
+            confirm_display();
+        } else if (kind == "peerIp" && web_peer)
             observed_ip = display_ip(str(j, "peerIp"));
         else if (kind == "video")
             host->request_video(number(j, "fps"), number(j, "mbps"));
@@ -1000,14 +1030,15 @@ void Runtime::remote_command(const Json& j) {
             host->keyframe();
         else if (kind == "settings")
             apply_settings(j);
-        else if (kind == "select" && !blocked() && !session_settings.busy &&
-                 host->can_select(number(j, "screen"), number(j, "revision"))) {
-            control.reset();
-            host->select(number(j, "screen"));
+        else if (kind == "select" && !blocked() && !session_settings.busy && confirm_after < 0) {
+            if (host->select(number(j, "screen"), number(j, "revision")))
+                control.reset();
         } else if (controlling && !choosing && (!blocked() || console) && input_event(j) &&
-                   host->accepts_display(number(j, "revision")) &&
-                   number(j, "screen") == host->monitor() && !input_grant.empty() &&
-                   str(j, "grant") == input_grant && number(j, "sequence") > input_sequence) {
+                   !input_grant.empty() && str(j, "grant") == input_grant &&
+                   number(j, "sequence") > input_sequence) {
+            const auto bounds = host->input_area(number(j, "screen"), number(j, "revision"));
+            if (!bounds)
+                return;
             // Release held keys if any event was skipped.
             const bool gap = number(j, "sequence") != input_sequence + 1;
             input_sequence = number(j, "sequence");
@@ -1022,7 +1053,7 @@ void Runtime::remote_command(const Json& j) {
             }
             if (gap)
                 control.reset();
-            if (!control.apply(j, host->bounds())) {
+            if (!control.apply(j, *bounds)) {
                 control.reset();
                 if (!accessible_desktop())
                     desktop_changed();

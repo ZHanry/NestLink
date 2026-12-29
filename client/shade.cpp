@@ -49,6 +49,10 @@ LRESULT CALLBACK PrivacyShade::procedure(HWND window, UINT msg, WPARAM wp, LPARA
     if (msg == WM_NCCREATE)
         SetWindowLongPtrW(window, GWLP_USERDATA,
                           LONG_PTR(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+    if (msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED) {
+        if (auto self = reinterpret_cast<PrivacyShade*>(GetWindowLongPtrW(window, GWLP_USERDATA)))
+            self->dirty = true;
+    }
     if (msg == WM_NCHITTEST)
         return HTTRANSPARENT;
     if (msg == WM_MOUSEACTIVATE)
@@ -114,6 +118,7 @@ bool PrivacyShade::show(const RECT& area, std::vector<Cover>& pending) {
 }
 
 bool PrivacyShade::ensure(bool auto_lock, bool force) {
+    dirty = false;
     WNDCLASSW wc{};
     wc.lpfnWndProc = procedure;
     wc.hInstance = GetModuleHandleW(nullptr);

@@ -13,7 +13,7 @@ wstring size_label(Resolution size) {
 
 wstring setting_error(string_view why) {
     if (why == "shade")
-        return L"防窥未生效，本机仍能看到桌面";
+        return L"防窥未生效，被控端仍能看到桌面";
     if (why == "mute")
         return L"无法静音，请检查被控端的音频输出";
     if (why == "unmuted")
@@ -30,6 +30,8 @@ wstring setting_error(string_view why) {
         return L"显示器已变化，请重新选择";
     if (why == "noFrame")
         return L"画面没有恢复，已还原显示设置";
+    if (why == "timeout")
+        return L"未收到设置确认，请检查连接";
     if (why == "busy")
         return L"上一次操作还在处理，请稍后重试";
     if (why == "guard")
@@ -38,10 +40,14 @@ wstring setting_error(string_view why) {
 }
 } // namespace
 
-void Viewer::configure(const DisplayList& list, const SessionSettings& state, bool temporary) {
+void Viewer::configure(const DisplayList& list, const SessionSettings& state, bool temporary, bool waiting) {
     if (inventory == list && options == state && assistance == temporary)
         return;
     if (inventory.revision != list.revision) {
+        if (waiting) {
+            keys.stop();
+            picture = {};
+        }
         offset = {};
         pending_move = false;
         remote_buttons.reset();
@@ -102,7 +108,7 @@ void Viewer::close_panel() {
 }
 
 bool Viewer::panel_enabled(int row) const {
-    if (!media_available() || options.busy || row < 0 || panel == Panel::none)
+    if (!media_available() || !picture.width || options.busy || row < 0 || panel == Panel::none)
         return false;
     if (panel == Panel::displays && row == 0)
         return displays > 1 && int(inventory.monitors.size()) == displays && !options.super;
@@ -213,7 +219,7 @@ void Viewer::draw_panel(float width, float height) {
         };
         if (safety) {
             if (i == 0) {
-                title(Icon::eye_off, L"防窥模式", options.shade ? L"本机屏幕已遮挡" : L"遮挡被控端屏幕");
+                title(Icon::eye_off, L"防窥模式", options.shade ? L"被控端屏幕已遮挡" : L"遮挡被控端屏幕");
                 choice(options.shade ? L"隐私屏保" : L"关闭", 108);
             } else if (i == 1) {
                 title(Icon::mute, L"被控静音", options.mute ? L"已静音" : L"关闭被控端播放声音");

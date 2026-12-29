@@ -18,25 +18,40 @@ void Host::keyframe() {
     changed.notify_one();
 }
 
-void Host::select(int index) {
-    if (index < 0 || index >= 16)
-        return;
+bool Host::select(int index, int generation) {
     std::lock_guard lock(mutex);
-    if (configuring || index >= int(catalog.size()) || selected == index)
-        return;
+    if (stopped || source || configuring || display_dirty || revision != generation ||
+        index < 0 || index >= int(catalog.size()) || selected == index)
+        return false;
     active = {};
     display_dirty = refresh = true;
     selected = index;
     changed.notify_one();
+    return true;
 }
 
-RECT Host::bounds() {
+std::optional<RECT> Host::input_area(int index, int generation) {
     std::lock_guard lock(mutex);
+    if (stopped || paused || configuring || selected != index ||
+        (!source && (display_dirty || !revision || revision != generation ||
+                     acknowledged < display_first || IsRectEmpty(&active))))
+        return {};
     return active;
+}
+
+void Host::rescan() {
+    std::lock_guard lock(mutex);
+    if (source || stopped)
+        return;
+    active = {};
+    display_dirty = refresh = true;
+    changed.notify_one();
 }
 
 int Host::switch_source(bool pause, const std::shared_ptr<ConsoleView>& view, bool local_pointer) {
     std::lock_guard lock(mutex);
+    if (paused && !pause)
+        display_dirty = true;
     if (source != view) {
         if (source)
             source->stop();
@@ -297,6 +312,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 monitor = selected;
                 generation = revision;
                 first = serial < INT_MAX ? serial + 1 : INT_MAX;
+                if (topology_changed)
+                    display_first = first;
             }
             const bool switched = topology_changed || monitor != previous_screen ||
                                   !EqualRect(&area, &monitors[monitor].area);
@@ -428,7 +445,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                         changed.wait_for(lock, 15ms, [&] { return stopped || refresh || paused; });
                     if (stopped)
                         return;
-                    if (refresh || paused || source != view || selected != monitor ||
+                    if (refresh || configuring || paused || revision != generation || source != view || selected != monitor ||
                         (view ? view->cancelled() || local_station() != Station::locked
                               : !accessible_desktop())) {
                         previous_screen = -1;

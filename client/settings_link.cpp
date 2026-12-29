@@ -23,7 +23,8 @@ public:
     }
 
     void close(bool disarm) override {
-        revoke = disarm;
+        if (disarm)
+            revoke = true;
         SetEvent(stop.value);
     }
 
@@ -75,8 +76,14 @@ public:
                         std::lock_guard lock(mutex);
                         work.swap(queued);
                     }
-                    for (const auto& text : work)
-                        check(endpoint.send(text, stop.value), "guard");
+                    for (const auto& text : work) {
+                        if (WaitForSingleObject(stop.value, 0) != WAIT_TIMEOUT)
+                            break;
+                        // Don't cancel an in-flight write on revoke: closing
+                        // the pipe would look like an unexpected disconnect
+                        // and could trigger an armed lock. Send revoke next.
+                        check(endpoint.send(text), "guard");
+                    }
                 } else
                     break;
             }

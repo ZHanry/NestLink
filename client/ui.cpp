@@ -334,6 +334,10 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CLIPBOARDUPDATE:
             runtime.clipboard_changed();
             return 0;
+        case WM_DEVICECHANGE:
+            if (!testing)
+                runtime.retry_settings();
+            break;
         case WM_DISPLAYCHANGE:
             runtime.display_changed();
             break;

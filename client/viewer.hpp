@@ -126,7 +126,7 @@ public:
     void set_metrics(std::function<SignalView()> source) { measure = std::move(source); }
     void open(const wstring& peer, std::function<void(Json)> input, std::function<void()> end);
     void show(Picture&& p);
-    void configure(const DisplayList& list, const SessionSettings& state, bool temporary);
+    void configure(const DisplayList& list, const SessionSettings& state, bool temporary, bool waiting = false);
     void pointer(const Json& update);
     void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
               const wstring& transfer, const string& state = {}, const string& phase = "direct",

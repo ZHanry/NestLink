@@ -496,6 +496,10 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             grant = utf8(random_name()).substr(0, 16);
             CHECK(
                 channel.tell({{"kind", "rights"}, {"grant", grant}, {"control", true}, {"locked", false}}));
+            Output monitor;
+            monitor.info = {L"Studio", {int(picture.width), int(picture.height)}, 100};
+            monitor.modes = {monitor.info.size};
+            CHECK(channel.tell(display_list({monitor}, 0, lost ? 2 : 1, lost ? 4 : 1)));
             if (!lost)
                 send_frame(1, true);
             else {
@@ -584,7 +588,8 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             auto event = parse(string_view(data).substr(1));
             auto kind = str(event, "kind");
             if (kind == "key" && number(event, "key") == 65 && flag(event, "down") &&
-                str(event, "grant") == grant && !grant.empty() && number(event, "sequence") > 0)
+                str(event, "grant") == grant && !grant.empty() && number(event, "sequence") > 0 &&
+                number(event, "revision") == (lost ? 2 : 1) && number(event, "screen") == 0)
                 input = true;
             if (kind == "offer") {
                 CHECK(input && ack >= 2 && direct && !transfer);
