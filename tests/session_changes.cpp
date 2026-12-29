@@ -87,6 +87,9 @@ void audio() {
     SessionChanges lease(io);
     check(lease.silence() && io.volume_writes == 1 && io.endpoints[L"speakers"], "mute active");
     check(lease.silence() && io.volume_writes == 1, "idempotence");
+    io.endpoints[L"speakers"] = false;
+    check(!lease.silence() && io.stored.is_null(), "local unmute cleared single-endpoint journal");
+    check(lease.silence(), "mute after local override");
     io.endpoints.emplace(L"HDMI", false);
     check(lease.silence() && io.endpoints[L"HDMI"], "new endpoint");
     io.endpoints[L"speakers"] = false;

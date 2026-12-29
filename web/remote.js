@@ -17,6 +17,7 @@ $("frame-rate").onchange = $("video-quality").onchange = () => {
   access();
 };
 let inputGrant = "", inputSequence = 0;
+let shownFrame = 0;
 const forwardedKeys = new Set(), heldButtons = new Set();
 let firstFrame = false, moveHandle = 0, nextMove, control = false, locked = false, screens = 1, monitor = 0, lastFrame = 0;
 const screenCanvas = $("screen");
@@ -156,7 +157,7 @@ function access() {
   }
   if (channel && !channel.direct && !recovering) {
     cancelAnimationFrame(moveHandle);
-    moveHandle = inputSequence = lastFrame = monitor = 0;
+    moveHandle = inputSequence = lastFrame = shownFrame = monitor = 0;
     inputGrant = desktopState = "";
     control = locked = false;
     screens = 1;
@@ -219,7 +220,7 @@ function startViewer(j) {
   clearTimeout(resumeDeadline);
   recovering = waiting = locked = control = false;
   desktopState = "";
-  monitor = lastFrame = 0;
+  monitor = lastFrame = shownFrame = 0;
   screens = 1;
   resetOptions(true);
   hideModal();
@@ -287,6 +288,7 @@ async function remoteData(current, data) {
       if (next === "console" && (!control || locked || host?.temporary !== false || host.user !== state.user))
         throw new Error("identity");
       if (locked || desktopState !== next) {
+        shownFrame = 0;
         current.video?.reset();
         firstFrame = false;
       }
@@ -326,6 +328,7 @@ async function remoteData(current, data) {
         // Retain its coordinates without overwriting a live clock prompt.
         if (!locked && !desktopState && changed) {
           current.video?.reset();
+          shownFrame = 0;
           cover("正在切换屏幕…");
         }
         monitor = j.screen;
@@ -482,7 +485,7 @@ class RemoteVideo {
               firstFrame = true;
               const switched = monitor !== screen;
               monitor = screen;
-              lastFrame = id;
+              lastFrame = shownFrame = id;
               $("cover").hidden = true;
               showFrameCursor(Boolean(shown & 8), first || resized);
               $("frame-status").textContent = w + " × " + h;
@@ -554,7 +557,8 @@ function input(kind, args = {}, repeat = false) {
     if (args.down) forwardedKeys.add(id);
     else forwardedKeys.delete(id);
   }
-  channel.tell({kind, screen: monitor, revision: displayInfo?.revision || 0, grant: inputGrant, sequence: ++inputSequence, ...args});
+  channel.tell({kind, screen: monitor, revision: displayInfo?.revision || 0, frame: shownFrame,
+    grant: inputGrant, sequence: ++inputSequence, ...args});
 }
 // Only hide the local pointer over pixels that contain the remote pointer.
 // Changing permissions alone does not change the last picture on screen.

@@ -589,7 +589,8 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             auto kind = str(event, "kind");
             if (kind == "key" && number(event, "key") == 65 && flag(event, "down") &&
                 str(event, "grant") == grant && !grant.empty() && number(event, "sequence") > 0 &&
-                number(event, "revision") == (lost ? 2 : 1) && number(event, "screen") == 0)
+                number(event, "frame") >= (lost ? 4 : 1) && number(event, "revision") == (lost ? 2 : 1) &&
+                number(event, "screen") == 0)
                 input = true;
             if (kind == "offer") {
                 CHECK(input && ack >= 2 && direct && !transfer);

@@ -50,6 +50,8 @@ class Viewer {
     bool picker{};
     DisplayList inventory;
     SessionSettings options;
+    Clock::time_point setting_warning{};
+    void draw_warning(float width, float height);
     bool assistance{};
     void show_panel(Panel next);
     void close_panel();

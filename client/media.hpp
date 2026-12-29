@@ -115,7 +115,7 @@ public:
     }
 
     // Check all selectors and copy the associated input area together.
-    std::optional<RECT> input_area(int index, int generation);
+    std::optional<RECT> input_area(int index, int generation, int shown);
 
     // Invalidate the old rectangle before reconfiguring the desktop. Resume
     // from a new IDR and a new display revision even for same-sized panels.
@@ -133,7 +133,7 @@ public:
 
     bool decoded_after(int first) {
         std::lock_guard lock(mutex);
-        return acknowledged > first;
+        return !configuring && !display_dirty && acknowledged > first && acknowledged >= display_first;
     }
 
     void stop();

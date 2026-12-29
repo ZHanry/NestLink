@@ -105,7 +105,7 @@ class Runtime {
     Clock::time_point check_interfaces{};
     void update_ice(IceChange change);
     int input_sequence{};
-    int last_frame{};
+    int last_frame{}, shown_frame{};
     int received_frames{}, frame_rate{}, kbps{};
     size_t video_bytes{};
     bool hardware_video{};

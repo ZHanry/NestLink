@@ -458,6 +458,7 @@ def browser(ws):
         channel.send(options)
         expect(tab.locator("#super")).to_be_disabled()
         expect(tab.locator("#super-state")).to_contain_text("安装虚拟屏驱动")
+        expect(tab.locator("#outputs option").nth(1)).to_contain_text("Studio）  2560 × 1440 · 150%", use_inner_text=False)
         if os.getenv("NESTLINK_PREVIEW"):
             tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-display.png", animations="disabled")
         tab.locator("#display-panel .panel-close").click()
@@ -542,6 +543,15 @@ def browser(ws):
         tab.touchscreen.tap(250, 360)
         tab.locator(".viewer-bar").wait_for(state="hidden")
         assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
+        tab.keyboard.press("Control+Alt+Shift+Home")
+        expect(tab.locator("#shield")).to_be_focused()
+        tab.keyboard.press("Escape")
+        expect(tab.locator("#screen")).to_be_focused()
+        assert tab.evaluate("!heldButtons.size && !forwardedKeys.size && !screenCanvas.inert")
+        channel.send(dict(options, error="shade", shade=False))
+        expect(tab.locator("#toast")).to_be_visible()
+        expect(tab.locator("#toast")).to_contain_text("防窥未生效")
+        channel.send(options)
         print("PASS: full screen uses a tucked draggable ball, touch, click-away and no top-edge toolbar", flush=True)
         tab.evaluate("document.exitFullscreen()")
         tab.locator(".viewer-bar").wait_for()
@@ -581,6 +591,7 @@ def browser(ws):
             if key["kind"] == "key":
                 break
         assert key["kind"] == "key" and key["key"] == 65
+        assert key["frame"] == event["frame"] == 3
         assert key["revision"] == event["revision"] == 2 and key["screen"] == event["screen"] == 1
         assert key["grant"] == event["grant"] == grant and key["sequence"] > event["sequence"]
         tab.locator("#transfer").click()

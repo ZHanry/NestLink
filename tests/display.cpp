@@ -7,6 +7,9 @@ using namespace nl::win;
 
 int main() {
     try {
+        check(displayed_frame(7, 10, 7) && displayed_frame(7, 10, 10) && !displayed_frame(7, 10, 6) &&
+                  !displayed_frame(7, 10, 11) && !displayed_frame(0, 10, 0) && !displayed_frame(7, 6, 7),
+              "stale, absent or unsent display frame accepted for input");
         ScaleRange relative{-2, 0, 3};
         check(relative.percent() == 150 && relative.relative(100) == -2 && relative.relative(225) == 3 &&
                   !relative.relative(250) && !relative.relative(112),

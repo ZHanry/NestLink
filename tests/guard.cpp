@@ -78,43 +78,151 @@ struct GuardClient {
 
 // Draw a marker entirely inside the synthetic VM desktop. No captured
 // image leaves memory. Only the known marker and the capture method matter.
-void visibility(GuardClient& guard, RECT area) {
-    constexpr COLORREF color = RGB(42, 181, 97);
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"NestLink.GuardMarker";
-    wc.hbrBackground = CreateSolidBrush(color);
-    check(RegisterClassW(&wc) != 0, "marker class");
-    auto marker = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, wc.lpszClassName,
-                                  L"", WS_POPUP | WS_VISIBLE, area.left + 48, area.top + 48, 128, 128,
-                                  nullptr, nullptr, wc.hInstance, nullptr);
-    check(marker && UpdateWindow(marker) && SUCCEEDED(DwmFlush()), "marker");
-    auto check_pixels = [&](bool shaded) {
-        DesktopSurface capture;
-        capture.shaded = shaded;
-        Picture image;
+bool matches(COLORREF a, COLORREF b) {
+    return std::abs(GetRValue(a) - GetRValue(b)) < 10 && std::abs(GetGValue(a) - GetGValue(b)) < 10 &&
+           std::abs(GetBValue(a) - GetBValue(b)) < 10;
+}
+
+struct Above {
+    bool cover{};
+    int other{};
+};
+
+Above above(HWND marker, const RECT& area) {
+    Above result;
+    RECT own{}, r{}, hit{};
+    GetWindowRect(marker, &own);
+    auto w = marker;
+    for (int i = 0; i < 512 && (w = GetWindow(w, GW_HWNDPREV)); ++i) {
+        DWORD cloaked{}, affinity{};
+        DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+        if (!IsWindowVisible(w) || cloaked || !GetWindowRect(w, &r) || !IntersectRect(&hit, &r, &own))
+            continue;
+        wchar_t name[64]{};
+        GetClassNameW(w, name, 64);
+        if (!wcscmp(name, L"NestLink.Privacy") && EqualRect(&r, &area) &&
+            GetWindowDisplayAffinity(w, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE)
+            result.cover = true;
+        else
+            ++result.other;
+    }
+    return result;
+}
+
+void prove(HWND marker, const RECT& area, COLORREF wanted, bool shaded) {
+    DesktopSurface capture;
+    capture.shaded = shaded;
+    int streak = 0, hits = 0, tries = 0;
+    bool raw = false, outside = false;
+    Above order;
+    const auto end = GetTickCount64() + 3000;
+    do {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+        DwmFlush();
+        Picture image; // fresh: width 0 keeps this on GDI
         CaptureMethod method{};
-        check(capture.capture(image, area, 3840, true, true, method) && image.width && image.height,
-              "no desktop image");
-        const auto x = MulDiv(100, image.width, area.right - area.left);
-        const auto y = MulDiv(100, image.height, area.bottom - area.top);
-        const size_t pos = (size_t(y) * image.width + x) * 4;
-        const bool visible = image.bgra.size() > pos + 2 && std::abs(int(image.bgra[pos]) - 97) < 10 &&
-                             std::abs(int(image.bgra[pos + 1]) - 181) < 10 &&
-                             std::abs(int(image.bgra[pos + 2]) - 42) < 10;
+        check(capture.capture(image, area, 3840, true, true, method) && method == CaptureMethod::gdi,
+              "capture path");
+        auto at = [&](int dx, int dy) {
+            const size_t x = MulDiv(dx, image.width, area.right - area.left);
+            const size_t y = MulDiv(dy, image.height, area.bottom - area.top);
+            const auto* p = &image.bgra.at((y * image.width + x) * 4);
+            return RGB(p[2], p[1], p[0]);
+        };
+        hits = 0;
+        for (POINT p : {POINT{64, 64}, POINT{160, 64}, POINT{112, 112}, POINT{64, 160}, POINT{160, 160}})
+            hits += matches(at(p.x, p.y), wanted);
+        outside = matches(at(24, 24), wanted);
         SecureZeroMemory(image.bgra.data(), image.bgra.size());
-        check(visible && (!shaded || method == CaptureMethod::gdi), "marker missing in remote capture");
-    };
-    check_pixels(false);
+        auto dc = GetDC(nullptr);
+        raw = matches(GetPixel(dc, area.left + 112, area.top + 112), wanted);
+        ReleaseDC(nullptr, dc);
+        order = above(marker, area);
+        ++tries;
+        streak = hits == 5 && !outside && order.cover == shaded ? streak + 1 : 0;
+        if (streak < 2)
+            Sleep(50);
+    } while (streak < 2 && GetTickCount64() < end);
+    std::cout << "marker shaded=" << shaded << " tries=" << tries << " hits=" << hits << "/5 raw=" << raw
+              << " outside=" << outside << " cover=" << order.cover << " otherAbove=" << order.other
+              << " inputDesktop=" << default_input_desktop() << std::endl;
+    check(streak == 2, shaded ? "marker hidden by privacy cover" : "marker missing before or after cover");
+}
+
+struct Marker {
+    HWND window{};
+    WNDCLASSW wc{};
+    COLORREF color = RGB(42, 181, 97);
+
+    static LRESULT CALLBACK paint(HWND window, UINT msg, WPARAM w, LPARAM l) {
+        if (msg == WM_NCCREATE)
+            SetWindowLongPtrW(window, GWLP_USERDATA,
+                              LONG_PTR(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+        if (msg == WM_ERASEBKGND)
+            return 1;
+        if (msg != WM_PAINT)
+            return DefWindowProcW(window, msg, w, l);
+        PAINTSTRUCT ps{};
+        auto dc = BeginPaint(window, &ps);
+        auto marker = reinterpret_cast<Marker*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        SetDCBrushColor(dc, marker->color);
+        FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        EndPaint(window, &ps);
+        return 0;
+    }
+
+    void show(RECT area) {
+        MONITORINFO monitor{sizeof(monitor)};
+        check(GetMonitorInfoW(MonitorFromRect(&area, MONITOR_DEFAULTTONULL), &monitor) &&
+                  EqualRect(&monitor.rcMonitor, &area),
+              "obsolete marker area");
+        wc.lpfnWndProc = paint;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"NestLink.GuardMarker";
+        check(RegisterClassW(&wc) != 0, "marker class");
+        window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, wc.lpszClassName, L"",
+                                 WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, wc.hInstance, this);
+        RECT bounds{};
+        check(window &&
+                  SetWindowPos(window, HWND_TOPMOST, area.left + 48, area.top + 48, 128, 128,
+                               SWP_NOACTIVATE | SWP_SHOWWINDOW) &&
+                  IsWindowVisible(window) && GetWindowRect(window, &bounds) &&
+                  bounds.left == area.left + 48 && bounds.top == area.top + 48,
+              "marker geometry");
+        redraw();
+    }
+
+    void redraw() {
+        check(RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW) &&
+                  SUCCEEDED(DwmFlush()),
+              "paint marker");
+    }
+
+    ~Marker() {
+        if (window)
+            DestroyWindow(window);
+        if (wc.lpszClassName)
+            UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    }
+};
+
+void visibility(GuardClient& guard, RECT area) {
+    check(test::hosted_runner(), "disposable runner required");
+    Marker marker;
+    marker.show(area);
+    prove(marker.window, area, marker.color, false);
     const auto state = guard.send({{"option", "shade"}, {"value", true}});
     check(flag(state, "shade") && !flag(state, "lock"), "privacy cover not enabled");
-    check_pixels(true);
+    // The remote image must change under the cover, without raising this
+    // window or relying on an old screenshot.
+    marker.color = RGB(181, 41, 127);
+    marker.redraw();
+    prove(marker.window, area, marker.color, true);
     check(!flag(guard.send({{"option", "shade"}, {"value", false}}), "shade"), "clear privacy");
-    DestroyWindow(marker);
-    UnregisterClassW(wc.lpszClassName, wc.hInstance);
-    DeleteObject(wc.hbrBackground);
-    std::cout << "PASS: physical overlay excluded, remote capture sees the original marker" << std::endl;
+    prove(marker.window, area, marker.color, false);
+    std::cout << "PASS: overlay above marker, remote capture sees the updated pixels" << std::endl;
 }
 
 // A short-lived parent leaves its guard running. Only the disposable
@@ -143,6 +251,7 @@ void parent_loss() {
 
 void hosted() {
     check(test::hosted_runner(), "use a disposable GitHub-hosted VM");
+    DisableProcessWindowsGhosting();
     for (int i = 0; i < 40 && !virtual_driver_present(); ++i)
         Sleep(250);
     check(virtual_driver_present(), "virtual driver not ready");

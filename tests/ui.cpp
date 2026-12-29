@@ -239,6 +239,14 @@ struct ScreenTest {
         action.clear();
         click({550, 400, 20, 20});
         check(!v.local_menus && action.empty() && !v.drag, "outside dismissal forwarded");
+        auto warning = options;
+        warning.error = "shade";
+        warning.shade = false;
+        v.configure(inventory, warning, false);
+        check(v.setting_warning > Clock::now() && !v.local_menus, "unseen privacy error");
+        draw("viewer-warning");
+        v.configure(inventory, options, false);
+        check(v.setting_warning == Clock::time_point{}, "obsolete settings error");
         v.sync(false, false, false, L"直连", 0, 2, L"传递");
         click(v.tools.monitor);
         draw("viewer-displays-view-only");
@@ -1378,6 +1386,7 @@ struct ScreenTest {
         runtime.peer.clear();
         runtime.peer_user.clear();
         runtime.peer_key.clear();
+        app.toast.clear(); // The previous test exercised an incoming transfer.
         render("remote-small", 772, 536);
         check(std::any_of(app.hits.begin(), app.hits.end(),
                           [](auto& hit) { return hit.key == "forget:pc2"; }),

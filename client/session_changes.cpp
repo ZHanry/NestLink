@@ -106,7 +106,8 @@ bool SessionChanges::silence() {
     for (const auto& [id, silent] : *list) {
         if (!silent && observed.contains(id)) {
             // A local unmute wins. Do not keep fighting the user's mixer.
-            muted.erase(id);
+            // Let sound() retire the entry and update durable state,
+            // even if this was the only endpoint we muted.
             sound();
             return false;
         }

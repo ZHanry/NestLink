@@ -44,7 +44,8 @@ function receiveDisplays(j) {
     clearPointer();
   }
   displayInfo = j;
-  $("outputs").replaceChildren(...j.monitors.map((m, i) => new Option(displayName(m, i), i)));
+  $("outputs").replaceChildren(...j.monitors.map((m, i) =>
+    new Option(displayName(m, i) + "  " + sizeLabel(m) + (m.scale ? " · " + m.scale + "%" : ""), i)));
   const current = j.monitors[j.screen];
   function choices(id, values, value, label) {
     const options = values.map((v, i) => new Option(label(v), i));
@@ -58,11 +59,24 @@ function receiveDisplays(j) {
   return true;
 }
 
+function waitForSetting() {
+  clearTimeout(settingsWait);
+  settingsWait = setTimeout(() => {
+    protections.busy = false;
+    protections.error = "timeout";
+    if (!activePanel) toast(settingErrors.get("timeout"));
+    drawControls();
+  }, 20000);
+}
 function receiveOptions(j) {
-  if (!j.busy) clearTimeout(settingsWait);
+  if (j.busy === true) waitForSetting();
+  else clearTimeout(settingsWait);
+  const previous = protections.error;
   protections = {error: typeof j.error === "string" ? j.error.slice(0, 40) : ""};
   for (const k of ["allowed", "shade", "mute", "lock", "super", "driver", "modified", "busy"])
     protections[k] = j[k] === true;
+  if (!activePanel && protections.error && previous !== protections.error)
+    toast(settingErrors.get(protections.error) || "被控端未能应用设置，请重试");
   drawControls();
 }
 
@@ -78,12 +92,7 @@ function requestSetting(option, args = {}) {
     grant: inputGrant, sequence: ++settingsSequence});
   protections.busy = true;
   protections.error = "";
-  clearTimeout(settingsWait);
-  settingsWait = setTimeout(() => {
-    protections.busy = false;
-    protections.error = "timeout";
-    drawControls();
-  }, 20000);
+  waitForSetting();
   drawControls();
 }
 

@@ -153,6 +153,7 @@ void Viewer::close() {
     remote_buttons.reset();
     inventory = {};
     options = {};
+    setting_warning = {};
     const auto dock = ball.dock();
     ball = {};
     ball.put(dock, Clock::now());
@@ -340,7 +341,9 @@ void Viewer::paint(HDC dc) {
     tools = header ? layout(width) : Toolbar{};
     // The DC renderer clears its target. Composite video and overlays in
     // the same pass instead of clearing pixels behind the floating ball.
-    const bool overlay = full || panel != Panel::none;
+    const bool warning = setting_warning != Clock::time_point{} && panel == Panel::none &&
+                         media_available() && drop_state == DropState::none;
+    const bool overlay = full || panel != Panel::none || warning;
     const RECT bar{0, 0, w, picture.width && !overlay ? header : bounds.bottom};
     if (!gpu) {
         if (!overlay)
@@ -401,6 +404,8 @@ void Viewer::paint(HDC dc) {
         canvas.rect(feedback_box, ready ? purple : ink, 14);
         canvas.text(feedback_box.inset(8), label, 14, white, true, Align::center);
     }
+    if (warning)
+        draw_warning(width, height);
     if (full)
         draw_ball();
     if (panel != Panel::none)
@@ -882,6 +887,10 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             auto now = Clock::now();
             if (drop_state == DropState::failed && now >= failed_drop)
                 drop_change(DropState::none);
+            if (setting_warning != Clock::time_point{} && now >= setting_warning) {
+                setting_warning = {};
+                InvalidateRect(window, nullptr, FALSE);
+            }
             if (progress_since != Clock::time_point{} && badge != share && settle_badge(now) && header)
                 InvalidateRect(window, nullptr, FALSE);
             if (full) {

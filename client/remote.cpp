@@ -146,6 +146,7 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
                             video_height = picture->height;
                             ++received_frames;
                             frame(std::move(*picture));
+                            shown_frame = serial;
                             // The native viewer swaps back its previous pixels. They
                             // are writable again only after the UI has finished.
                             if (!picture->bgra.empty()) {
@@ -219,7 +220,7 @@ void Runtime::pause_media() {
     if (lock_reason == "curtain")
         lock_reason = "waiting";
     curtain.tick(0, Clock::now());
-    input_sequence = last_frame = 0;
+    input_sequence = last_frame = shown_frame = 0;
     waiting_display = false;
     received_frames = frame_rate = kbps = 0;
     video_bytes = 0;
@@ -484,8 +485,10 @@ void Runtime::allow(bool enabled) {
     const bool saved = profile.save();
     if (!enabled) {
         assist_code.clear();
-        if (hosting())
+        if (hosting()) {
+            stop_settings(true);
             end();
+        }
     }
     refresh_console();
     announce();
@@ -676,6 +679,7 @@ void Runtime::send_input(Json command) {
         !input_grant.empty() && input_sequence < INT_MAX && input_event(command)) {
         command["screen"] = screen;
         command["revision"] = displays.revision;
+        command["frame"] = shown_frame;
         command["grant"] = input_grant;
         command["sequence"] = ++input_sequence;
         if (auto channel = remote.load())
@@ -929,6 +933,7 @@ void Runtime::remote_command(const Json& j) {
         input_sequence = settings_sequence = 0;
         session_settings = {};
         if (locked || !desktop.empty()) {
+            shown_frame = 0;
             displays = {};
             screen = 0;
             screen_count = 1;
@@ -1006,6 +1011,8 @@ void Runtime::remote_command(const Json& j) {
             // An IDR can beat the display message. Keep such a picture,
             // but never send input over a stale, same-index desktop.
             waiting_display = number(j, "first") > last_frame;
+            if (waiting_display)
+                shown_frame = 0;
         }
         displays = std::move(*list);
         screen_count = int(displays.monitors.size());
@@ -1036,9 +1043,12 @@ void Runtime::remote_command(const Json& j) {
         } else if (controlling && !choosing && (!blocked() || console) && input_event(j) &&
                    !input_grant.empty() && str(j, "grant") == input_grant &&
                    number(j, "sequence") > input_sequence) {
-            const auto bounds = host->input_area(number(j, "screen"), number(j, "revision"));
-            if (!bounds)
+            const auto bounds = host->input_area(number(j, "screen"), number(j, "revision"), number(j, "frame"));
+            if (!bounds) {
+                if (!console)
+                    control.reset();
                 return;
+            }
             // Release held keys if any event was skipped.
             const bool gap = number(j, "sequence") != input_sequence + 1;
             input_sequence = number(j, "sequence");

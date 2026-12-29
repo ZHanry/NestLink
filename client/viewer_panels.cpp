@@ -40,7 +40,8 @@ wstring setting_error(string_view why) {
 }
 } // namespace
 
-void Viewer::configure(const DisplayList& list, const SessionSettings& state, bool temporary, bool waiting) {
+void Viewer::configure(const DisplayList& list, const SessionSettings& state, bool temporary,
+                       bool waiting) {
     if (inventory == list && options == state && assistance == temporary)
         return;
     if (inventory.revision != list.revision) {
@@ -58,11 +59,21 @@ void Viewer::configure(const DisplayList& list, const SessionSettings& state, bo
         last_x = last_y = -1;
         panel_pressed = -1;
     }
+    if (state.error != options.error)
+        setting_warning = state.error.empty() ? Clock::time_point{} : Clock::now() + 6s;
     inventory = list;
     options = state;
     assistance = temporary;
     if (window)
         InvalidateRect(window, nullptr, FALSE);
+}
+
+void Viewer::draw_warning(float width, float height) {
+    const auto w = std::min(346.f, width - 18);
+    Box box{(width - w) * .5f, height - 62, w, 40};
+    canvas.rect(box, ink, 10);
+    canvas.icon(Icon::shield, box.x + 12, box.y + 11, 18, white);
+    canvas.text({box.x + 37, box.y, w - 48, box.h}, setting_error(options.error), 13, white);
 }
 
 wstring Viewer::screen_label(int index, bool details) const {

@@ -101,6 +101,10 @@ bool set_resolution(const Output& output, Resolution size);
 std::optional<Json> setting_request(const Json& msg, const std::vector<Resolution>& modes,
                                     const std::vector<int>& scales);
 
+inline bool displayed_frame(int first, int serial, int shown) {
+    return first > 0 && first <= shown && shown <= serial;
+}
+
 inline bool can_configure(bool authorized, bool same_account, bool controlling, bool ordinary,
                           bool choosing, const string& grant) {
     return authorized && same_account && controlling && ordinary && !choosing && hex_id(grant);

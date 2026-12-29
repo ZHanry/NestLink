@@ -240,7 +240,7 @@ void Host::keyframe() {
     changed.notify_one();
 }
 
-std::optional<RECT> Host::input_area(int index, int generation) {
+std::optional<RECT> Host::input_area(int index, int generation, int) {
     std::lock_guard lock(mutex);
     if (index != selected || stopped || paused ||
         (!source && (!revision || generation != revision || display_dirty || IsRectEmpty(&active))))
@@ -780,6 +780,10 @@ void run(const string& url, const string& password, bool measure_idle) {
                     // The next real change should be drawn without waiting for a
                     // separate retransmission of frame one's cumulative ACK.
                     surface.move_once();
+                    wait("first input without independent ACK", [&] {
+                        online();
+                        return applied == 1;
+                    });
                     wait("cumulative ACK", [&] {
                         online();
                         surface.paint();
@@ -794,7 +798,9 @@ void run(const string& url, const string& password, bool measure_idle) {
                           << " second_tx_ms=" << motion::ms(second_tx.load() - start) << std::endl;
                 check(frames_sent >= 2 && acknowledgments > suppressed && viewer.starts == 1,
                       "incomplete desktop repair");
-                if (!drop_ack)
+                if (drop_ack)
+                    check(applied == 1 && (late || elapsed < 2400), "stale or delayed first input");
+                else
                     check(elapsed < 2400 && (drop_first || requests >= (scenario == "motion-lost" ? 2 : 1)),
                           "delayed still frame repair");
             } else {

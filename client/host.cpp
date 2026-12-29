@@ -30,11 +30,14 @@ bool Host::select(int index, int generation) {
     return true;
 }
 
-std::optional<RECT> Host::input_area(int index, int generation) {
+std::optional<RECT> Host::input_area(int index, int generation, int shown) {
     std::lock_guard lock(mutex);
+    // An independent seen message can be delayed or lost. The input
+    // carries the actual picture it refers to, but is not a timing sample
+    // or confirmation of a pending display change.
     if (stopped || paused || configuring || selected != index ||
         (!source && (display_dirty || !revision || revision != generation ||
-                     acknowledged < display_first || IsRectEmpty(&active))))
+                     !displayed_frame(display_first, serial, shown) || IsRectEmpty(&active))))
         return {};
     return active;
 }
@@ -294,6 +297,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     display_dirty = false;
                     topology_changed = true;
                     revision = revision == INT_MAX ? 1 : revision + 1;
+                    display_first = serial < INT_MAX ? serial + 1 : INT_MAX;
                 }
             }
             if (monitors.empty()) {
@@ -312,8 +316,6 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 monitor = selected;
                 generation = revision;
                 first = serial < INT_MAX ? serial + 1 : INT_MAX;
-                if (topology_changed)
-                    display_first = first;
             }
             const bool switched = topology_changed || monitor != previous_screen ||
                                   !EqualRect(&area, &monitors[monitor].area);

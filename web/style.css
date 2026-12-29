@@ -141,7 +141,8 @@ dialog button.wide { justify-content: space-between; margin-top: 12px }
 }
 #viewer.immersive.center-open .viewer-bar { visibility: visible }
 #viewer.immersive .viewer-identity { flex-basis: 100% }
-#viewer.immersive #peer { max-width: 34% }
+#viewer.immersive #peer { flex: 0 1 auto; max-width: 38% }
+#viewer.immersive #monitor { flex: 1 1 130px }
 #viewer.immersive .viewer-bar > :is(button, select) { flex: 1 1 42% }
 #viewer.immersive #access { flex: auto }
 #viewer.immersive #frame-status { display: inline }
