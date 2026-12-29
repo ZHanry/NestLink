@@ -20,7 +20,7 @@ class SessionChanges {
     struct Previous {
         Resolution initial{}, applied{}, prior{};
         int dpi{}, set_dpi{}, prior_dpi{};
-        int hz{}, applied_hz{}, prior_hz{};
+        int hz{}, applied_hz{}, prior_hz{}, missing_hz{};
     };
 
     enum class Result { done, partial, absent, failed };

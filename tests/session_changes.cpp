@@ -13,7 +13,7 @@ struct Fake final : ChangesPort {
     bool save_ok{true}, mode_ok{true}, volume_ok{true}, scale_ok{true};
     int volume_writes{}, mode_writes{}, dpi_writes{};
     bool relative{}, reject_after_change{}, disconnect_on_mute{};
-    int delayed_reads{}, rate_cap{1000};
+    int delayed_reads{}, audio_failures{}, rate_cap{1000};
     Json before_write;
 
     Fake() {
@@ -30,7 +30,13 @@ struct Fake final : ChangesPort {
         items.push_back(item);
     }
 
-    std::optional<std::map<wstring, bool>> audio() override { return endpoints; }
+    std::optional<std::map<wstring, bool>> audio() override {
+        if (audio_failures > 0) {
+            --audio_failures;
+            return {};
+        }
+        return endpoints;
+    }
 
     bool mute(const wstring& name, bool enabled) override {
         check(!stored.is_null(), "mute before journal");
@@ -94,6 +100,13 @@ void audio() {
     SessionChanges lease(io);
     check(lease.silence() && io.volume_writes == 1 && io.endpoints[L"speakers"], "mute active");
     check(lease.silence() && io.volume_writes == 1, "idempotence");
+    io.audio_failures = 1;
+    check(lease.silence() && io.volume_writes == 1 && io.endpoints[L"speakers"],
+          "transient enumeration error cancelled mute");
+    io.audio_failures = 32;
+    check(!lease.silence() && lease.pending_audio(), "do not silently report mute on sustained failure");
+    io.audio_failures = 0;
+    check(lease.sound() && !io.endpoints[L"speakers"] && lease.silence(), "resume mixer");
     io.endpoints[L"speakers"] = false;
     check(!lease.silence() && io.stored.is_null(), "local unmute cleared single-endpoint journal");
     check(lease.silence(), "mute after local override");
@@ -291,6 +304,23 @@ void refresh_rate() {
           "Windows 59 / 60 rounding");
 }
 
+void partial_retry() {
+    Fake io;
+    SessionChanges s(io);
+    io.rate_cap = 60;
+    check(s.change(io.items[0], mode) && s.change(io.items[0], scale), "prepare partial retry");
+    io.scale_ok = false;
+    check(!s.restore_displays() && s.deferred() && io.items[0].info.size == Resolution{1920, 1080} &&
+              io.items[0].hz == 60,
+          "DPI restore pending with missing original refresh rate");
+    auto writes = io.mode_writes;
+    io.scale_ok = true;
+    SessionChanges retry(io);
+    check(retry.load(parse(io.stored.dump())) && !retry.restore_displays() && retry.empty() &&
+              io.items[0].info.scale == 125 && io.items[0].hz == 60 && io.mode_writes == writes,
+          "DPI retry erased the partial refresh rate result");
+}
+
 void ownership() {
     const VirtualMark mine{L"vd", 100};
     check(owner_of({}, mine, false) == Ownership::gone, "gone");
@@ -318,6 +348,7 @@ void ownership() {
 int main() {
     try {
         audio();
+        partial_retry();
         restore();
         failures();
         deferred();

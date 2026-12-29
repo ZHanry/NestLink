@@ -6,7 +6,7 @@ const viewer = $("viewer"), viewerBar = $("viewer-tools"), ball = $("ball");
 const settingErrors = new Map(Object.entries({
   exposed: "部分屏幕未遮挡，旁人可能看到桌面", unverified: "防窥效果待验证，旁人可能看到桌面",
   shade: "防窥未生效，被控端仍能看到桌面", mute: "无法静音，请检查被控端的音频输出",
-  unmuted: "被控端已恢复声音", lock: "被控端的系统策略不允许锁屏",
+  unmuted: "静音已停止，请检查被控端声音", lock: "被控端的系统策略不允许锁屏",
   super: "虚拟屏无法独占显示，请检查驱动或占用", hotkey: "被控端的紧急退出快捷键已被占用",
   restore: "设置未完全还原，请在被控端检查", changed: "显示器已变化，请重新选择",
   noFrame: "画面没有恢复，已还原显示设置", busy: "上一次操作还在处理，请稍后重试",

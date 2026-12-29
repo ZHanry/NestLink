@@ -170,29 +170,33 @@ bool set_scale(const Output& output, int percent) {
 bool set_resolution(const Output& output, Resolution size, int preferred_hz) {
     if (output.identity.empty() || !size.valid())
         return false;
-    DEVMODEW mode{};
-    mode.dmSize = sizeof(mode);
-    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-    mode.dmPelsWidth = size.width;
-    mode.dmPelsHeight = size.height;
-    const auto test = [&] {
-        return ChangeDisplaySettingsExW(output.device.c_str(), &mode, nullptr, CDS_TEST, nullptr) ==
-               DISP_CHANGE_SUCCESSFUL;
-    };
-    // A high rate may be unavailable at the new size or after redocking.
-    // Prefer the original rate, then let the driver pick a supported one.
-    if (preferred_hz > 1) {
-        mode.dmDisplayFrequency = preferred_hz;
-        mode.dmFields |= DM_DISPLAYFREQUENCY;
-        if (!test()) {
-            mode.dmFields &= ~DM_DISPLAYFREQUENCY;
-            mode.dmDisplayFrequency = 0;
+    const auto try_mode = [&](int hz) {
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        mode.dmPelsWidth = size.width;
+        mode.dmPelsHeight = size.height;
+        if (hz > 1) {
+            mode.dmDisplayFrequency = hz;
+            mode.dmFields |= DM_DISPLAYFREQUENCY;
         }
-    }
-    if (!(mode.dmFields & DM_DISPLAYFREQUENCY) && !test())
+        const auto status =
+            ChangeDisplaySettingsExW(output.device.c_str(), &mode, nullptr, CDS_TEST, nullptr);
+        if (status != DISP_CHANGE_SUCCESSFUL)
+            return status;
+        return ChangeDisplaySettingsExW(output.device.c_str(), &mode, nullptr, CDS_FULLSCREEN, nullptr);
+    };
+    const auto status = try_mode(preferred_hz);
+    if (status == DISP_CHANGE_SUCCESSFUL)
+        return true;
+    if (preferred_hz <= 1 || (status != DISP_CHANGE_BADMODE && status != DISP_CHANGE_FAILED))
         return false;
-    return ChangeDisplaySettingsExW(output.device.c_str(), &mode, nullptr, CDS_FULLSCREEN, nullptr) ==
-           DISP_CHANGE_SUCCESSFUL;
+    // Some drivers accept a rate in CDS_TEST but reject it when applied.
+    // Let Windows pick only if the original target and mode are still here.
+    for (const auto& current : scan_outputs(false))
+        if (current.same_source(output) && current.hz == output.hz)
+            return try_mode(0) == DISP_CHANGE_SUCCESSFUL;
+    return false;
 }
 
 int follow_output(const std::vector<Output>& before, int previous, const std::vector<Output>& after) {

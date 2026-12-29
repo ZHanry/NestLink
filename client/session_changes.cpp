@@ -43,6 +43,7 @@ bool SessionChanges::save() const {
                                     {"hz", e.hz},
                                     {"nextHz", e.applied_hz},
                                     {"priorHz", e.prior_hz},
+                                    {"missingHz", e.missing_hz},
                                     {"priorDpi", e.prior_dpi},
                                     {"dpi", e.dpi},
                                     {"set", e.set_dpi}});
@@ -79,11 +80,12 @@ bool SessionChanges::load(const Json& data) {
                    number(j, "priorDpi"),
                    number(j, "hz", 0),
                    number(j, "nextHz", 0),
-                   number(j, "priorHz", 0)};
+                   number(j, "priorHz", 0),
+                   number(j, "missingHz", 0)};
         if (id.empty() || id.size() > 1024 || !e.initial.valid() ||
             (e.applied != Resolution{} && !e.applied.valid()) ||
             (e.prior != Resolution{} && !e.prior.valid()) || !valid_rate(e.hz) ||
-            !valid_rate(e.applied_hz) || !valid_rate(e.prior_hz) ||
+            !valid_rate(e.applied_hz) || !valid_rate(e.prior_hz) || !valid_rate(e.missing_hz) ||
             (e.prior_dpi && (!known_scale(e.prior_dpi) || !known_scale(e.dpi))) ||
             (e.set_dpi && (!known_scale(e.set_dpi) || !known_scale(e.dpi))) || entries.contains(id))
             return false;
@@ -117,6 +119,15 @@ bool SessionChanges::detached() {
 
 bool SessionChanges::silence() {
     auto list = port.audio();
+    // Display transitions sometimes invalidate the entire mixer snapshot.
+    // Retry briefly, without delaying emergency exit by seconds or treating
+    // an unreadable endpoint as muted.
+    if (!list && mute_active)
+        for (const auto delay : {50u, 100u, 150u}) {
+            Sleep(delay);
+            if ((list = port.audio()))
+                break;
+        }
     if (!list || list->size() > 64 || (list->empty() && !mute_active))
         return false;
     // A display change can unplug every HDMI output. Keep the request
@@ -272,7 +283,6 @@ SessionChanges::Result SessionChanges::restore(const wstring& id) {
     // correct the remaining rate when we have seen that value applied.
     const bool rate_only =
         current->info.size == change.initial && change.hz && our_rate && !same_rate(current->hz, change.hz);
-    Result restored = Result::done;
     if ((our_size && current->info.size != change.initial) || rate_only) {
         const bool local_rate =
             current->hz && !our_rate &&
@@ -292,9 +302,12 @@ SessionChanges::Result SessionChanges::restore(const wstring& id) {
             return Result::failed;
         // A dock may no longer offer the original rate. Finish restoring
         // DPI and report the mismatch without writing the mode forever.
-        if (preferred && !same_rate(current->hz, preferred))
-            restored = Result::partial;
+        change.missing_hz = preferred && !same_rate(current->hz, preferred) ? preferred : 0;
     }
+    // The next DPI write can fail or be interrupted. Carry any frequency
+    // mismatch through the retry without reapplying the mode.
+    const auto restored =
+        change.missing_hz && !same_rate(current->hz, change.missing_hz) ? Result::partial : Result::done;
     change.applied = change.prior = {};
     change.applied_hz = change.prior_hz = 0;
     if ((change.set_dpi || change.prior_dpi) && !current->info.scale)

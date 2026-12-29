@@ -21,7 +21,7 @@ wstring setting_error(string_view why) {
     if (why == "mute")
         return L"无法静音，请检查被控端的音频输出";
     if (why == "unmuted")
-        return L"被控端已恢复声音";
+        return L"静音已停止，请检查被控端声音";
     if (why == "lock")
         return L"被控端的系统策略不允许锁屏";
     if (why == "super")
