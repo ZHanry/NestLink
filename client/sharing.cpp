@@ -2,69 +2,96 @@
 #include <windowsx.h>
 
 namespace nl::win {
-namespace {
-// Keep the chevron at the same screen coordinates in both layouts. A second
-// click there must never grant control or end a session.
-struct StripLayout {
-    Box fold, finish, permission, share, quality, status;
 
-    StripLayout(float width, bool folded) {
-        float right = width - 7;
-        auto take = [&](float size) {
-            Box box{right - size, 7, size, 32};
-            right = box.x - 6;
-            return box;
-        };
-        const bool compact = width < 460;
-        fold = take(28);
-        finish = take(compact ? 46.f : 80.f);
-        if (folded)
-            return;
-        permission = take(compact ? 64.f : 82.f);
-        share = take(compact ? 64.f : 78.f);
-        quality = take(width < 560 ? 32.f : 112.f);
-        status = {28, 0, right - 28, 46};
+Window::StripLayout::StripLayout(float w, float h, bool folded) {
+    const float edge = std::min(w, float(rail));
+    arrow = {w - edge / 2, h / 2};
+    if (folded) {
+        fold = {0, 0, w, h};
+        return;
     }
-};
-} // namespace
+    const float tab = std::min(h, float(tab_h));
+    fold = {w - edge, (h - tab) / 2, edge, tab};
+    const float body_width = std::max(0.f, fold.x - 24), half = std::max(0.f, (body_width - 8) / 2);
+    const float row = std::min(32.f, std::max(0.f, (h - 32) / 2));
+    permission = {12, h - 12 - row, half, row};
+    finish = {permission.right() + 8, permission.y, half, row};
+    quality = {12, permission.y - 8 - row, half, row};
+    share = {quality.right() + 8, quality.y, half, row};
+    if (quality.y >= 58) {
+        peer = {58, 10, body_width - 46, 23};
+        status = {70, 33, body_width - 58, 19};
+    }
+}
+
+Window::StripAction Window::StripLayout::hit(float x, float y) const {
+    return fold.contains(x, y)         ? StripAction::fold
+           : finish.contains(x, y)     ? StripAction::finish
+           : permission.contains(x, y) ? StripAction::permission
+           : share.contains(x, y)      ? StripAction::share
+           : quality.contains(x, y)    ? StripAction::quality
+                                       : StripAction::none;
+}
 
 RECT Window::strip_bounds(RECT work, UINT dpi, bool folded) {
-    const auto gap = MulDiv(12, dpi, 96);
-    const auto right = work.right - gap;
-    const auto bottom = work.bottom - gap;
-    return {std::max<LONG>(work.left + gap, right - MulDiv(folded ? 144 : 610, dpi, 96)),
-            bottom - MulDiv(46, dpi, 96), right, bottom};
+    using L = StripLayout;
+    const auto px = [dpi](int dip) { return LONG(MulDiv(dip, dpi, 96)); };
+    const LONG gap = std::clamp<LONG>(work.bottom - work.top - px(L::card_h), 0, px(L::gap));
+    RECT r{0, 0, work.right, work.bottom - gap};
+    r.left = std::max<LONG>(work.left, r.right - px(L::card_w));
+    r.top = std::max<LONG>(work.top, r.bottom - px(L::card_h));
+    if (!folded)
+        return r;
+    const LONG card = r.bottom - r.top;
+    LONG tab = std::min<LONG>(card, px(L::tab_h));
+    tab += (card - tab) & 1; // Same parity: both midlines are the same pixel.
+    r.left = std::max<LONG>(r.left, r.right - px(L::rail));
+    r.top += (card - tab) / 2;
+    r.bottom = r.top + tab;
+    return r;
 }
 
 void Window::place_strip(HWND wnd, UINT dpi) {
     MONITORINFO monitor{sizeof(monitor)};
     if (!GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor))
         return;
-    auto r = strip_bounds(monitor.rcWork, dpi, strip_folded);
-    SetWindowPos(wnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+    const auto r = strip_bounds(monitor.rcWork, dpi, strip_folded);
+    // Discard stale pixels when the card changes size.
+    SetWindowPos(wnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOACTIVATE | SWP_NOCOPYBITS);
     InvalidateRect(wnd, nullptr, FALSE);
 }
 
 void Window::fold_strip(bool folded) {
     if (!strip || folded == strip_folded)
         return;
+    // No press survives a mode change. The tab has no End to keep.
     strip_folded = folded;
-    strip_hover = StripAction::none;
-    // On automatic expansion Stop grows to the left. Keep the original
-    // press and require the pointer to still be over Stop on release.
-    if (folded || strip_down != StripAction::finish) {
+    strip_hover = strip_down = StripAction::none;
+    if (strip && GetCapture() == strip)
+        ReleaseCapture();
+    place_strip(strip, GetDpiForWindow(strip));
+}
+
+void Window::reveal_strip() {
+    // Keep End responsive. A click already on its way must never grant
+    // control when a new offer or a permission change reveals the card.
+    const bool revoking = strip_down == StripAction::permission && strip_control && runtime.controlling;
+    if (strip_down != StripAction::finish && !revoking) {
         strip_down = StripAction::none;
-        if (GetCapture() == strip)
+        if (strip && GetCapture() == strip)
             ReleaseCapture();
     }
-    place_strip(strip, GetDpiForWindow(strip));
+    grant_ready = Clock::now() + 400ms;
+    fold_strip(false);
 }
 
 void Window::show_strip(bool on) {
     strip_hover = strip_down = StripAction::none;
     strip_folded = false;
-    strip_offer = false;
     strip_control = runtime.controlling;
+    grant_ready = {};
+    strip_menu_closed.reset();
     if (strip)
         DestroyWindow(std::exchange(strip, nullptr));
     if (!on || testing)
@@ -77,52 +104,97 @@ void Window::show_strip(bool on) {
         return;
     }
     place_strip(strip, GetDpiForWindow(strip));
+    grant_ready = Clock::now() + 400ms;
     ShowWindow(strip, SW_SHOWNOACTIVATE);
+}
+
+void Window::strip_button(StripAction hit, bool down, bool local) {
+    // Never dispatch an action left over from the open card.
+    if (strip_folded && hit != StripAction::fold)
+        hit = StripAction::none;
+    if (down) {
+        // Discard an outside press still queued when the transfer menu
+        // closed. End and revoke must always remain available.
+        const auto cutoff = std::exchange(strip_menu_closed, std::nullopt);
+        const bool dismissing = cutoff && LONG(DWORD(GetMessageTime()) - *cutoff) <= 0;
+        const bool revoking = hit == StripAction::permission && runtime.controlling;
+        const bool ready = hit != StripAction::permission || Clock::now() >= grant_ready;
+        const bool allowed = hit == StripAction::finish || (local && (revoking || (!dismissing && ready)));
+        strip_down = allowed ? hit : StripAction::none;
+        if (strip_down != StripAction::none)
+            SetCapture(strip);
+        return;
+    }
+    const auto initial = std::exchange(strip_down, StripAction::none);
+    if (strip && GetCapture() == strip)
+        ReleaseCapture();
+    if (hit == StripAction::none || initial != hit)
+        return;
+    if (hit == StripAction::finish)
+        runtime.end();
+    else if (!local)
+        return;
+    else if (hit == StripAction::fold)
+        fold_strip(!strip_folded);
+    else if (hit == StripAction::permission)
+        runtime.permission(!runtime.controlling);
+    else if (hit == StripAction::share) {
+        const auto owner = strip;
+        runtime.share_menu(owner);
+        if (strip == owner)
+            strip_menu_closed = GetTickCount();
+    } else if (hit == StripAction::quality)
+        command("quality");
+    invalidate();
 }
 
 void Window::paint_strip(HDC dc, RECT bounds, UINT dpi) {
     using namespace palette;
     const float w = bounds.right * 96.f / dpi, h = bounds.bottom * 96.f / dpi;
-    const StripLayout layout(w, strip_folded);
-    const bool recovering = runtime.call == CallState::recovering;
-    const auto detail = recovering ? L"重连中" : runtime.controlling ? L"受控中" : L"仅查看";
-    const auto dot = recovering ? amber : red;
+    const StripLayout layout(w, h, strip_folded);
     Canvas c;
     c.begin(dc, bounds, static_cast<float>(dpi));
-    c.rect({0, 0, w, h}, white);
-    c.stroke({.5f, .5f, w - 1, h - 1}, 0xc9c9d9);
-    if (strip_hover == StripAction::fold)
-        c.rect(layout.fold.inset(2), lavender, 6);
-    c.icon(strip_folded ? Icon::back : Icon::chevron, layout.fold.x + 5, 14, 18, purple, 2.3f);
+    const float x = layout.arrow.x - 10, y = layout.arrow.y - 10;
     if (strip_folded) {
-        c.circle(10, 23, 3.5f, dot);
-        c.text({18, 0, 39, 46}, detail, 12, ink, true);
-    } else {
-        c.circle(16, 23, 4, dot);
-        wstring caption = detail;
-        if (layout.status.w >= 96)
-            caption = wstring(recovering            ? L"等待重连"
-                              : runtime.controlling ? L"正在控制"
-                                                    : L"仅查看") +
-                      L" · " + wide(runtime.peer);
-        c.text(layout.status, caption, 13, ink, true);
-        auto fill = [&](StripAction tool) { return strip_hover == tool ? 0xe4defa : 0xf1f2f7; };
-        c.rect(layout.quality, fill(StripAction::quality), 7);
-        if (layout.quality.w < 60)
-            c.icon(Icon::network, layout.quality.x + 7, 14, 18, mid);
-        else
-            c.text(layout.quality, runtime.route_label(), 13, mid, false, Align::center);
-        auto transfer = runtime.transfer_label();
-        const bool offer = transfer == L"待接收";
-        c.rect(layout.share, offer ? purple : fill(StripAction::share), 7);
-        c.text(layout.share, transfer == L"传递" ? L"传输" : transfer, 13, offer ? white : ink, true,
-               Align::center);
-        c.rect(layout.permission, fill(StripAction::permission), 7);
-        c.text(layout.permission, runtime.controlling ? L"收回键鼠" : L"允许操作", 13, ink, true,
-               Align::center);
+        c.rect({0, 0, w, h}, strip_hover == StripAction::fold ? purple_dark : purple);
+        c.icon(Icon::back, x, y, 20, white, 2.5f);
+        c.end();
+        return;
     }
+    const bool recovering = runtime.call == CallState::recovering;
+    c.rect({0, 0, w, h}, white);
+    c.rect(layout.fold, strip_hover == StripAction::fold ? lavender : backdrop);
+    c.line(layout.fold.x, layout.fold.y + 5, layout.fold.x, layout.fold.bottom() - 5, palette::line);
+    c.stroke({.5f, .5f, w - 1, h - 1}, 0xc9c9d9);
+    c.icon(Icon::chevron, x, y, 20, purple, 2.5f);
+    if (layout.peer.w > 0) {
+        c.rect({12, 13, 36, 36}, lavender, 9);
+        c.icon(Icon::monitor, 20, 21, 20, purple);
+        c.text(layout.peer, wide(runtime.peer), 15, ink, true);
+        c.circle(61.5f, 42.5f, 3.5f, recovering ? amber : runtime.controlling ? red : green);
+        c.text(layout.status,
+               recovering            ? L"等待重连"
+               : runtime.controlling ? L"受控中"
+                                     : L"仅查看",
+               12, mid);
+    }
+
+    const auto fill = [&](StripAction tool) -> Color { return strip_hover == tool ? 0xe4defa : 0xf1f2f7; };
+    c.rect(layout.quality, fill(StripAction::quality), 7);
+    c.text(layout.quality, runtime.route_label(), 12, mid, false, Align::center);
+    c.rect(layout.permission, fill(StripAction::permission), 7);
+    c.text(layout.permission, runtime.controlling ? L"收回键鼠" : L"允许操作", 13, ink, true,
+           Align::center);
+
+    const auto transfer = runtime.transfer_label();
+    const bool offer = transfer == L"待接收";
+    const Color solid = strip_hover == StripAction::share ? purple_dark : purple;
+    c.rect(layout.share, offer ? solid : fill(StripAction::share), 7);
+    c.text(layout.share, transfer == L"传递" ? L"传输" : transfer, 13, offer ? white : ink, true,
+           Align::center);
+
     c.rect(layout.finish, strip_hover == StripAction::finish ? 0xb02c46 : red, 7);
-    c.text(layout.finish, layout.finish.w < 60 ? L"结束" : L"结束远控", 13, white, true, Align::center);
+    c.text(layout.finish, L"结束远控", 13, white, true, Align::center);
     c.end();
 }
 
@@ -140,6 +212,8 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
+        case WM_ERASEBKGND:
+            return 1;
         case WM_LBUTTONDBLCLK:
             return 0;
         case WM_DISPLAYCHANGE:
@@ -161,49 +235,19 @@ LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEMOVE:
         case WM_LBUTTONDOWN:
         case WM_LBUTTONUP: {
-            const StripLayout layout(r.right * 96.f / dpi, self->strip_folded);
-            const float x = GET_X_LPARAM(lp) * 96.f / dpi, y = GET_Y_LPARAM(lp) * 96.f / dpi;
-            const auto hit = layout.fold.contains(x, y)         ? StripAction::fold
-                             : layout.finish.contains(x, y)     ? StripAction::finish
-                             : layout.permission.contains(x, y) ? StripAction::permission
-                             : layout.share.contains(x, y)      ? StripAction::share
-                             : layout.quality.contains(x, y)    ? StripAction::quality
-                                                                : StripAction::none;
-            if (msg == WM_MOUSEMOVE) {
-                if (self->strip_hover != hit) {
-                    self->strip_hover = hit;
-                    TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, wnd, 0};
-                    TrackMouseEvent(&track);
-                    InvalidateRect(wnd, nullptr, FALSE);
-                }
-                SetCursor(LoadCursorW(nullptr, hit == StripAction::none ? IDC_ARROW : IDC_HAND));
+            const StripLayout layout(r.right * 96.f / dpi, r.bottom * 96.f / dpi, self->strip_folded);
+            const auto hit = layout.hit(GET_X_LPARAM(lp) * 96.f / dpi, GET_Y_LPARAM(lp) * 96.f / dpi);
+            if (msg != WM_MOUSEMOVE) {
+                self->strip_button(hit, msg == WM_LBUTTONDOWN, local_input());
                 return 0;
             }
-            const bool local = local_input();
-            if (msg == WM_LBUTTONDOWN) {
-                self->strip_down = hit == StripAction::finish || local ? hit : StripAction::none;
-                if (self->strip_down != StripAction::none)
-                    SetCapture(wnd);
-                return 0;
+            if (self->strip_hover != hit) {
+                self->strip_hover = hit;
+                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, wnd, 0};
+                TrackMouseEvent(&track);
+                InvalidateRect(wnd, nullptr, FALSE);
             }
-            const auto pressed = std::exchange(self->strip_down, StripAction::none);
-            if (GetCapture() == wnd)
-                ReleaseCapture();
-            if (hit == StripAction::none || pressed != hit)
-                return 0;
-            if (hit == StripAction::finish)
-                self->runtime.end();
-            else if (local) {
-                if (hit == StripAction::fold)
-                    self->fold_strip(!self->strip_folded);
-                else if (hit == StripAction::permission)
-                    self->runtime.permission(!self->runtime.controlling);
-                else if (hit == StripAction::share)
-                    self->runtime.share_menu(wnd);
-                else if (hit == StripAction::quality)
-                    self->command("quality");
-            }
-            self->invalidate();
+            SetCursor(LoadCursorW(nullptr, hit == StripAction::none ? IDC_ARROW : IDC_HAND));
             return 0;
         }
         case WM_PAINT: {

@@ -1,6 +1,7 @@
 // Only on an ephemeral, explicitly requested Windows CI machine. The
 // viewer has a synthetic picture, a local test sink and no remote peer.
 #include "hosted.hpp"
+#include "transfer_menu.hpp"
 #include "viewer.hpp"
 #include <iostream>
 
@@ -66,6 +67,7 @@ struct ScreenTest {
 
     int buttons{};
     bool menu_clicked{}, share_popup{};
+    HWND passive_owner{};
     const char* menu_error{};
     Clock::time_point menu_deadline{};
     static inline ScreenTest* dismissing{};
@@ -89,8 +91,9 @@ struct ScreenTest {
     // Never click anything except the visible test window.
     bool click(POINT at) {
         const auto owner = viewer.owner();
-        if (GetForegroundWindow() != owner || !MonitorFromPoint(at, MONITOR_DEFAULTTONULL) ||
-            WindowFromPoint(at) != owner || !SetCursorPos(at.x, at.y))
+        if (GetForegroundWindow() != (passive_owner ? passive_owner : owner) ||
+            !MonitorFromPoint(at, MONITOR_DEFAULTTONULL) || WindowFromPoint(at) != owner ||
+            !SetCursorPos(at.x, at.y))
             return false;
         INPUT events[2]{};
         events[0].type = events[1].type = INPUT_MOUSE;
@@ -181,6 +184,48 @@ struct ScreenTest {
                   << " opens, outside click stays local, next click is forwarded\n";
     }
 
+    void sharing_popup() {
+        // A passive host card should take focus only for a locally requested
+        // menu. Use the synthetic viewer as the previous foreground window.
+        const auto target = viewer.owner();
+        wait([&] { return GetForegroundWindow() == target && !viewer.keys.active(); },
+             "popup fixture focus");
+        passive_owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"STATIC",
+                                        L"Offline card", WS_POPUP | SS_NOTIFY, 20, 20, 272, 152, nullptr,
+                                        nullptr, GetModuleHandleW(nullptr), nullptr);
+        check(passive_owner, "passive owner");
+        ShowWindow(passive_owner, SW_SHOWNOACTIVATE);
+        check(GetForegroundWindow() == target, "passive card stole focus");
+        for (int pass = 0; pass < 2; ++pass) {
+            auto menu = CreatePopupMenu();
+            check(menu && AppendMenuW(menu, MF_STRING, 4, L"取消传递"), "host popup fixture");
+            share_popup = true;
+            menu_clicked = false;
+            menu_error = nullptr;
+            {
+                const TransferMenuFocus focus(passive_owner);
+                check(focus.ready() && GetForegroundWindow() == passive_owner, "host menu activation");
+                menu_deadline = Clock::now() + 3s;
+                dismissing = this;
+                const auto timer = SetTimer(nullptr, 0, 10, dismiss);
+                check(timer != 0, "host popup timer");
+                const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                                   170, 80, 0, passive_owner, nullptr);
+                KillTimer(nullptr, timer);
+                dismissing = nullptr;
+                DestroyMenu(menu);
+                PostMessageW(passive_owner, WM_NULL, 0, 0);
+                if (menu_error)
+                    throw Failure(menu_error);
+                check(!choice && menu_clicked, "host menu failed to dismiss");
+            }
+            wait([&] { return GetForegroundWindow() == target && !menu_window(); },
+                 "host popup focus return");
+        }
+        DestroyWindow(std::exchange(passive_owner, nullptr));
+        std::cout << "PASS: passive sharing popup dismissed twice, previous window has focus\n";
+    }
+
     void run() {
         viewer.open(
             L"Keyboard test",
@@ -240,6 +285,7 @@ struct ScreenTest {
         menu_dismissal(false);
         menu_dismissal(true);
         viewer.sync(false, false, false, L"直连", 1, 2, L"传递");
+        sharing_popup();
         keys.clear();
         send(registered);
         wait([&] { return hotkeys == 1; }, "view-only did not return local shortcut");

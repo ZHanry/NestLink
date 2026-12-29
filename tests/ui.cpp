@@ -329,27 +329,76 @@ struct ScreenTest {
         v.close();
     }
 
-    void sharing_bar() {
-        for (UINT dpi : {96u, 120u, 144u, 192u}) {
-            const RECT work{-1920, -100, 0, 940};
-            const RECT wide = Window::strip_bounds(work, dpi, false);
-            const RECT folded = Window::strip_bounds(work, dpi, true);
-            check(wide.right == work.right - MulDiv(12, dpi, 96) &&
-                      wide.bottom == work.bottom - MulDiv(12, dpi, 96) && wide.left >= work.left &&
-                      wide.right == folded.right && wide.top == folded.top && folded.left > wide.left &&
-                      folded.right - folded.left == MulDiv(144, dpi, 96),
-                  "work-area anchor or fold direction");
+    void sharing_card() {
+        using Action = Window::StripAction;
+        using Layout = Window::StripLayout;
+
+        for (UINT dpi : {96u, 106u, 110u, 120u, 144u, 168u, 192u, 288u})
+            for (RECT work : {RECT{-1920, -100, 0, 940}, RECT{0, 0, 1024, 728}}) {
+                const float s = dpi / 96.f;
+                const RECT card = Window::strip_bounds(work, dpi, false);
+                const RECT tab = Window::strip_bounds(work, dpi, true);
+                const LONG cw = card.right - card.left, ch = card.bottom - card.top;
+                const LONG tw = tab.right - tab.left, th = tab.bottom - tab.top;
+                check(card.right == work.right &&
+                          card.bottom == work.bottom - MulDiv(Layout::gap, dpi, 96) &&
+                          card.left >= work.left && card.top >= work.top &&
+                          cw == MulDiv(Layout::card_w, dpi, 96) && ch == MulDiv(Layout::card_h, dpi, 96) &&
+                          cw < 2 * ch,
+                      "compact bottom-right card");
+                check(tab.right == card.right && tab.left > card.left && tab.top > card.top &&
+                          tab.bottom < card.bottom && tw == MulDiv(Layout::rail, dpi, 96) &&
+                          tw <= MulDiv(36, dpi, 96) && th <= MulDiv(48, dpi, 96),
+                      "tab is not part of the card's right rail");
+
+                const Layout open(cw / s, ch / s, false), shut(tw / s, th / s, true);
+                check(std::abs(card.left + open.arrow.x * s - (tab.left + shut.arrow.x * s)) < .51f &&
+                          std::abs(card.top + open.arrow.y * s - (tab.top + shut.arrow.y * s)) < .51f,
+                      "arrow moved between modes");
+                bool safe = true;
+                for (LONG y = 0; y < th; ++y)
+                    for (LONG x = 0; x < tw; ++x) {
+                        const auto under =
+                            open.hit((x + tab.left - card.left) / s, (y + tab.top - card.top) / s);
+                        safe = safe && shut.hit(x / s, y / s) == Action::fold &&
+                               (under == Action::fold || under == Action::none);
+                    }
+                check(safe, "a button lies under the expand tab");
+
+                const Box boxes[]{open.fold, open.finish, open.permission, open.share, open.quality};
+                for (size_t i = 0; i < std::size(boxes); ++i) {
+                    const auto& a = boxes[i];
+                    check(a.w >= 24 && a.h >= 24 && a.x >= 0 && a.y >= 0 && a.right() <= cw / s + .01f &&
+                              a.bottom() <= ch / s + .01f,
+                          "button size or bounds");
+                    for (size_t j = 0; j < i; ++j) {
+                        const auto& b = boxes[j];
+                        check(a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y ||
+                                  b.bottom() <= a.y,
+                              "buttons overlap");
+                    }
+                }
+            }
+        {
+            // Work area smaller than the card: End and fold must still work.
+            const RECT r = Window::strip_bounds({0, 0, 300, 180}, 192, false);
+            const Layout open((r.right - r.left) / 2.f, (r.bottom - r.top) / 2.f, false);
+            check(r.left >= 0 && r.top >= 0 &&
+                      open.hit(open.finish.x + 2, open.finish.y + 2) == Action::finish &&
+                      open.hit(open.arrow.x, open.arrow.y) == Action::fold,
+                  "clamped card lost End or fold");
         }
+
         const auto dpi = GetDpiForWindow(app.window);
-        int w = MulDiv(610, dpi, 96), h = MulDiv(46, dpi, 96);
+        int w{}, h{};
         HWND bar{};
         auto start = [&] {
             app.show_strip(false);
-            bar = CreateWindowExW(WS_EX_NOACTIVATE, L"NestLink.Sharing", L"Offline", WS_POPUP, 0, 0, w, h,
+            bar = CreateWindowExW(WS_EX_NOACTIVATE, L"NestLink.Sharing", L"Offline", WS_POPUP, 0, 0, 1, 1,
                                   nullptr, nullptr, GetModuleHandleW(nullptr), &app);
             check(bar && !IsWindowVisible(bar) &&
                       SendMessageW(bar, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE,
-                  "hidden non-activating sharing toolbar");
+                  "hidden non-activating sharing card");
             app.strip = bar;
             app.runtime.call = CallState::hosting;
             app.runtime.peer = "Office-PC";
@@ -357,7 +406,24 @@ struct ScreenTest {
             app.strip_control = true;
             app.place_strip(bar, dpi);
         };
-        start();
+        auto layout = [&] {
+            RECT r{};
+            GetClientRect(bar, &r);
+            return Layout(r.right * 96.f / dpi, r.bottom * 96.f / dpi, app.strip_folded);
+        };
+        auto at = [&](Box b) {
+            return MAKELPARAM(int((b.x + b.w / 2) * dpi / 96), int((b.y + b.h / 2) * dpi / 96));
+        };
+        // Sent messages are not local input.
+        auto tap = [&](LPARAM point) {
+            SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, point);
+            SendMessageW(bar, WM_LBUTTONUP, 0, point);
+        };
+        auto local_click = [&](Box b) {
+            const auto hit = layout().hit(b.x + b.w / 2, b.y + b.h / 2);
+            app.strip_button(hit, true, true);
+            app.strip_button(hit, false, true);
+        };
         auto draw = [&](const char* name) {
             RECT r{};
             GetClientRect(bar, &r);
@@ -377,61 +443,210 @@ struct ScreenTest {
             app.paint_strip(dc, r, dpi);
             GdiFlush();
             preview(name, info, pixels);
+            const auto first = static_cast<const uint32_t*>(pixels);
+            std::vector<uint32_t> image(first, first + size_t(w) * h);
             SelectObject(dc, previous);
             DeleteObject(dib);
             DeleteDC(dc);
+            return image;
         };
+
+        start();
+        check(GetClassLongW(bar, GCL_STYLE) & CS_DBLCLKS, "card must distinguish double clicks");
         draw("sharing-open");
-        auto toggle = MAKELPARAM(w - MulDiv(21, dpi, 96), h / 2);
-        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, toggle);
-        SendMessageW(bar, WM_LBUTTONUP, 0, toggle);
-        check(!app.strip_folded, "non-local input folded a sharing notification");
-        auto stop = MAKELPARAM(w - MulDiv(72, dpi, 96), h / 2);
-        SendMessageW(bar, WM_LBUTTONUP, 0, stop);
+
+        app.runtime.peer = "会议室的 Windows 工作站 · DESKTOP-0123456789";
+        app.runtime.controlling = false;
+        draw("sharing-long");
+        app.runtime.peer = "Office-PC";
+        app.runtime.controlling = true;
+        // Input that is not local cannot hide the card or change permission.
+        tap(at(layout().fold));
+        check(!app.strip_folded, "non-local input folded the card");
+        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, at(layout().permission));
+        check(app.strip_down == Action::none, "non-local input pressed permission");
+        SendMessageW(bar, WM_LBUTTONUP, 0, at(layout().permission));
+        SendMessageW(bar, WM_LBUTTONUP, 0, at(layout().finish));
         check(app.runtime.call == CallState::hosting, "unrelated release ended session");
-        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, stop);
-        SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(5, h / 2));
+        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, at(layout().finish));
+        SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(2, 2));
         check(app.runtime.call == CallState::hosting, "drag off ended session");
-        app.fold_strip(true);
-        draw("sharing-folded");
-        check(app.strip_folded && w == MulDiv(144, dpi, 96), "folded client width");
-        toggle = MAKELPARAM(w - MulDiv(21, dpi, 96), h / 2);
-        SendMessageW(bar, WM_MOUSEMOVE, 0, toggle);
-        check(app.strip_hover == Window::StripAction::fold, "folded chevron hit");
-        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, toggle);
-        SendMessageW(bar, WM_LBUTTONUP, 0, toggle);
-        check(app.runtime.call == CallState::hosting && app.strip_folded, "hidden hit box");
+
+        const auto old = layout();
+        app.strip_button(Action::fold, true, true);
+        app.strip_button(Action::fold, false, false);
+        check(!app.strip_folded, "mixed-origin release collapsed the card");
+        app.strip_button(Action::fold, true, true);
+        SendMessageW(bar, WM_CANCELMODE, 0, 0);
+        app.strip_button(Action::fold, false, true);
+        check(!app.strip_folded, "cancelled press collapsed the card");
+        RECT card{};
+        GetWindowRect(bar, &card);
+        local_click(layout().fold);
+        const auto image = draw("sharing-folded");
+        check(app.strip_folded && w == MulDiv(Layout::rail, dpi, 96), "local click did not fold");
+
+        const auto tray_end = [&] {
+            auto menu = app.make_tray_menu();
+            check(menu != nullptr, "tray menu");
+            wchar_t label[32]{};
+            GetMenuStringW(menu, 2, label, int(std::size(label)), MF_BYCOMMAND);
+            const auto state = GetMenuState(menu, 2, MF_BYCOMMAND);
+            DestroyMenu(menu);
+            return wstring_view(label) == L"结束远控" && !(state & (MF_DISABLED | MF_GRAYED));
+        };
+        check(tray_end(), "no tray End while folded");
+        app.runtime.call = CallState::recovering;
+        app.runtime.controlling = false;
+        check(tray_end(), "no tray End during recovery");
+        check(draw("sharing-folded-recovery") == image, "folded pixels depend on status");
+        app.runtime.call = CallState::hosting;
+        app.runtime.controlling = true;
+        // All pixels outside the arrow must be solid purple.
+        bool only = true;
+        const int pad = MulDiv(11, dpi, 96);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                if (std::abs(x - w / 2) > pad || std::abs(y - h / 2) > pad)
+                    only = only && (image[size_t(y) * w + x] & 0xffffff) == palette::purple;
+        check(only, "folded tab shows more than the arrow");
+        auto stroke_x = [&](int y) {
+            double sum = 0, count = 0;
+            for (int x = MulDiv(4, dpi, 96); x < w - MulDiv(4, dpi, 96); ++x)
+                if (int(image[size_t(y) * w + x] >> 16 & 255) > 0x6a + 40) {
+                    sum += x;
+                    ++count;
+                }
+            return count ? sum / count : -1.0;
+        };
+        const int step = MulDiv(5, dpi, 96);
+        const double tip = stroke_x(h / 2);
+        check(tip > 0 && stroke_x(h / 2 - step) > tip + 2 && stroke_x(h / 2 + step) > tip + 2,
+              "expand arrow does not point left");
+
+        // Hidden buttons: every tab area, the old screen positions, and direct calls.
+        for (int y = 0; y < h; y += 3)
+            for (int x = 0; x < w; x += 3)
+                tap(MAKELPARAM(x, y));
+        RECT tab{};
+        GetWindowRect(bar, &tab);
+        for (Box b : {old.finish, old.permission, old.share, old.quality})
+            tap(MAKELPARAM(int((b.x + b.w / 2) * dpi / 96) + card.left - tab.left,
+                           int((b.y + b.h / 2) * dpi / 96) + card.top - tab.top));
+        for (auto action : {Action::finish, Action::permission, Action::share, Action::quality}) {
+            app.strip_button(action, true, true);
+            check(app.strip_down == Action::none, "hidden button accepted a press");
+            app.strip_button(action, false, true);
+        }
+        check(app.runtime.call == CallState::hosting && app.runtime.controlling && app.strip_folded,
+              "hidden hit box");
+
+        SendMessageW(bar, WM_MOUSEMOVE, 0, at(layout().fold));
+        check(app.strip_hover == Action::fold, "tab hover");
+        SendMessageW(bar, WM_MOUSELEAVE, 0, 0);
+        check(app.strip_hover == Action::none, "tab hover stuck");
         app.update_viewer();
-        check(app.strip_folded, "status refresh unfolded the strip");
+        SendMessageW(bar, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+        RECT same{};
+        GetWindowRect(bar, &same);
+        check(app.strip_folded && EqualRect(&tab, &same), "refresh moved or unfolded the tab");
+
+        // Manual expansion: same point is fold again, and End works at once.
+        POINT arrow{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2};
+        local_click(layout().fold);
+        check(!app.strip_folded && ScreenToClient(bar, &arrow) &&
+                  layout().hit(arrow.x * 96.f / dpi, arrow.y * 96.f / dpi) == Action::fold,
+              "expansion put another target under the pointer");
+        tap(at(layout().finish));
+        check(app.runtime.call == CallState::idle && !tray_end(), "End delayed after manual expansion");
+
+        // Automatic reveal accepts End right away, but cannot turn a click
+        // already on its way into a grant of keyboard and mouse control.
+        start();
+        app.fold_strip(true);
+        const auto before = Clock::now();
         app.runtime.controlling = false;
         app.update_viewer(true);
-        check(!app.strip_folded, "a permission change must reveal the host controls");
-        auto same_point = MAKELPARAM(MulDiv(610, dpi, 96) - MulDiv(21, dpi, 96), h / 2);
-        SendMessageW(bar, WM_MOUSEMOVE, 0, same_point);
-        check(app.strip_hover == Window::StripAction::fold, "expand changed the chevron hit target");
-        app.fold_strip(true);
-        SendMessageW(bar, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
-        stop = MAKELPARAM(w - MulDiv(64, dpi, 96), h / 2);
-        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, stop);
-        SendMessageW(bar, WM_LBUTTONUP, 0, stop);
-        check(app.runtime.call == CallState::idle, "folded sharing bar did not stop session");
-        // An arriving offer or a rights refresh must never interrupt Stop.
-        // Use the same physical point if the strip expands under the mouse.
+        check(!app.strip_folded && app.grant_ready > before, "permission change must reveal the card");
+        app.grant_ready = Clock::now() + 1h;
+        app.strip_button(Action::permission, true, true);
+        check(app.strip_down == Action::none, "accidental grant during reveal");
+        app.grant_ready = {};
+        app.strip_button(Action::permission, true, false);
+        check(app.strip_down == Action::none, "non-local grant after reveal");
+        app.strip_button(Action::permission, true, true);
+        check(app.strip_down == Action::permission, "local permission button stayed unavailable");
+        app.strip_button(Action::none, false, true);
+        app.grant_ready = Clock::now() + 1h;
+        tap(at(layout().finish));
+        check(app.runtime.call == CallState::idle, "End delayed after automatic reveal");
+
+        // A dismissal queued on the card must not trigger a grant, hide
+        // the card, or open a second menu. Local revoke and End still work.
+        start();
+        app.runtime.controlling = false;
+        for (auto action : {Action::permission, Action::fold, Action::share, Action::quality}) {
+            app.strip_menu_closed = DWORD(GetMessageTime());
+            app.strip_button(action, true, true);
+            check(app.strip_down == Action::none && !app.strip_menu_closed,
+                  "dismissal clicked a card action");
+            app.strip_button(action, false, true);
+        }
+        app.strip_menu_closed = DWORD(GetMessageTime()) - 1;
+        app.strip_button(Action::permission, true, true);
+        check(app.strip_down == Action::permission, "fresh click after popup was swallowed");
+        app.strip_button(Action::none, false, true);
+        app.runtime.controlling = true;
+        app.strip_menu_closed = DWORD(GetMessageTime());
+        app.strip_button(Action::permission, true, true);
+        check(app.strip_down == Action::permission, "popup blocked local revoke");
+        app.strip_button(Action::none, false, true);
+        app.strip_menu_closed = DWORD(GetMessageTime());
+        tap(at(layout().finish));
+        check(app.runtime.call == CallState::idle, "popup blocked End");
+
+        // Every manual offer reveals the card, even in a burst of offers
+        // and cancellations with no intervening poll.
+        start();
+        const auto offer = [&] { app.event({{"op", "transfer"}, {"status", "offer"}}); };
+        for (int i = 0; i < 2; ++i) {
+            app.fold_strip(true);
+            app.event({{"op", "transfer"}, {"status", "cancel"}});
+            check(app.strip_folded, "transfer status unfolded card");
+            offer();
+            check(!app.strip_folded, "new request did not reveal card");
+        }
+        app.strip_button(Action::permission, true, true);
+        offer();
+        check(app.strip_down == Action::permission, "transfer interrupted revoke");
+        app.strip_button(Action::none, false, true);
+        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, at(layout().finish));
+        offer();
+        SendMessageW(bar, WM_LBUTTONUP, 0, at(layout().finish));
+        check(app.runtime.call == CallState::idle, "transfer interrupted End");
+
+        // A refresh must not cancel a held End on the open card.
+        start();
+        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, at(layout().finish));
+        app.runtime.controlling = false;
+        app.update_viewer(true);
+        SendMessageW(bar, WM_LBUTTONUP, 0, at(layout().finish));
+        check(app.runtime.call == CallState::idle, "status refresh cancelled Stop");
+
+        // A change during a held arrow press always leaves the card open.
         for (bool folded : {false, true}) {
             start();
             app.fold_strip(folded);
-            RECT area{};
-            GetClientRect(bar, &area);
-            POINT point{area.right - MulDiv(64, dpi, 96), h / 2};
-            SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y));
-            check(ClientToScreen(bar, &point), "strip point");
+            app.strip_button(Action::fold, true, true);
             app.runtime.controlling = false;
             app.update_viewer(true);
-            check(!app.strip_folded && ScreenToClient(bar, &point), "strip refresh position");
-            SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
-            check(app.runtime.call == CallState::idle, "status refresh cancelled Stop");
+            app.strip_button(Action::fold, false, true);
+            check(!app.strip_folded, "old press hid a control change");
         }
+
+        app.fold_strip(true);
         app.show_strip(false);
+        check(!app.strip_folded, "folding persisted into the next session");
     }
 
     void viewer_input() {
@@ -711,7 +926,7 @@ struct ScreenTest {
         shortcuts();
         auto window = app.create(GetModuleHandleW(nullptr), true);
         check(window != nullptr, "window");
-        sharing_bar();
+        sharing_card();
         render("login", 1060, 664);
         check(GetWindowLongPtrW(app.edits[2], GWL_STYLE) & ES_PASSWORD, "password field");
         app.command("eye");

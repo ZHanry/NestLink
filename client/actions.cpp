@@ -228,9 +228,11 @@ void Window::event(const Json& j) {
     } else if (op == "transfer") {
         auto status = str(j, "status");
         update_viewer();
-        if (status == "offer")
+        if (status == "offer") {
+            if (strip)
+                reveal_strip();
             notice(L"对方请求传递文件或文字，请点击“待接收”");
-        else if (status == "done")
+        } else if (status == "done")
             notice(L"传递完成");
         else if (status == "timeout")
             notice(L"传递超时，已取消", true);
@@ -272,13 +274,8 @@ void Window::event(const Json& j) {
 
 void Window::update_viewer(bool new_grant) {
     if (strip) {
-        const bool offer = runtime.transfer_label() == L"待接收";
-        if ((offer && !strip_offer) || strip_control != runtime.controlling) {
-            if (strip_down != StripAction::finish)
-                strip_down = StripAction::none;
-            fold_strip(false);
-        }
-        strip_offer = offer;
+        if (strip_control != runtime.controlling)
+            reveal_strip();
         strip_control = runtime.controlling;
         InvalidateRect(strip, nullptr, FALSE);
     }

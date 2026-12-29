@@ -44,11 +44,26 @@ class Window {
     bool show_diagnostics{};
     int visitor_down{}, history_offset{};
     enum class StripAction { none, fold, finish, permission, share, quality };
+
+    // DIP. The folded tab is a piece of the card's right rail, so the arrow
+    // keeps its screen position and nothing else is ever under it.
+    struct StripLayout {
+        static constexpr int card_w = 272, card_h = 152, rail = 32, tab_h = 44, gap = 12;
+        Box fold, finish, permission, share, quality, status, peer;
+        Point arrow{};
+        StripLayout(float w, float h, bool folded);
+        StripAction hit(float x, float y) const;
+    };
+
     StripAction strip_down{}, strip_hover{};
-    bool strip_folded{}, strip_offer{}, strip_control{};
+    bool strip_folded{}, strip_control{};
+    Clock::time_point grant_ready{};
+    std::optional<DWORD> strip_menu_closed;
     static RECT strip_bounds(RECT work, UINT dpi, bool folded);
     void place_strip(HWND wnd, UINT dpi);
     void fold_strip(bool folded);
+    void reveal_strip();
+    void strip_button(StripAction hit, bool down, bool local);
     void paint_strip(HDC dc, RECT bounds, UINT dpi);
     Json history = Json::array();
     bool history_more{};
@@ -121,6 +136,7 @@ class Window {
     void show();
     void show_strip(bool on);
     void tray(bool on);
+    HMENU make_tray_menu() const;
     void tray_menu();
     void event(const Json& j);
     void command(const string& key);

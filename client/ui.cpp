@@ -118,11 +118,17 @@ void Window::tray(bool on) {
     item.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
     wcscpy_s(item.szTip, L"NestLink");
     auto ok = Shell_NotifyIconW(on ? NIM_ADD : NIM_DELETE, &item);
+    // TaskbarCreated can also be broadcast for a primary DPI change
+    // while Explorer still owns the existing icon.
+    if (on && !ok)
+        ok = Shell_NotifyIconW(NIM_MODIFY, &item);
     tray_present = on && ok;
 }
 
-void Window::tray_menu() {
+HMENU Window::make_tray_menu() const {
     HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return nullptr;
     AppendMenuW(menu, MF_STRING, 1, L"打开 NestLink");
     if (runtime.call != CallState::idle)
         AppendMenuW(menu, MF_STRING, 2, L"结束远控");
@@ -130,6 +136,13 @@ void Window::tray_menu() {
         AppendMenuW(menu, MF_STRING, 3, L"断开组网");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 4, L"退出 NestLink");
+    return menu;
+}
+
+void Window::tray_menu() {
+    const auto menu = make_tray_menu();
+    if (!menu)
+        return;
     POINT pt{};
     GetCursorPos(&pt);
     SetForegroundWindow(window);

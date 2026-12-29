@@ -1,5 +1,6 @@
 
 #include "runtime.hpp"
+#include "transfer_menu.hpp"
 #include <commdlg.h>
 
 namespace nl::win {
@@ -121,6 +122,12 @@ void Runtime::share_menu(HWND owner) {
         ~Reset() { flag = false; }
     } guard{choosing};
 
+    // Remote input stays suspended until after the last dialog and focus
+    // restoration. Never disable the host's End and revoke controls.
+    const TransferMenuFocus focus(owner);
+    if (!focus.ready() || !IsWindow(owner) || !valid())
+        return;
+    const HWND dialog = as_host ? nullptr : owner;
     auto menu = CreatePopupMenu();
     if (!menu)
         return;
@@ -152,6 +159,8 @@ void Runtime::share_menu(HWND owner) {
     auto choice =
         TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, nullptr);
     DestroyMenu(menu);
+    if (IsWindow(owner))
+        PostMessageW(owner, WM_NULL, 0, 0);
     // A transfer finishing while the menu is open cannot veto a local opt-out.
     if (choice == 5 && (profile.share_clipboard || (grant == clip_grant && !grant.empty() && exchange_allowed()))) {
         set_clipboard(!profile.share_clipboard);
@@ -163,7 +172,7 @@ void Runtime::share_menu(HWND owner) {
         auto content = clipboard_text(owner);
         if (!content.empty() && content.size() <= text_limit &&
             MessageBoxW(
-                owner,
+                dialog,
                 (L"将当前剪贴板的文字发送给 " + wide(peer) + L"？请先确认其中没有密码等敏感信息。").c_str(),
                 L"发送文字", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES &&
             valid())
@@ -171,11 +180,11 @@ void Runtime::share_menu(HWND owner) {
         else if (content.empty() || content.size() > text_limit)
             error("clipboard");
     } else if (choice == 2) {
-        auto path = choose(owner);
+        auto path = choose(dialog);
         if (!path.empty() && valid())
             offer(Transfer::send_file(path));
     } else if (choice == 3 && current) {
-        auto path = current->clipboard ? wstring{} : choose(owner, wide(current->name));
+        auto path = current->clipboard ? wstring{} : choose(dialog, wide(current->name));
         if (!valid() || (path.empty() && !current->clipboard))
             return;
         if (!current->accept(path) || !channel->tell({{"kind", "accept"}, {"id", current->id}}))
