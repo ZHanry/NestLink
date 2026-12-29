@@ -212,6 +212,9 @@ unsigned Runtime::tick() {
     if (recovery_due != Clock::time_point{} && now >= recovery_due) {
         recovery_due = {};
         if (!settings_guard && !pending_settings().is_null()) {
+            // Some audio drivers publish the endpoint after WM_DEVICECHANGE,
+            // without a second notification when the mixer is ready.
+            recovery_due = now + 30s;
             tasks.start([] {
                 Com com(COINIT_APARTMENTTHREADED);
                 recover_settings();

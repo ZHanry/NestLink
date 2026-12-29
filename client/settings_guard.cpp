@@ -29,8 +29,7 @@ class WindowsPort final : public ChangesPort {
                                                         CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&enumerator)));
     }
 
-public:
-    std::optional<std::map<wstring, bool>> audio() override {
+    std::optional<std::map<wstring, bool>> read_audio() {
         ComPtr<IMMDeviceCollection> devices;
         UINT count{};
         if (!ready() || FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) ||
@@ -52,6 +51,16 @@ public:
         return outputs;
     }
 
+public:
+    std::optional<std::map<wstring, bool>> audio() override {
+        if (auto devices = read_audio())
+            return devices;
+        // A render endpoint can disappear between enumeration and
+        // GetMute. Never report success for a partially enumerated set.
+        enumerator.Reset();
+        return read_audio();
+    }
+
     bool mute(const wstring& id, bool value) override {
         ComPtr<IMMDevice> endpoint;
         if (!ready() || FAILED(enumerator->GetDevice(id.c_str(), &endpoint)))
@@ -64,7 +73,9 @@ public:
 
     std::vector<Output> outputs() override { return scan_outputs(false); }
 
-    bool mode(const Output& output, Resolution size) override { return set_resolution(output, size); }
+    bool mode(const Output& output, Resolution size, int preferred_hz) override {
+        return set_resolution(output, size, preferred_hz);
+    }
 
     bool scale(const Output& output, int percent) override { return set_scale(output, percent); }
 
@@ -342,7 +353,7 @@ public:
             // stale helper indefinitely if the console goes away.
             for (int i = 0; i < 50 && local_station() == Station::normal && !default_input_desktop(); ++i)
                 Sleep(100);
-            if (!display_ok)
+            if (!display_ok && unrestored())
                 display_ok = attempt([&] { return rollback(); });
             attempt([&] {
                 hold_cover();

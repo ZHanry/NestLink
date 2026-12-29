@@ -20,6 +20,7 @@ int main() {
         Output main;
         main.area = {0, 0, 1920, 1080};
         main.info = {L"显示器 A", {1920, 1080}, 125};
+        main.hz = 144;
         main.device = L"local-gdi";
         main.identity = L"private-panel-A";
         main.modes = {{1920, 1080}, {1280, 720}};
@@ -46,7 +47,8 @@ int main() {
         check(!left.same_source(remapped) && !left.same_source(swap), "stale display mode reuse");
         auto packet = display_list(old, 1, 17, 73);
         check(packet.dump().find("private-panel") == string::npos &&
-                  packet.dump().find("device-b") == string::npos,
+                  packet.dump().find("device-b") == string::npos &&
+                  packet.dump().find("144") == string::npos,
               "local identifiers exposed");
         auto list = DisplayList::parse(packet);
         check(list && list->revision == 17 && list->monitors[1] == left.info &&
@@ -101,9 +103,9 @@ int main() {
             auto sample = display_list(real, 0, 1, 1);
             check(DisplayList::parse(sample).has_value() && sample.dump().size() < max_text, "inventory");
             for (const auto& item : real)
-                std::printf("Display %dx%d, effective DPI %d%%, %zu modes, %zu scales\n",
-                            item.info.size.width, item.info.size.height, item.info.scale, item.modes.size(),
-                            item.scales.size());
+                std::printf("Display %dx%d, %d Hz, effective DPI %d%%, %zu modes, %zu scales\n",
+                            item.info.size.width, item.info.size.height, item.hz, item.info.scale,
+                            item.modes.size(), item.scales.size());
         }
         return 0;
     } catch (const std::exception& ex) {

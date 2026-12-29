@@ -29,7 +29,7 @@ class Runtime {
     Control control;
     std::shared_ptr<SettingsLink> settings_guard;
     int settings_sequence{}, confirm_after{-1};
-    Clock::time_point next_change{}, settings_timeout{}, recovery_due{};
+    Clock::time_point next_change{}, settings_timeout{}, recovery_due{Clock::now() + 30s};
     bool setting_hold{};
     void stop_settings(bool revoke);
     void publish_settings();

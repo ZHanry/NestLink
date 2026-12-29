@@ -71,7 +71,7 @@ function waitForSetting() {
   }, 20000);
 }
 function receiveOptions(j) {
-  if (j.busy === true) waitForSetting();
+  if (j.busy === true && j.error !== "slow") waitForSetting();
   else clearTimeout(settingsWait);
   const previous = protections.error, priorCover = protections.cover;
   protections = {error: typeof j.error === "string" ? j.error.slice(0, 40) : ""};
@@ -146,7 +146,7 @@ function drawControls() {
   $("display-note").textContent = notice || "仅在远控期间生效，断开后自动还原";
   $("safety-note").classList.toggle("warn", !!warn);
   $("safety-note").classList.toggle("failure", status === "设置异常");
-  $("display-note").classList.toggle("failure", !!(s.error || s.cover));
+  $("display-note").classList.toggle("failure", !!s.cover || (!!s.error && canAdjust()));
   if (activePanel === $("display-panel") && $("monitor").hidden) showPanel(null);
   positionTools();
 }

@@ -531,13 +531,35 @@ def browser(ws):
             tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-center.png", animations="disabled")
         tab.set_viewport_size(dict(width=320, height=680))
         expect(tab.locator(".viewer-bar")).to_be_visible()
-        assert tab.locator(".viewer-bar").evaluate("""bar => bar.scrollWidth <= bar.clientWidth &&
-            [...bar.querySelectorAll("select,button")].every(el => {
-              const rect = el.getBoundingClientRect();
-              if (!rect.width) return true;
-              const hit = document.elementFromPoint(rect.left + 5, rect.top + rect.height / 2);
-              return rect.right <= innerWidth && rect.left >= 0 && hit && el.contains(hit);
-            })"""), "floating ball obscured a control at phone width"
+        layout = """bar => {
+            const bounds = bar.getBoundingClientRect();
+            const issues = [], checked = [];
+            if (bar.scrollWidth > bar.clientWidth) issues.push([bar.scrollWidth, bar.clientWidth]);
+            for (const el of bar.querySelectorAll("select,button")) {
+              const r = el.getBoundingClientRect();
+              if (!r.width) continue;
+              checked.push(el.id || el.dataset.action);
+              const hit = document.elementFromPoint(r.left + 5, r.top + r.height / 2);
+              if (r.right > innerWidth || r.left < 0 || r.top < 0 || r.bottom > innerHeight ||
+                  !hit || !el.contains(hit))
+                issues.push([el.id || el.dataset.action, r.left, r.top, r.right, r.bottom,
+                             hit?.id || hit?.tagName]);
+            }
+            const v = bar.parentElement;
+            return {x:bounds.x, y:bounds.y, w:bounds.width, h:bounds.height, issues, checked,
+                    view:[innerWidth, innerHeight], open:document.fullscreenElement === v &&
+                    v.classList.contains("immersive") && v.classList.contains("center-open")};
+        }"""
+        # A synchronous layout read can see the new CSS width with the old
+        # inline position. Wait for resize and ResizeObserver before testing.
+        early = tab.locator(".viewer-bar").evaluate(layout)
+        tab.wait_for_function("() => innerWidth === 320 && innerHeight === 680")
+        tab.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        settled = tab.locator(".viewer-bar").evaluate(layout)
+        assert settled["open"] and settled["view"] == [320, 680], (early, settled)
+        assert {"shield", "monitor", "video-quality", "frame-rate", "quality", "transfer", "full",
+                "end"} <= set(settled["checked"]), settled
+        assert not settled["issues"], ("fullscreen controls at phone width", early, settled)
         tab.set_viewport_size(dict(width=1152, height=704))
         tab.locator("#shield").click()
         expect(tab.locator("#safety-panel")).to_be_visible()

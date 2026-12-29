@@ -12,13 +12,14 @@ struct Fake final : ChangesPort {
     Json stored;
     bool save_ok{true}, mode_ok{true}, volume_ok{true}, scale_ok{true};
     int volume_writes{}, mode_writes{}, dpi_writes{};
-    bool relative{}, reject_after_change{};
-    int delayed_reads{};
+    bool relative{}, reject_after_change{}, disconnect_on_mute{};
+    int delayed_reads{}, rate_cap{1000};
     Json before_write;
 
     Fake() {
         Output item;
         item.device = L"DISPLAY1";
+        item.hz = 144;
         item.identity = L"monitor";
         item.info = {L"Primary", {1920, 1080}, 125};
         item.modes = {{1920, 1080}, {1280, 720}, {1600, 900}};
@@ -34,6 +35,10 @@ struct Fake final : ChangesPort {
     bool mute(const wstring& name, bool enabled) override {
         check(!stored.is_null(), "mute before journal");
         ++volume_writes;
+        if (enabled && std::exchange(disconnect_on_mute, false)) {
+            endpoints.erase(name);
+            return false;
+        }
         if (volume_ok)
             endpoints.at(name) = enabled;
         return volume_ok;
@@ -47,7 +52,7 @@ struct Fake final : ChangesPort {
         return items;
     }
 
-    bool mode(const Output& target, Resolution size) override {
+    bool mode(const Output& target, Resolution size, int preferred_hz) override {
         check(!stored.is_null(), "mode before journal");
         ++mode_writes;
         if (mode_ok) {
@@ -57,6 +62,8 @@ struct Fake final : ChangesPort {
                     if (relative)
                         item.info.scale += size.width < item.info.size.width ? -25 : 25;
                     item.info.size = size;
+                    item.hz =
+                        preferred_hz && preferred_hz <= rate_cap && size.width != 1280 ? preferred_hz : 60;
                 }
         }
         return mode_ok && !std::exchange(reject_after_change, false);
@@ -106,6 +113,32 @@ void audio() {
     check(!lease.silence() && io.stored.is_null(), "failed mute rollback");
     io.endpoints.clear();
     check(!lease.silence(), "no active endpoint");
+    io.volume_ok = true;
+    io.endpoints = {{L"HDMI", false}};
+    check(lease.silence(), "arm HDMI mute");
+    io.endpoints.clear();
+    check(lease.silence() && lease.silence(), "display change cancelled mute");
+    io.endpoints.emplace(L"HDMI", false);
+    check(lease.silence() && io.endpoints.at(L"HDMI"), "returning output stayed audible");
+    io.endpoints.at(L"HDMI") = false;
+    check(!lease.silence() && lease.empty(), "local unmute ignored after reconnect");
+    io.endpoints = {{L"HDMI", false}, {L"speakers", false}};
+    check(lease.silence(), "arm two outputs");
+    io.endpoints.erase(L"HDMI");
+    check(lease.silence(), "one output left");
+    io.endpoints.emplace(L"HDMI", false);
+    io.disconnect_on_mute = true;
+    check(lease.silence() && !io.endpoints.contains(L"HDMI") && io.endpoints.at(L"speakers"),
+          "device disappeared during mute");
+    io.endpoints.emplace(L"HDMI", false);
+    check(lease.silence() && io.endpoints.at(L"HDMI") && io.endpoints.at(L"speakers"),
+          "returning output mistaken for local unmute");
+    io.endpoints.clear();
+    check(lease.silence() && lease.sound() && lease.pending_audio(), "mute off while absent");
+    check(!lease.silence(), "absent output armed a new request");
+    io.endpoints = {{L"HDMI", true}, {L"speakers", true}};
+    check(lease.sound() && !io.endpoints.at(L"HDMI") && !io.endpoints.at(L"speakers") && lease.empty(),
+          "late restore");
 }
 
 void restore() {
@@ -217,6 +250,47 @@ void both_orders() {
           "interrupted second edit");
 }
 
+void refresh_rate() {
+    const Json full{{"option", "mode"}, {"width", 1920}, {"height", 1080}};
+    Fake io;
+    SessionChanges s(io);
+    check(s.change(io.items[0], mode) && io.items[0].hz == 60, "lower mode capped at 60 Hz");
+    check(s.change(io.items[0], full) && io.items[0].hz == 144 && s.restore_displays(),
+          "manual return to full resolution should prefer original rate");
+    check(s.change(io.items[0], mode) && s.change(io.items[0], scale), "prepare rate restore");
+    const auto pending = parse(io.stored.dump());
+    SessionChanges crash(io);
+    check(crash.load(pending) && crash.restore_displays() && io.items[0].hz == 144 &&
+              io.items[0].info.scale == 125 && io.stored.is_null(),
+          "restore full mode after crash");
+    // The OS may already have reset the resolution without resetting Hz.
+    io.items[0].hz = 60;
+    io.stored = pending;
+    SessionChanges size_only(io);
+    check(size_only.load(pending) && size_only.restore_displays() && io.items[0].hz == 144,
+          "resolution restored without refresh");
+    io.items[0].hz = 120;
+    io.stored = pending;
+    SessionChanges user(io);
+    check(user.load(pending) && user.restore_displays() && io.items[0].hz == 120,
+          "preserve local rate override");
+    io.items[0].hz = 144;
+    SessionChanges unsupported(io);
+    io.rate_cap = 60;
+    check(unsupported.change(io.items[0], mode) && unsupported.change(io.items[0], scale) &&
+              !unsupported.restore_displays() && io.items[0].info.size == Resolution{1920, 1080} &&
+              io.items[0].info.scale == 125 && io.items[0].hz == 60 && io.stored.is_null(),
+          "unavailable original rate must still restore resolution and DPI and report partial");
+    const int writes = io.mode_writes;
+    check(unsupported.restore_displays() && io.mode_writes == writes, "no endless rate retry");
+    io.items[0].hz = 59;
+    SessionChanges fractional(io);
+    check(fractional.change(io.items[0], mode), "59.94 Hz display");
+    io.items[0].info.size = {1920, 1080};
+    check(fractional.restore_displays() && io.items[0].hz == 60 && io.mode_writes == writes + 1,
+          "Windows 59 / 60 rounding");
+}
+
 void ownership() {
     const VirtualMark mine{L"vd", 100};
     check(owner_of({}, mine, false) == Ownership::gone, "gone");
@@ -248,6 +322,7 @@ int main() {
         failures();
         deferred();
         both_orders();
+        refresh_rate();
         ownership();
         return 0;
     } catch (const std::exception& e) {

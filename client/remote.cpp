@@ -310,6 +310,8 @@ void Runtime::desktop_changed() {
         // lock armed until an explicit revoke or the end of this call.
         if (local_desktop == "offline" || (local_desktop == "locked" && !session_settings.lock))
             stop_settings(true);
+        else if (local_desktop == "locked" && host && setting_hold)
+            host->configure_display(false, true); // sign-in never waits for the driver's reply
         stop_files(false);
     }
     if (blocked() && transfer)
@@ -390,7 +392,8 @@ void Runtime::tick_call() {
         session_settings.error = "slow";
         publish_settings();
     }
-    if (call == CallState::viewing && session_settings.busy && Clock::now() >= settings_timeout) {
+    if (call == CallState::viewing && session_settings.busy && session_settings.error != "slow" &&
+        Clock::now() >= settings_timeout) {
         session_settings.busy = false;
         session_settings.error = "timeout";
         notify({{"op", "display"}});

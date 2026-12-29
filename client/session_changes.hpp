@@ -11,7 +11,7 @@ struct ChangesPort {
     virtual std::optional<std::map<wstring, bool>> audio() = 0;
     virtual bool mute(const wstring& id, bool value) = 0;
     virtual std::vector<Output> outputs() = 0;
-    virtual bool mode(const Output&, Resolution) = 0;
+    virtual bool mode(const Output&, Resolution, int preferred_hz) = 0;
     virtual bool scale(const Output&, int) = 0;
     virtual bool save(const Json& state) = 0;
 };
@@ -20,13 +20,15 @@ class SessionChanges {
     struct Previous {
         Resolution initial{}, applied{}, prior{};
         int dpi{}, set_dpi{}, prior_dpi{};
+        int hz{}, applied_hz{}, prior_hz{};
     };
 
-    enum class Result { done, absent, failed };
+    enum class Result { done, partial, absent, failed };
 
     ChangesPort& port;
     std::map<wstring, Previous> edits;
     std::set<wstring> muted, observed, carried, last;
+    bool mute_active{};
     VirtualMark virtual_id;
 
     bool save() const;

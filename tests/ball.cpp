@@ -131,15 +131,17 @@ void edge_hover_does_not_oscillate() {
     r.wait(400ms);
     verify(r.at(out_left), "not revealed");
     for (const auto side : {BallSide::left, BallSide::right}) {
-        Rig dock;
-        dock.ball.put({side, .5f}, dock.now);
-        dock.wait(3300ms);
-        const float edge = side == BallSide::left ? 0 : dock.w - 1;
-        verify(dock.ball.move(edge, 360, false, dock.now).consumed, "edge cap missed");
-        dock.wait(500ms);
-        verify(dock.ball.press(edge, 360, dock.now).consumed &&
-                   dock.ball.release(edge, 360, dock.now).event == BallEvent::open,
-               "revealed ball lost its edge click");
+        for (auto delay = 0ms; delay <= 500ms; delay += 10ms) {
+            Rig dock;
+            dock.ball.put({side, .5f}, dock.now);
+            dock.wait(3300ms);
+            const float edge = side == BallSide::left ? 0 : dock.w - 1;
+            verify(dock.ball.move(edge, 360, false, dock.now).consumed, "edge cap missed");
+            dock.wait(delay);
+            verify(dock.ball.press(edge, 360, dock.now).consumed &&
+                       dock.ball.release(edge, 360, dock.now).event == BallEvent::open,
+                   "revealed ball lost its edge click");
+        }
     }
     for (int i = 0; i < 100; ++i) {
         verify(r.ball.move(1.f + i % 2, 375, false, r.now).consumed, "edge cap leaked input");

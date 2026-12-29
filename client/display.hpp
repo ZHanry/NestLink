@@ -24,6 +24,7 @@ struct Output {
     MonitorInfo info;
     LUID adapter{};
     UINT32 source{};
+    int hz{}; // Local rollback only. 0 means the driver did not specify a rate.
     std::vector<Resolution> modes;
     std::vector<int> scales;
 
@@ -34,7 +35,7 @@ struct Output {
     }
 
     bool operator==(const Output& other) const {
-        return same_source(other) && modes == other.modes && scales == other.scales;
+        return same_source(other) && hz == other.hz && modes == other.modes && scales == other.scales;
     }
 };
 
@@ -105,7 +106,7 @@ int follow_output(const std::vector<Output>& before, int previous, const std::ve
 Json display_list(const std::vector<Output>& outputs, int selected, int revision, int first);
 std::optional<ScaleRange> scale_range(const Output& output);
 bool set_scale(const Output& output, int percent);
-bool set_resolution(const Output& output, Resolution size);
+bool set_resolution(const Output& output, Resolution size, int preferred_hz);
 
 // Build a new, bounded request. No device paths, shell arguments or
 // caller-provided driver selections are ever accepted from a remote peer.

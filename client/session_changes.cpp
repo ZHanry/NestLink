@@ -9,6 +9,15 @@ const Output* find_display(const std::vector<Output>& list, const wstring& id) {
     return nullptr;
 }
 
+bool valid_rate(int hz) {
+    return hz == 0 || (hz > 1 && hz <= 10000);
+}
+
+bool same_rate(int a, int b) {
+    // Windows can report 59.94 Hz as either 59 or 60 via DEVMODE.
+    return a == b || (a == 59 && b == 60) || (a == 60 && b == 59);
+}
+
 bool known_scale(int n) {
     return std::find(scale_steps.begin(), scale_steps.end(), n) != scale_steps.end();
 }
@@ -31,6 +40,9 @@ bool SessionChanges::save() const {
                                     {"nextH", e.applied.height},
                                     {"priorW", e.prior.width},
                                     {"priorH", e.prior.height},
+                                    {"hz", e.hz},
+                                    {"nextHz", e.applied_hz},
+                                    {"priorHz", e.prior_hz},
                                     {"priorDpi", e.prior_dpi},
                                     {"dpi", e.dpi},
                                     {"set", e.set_dpi}});
@@ -64,10 +76,14 @@ bool SessionChanges::load(const Json& data) {
                    {number(j, "priorW"), number(j, "priorH")},
                    number(j, "dpi"),
                    number(j, "set"),
-                   number(j, "priorDpi")};
+                   number(j, "priorDpi"),
+                   number(j, "hz", 0),
+                   number(j, "nextHz", 0),
+                   number(j, "priorHz", 0)};
         if (id.empty() || id.size() > 1024 || !e.initial.valid() ||
             (e.applied != Resolution{} && !e.applied.valid()) ||
-            (e.prior != Resolution{} && !e.prior.valid()) ||
+            (e.prior != Resolution{} && !e.prior.valid()) || !valid_rate(e.hz) ||
+            !valid_rate(e.applied_hz) || !valid_rate(e.prior_hz) ||
             (e.prior_dpi && (!known_scale(e.prior_dpi) || !known_scale(e.dpi))) ||
             (e.set_dpi && (!known_scale(e.set_dpi) || !known_scale(e.dpi))) || entries.contains(id))
             return false;
@@ -101,8 +117,12 @@ bool SessionChanges::detached() {
 
 bool SessionChanges::silence() {
     auto list = port.audio();
-    if (!list || list->empty() || list->size() > 64)
+    if (!list || list->size() > 64 || (list->empty() && !mute_active))
         return false;
+    // A display change can unplug every HDMI output. Keep the request
+    // armed and recheck returning devices as arrivals. Only an unmute
+    // observed on a continuously present endpoint is a local override.
+    std::erase_if(observed, [&](const wstring& id) { return !list->contains(id); });
     for (const auto& [id, silent] : *list) {
         if (!silent && observed.contains(id)) {
             // A local unmute wins. Do not keep fighting the user's mixer.
@@ -119,15 +139,28 @@ bool SessionChanges::silence() {
             return false;
         }
         muted.insert(id);
-        if (!save() || !port.mute(id, true)) {
+        if (!save()) {
+            sound();
+            return false;
+        }
+        if (!port.mute(id, true)) {
+            // If it disappeared between discovery and SetMute, keep
+            // protecting the remaining outputs and retry on reattachment.
+            if (mute_active)
+                if (auto now = port.audio(); now && !now->contains(id)) {
+                    observed.erase(id);
+                    continue;
+                }
             sound();
             return false;
         }
     }
+    mute_active = true;
     return true;
 }
 
 bool SessionChanges::sound() {
+    mute_active = false;
     observed.clear();
     if (muted.empty())
         return true;
@@ -167,8 +200,12 @@ bool SessionChanges::change(const Output& target, const Json& choice) {
     const Previous old = it->second;
     auto& e = it->second;
     if (mode) {
+        if (!e.applied.valid())
+            e.hz = target.hz;
         e.prior = e.applied;
+        e.prior_hz = e.applied_hz;
         e.applied = next;
+        e.applied_hz = 0; // Actual rate is unknown until readback.
     } else {
         if (!known_scale(e.dpi))
             e.dpi = target.info.scale;
@@ -183,12 +220,15 @@ bool SessionChanges::change(const Output& target, const Json& choice) {
             edits.erase(it);
         return false;
     }
-    const bool accepted = mode ? port.mode(target, next) : port.scale(target, dpi);
+    const bool accepted = mode ? port.mode(target, next, e.hz) : port.scale(target, dpi);
     for (int attempt = 0; attempt < 16; ++attempt) {
         auto list = port.outputs();
         const auto* now = find_display(list, id);
         if (now && (mode ? now->info.size == next : now->info.scale == dpi)) {
+            if (mode)
+                e.applied_hz = now->hz;
             e.prior = {};
+            e.prior_hz = 0;
             e.prior_dpi = 0;
             // Windows can choose a different recommended scale after a
             // resolution change. Keep the first baseline, in either order.
@@ -225,25 +265,42 @@ SessionChanges::Result SessionChanges::restore(const wstring& id) {
     bool ours = own_dpi();
     // Preserve local overrides. A reused DISPLAY number cannot stand in
     // for an absent monitor, even when both offer the same mode.
-    if ((current->info.size == change.applied || current->info.size == change.prior) &&
-        current->info.size != change.initial) {
-        if (!port.mode(*current, change.initial))
+    const bool our_size = current->info.size == change.applied || current->info.size == change.prior;
+    const bool our_rate = current->hz && (same_rate(current->hz, change.applied_hz) ||
+                                          same_rate(current->hz, change.prior_hz));
+    // Windows can revert the size on its own when a process exits. Only
+    // correct the remaining rate when we have seen that value applied.
+    const bool rate_only =
+        current->info.size == change.initial && change.hz && our_rate && !same_rate(current->hz, change.hz);
+    Result restored = Result::done;
+    if ((our_size && current->info.size != change.initial) || rate_only) {
+        const bool local_rate =
+            current->hz && !our_rate &&
+            (current->info.size == change.applied ? change.applied_hz : change.prior_hz);
+        const int preferred = local_rate ? current->hz : change.hz;
+        if (!port.mode(*current, change.initial, preferred) && !rate_only)
             return Result::failed;
         for (int i = 0; i < 16; ++i) {
             list = port.outputs();
             current = find_display(list, id);
-            if (current && current->info.size == change.initial)
+            if (current && current->info.size == change.initial &&
+                (!preferred || same_rate(current->hz, preferred)))
                 break;
             Sleep(65);
         }
         if (!current || current->info.size != change.initial)
             return Result::failed;
+        // A dock may no longer offer the original rate. Finish restoring
+        // DPI and report the mismatch without writing the mode forever.
+        if (preferred && !same_rate(current->hz, preferred))
+            restored = Result::partial;
     }
     change.applied = change.prior = {};
+    change.applied_hz = change.prior_hz = 0;
     if ((change.set_dpi || change.prior_dpi) && !current->info.scale)
         return Result::failed;
     if (!(ours || own_dpi()) || current->info.scale == change.dpi)
-        return Result::done;
+        return restored;
     if (!known_scale(current->info.scale))
         return Result::failed;
     change.set_dpi = current->info.scale;
@@ -254,7 +311,7 @@ SessionChanges::Result SessionChanges::restore(const wstring& id) {
         list = port.outputs();
         current = find_display(list, id);
         if (current && current->info.scale == change.dpi)
-            return Result::done;
+            return restored;
         Sleep(65);
     }
     return Result::failed;
@@ -271,7 +328,8 @@ bool SessionChanges::restore_displays(const wstring& only) {
             continue;
         }
         const auto result = restore(it->first);
-        if (result == Result::done) {
+        if (result == Result::done || result == Result::partial) {
+            ok = ok && result == Result::done;
             carried.erase(it->first);
             it = edits.erase(it);
         } else {

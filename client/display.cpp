@@ -48,12 +48,15 @@ void identify(Output& entry, const display::Config& topology) {
     entry.info.name = clean_label(entry.info.name);
 }
 
-void choices(Output& entry) {
-    if (entry.identity.empty())
-        return;
+void choices(Output& entry, bool details) {
     DEVMODEW current{};
     current.dmSize = sizeof(current);
-    if (EnumDisplaySettingsExW(entry.device.c_str(), ENUM_CURRENT_SETTINGS, &current, 0)) {
+    const bool known = EnumDisplaySettingsExW(entry.device.c_str(), ENUM_CURRENT_SETTINGS, &current, 0);
+    if (known && current.dmDisplayFrequency > 1 && current.dmDisplayFrequency <= 10000)
+        entry.hz = int(current.dmDisplayFrequency);
+    if (!details)
+        return;
+    if (known) {
         for (DWORD i = 0; i < 4096; ++i) {
             DEVMODEW mode{};
             mode.dmSize = sizeof(mode);
@@ -112,17 +115,18 @@ std::vector<Output> scan_outputs(bool details, std::span<const Output> previous)
     if (!ccd.query(display::query_active, topology))
         for (auto& entry : result) {
             identify(entry, topology);
-            if (!details || entry.identity.empty())
+            if (entry.identity.empty())
                 continue;
             // Only periodic polls can reuse modes. Explicit display events,
             // switch requests and the guard's final check always ask Windows.
             const auto found = std::find_if(previous.begin(), previous.end(),
                                             [&](const Output& old) { return entry.same_source(old); });
-            if (found != previous.end()) {
+            if (details && found != previous.end()) {
+                entry.hz = found->hz;
                 entry.modes = found->modes;
                 entry.scales = found->scales;
             } else
-                choices(entry);
+                choices(entry, details);
         }
     return result;
 }
@@ -163,7 +167,7 @@ bool set_scale(const Output& output, int percent) {
     return DisplayConfigSetDeviceInfo(&packet.header) == ERROR_SUCCESS;
 }
 
-bool set_resolution(const Output& output, Resolution size) {
+bool set_resolution(const Output& output, Resolution size, int preferred_hz) {
     if (output.identity.empty() || !size.valid())
         return false;
     DEVMODEW mode{};
@@ -171,8 +175,21 @@ bool set_resolution(const Output& output, Resolution size) {
     mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
     mode.dmPelsWidth = size.width;
     mode.dmPelsHeight = size.height;
-    if (ChangeDisplaySettingsExW(output.device.c_str(), &mode, nullptr, CDS_TEST, nullptr) !=
-        DISP_CHANGE_SUCCESSFUL)
+    const auto test = [&] {
+        return ChangeDisplaySettingsExW(output.device.c_str(), &mode, nullptr, CDS_TEST, nullptr) ==
+               DISP_CHANGE_SUCCESSFUL;
+    };
+    // A high rate may be unavailable at the new size or after redocking.
+    // Prefer the original rate, then let the driver pick a supported one.
+    if (preferred_hz > 1) {
+        mode.dmDisplayFrequency = preferred_hz;
+        mode.dmFields |= DM_DISPLAYFREQUENCY;
+        if (!test()) {
+            mode.dmFields &= ~DM_DISPLAYFREQUENCY;
+            mode.dmDisplayFrequency = 0;
+        }
+    }
+    if (!(mode.dmFields & DM_DISPLAYFREQUENCY) && !test())
         return false;
     return ChangeDisplaySettingsExW(output.device.c_str(), &mode, nullptr, CDS_FULLSCREEN, nullptr) ==
            DISP_CHANGE_SUCCESSFUL;

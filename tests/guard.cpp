@@ -301,9 +301,10 @@ void hosted_lock() {
               << " removed=" << unplugged << " armed=" << flag(report, "lock")
               << " super=" << flag(report, "super") << " error=" << str(report, "error") << std::endl;
     check(local_station() == Station::locked && flag(report, "lock"), "auto-lock lost at sign-in");
-    check(unplugged, "virtual monitor still connected at sign-in");
-    if (!status)
-        check(display::signature(current) == display::signature(baseline), "physical layout at sign-in");
+    check(unplugged && !flag(report, "super") && str(report, "error").empty(),
+          "virtual monitor not cleanly removed at sign-in");
+    check(!status && display::signature(current) == display::signature(baseline),
+          "physical layout at sign-in");
     guard.finish();
     std::cout
         << "PASS: Windows locked during Super Screen, virtual monitor removed, disconnect lock retained"
@@ -428,7 +429,8 @@ void hosted() {
         panel = scan_outputs(true).at(0);
         check(panel.info.size == size, "resolution readback");
         resized = true;
-        std::cout << "PASS: temporary resolution " << size.width << "x" << size.height << std::endl;
+        std::cout << "PASS: temporary resolution " << size.width << "x" << size.height
+                  << " refresh=" << panel.hz << " Hz" << std::endl;
         break;
     }
     check(resized, "no alternate monitor mode");
