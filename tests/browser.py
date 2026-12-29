@@ -296,6 +296,9 @@ def browser(ws):
         channel.send(dict(kind="curtain", ticket=ticket))
         reveal = tab.get_by_role("button", name="显示 Windows 登录界面")
         reveal.wait_for()
+        channel.send(dict(kind="display", count=2, screen=1, first=1))
+        expect(tab.locator("#monitor")).to_have_text("屏幕 2/2")
+        assert reveal.is_visible()
         assert tab.evaluate("locked && !inputGrant && !firstFrame")
         assert tab.locator("#transfer").is_disabled() and tab.locator("#monitor").is_hidden()
         tab.keyboard.press("a")
@@ -310,6 +313,16 @@ def browser(ws):
         assert channel.event("showLogin") == {"kind": "showLogin", "ticket": ticket}
         reveal.wait_for(state="detached")
         waiting_for_logon(1)
+        # Enter activates a focused HTML button on keydown. Keep it held as
+        # the cover moves focus to the canvas and sign-in becomes visible.
+        ticket = secrets.token_hex(16)
+        channel.send(dict(kind="curtain", ticket=ticket))
+        reveal.focus()
+        tab.keyboard.down("Enter")
+        assert channel.event("showLogin") == {"kind": "showLogin", "ticket": ticket}
+        reveal.wait_for(state="detached")
+        expect(tab.locator("#screen")).to_be_focused()
+        tab.keyboard.down("a")
         initial_grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False, desktop="console", grant=initial_grant))
         # Synthetic 640x360 HEVC Main IDR from the Windows encoder. No browser encoder required.
@@ -337,11 +350,54 @@ def browser(ws):
         assert channel.event("seen")["frame"] == 1
         assert tab.locator("#transfer").is_disabled() and tab.locator("#monitor").is_hidden()
         assert tab.evaluate("inputGrant") == initial_grant
+        # The first down was on the clock. A repeat must never type into sign-in.
+        for name in ("Enter", "a"):
+            tab.keyboard.down(name)
+            tab.keyboard.up(name)
+        assert tab.evaluate("inputSequence") == 0, "repeat crossed into sign-in"
+        tab.keyboard.down("b")
+        tab.keyboard.down("b")
+        tab.keyboard.up("b")
+        for down in (True, True, False):
+            key = channel.event("key")
+            assert key["grant"] == initial_grant and key["key"] == 66 and key["down"] == down
+
+        tab.keyboard.down("c")
+        assert channel.event("key")["key"] == 67
+        tab.locator("#screen").evaluate("c => { c.blur(); c.focus({preventScroll: true}); }")
+        channel.event("reset")
+        before = tab.evaluate("inputSequence")
+        tab.keyboard.down("c")
+        tab.keyboard.up("c")
+        assert tab.evaluate("inputSequence") == before, "repeat crossed a focus change"
+
+        tab.keyboard.down("d")
+        assert channel.event("key")["key"] == 68
+        next_grant = secrets.token_hex(8)
+        channel.send(dict(kind="rights", control=True, locked=False, desktop="console", grant=next_grant))
+        for _ in range(100):
+            if tab.evaluate("inputGrant") == next_grant:
+                break
+            tab.wait_for_timeout(40)
+        assert tab.evaluate("inputGrant") == next_grant
+        tab.keyboard.down("d")
+        tab.keyboard.up("d")
+        assert tab.evaluate("inputSequence") == 0, "repeat crossed sign-in grants"
+        tab.keyboard.press("e")
+        for down in (True, False):
+            key = channel.event("key")
+            assert key["grant"] == next_grant and key["key"] == 69 and key["down"] == down
+        print("PASS: clock action, focus, current grant and first-frame keyboard isolation", flush=True)
         assert tab.locator("#video-quality").is_disabled() and tab.locator("#frame-rate").is_disabled()
         send(ws, "allow", enabled=True, locked=False, desktop="", lockState="ready")
+        # Source changes can arrive before the UI thread announces unlock.
+        waiting_for_logon(2)
+        channel.send(dict(kind="display", count=2, screen=0, first=2))
+        expect(tab.locator("#monitor")).to_have_text("屏幕 1/2")
+        assert tab.locator("#monitor").is_hidden() and tab.locator("#cover").is_visible()
         grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False, grant=grant, first=2, peerIp="203.0.113.71"))
-        channel.send(dict(kind="display", count=2, screen=0, first=2))
+        tab.locator("#monitor").wait_for()
         channel.send(video(2, 0))
         tab.get_by_text("640 × 360").wait_for()
         assert channel.event("seen")["frame"] == 2
@@ -393,7 +449,7 @@ def browser(ws):
         # synthetic host signed in across the longer UI checks on slow runners.
         send(ws, "ping")
         tab.locator('[data-action="full"]').click()
-        tab.wait_for_function("document.fullscreenElement === document.getElementById('viewer')")
+        tab.locator("#viewer:fullscreen").wait_for()
         tab.locator(".viewer-bar").wait_for(state="hidden")
         assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
         tab.mouse.move(80, 2)

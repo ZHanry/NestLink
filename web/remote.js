@@ -17,6 +17,7 @@ $("frame-rate").onchange = $("video-quality").onchange = () => {
   access();
 };
 let inputGrant = "", inputSequence = 0;
+const forwardedKeys = new Set();
 let firstFrame = false, moveHandle = 0, nextMove, control = false, locked = false, screens = 1, monitor = 0, lastFrame = 0;
 const screenCanvas = $("screen");
 const context = screenCanvas.getContext("2d", {alpha: false});
@@ -108,6 +109,7 @@ function waitingFor(j) {
 }
 
 function cover(message) {
+  if (forwardedKeys.size) releaseInput();
   firstFrame = false;
   showFrameCursor(false);
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
@@ -120,6 +122,7 @@ function cover(message) {
 
 // The clock runs on the user's desktop on some Windows versions. Never
 // expose that desktop, or give the browser a general input grant to it.
+const waitingForLogin = "正在等待 Windows 登录界面… 若长时间没有变化，请重新连接或在被控电脑上按键唤醒。";
 function signInPrompt(current, ticket) {
   cover("对方电脑已锁屏");
   const button = document.createElement("button");
@@ -130,7 +133,7 @@ function signInPrompt(current, ticket) {
     if (!event.isTrusted || !button.isConnected || current !== channel || !current.direct || recovering ||
         !control || !locked || desktopState !== "locked" || inputGrant || !session) return;
     current.tell({kind:"showLogin", ticket});
-    cover("正在等待 Windows 登录界面…");
+    cover(waitingForLogin);
   });
   $("cover").append(button);
 }
@@ -255,7 +258,7 @@ async function remoteData(current, data) {
     if (j.kind === "curtain") {
       if (!locked || !control || desktopState !== "locked" || inputGrant ||
           host?.temporary !== false || host.user !== state.user) return;
-      if (j.ticket === "") cover("正在等待 Windows 登录界面…");
+      if (j.ticket === "") cover(waitingForLogin);
       else if (typeof j.ticket === "string" && /^[a-f0-9]{32}$/.test(j.ticket))
         signInPrompt(current, j.ticket);
       return;
@@ -268,6 +271,7 @@ async function remoteData(current, data) {
       locked = j.locked === true;
       cancelAnimationFrame(moveHandle);
       moveHandle = inputSequence = 0;
+      forwardedKeys.clear();
       inputGrant = locked || !control ? "" : j.grant || "";
       if (!locked && control && !/^[a-f0-9]{16}$/.test(inputGrant)) throw new Error("identity");
       const next = typeof j.desktop === "string" ? j.desktop : "";
@@ -291,21 +295,23 @@ async function remoteData(current, data) {
         desktopState === "display" ? "暂时无法获取显示画面，正在重试" :
         desktopState === "offline" ? "对方已切换用户，等待原会话恢复" :
         j.lockState === "service" ? "锁屏服务暂不可用，正在自动恢复…" :
-        j.lockState === "waiting" ? "正在等待 Windows 登录界面…" :
+        j.lockState === "waiting" ? waitingForLogin :
         j.lockState === "system" ? "请在对方电脑完成系统确认，随后自动继续" :
         j.lockState === "off" ? "被控电脑已锁屏，本机解锁后自动继续" :
         j.lockState === "authorization" ? "当前 Windows 会话未授权，需在本机解锁" :
         "对方电脑已锁屏，解锁后自动继续");
       access();
     }
-    if (j.kind === "display" && !locked && Number.isInteger(j.count) && j.count > 0 && j.count <= 16 &&
+    if (j.kind === "display" && Number.isInteger(j.count) && j.count > 0 && j.count <= 16 &&
         Number.isInteger(j.screen) && j.screen >= 0 && j.screen < j.count) {
       screens = j.count;
       // A new video path can deliver the IDR ahead of the display message.
       // Never erase that frame or show a late frame from the old screen.
       const first = Number.isInteger(j.first) && j.first > 0 && j.first <= 2147483647 ? j.first : 0;
       if (!first || first > lastFrame) {
-        if (monitor !== j.screen) {
+        // On unlock the media thread can publish the display before rights.
+        // Retain its coordinates without overwriting a live clock prompt.
+        if (!locked && monitor !== j.screen) {
           current.video?.reset();
           cover("正在切换屏幕…");
         }
@@ -491,6 +497,7 @@ function end(reason) {
   closeViewer();
 }
 function closeViewer() {
+  forwardedKeys.clear();
   desktopState = "";
   toggleQuality(false);
   clearTransfer();
@@ -511,9 +518,16 @@ function closeViewer() {
   cancelAnimationFrame(moveHandle);
   moveHandle = 0;
 }
-function input(kind, args = {}) {
-  if (channel?.direct && control && !locked && session && !waiting && firstFrame && inputGrant)
-    channel?.tell({kind, screen: monitor, grant: inputGrant, sequence: ++inputSequence, ...args});
+function input(kind, args = {}, repeat = false) {
+  if (!channel?.direct || !control || locked || !session || waiting || !firstFrame || !inputGrant) return;
+  if (kind === "key") {
+    // Auto-repeat may outlive the clock, the first video frame or a grant.
+    const id = args.key + (args.extended ? 256 : 0);
+    if ((!args.down || repeat) && !forwardedKeys.has(id)) return;
+    if (args.down) forwardedKeys.add(id);
+    else forwardedKeys.delete(id);
+  }
+  channel.tell({kind, screen: monitor, grant: inputGrant, sequence: ++inputSequence, ...args});
 }
 // Only hide the local pointer over pixels that contain the remote pointer.
 // Changing permissions alone does not change the last picture on screen.
@@ -580,9 +594,10 @@ for (const type of ["keydown", "keyup"]) screenCanvas.addEventListener(type, (ev
   if (event.key === "F11" || (event.key === "Escape" && document.fullscreenElement)) return;
   event.preventDefault();
   if (event.keyCode >= 8 && event.keyCode <= 254)
-    input("key", { key: event.keyCode, down: type === "keydown", extended: event.location === 2 });
+    input("key", { key: event.keyCode, down: type === "keydown", extended: event.location === 2 }, event.repeat);
 });
 function releaseInput() {
+  forwardedKeys.clear();
   cancelAnimationFrame(moveHandle);
   moveHandle = 0;
   input("reset");

@@ -42,7 +42,7 @@ class CurtainGate {
 
 public:
     static constexpr std::chrono::seconds lifetime{30}, settle{2};
-    static constexpr unsigned limit = 3; // Per appearance of the curtain.
+    static constexpr unsigned limit = 3; // Per appearance and grant.
 
     explicit CurtainGate(CurtainPort& target)
         : port(target) {}

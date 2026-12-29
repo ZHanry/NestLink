@@ -42,10 +42,13 @@ Station local_station() {
 }
 
 LoginSurface curtain_identity() {
-    return clock_visible && local_station() == Station::locked ? LoginSurface{"curtain", 7} : LoginSurface{};
+    return clock_visible && local_station() == Station::locked ? LoginSurface{"curtain", 7}
+                                                               : LoginSurface{};
 }
 
-bool CurtainDesk::idle() { return true; }
+bool CurtainDesk::idle() {
+    return true;
+}
 
 unsigned CurtainDesk::press() {
     check(clock_visible && local_station() == Station::locked, "wrong desktop for clock");
@@ -55,7 +58,9 @@ unsigned CurtainDesk::press() {
     return accept_clock ? 2 : 0;
 }
 
-bool CurtainDesk::lift() { return true; }
+bool CurtainDesk::lift() {
+    return true;
+}
 
 ConsolePermit::ConsolePermit(std::shared_ptr<ConsoleApproval> previous) {
     check(broker_ok && (previous || local_station() == Station::normal), "service");
@@ -75,7 +80,9 @@ void ConsoleView::queue(const Json& event, bool) {
     console_approval = permit->approval;
 }
 
-bool Control::reset() { return true; }
+bool Control::reset() {
+    return true;
+}
 
 bool Control::apply(const Json& input, const RECT&) {
 #ifdef NL_NATIVE_MOTION
@@ -1103,7 +1110,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("same account view-only lock", [&] { return v.locked && v.desktop == "locked"; });
     v.show_login();
     check(h.console_ready() && !v.controlling && !console_inputs && !clock_presses &&
-              v.lock_reason != "curtain" && !simulated_console.lock(), "view only reached console");
+              v.lock_reason != "curtain" && !simulated_console.lock(),
+          "view only reached console");
     clock_visible = false;
     unlocked = true;
     h.desktop_changed();
@@ -1139,13 +1147,21 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("clock on the user desktop", [&] { return v.locked && v.lock_reason == "curtain"; });
     check(private_clipboards() && !clock_presses && !console_inputs && applied == 1,
           "clock exposed normal desktop");
+    accept_clock = false;
+    v.show_login();
+    check(v.lock_reason == "waiting", "request pending");
+    wait("button returns after refused input", [&] { return v.lock_reason == "curtain"; });
+    check(clock_presses == 1 && v.locked && !console_inputs, "refused press");
+    accept_clock = true;
+    clock_presses = 0;
     v.input(key);
     v.input({{"kind", "button"}, {"button", 0}, {"x", 200}, {"y", 100}, {"down", true}});
     v.show_login();
     v.show_login();
     wait("one explicit request to show sign-in", [&] { return !clock_visible && clock_presses == 1; });
     check(v.locked && v.lock_reason == "waiting" && !console_inputs && applied == 1 &&
-              simulated_console.lock() == pending, "clock input reached protected or user desktop");
+              simulated_console.lock() == pending,
+          "clock input reached protected or user desktop");
     hold_login = false;
     wait("lock during same-account session", [&] { return !v.locked && v.desktop == "console"; });
     check(private_clipboards(), "console clipboard access");
@@ -1292,8 +1308,18 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("locked host reconnected", [&] { return h.online() && h.console_ready() && ready_locked(); });
     clock_visible = true;
     v.ask(a.id);
-    wait("already locked clock", [&] { return viewer.starts == 6 && v.locked && v.lock_reason == "curtain"; });
+    wait("already locked clock",
+         [&] { return viewer.starts == 6 && v.locked && v.lock_reason == "curtain"; });
     check(clock_presses == 1 && private_clipboards(), "reconnect clicked the clock automatically");
+    auto failed_view = simulated_console.lock();
+    check(bool(failed_view), "clock view");
+    failed_view->stage = ConsoleStage::failed;
+    wait("clock interrupted", [&] { return v.locked && v.lock_reason == "service"; });
+    v.show_login();
+    wait("clock restored",
+         [&] { return v.lock_reason == "curtain" && simulated_console.lock() != failed_view; });
+    check(clock_presses == 1, "old clock ticket survived retry");
+    failed_view.reset();
     v.show_login();
     wait("trusted locked connection",
          [&] { return viewer.starts == 6 && !v.locked && v.desktop == "console"; });
@@ -1324,7 +1350,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.input(key);
     v.show_login();
     check(console_inputs == 4 && v.lock_reason != "curtain" && clock_presses == 2 &&
-              !simulated_console.lock(), "temporary session reached console");
+              !simulated_console.lock(),
+          "temporary session reached console");
     clock_visible = false;
     unlocked = true;
     h.desktop_changed();
@@ -1355,7 +1382,8 @@ void run(const string& url, const string& password, bool measure_idle) {
          [&] { return v.locked && v.lock_reason == "service" && advertised("service"); });
     fail_at_grant = true;
     wait("failure racing the login grant", [&] { return !fail_at_grant; });
-    wait("raced failure retained", [&] { return v.locked && v.lock_reason == "service" && advertised("service"); });
+    wait("raced failure retained",
+         [&] { return v.locked && v.lock_reason == "service" && advertised("service"); });
     wait("automatically retry helper", [&] {
         auto current = simulated_console.lock();
         return current && current->stage == ConsoleStage::streaming && !v.locked && v.desktop == "console";

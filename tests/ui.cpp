@@ -84,7 +84,8 @@ struct ScreenTest {
         check(action == "select" && number(sent, "screen") == 1, "switch monitor click");
         auto menu = v.make_menu();
         check(menu && GetMenuItemCount(GetSubMenu(menu, 1)) == int(video_bitrates.size()) &&
-                  GetMenuItemCount(GetSubMenu(menu, 2)) == int(video_rates.size()), "control center choices");
+                  GetMenuItemCount(GetSubMenu(menu, 2)) == int(video_rates.size()),
+              "control center choices");
         v.menu_choice(GetMenuItemID(menu, 3));
         check(action == "share", "transfer menu");
         v.menu_choice(GetMenuItemID(GetSubMenu(menu, 1), 0));
@@ -170,9 +171,10 @@ struct ScreenTest {
         v.sync(false, false, false, L"直连 · 5 ms", 0, 2, L"传递", "", "direct", 144, 30);
         draw("viewer-narrow");
         auto check_status = [&] {
-            check(v.tools.monitor.w && v.tools.quality.x > v.tools.monitor.right() &&
-                      v.tools.status.w && v.tools.status.right() <= v.tools.center.x &&
-                      v.tools.center.right() <= v.tools.minimize.x, "compact caption overlap");
+            check(v.tools.monitor.w && v.tools.quality.x > v.tools.monitor.right() && v.tools.status.w &&
+                      v.tools.status.right() <= v.tools.center.x &&
+                      v.tools.center.right() <= v.tools.minimize.x,
+                  "compact caption overlap");
         };
         check_status();
         v.sync(true, false, false, L"直连 · 5 ms", 0, 2, L"剪贴板开", "", "direct", 144, 30);
@@ -183,7 +185,8 @@ struct ScreenTest {
             for (int width = 544; width <= 960; ++width) {
                 auto bar = v.layout(float(width));
                 check(bar.transfer.w && bar.status.w && bar.transfer.x >= bar.status.right() &&
-                          bar.transfer.right() < bar.center.x, "narrow transfer status");
+                          bar.transfer.right() < bar.center.x,
+                      "narrow transfer status");
             }
         }
         v.sync(true, false, false, L"直连", 0, 2, L"待接收");
@@ -227,7 +230,8 @@ struct ScreenTest {
             v.name = peer;
             for (auto state : {"", "console", "secure"}) {
                 bool normal = string_view(state).empty();
-                v.sync(true, string_view(state) == "secure", false, L"直连", 0, normal ? 16 : 1, L"传递", state);
+                v.sync(true, string_view(state) == "secure", false, L"直连", 0, normal ? 16 : 1, L"传递",
+                       state);
                 for (int width = 544; width <= 2000; ++width) {
                     auto bar = v.layout(float(width));
                     check(bar.monitor.x >= bar.peer.right() && bar.quality.x >= bar.monitor.right() &&
@@ -252,10 +256,13 @@ struct ScreenTest {
         Viewer v;
         bool closed{};
         int commands{};
-        v.open(L"NestLink", [&](Json event) {
-            if (str(event, "kind") != "reset")
-                ++commands;
-        }, [&] { closed = true; });
+        v.open(
+            L"NestLink",
+            [&](Json event) {
+                if (str(event, "kind") != "reset")
+                    ++commands;
+            },
+            [&] { closed = true; });
         v.sync(false, false, false, L"直连", 0, 1, L"传递");
         const auto window = v.owner();
         check(window && !closed, "native viewer");
@@ -322,9 +329,9 @@ struct ScreenTest {
             const RECT wide = Window::strip_bounds(work, dpi, false);
             const RECT folded = Window::strip_bounds(work, dpi, true);
             check(wide.right == work.right - MulDiv(12, dpi, 96) &&
-                      wide.bottom == work.bottom - MulDiv(12, dpi, 96) &&
-                      wide.left >= work.left && wide.right == folded.right && wide.top == folded.top &&
-                      folded.left > wide.left && folded.right - folded.left == MulDiv(144, dpi, 96),
+                      wide.bottom == work.bottom - MulDiv(12, dpi, 96) && wide.left >= work.left &&
+                      wide.right == folded.right && wide.top == folded.top && folded.left > wide.left &&
+                      folded.right - folded.left == MulDiv(144, dpi, 96),
                   "work-area anchor or fold direction");
         }
         const auto dpi = GetDpiForWindow(app.window);
@@ -466,6 +473,77 @@ struct ScreenTest {
         v.painted_cursor = false;
         check(v.pointer_icon({300, 265}) == LoadCursorW(nullptr, IDC_ARROW),
               "restore local pointer when host stops drawing");
+        // Raw window messages also include auto-repeat for keys first held
+        // on the clock, before the sign-in grant or the first trusted frame.
+        sent.clear();
+        v.sync(true, true, false, L"直连", 0, 1, L"传递", "lock_curtain");
+        v.handle(WM_KEYDOWN, VK_SPACE, 0);
+        v.sync(true, false, false, L"直连", 0, 1, L"传递", "console", "direct", 60, 14, true);
+        v.handle(WM_KEYDOWN, 'A', 0);
+        v.picture.width = 800;
+        for (WPARAM code : {int(VK_SPACE), int('A')}) {
+            v.handle(WM_KEYDOWN, code, 1L << 30);
+            v.handle(WM_KEYUP, code, 1L << 30);
+        }
+        check(sent.empty(), "repeat crossed into sign-in");
+        v.handle(WM_KEYDOWN, 'B', 0);
+        v.handle(WM_KEYDOWN, 'B', 1L << 30);
+        v.handle(WM_KEYUP, 'B', 1L << 30);
+        check(sent.size() == 3 && flag(sent[0], "down") && flag(sent[1], "down") && !flag(sent[2], "down"),
+              "fresh login press or repeat lost");
+        v.handle(WM_KEYDOWN, 'C', 0);
+        v.sync(true, false, false, L"直连", 0, 1, L"传递", "console", "direct", 60, 14, true);
+        v.handle(WM_KEYDOWN, 'C', 1L << 30);
+        v.handle(WM_KEYUP, 'C', 1L << 30);
+        check(sent.size() == 4, "repeat crossed sign-in grants");
+        auto login = [&](int screen, bool offline, bool grant) {
+            v.sync(true, false, offline, L"直连", screen, 2, L"传递", "console", "direct", 60, 14, grant);
+            if (!offline)
+                v.picture.width = 800;
+        };
+        auto tail = [&](WPARAM code) {
+            v.handle(WM_KEYDOWN, code, 1L << 30);
+            v.handle(WM_KEYUP, code, 1L << 30);
+        };
+        sent.clear();
+        v.handle(WM_KEYUP, 'D', 1L << 30);
+        check(sent.empty(), "unmatched sign-in release forwarded");
+        v.handle(WM_KEYDOWN, 'D', 0);
+        v.handle(WM_KILLFOCUS, 0, 0);
+        tail('D');
+        check(sent.size() == 2 && str(sent.back(), "kind") == "reset", "repeat after focus loss");
+        sent.clear();
+        v.handle(WM_KEYDOWN, 'E', 0);
+        v.local_menu(true);
+        v.handle(WM_KEYDOWN, 'E', 1L << 30);
+        v.local_menu(false);
+        tail('E');
+        check(sent.size() == 2 && str(sent.back(), "kind") == "reset", "repeat after menu");
+        sent.clear();
+        v.handle(WM_KEYDOWN, 'F', 0);
+        login(1, false, false);
+        tail('F');
+        check(sent.size() == 2 && str(sent.back(), "kind") == "reset", "repeat after picture loss");
+        sent.clear();
+        v.handle(WM_KEYDOWN, 'G', 0);
+        login(1, true, false);
+        login(1, false, true);
+        tail('G');
+        check(sent.size() == 1, "repeat crossed a reconnection");
+        sent.clear();
+        v.handle(WM_KEYDOWN, 'H', 0);
+        login(1, false, false);
+        tail('H');
+        check(sent.size() == 3, "status refresh lost a legitimate repeat");
+        sent.clear();
+        v.handle(WM_KEYDOWN, VK_CONTROL, 0);
+        v.handle(WM_KEYUP, VK_CONTROL, (1L << 30) | (1L << 24));
+        check(sent.size() == 1, "right Ctrl released left Ctrl");
+        v.handle(WM_KEYUP, VK_CONTROL, 1L << 30);
+        check(sent.size() == 2, "left Ctrl release lost");
+        v.handle(WM_KEYDOWN, VK_F4, 0);
+        v.handle(WM_SYSKEYUP, VK_F4, (1L << 30) | (1L << 29));
+        check(sent.size() == 4 && !flag(sent.back(), "down") && !ended, "F4 release after Alt lost");
         v.input = {};
         v.close();
     }

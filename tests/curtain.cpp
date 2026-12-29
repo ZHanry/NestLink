@@ -5,7 +5,7 @@
 namespace nl::win {
 struct FakeCurtain final : CurtainPort {
     LoginSurface now{"curtain", 41};
-    unsigned accepts = 2, serial{}, presses{};
+    unsigned accepts = 2, serial{}, presses{}, lifts{};
     bool clean = true, liftable = true, down{};
     std::function<void()> on_release;
 
@@ -26,6 +26,7 @@ struct FakeCurtain final : CurtainPort {
     }
 
     bool lift() override {
+        ++lifts;
         if (liftable)
             down = false;
         return liftable;
@@ -81,13 +82,35 @@ void curtain_tests() {
         os.on_release = [&] { os.now.pid = 42; };
         check(!gate.use("offer-1", 7, t) && !os.presses, "surface race");
     }
-    { // A held key refuses the press; the button comes back.
+    { // Never turn a held modifier into a shortcut or release it on behalf of its owner.
         FakeCurtain os;
         CurtainGate gate(os);
-        gate.tick(7, t);
         os.clean = false;
-        check(!gate.use("offer-1", 7, t) && !os.presses, "held key");
-        check(gate.tick(7, t + 2s) == "offer-2", "retry after held key");
+        for (unsigned i = 0; i < CurtainGate::limit + 2; ++i, t += CurtainGate::settle) {
+            const auto ticket = gate.tick(7, t).value();
+            check(!gate.use(ticket, 7, t) && !gate.use(ticket, 7, t), "held key");
+            check(!gate.tick(7, t + 1s), "held key cooldown");
+        }
+        check(!os.presses && !os.lifts, "modified the held key");
+        os.clean = true;
+        check(gate.use(gate.tick(7, t).value(), 7, t) && os.presses == 1, "retry after held key");
+    }
+    { // Another window of the same process cannot use a previous ticket.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        os.now.window = reinterpret_cast<HWND>(INT_PTR{1});
+        gate.tick(7, t);
+        os.on_release = [&] { os.now.window = reinterpret_cast<HWND>(INT_PTR{2}); };
+        check(!gate.use("offer-1", 7, t) && !os.presses, "window race");
+    }
+    { // Refused input stays bounded. New rights start again.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        os.accepts = 0;
+        for (unsigned i = 0; i < CurtainGate::limit; ++i, t += 3s)
+            check(!gate.use(gate.tick(7, t).value(), 7, t) && !os.down, "refused");
+        check(!gate.tick(7, t) && os.presses == CurtainGate::limit, "refused limit");
+        check(gate.tick(8, t).has_value(), "new rights");
     }
     { // The release for a partial write still targets the same authorized window.
         FakeCurtain os;

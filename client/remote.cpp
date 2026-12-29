@@ -209,6 +209,8 @@ void Runtime::pause_media() {
     direct_round = 0;
     input_grant.clear();
     curtain_ticket.clear();
+    if (lock_reason == "curtain")
+        lock_reason = "waiting";
     curtain.tick(0, Clock::now());
     input_sequence = last_frame = 0;
     received_frames = frame_rate = kbps = 0;
@@ -324,7 +326,8 @@ void Runtime::tick_call() {
             const auto stage = console->stage.load();
             if (stage == ConsoleStage::failed) {
                 if (local_station() == Station::locked)
-                    console_retry = Clock::now() + std::chrono::seconds(1 << std::min(console_failures++, 3u));
+                    console_retry =
+                        Clock::now() + std::chrono::seconds(1 << std::min(console_failures++, 3u));
                 desktop_changed();
             } else if (stage == ConsoleStage::streaming) {
                 console_failures = 0;
@@ -560,7 +563,8 @@ void Runtime::publish_rights(bool login) {
         // A pipe failure can race the rights message. Never overwrite it
         // with a successful acknowledgement from the UI thread.
         auto expected = login ? ConsoleStage::ready : ConsoleStage::interrupted;
-        console->stage.compare_exchange_strong(expected, login ? ConsoleStage::starting : ConsoleStage::probing);
+        console->stage.compare_exchange_strong(expected,
+                                               login ? ConsoleStage::starting : ConsoleStage::probing);
     }
     update_clipboard();
     notify({{"op", "rights"}});
@@ -575,8 +579,10 @@ uint64_t Runtime::curtain_scope() const {
         return 0;
     const auto channel = remote.load();
     return channel && channel->direct() && channel->active_round() == direct_round &&
-                   can_open_console(same_account(), temporary, controlling, console_ready(), local_station())
-               ? rights_serial : 0;
+                   can_open_console(same_account(), temporary, controlling, console_ready(),
+                                    local_station())
+               ? rights_serial
+               : 0;
 }
 
 void Runtime::tick_curtain() {

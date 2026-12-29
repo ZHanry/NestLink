@@ -2,6 +2,7 @@
 #include "canvas.hpp"
 #include "media.hpp"
 #include "shortcuts.hpp"
+#include <bitset>
 
 namespace nl::win {
 class Viewer {
@@ -49,6 +50,8 @@ class Viewer {
     bool media_available() const;
     bool curtain() const;
     WPARAM curtain_key{};
+    std::bitset<512> forwarded_keys;
+    void reset_input();
     int header{}, last_x{-1}, last_y{-1};
     Clock::time_point next_move{};
     int shape{};

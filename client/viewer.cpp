@@ -45,6 +45,8 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     if (new_grant)
         keys.stop();
     const bool switched = desktop != state;
+    if (switched || new_grant || !operate || hidden || offline)
+        forwarded_keys.reset();
     if (switched || new_grant) {
         curtain_key = 0;
         if (pressed == Tool::signin) {
@@ -106,6 +108,7 @@ void Viewer::close() {
     keys.stop();
     local_menus = 0;
     menu_closed.reset();
+    forwarded_keys.reset();
     curtain_key = 0;
     key_error = false;
     canvas.reset_target();
@@ -230,6 +233,13 @@ void Viewer::paint(HDC dc) {
         tools.signin = {width / 2 - 104, cy + 43, 208, 42};
         canvas.rect(tools.signin, hovered == Tool::signin ? purple_dark : purple, 8);
         canvas.text(tools.signin, L"显示 Windows 登录界面", 14, white, true, Align::center);
+    } else if (!picture.width && desktop == "lock_waiting" && !recovering) {
+        const float cy = (bounds.bottom + header) / (2 * scale);
+        canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
+        canvas.text({0, cy - 29, width, 27}, L"正在等待 Windows 登录界面…", 16, white, false,
+                    Align::center);
+        canvas.text({10, cy + 5, width - 20, 24}, L"若长时间没有变化，请重新连接或在被控电脑上按键唤醒。",
+                    13, 0xc4c6da, false, Align::center);
     } else if (!picture.width) {
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
         canvas.text({0, 0, width, bounds.bottom / scale},
@@ -242,7 +252,6 @@ void Viewer::paint(HDC dc) {
                     : desktop == "secure"       ? L"请在对方电脑完成系统确认，随后自动继续"
                     : desktop == "display"      ? L"暂时无法获取显示画面，正在重试"
                     : desktop == "lock_service" ? L"锁屏服务暂不可用，正在自动恢复…"
-                    : desktop == "lock_waiting" ? L"正在等待 Windows 登录界面…"
                     : desktop == "lock_system"  ? L"请在对方电脑完成系统确认，随后自动继续"
                     : desktop == "lock_off"     ? L"被控电脑已锁屏，本机解锁后自动继续"
                     : desktop == "lock_authorization" ? L"当前 Windows 会话未授权，需在本机解锁"
@@ -325,33 +334,48 @@ bool Viewer::may_type() const {
 
 void Viewer::update_keys() {
     // Console logon retains its existing window-message input path.
-    if (!may_type() || !desktop.empty() || !ViewerKeys::focused(window)) {
-        if (keys.stop() && input && control && !locked && !recovering)
-            input({{"kind", "reset"}});
+    const bool ready = may_type();
+    if (!ready || !desktop.empty() || !ViewerKeys::focused(window)) {
+        const bool interrupted = !ready && forwarded_keys.any();
+        if ((keys.stop() || interrupted) && input && control && !locked && !recovering)
+            reset_input();
     } else if (!key_error)
         keys.start(window);
 }
 
 void Viewer::local_menu(bool enter) {
     if (enter) {
+        curtain_key = 0;
         const bool reset = may_type();
         pending_move = false;
         ++local_menus;
         keys.stop();
         if (reset)
-            input({{"kind", "reset"}});
+            reset_input();
     } else if (local_menus && !--local_menus)
         update_keys();
+}
+
+void Viewer::reset_input() {
+    forwarded_keys.reset();
+    curtain_key = 0;
+    input({{"kind", "reset"}});
 }
 
 void Viewer::key(unsigned event) {
     if (!may_type())
         return;
+    // Windows may keep repeating a key first pressed on the lock screen.
+    // Only a fresh down in the current grant can start a remote key press.
+    const auto code = event & 255u;
+    const auto id = code + ((event & ViewerKeys::extended) ? 256u : 0u);
+    const bool down = event & ViewerKeys::down;
+    if ((!down || (event & ViewerKeys::repeat)) && !forwarded_keys.test(id))
+        return;
+    forwarded_keys.set(id, down);
     flush_move();
-    Json command{{"kind", "key"},
-                 {"key", event & 255u},
-                 {"down", bool(event & ViewerKeys::down)},
-                 {"extended", bool(event & ViewerKeys::extended)}};
+    Json command{
+        {"kind", "key"}, {"key", code}, {"down", down}, {"extended", bool(event & ViewerKeys::extended)}};
     if (event & ViewerKeys::paste) {
         command["paste"] = true;
         command["repeat"] = bool(event & ViewerKeys::repeat);
@@ -604,7 +628,7 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 keys.stop();
                 key_error = true;
                 if (may_type())
-                    input({{"kind", "reset"}});
+                    reset_input();
                 InvalidateRect(window, nullptr, FALSE);
             }
             // Windows can finish a local menu or desktop change after the
@@ -658,7 +682,7 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             next_move = {};
             last_x = last_y = -1;
             if (input)
-                input({{"kind", "reset"}});
+                reset_input();
             drag = false;
             if (GetCapture() == window)
                 ReleaseCapture();
@@ -697,8 +721,8 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     toggle();
                 return 0;
             }
-            if (local && wp == VK_F4 && (lp & (1 << 29))) {
-                if (down && !(lp & (1 << 30)))
+            if (local && down && wp == VK_F4 && (lp & (1 << 29))) {
+                if (!(lp & (1 << 30)))
                     end();
                 return 0;
             }

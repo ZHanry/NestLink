@@ -90,9 +90,7 @@ void Runtime::update_clipboard() {
     sync = std::make_shared<ClipboardSync>(
         clipboard, clip_local, clip_peer, call == CallState::viewing,
         [channel](string_view data) { return channel->try_send(data); },
-        [channel] {
-            return channel->direct() && accessible_desktop();
-        });
+        [channel] { return channel->direct() && accessible_desktop(); });
     tasks.start([active = sync] { active->run(); });
 }
 
