@@ -127,6 +127,14 @@ public static class NestLinkWindowCheck {
     Copy-Item -LiteralPath "$root\wintun.dll" -Destination "$tests\wintun.dll" -Force
     & "$tests\adapter_tests.exe" --isolated
     if ($hosted) {
+        # Windows Server may leave Core Audio stopped. Exercise a render
+        # endpoint if the disposable VM actually provides one.
+        $audio = Get-Service -Name Audiosrv -ErrorAction SilentlyContinue
+        if ($audio -and $audio.Status -eq 'Stopped' -and $audio.StartType -ne 'Disabled') {
+            Start-Service -Name Audiosrv -ErrorAction SilentlyContinue
+        }
+        $render = @(Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue)
+        Write-Output "Audio controllers on disposable VM: $($render.Count)"
         try {
             & "$tests\guard_tests.exe" --hosted
         } catch {

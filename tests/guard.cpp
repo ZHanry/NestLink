@@ -277,26 +277,57 @@ void extended_desktop(const display::Config& baseline, SuperScreen& fixture) {
     check(test::hosted_runner() && default_input_desktop() && baseline.paths.size() == 1,
           "disposable single-monitor console required");
     display::SystemCcd ccd;
-    display::Config second, extended, left;
+    display::Config second, extended;
     check(fixture.exclusive() && !ccd.query(display::query_active, second) && second.paths.size() == 1,
           "secondary display fixture");
-    auto plan = [](const display::Config& active, display::Config& config) {
-        const auto& path = active.paths.front();
-        auto mode = display::source_mode(active, path);
-        check(mode && display::plan(active, {path.targetInfo.adapterId, path.targetInfo.id},
-                                    {mode->width, mode->height}, config),
-              "extend source mode");
+    // A Hyper-V console can be an active forced path (available=0).
+    // Keep both layouts exactly as Windows supplied them. The product's
+    // plan() only accepts available targets when creating a new IDD.
+    auto append = [&](const display::Config& active, bool secondary) {
+        auto path = active.paths.front();
+        auto& src = path.sourceInfo;
+        auto& target = path.targetInfo;
+        const auto* source = display::source_mode(active, path);
+        std::cout << "extend secondary=" << secondary << " flags=" << path.flags
+                  << " available=" << target.targetAvailable << " status=" << target.statusFlags
+                  << " index=" << src.modeInfoIdx << " modes=" << active.modes.size()
+                  << " width=" << (source ? source->width : 0)
+                  << " height=" << (source ? source->height : 0) << std::endl;
+        check(source && source->width && source->height, "missing active source");
+        const auto offset = UINT32(extended.modes.size());
+        extended.modes.insert(extended.modes.end(), active.modes.begin(), active.modes.end());
+        if (path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) {
+            src.cloneGroupId = DISPLAYCONFIG_PATH_CLONE_GROUP_INVALID;
+            src.sourceModeInfoIdx = (src.sourceModeInfoIdx + offset) & 0xffff;
+            if (target.targetModeInfoIdx != DISPLAYCONFIG_PATH_TARGET_MODE_IDX_INVALID)
+                target.targetModeInfoIdx = (target.targetModeInfoIdx + offset) & 0xffff;
+            if (target.desktopModeInfoIdx != DISPLAYCONFIG_PATH_DESKTOP_IMAGE_IDX_INVALID)
+                target.desktopModeInfoIdx = (target.desktopModeInfoIdx + offset) & 0xffff;
+        } else {
+            src.modeInfoIdx += offset;
+            if (target.modeInfoIdx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID)
+                target.modeInfoIdx += offset;
+        }
+        extended.paths.push_back(path);
     };
-    plan(baseline, extended);
-    plan(second, left);
-    left.paths[0].sourceInfo.modeInfoIdx = 1;
-    left.modes[0].sourceMode.position.x = -LONG(left.modes[0].sourceMode.width);
-    extended.paths.push_back(left.paths[0]);
-    extended.modes.push_back(left.modes[0]);
-    auto status = ccd.set(extended, SDC_VALIDATE | display::select_flags);
-    if (!status)
-        status = ccd.set(extended, SDC_APPLY | display::select_flags);
-    std::cout << "extend layout result=" << status << std::endl;
+    for (auto& mode : second.modes)
+        if (mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            mode.sourceMode.position = {-LONG(mode.sourceMode.width), 0};
+    append(baseline, false);
+    append(second, true);
+    constexpr UINT32 validate = SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE;
+    std::cout << "console alone validate=" << ccd.set(baseline, validate) << std::endl;
+    LONG status = ERROR_GEN_FAILURE;
+    for (auto extra : {UINT32{0}, UINT32{SDC_ALLOW_CHANGES}}) {
+        status = ccd.set(extended, validate | extra);
+        std::cout << "extend validate changes=" << (extra != 0) << " result=" << status << std::endl;
+        if (status)
+            continue;
+        status = ccd.set(extended, display::restore_flags | extra);
+        std::cout << "extend layout result=" << status << std::endl;
+        if (!status)
+            break;
+    }
     check(!status, "extend temporary desktop");
     std::vector<Output> screens;
     for (int i = 0; i < 40; ++i) {
@@ -333,6 +364,7 @@ void extended_desktop(const display::Config& baseline, SuperScreen& fixture) {
     auto sample = [&](int index, Marker& marker, bool shaded) {
         const auto& r = mixed[index].area;
         prove(marker.window, r, marker.color, shaded);
+        check(SetCursorPos(r.left + 16, r.top + 16), "park pointer");
         check(input.apply({{"kind", "move"}, {"x", 32768}, {"y", 32768}}, r), "move pointer");
         POINT cursor{};
         const auto x = r.left + (r.right - r.left) / 2, y = r.top + (r.bottom - r.top) / 2;
@@ -362,7 +394,12 @@ void extended_desktop(const display::Config& baseline, SuperScreen& fixture) {
     // Windows can relocate a topmost window to the surviving panel.
     ShowWindow(secondary.window, SW_HIDE);
     check(fixture.stop(), "unplug external monitor");
-    now = scan_outputs(false);
+    for (int i = 0; i < 40; ++i) {
+        now = scan_outputs(false);
+        if (now.size() == 1 && now[0].info == screens[0].info)
+            break;
+        Sleep(125);
+    }
     check(now.size() == 1 && follow_output(mixed, 1, now) == 0 && now[0].info == screens[0].info,
           "fallback to original screen");
     primary.color = RGB(181, 41, 127);
@@ -428,9 +465,9 @@ void hosted() {
     auto status = ccd.query(display::query_active, before);
     if (status || baseline.empty() || before.paths.empty() || !default_input_desktop() ||
         local_station() != Station::normal) {
-        std::cout << "SKIP: no interactive CCD console on the VM, status=" << status
+        std::cout << "No interactive CCD console on the VM, status=" << status
                   << " displays=" << baseline.size() << std::endl;
-        return;
+        check(false, "no interactive CCD console");
     }
     auto restored = [&] {
         for (int i = 0; i < 40; ++i) {
