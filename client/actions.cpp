@@ -209,38 +209,12 @@ void Window::event(const Json& j) {
                         command("quality");
                     else if (kind == "retry_direct")
                         command("retry_direct");
+                    else if (kind == "showLogin")
+                        runtime.show_login();
                     else if (kind == "share")
                         runtime.share_menu(viewer.owner());
-                    else if (kind == "rate_menu") {
-                        auto menu = CreatePopupMenu();
-                        if (!menu)
-                            return;
-                        auto owner = viewer.owner();
-                        const auto call = runtime.sid;
-                        // Keep quality commands distinct from the 30 FPS command.
-                        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"画质上限");
-                        for (int mbps : video_bitrates) {
-                            const auto caption = video_tier(mbps) + L"（" + std::to_wstring(mbps) + L"M）";
-                            AppendMenuW(menu, MF_STRING | (runtime.video_mbps() == mbps ? MF_CHECKED : 0),
-                                        1000 + mbps, caption.c_str());
-                        }
-                        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"帧率上限");
-                        for (int rate : video_rates)
-                            AppendMenuW(menu, MF_STRING | (runtime.video_fps() == rate ? MF_CHECKED : 0),
-                                        rate, (std::to_wstring(rate) + L" FPS").c_str());
-                        POINT pt{};
-                        GetCursorPos(&pt);
-                        const int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y,
-                                                        0, owner, nullptr);
-                        DestroyMenu(menu);
-                        if (viewer.owner() == owner && runtime.sid == call) {
-                            if (video_rate(choice))
-                                runtime.set_video(choice, runtime.video_mbps());
-                            else if (video_bitrate(choice - 1000))
-                                runtime.set_video(runtime.video_fps(), choice - 1000);
-                        }
-                    }
+                    else if (kind == "video")
+                        runtime.set_video(number(input, "fps"), number(input, "mbps"));
                     else if (kind == "select")
                         runtime.select_screen(number(input, "screen"));
                     else
@@ -255,7 +229,7 @@ void Window::event(const Json& j) {
         auto status = str(j, "status");
         update_viewer();
         if (status == "offer")
-            notice(L"对方请求传递文件或文字，请点击共享栏的“待接收”");
+            notice(L"对方请求传递文件或文字，请点击“待接收”");
         else if (status == "done")
             notice(L"传递完成");
         else if (status == "timeout")
@@ -297,8 +271,16 @@ void Window::event(const Json& j) {
 }
 
 void Window::update_viewer(bool new_grant) {
-    if (strip)
+    if (strip) {
+        const bool offer = runtime.transfer_label() == L"待接收";
+        if ((offer && !strip_offer) || strip_control != runtime.controlling) {
+            strip_down = StripAction::none;
+            fold_strip(false);
+        }
+        strip_offer = offer;
+        strip_control = runtime.controlling;
         InvalidateRect(strip, nullptr, FALSE);
+    }
     viewer.sync(runtime.controlling && runtime.direct(), runtime.locked,
                 runtime.call == CallState::recovering, runtime.route_label(), runtime.screen,
                 runtime.screen_count, runtime.transfer_label(),

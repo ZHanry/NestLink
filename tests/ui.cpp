@@ -51,7 +51,11 @@ struct ScreenTest {
         v.sync(false, false, false, L"直连失败", 0, 1, L"传递", "negotiating", "failed");
         draw("viewer-retry");
         string action;
-        v.input = [&](Json event) { action = str(event, "kind"); };
+        Json sent;
+        v.input = [&](Json event) {
+            action = str(event, "kind");
+            sent = std::move(event);
+        };
         auto click = [&](Box box) {
             const auto pos =
                 MAKELPARAM(int((box.x + box.w / 2) * dpi / 96), int((box.y + box.h / 2) * dpi / 96));
@@ -62,15 +66,49 @@ struct ScreenTest {
         check(action == "retry_direct", "retry in viewer");
         v.sync(true, false, false, L"直连 · 5 ms", 0, 2, L"传递");
         v.show(std::move(example));
+        v.connected = Clock::now() - 70s;
+        v.handle(WM_TIMER, 1, 0);
         draw("viewer-connected");
+        check(v.elapsed == 70 && v.header == MulDiv(38, dpi, 96), "single caption and timer");
+        auto hit = [&](Box box) {
+            POINT p{LONG((box.x + box.w / 2) * dpi / 96), LONG((box.y + box.h / 2) * dpi / 96)};
+            check(ClientToScreen(v.window, &p), "caption hit position");
+            return v.handle(WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y));
+        };
+        check(hit(v.tools.peer) == HTCAPTION && hit(v.tools.monitor) == HTCLIENT &&
+                  hit(v.tools.quality) == HTCLIENT && hit(v.tools.center) == HTCLIENT &&
+                  hit(v.tools.minimize) == HTMINBUTTON && hit(v.tools.maximize) == HTMAXBUTTON &&
+                  hit(v.tools.stop) == HTCLOSE && hit({250, 0, 10, 2}) == HTTOP,
+              "caption controls, drag region and resize edge");
         click(v.tools.monitor);
-        check(action == "select", "switch monitor click");
-        click(v.tools.transfer);
-        check(action == "share", "transfer click");
-        click(v.tools.rate);
-        check(action == "rate_menu", "video settings click");
+        check(action == "select" && number(sent, "screen") == 1, "switch monitor click");
+        auto menu = v.make_menu();
+        check(menu && GetMenuItemCount(GetSubMenu(menu, 1)) == int(video_bitrates.size()) &&
+                  GetMenuItemCount(GetSubMenu(menu, 2)) == int(video_rates.size()), "control center choices");
+        v.menu_choice(GetMenuItemID(menu, 3));
+        check(action == "share", "transfer menu");
+        v.menu_choice(GetMenuItemID(GetSubMenu(menu, 1), 0));
+        check(action == "video" && number(sent, "mbps") == 8 && number(sent, "fps") == v.fps, "quality");
+        v.menu_choice(GetMenuItemID(GetSubMenu(menu, 2), 0));
+        check(action == "video" && number(sent, "fps") == 30 && number(sent, "mbps") == v.mbps, "rate");
+        DestroyMenu(menu);
         click(v.tools.quality);
         check(action == "quality", "quality click");
+        v.handle(WM_ENTERMENULOOP, TRUE, 0);
+        action.clear();
+        auto picture_click = MAKELPARAM(w / 2, h / 2);
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, picture_click);
+        v.mouse(WM_LBUTTONUP, 0, picture_click);
+        v.handle(WM_EXITMENULOOP, TRUE, 0);
+        // Re-dispatch of the queued outside press can be delayed by a
+        // frame upload, so the decision must follow the original timestamp.
+        Sleep(300);
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, picture_click);
+        v.mouse(WM_LBUTTONUP, 0, picture_click);
+        check(action.empty() && !v.drag, "menu dismissal clicked the remote desktop");
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, picture_click);
+        v.mouse(WM_LBUTTONUP, 0, picture_click);
+        check(action == "button" && !flag(sent, "down"), "next remote click was swallowed");
         auto wheel = [&](int x, int y) {
             POINT at{x, y};
             check(ClientToScreen(v.window, &at), "wheel position");
@@ -105,6 +143,8 @@ struct ScreenTest {
         v.paint(dc);
         const auto area = v.content;
         draw("viewer-fullscreen");
+        check(hit(v.tools.peer) == HTCLIENT && v.tools.fullscreen.w && !v.tools.maximize.w,
+              "fullscreen must not drag or maximize a local window");
         v.auto_hide(start + 3s);
         v.paint(dc);
         check(!v.header && EqualRect(&v.content, &area) && !v.tools.stop.w, "fullscreen auto-hide");
@@ -130,44 +170,233 @@ struct ScreenTest {
         v.sync(false, false, false, L"直连 · 5 ms", 0, 2, L"传递", "", "direct", 144, 30);
         draw("viewer-narrow");
         auto check_status = [&] {
-            // Allow space for the access mode and a gap on either side.
-            check(v.tools.monitor.w && v.tools.rate.x >= v.tools.quality.right() + 14 + 42 + 8 &&
-                      v.tools.transfer.x > v.tools.rate.right(), "access mode hidden in narrow toolbar");
+            check(v.tools.monitor.w && v.tools.quality.x > v.tools.monitor.right() &&
+                      v.tools.status.w && v.tools.status.right() <= v.tools.center.x &&
+                      v.tools.center.right() <= v.tools.minimize.x, "compact caption overlap");
         };
         check_status();
         v.sync(true, false, false, L"直连 · 5 ms", 0, 2, L"剪贴板开", "", "direct", 144, 30);
         draw("viewer-sharing");
         check_status();
-        click(v.tools.rate);
-        check(action == "rate_menu", "narrow viewer quality menu");
+        for (auto label : {L"可粘贴", L"未同步", L"未粘贴", L"100%", L"等待接收"}) {
+            v.sync(true, false, false, L"直连", 0, 2, label);
+            for (int width = 544; width <= 960; ++width) {
+                auto bar = v.layout(float(width));
+                check(bar.transfer.w && bar.status.w && bar.transfer.x >= bar.status.right() &&
+                          bar.transfer.right() < bar.center.x, "narrow transfer status");
+            }
+        }
+        v.sync(true, false, false, L"直连", 0, 2, L"待接收");
+        draw("viewer-offer");
+        check(v.tools.transfer.w && v.tools.transfer.x >= v.tools.quality.right(), "offer action hidden");
         click(v.tools.transfer);
-        check(action == "share", "narrow viewer clipboard menu");
+        check(action == "share", "narrow viewer clipboard offer");
+        menu = v.make_menu();
+        auto old_share = GetMenuItemID(menu, 3);
+        DestroyMenu(menu);
         v.sync(false, true, false, L"直连", 0, 1, L"传递", "secure");
         v.paint(dc);
-        check(!v.tools.rate.w && !v.tools.transfer.w, "media controls on a protected desktop");
+        action.clear();
+        v.menu_choice(old_share);
+        v.menu_choice(60);
+        menu = v.make_menu();
+        check(action.empty() && !v.tools.transfer.w && !GetSubMenu(menu, 1) && !GetSubMenu(menu, 2),
+              "media controls on a protected desktop");
+        DestroyMenu(menu);
+        SetWindowPos(v.window, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        v.sync(true, true, false, L"直连 · 5 ms", 0, 1, L"传递", "lock_curtain");
+        draw("viewer-clock");
+        check(v.tools.signin.w > 0 && !v.may_type() && !v.media_available(), "clock prompt");
+        v.key('A' | ViewerKeys::down);
+        v.handle(WM_KEYDOWN, VK_SPACE, 1 << 30);
+        v.handle(WM_KEYUP, VK_SPACE, 0);
+        check(action.empty(), "typing while waiting activated sign-in");
+        click(v.tools.signin);
+        check(action == "showLogin" && sent.size() == 1, "clock action exposed raw input");
+        action.clear();
+        v.handle(WM_KEYDOWN, VK_SPACE, 0);
+        v.handle(WM_KEYUP, VK_SPACE, 0);
+        check(action == "showLogin", "clock prompt keyboard activation");
+        action.clear();
+        auto old_button = v.tools.signin;
+        v.sync(false, true, false, L"直连", 0, 1, L"传递", "lock_waiting", "direct", 60, 14, true);
+        v.paint(dc);
+        click(old_button);
+        check(!v.tools.signin.w && action.empty(), "stale prompt after revocation");
+        for (auto peer : {L"HL", L"张三的电脑", L"DESKTOP-OFFICE-LONG-LABEL", L"客户端开发工作站"}) {
+            v.name = peer;
+            for (auto state : {"", "console", "secure"}) {
+                bool normal = string_view(state).empty();
+                v.sync(true, string_view(state) == "secure", false, L"直连", 0, normal ? 16 : 1, L"传递", state);
+                for (int width = 544; width <= 2000; ++width) {
+                    auto bar = v.layout(float(width));
+                    check(bar.monitor.x >= bar.peer.right() && bar.quality.x >= bar.monitor.right() &&
+                              bar.status.w && bar.status.x >= bar.quality.right() &&
+                              bar.status.right() <= bar.center.x && bar.center.right() <= bar.minimize.x &&
+                              bar.stop.right() == width && (!normal || bar.quality.w >= 90),
+                          "responsive title bar");
+                }
+            }
+        }
         v.close();
         SelectObject(dc, previous);
         DeleteObject(dib);
         DeleteDC(dc);
     }
 
+    void caption_window() {
+        // Opening a real top-level viewer is restricted to the private
+        // preview desktop. Never take focus on the user's own desktop.
+        if (out.empty())
+            return;
+        Viewer v;
+        bool closed{};
+        int commands{};
+        v.open(L"NestLink", [&](Json event) {
+            if (str(event, "kind") != "reset")
+                ++commands;
+        }, [&] { closed = true; });
+        v.sync(false, false, false, L"直连", 0, 1, L"传递");
+        const auto window = v.owner();
+        check(window && !closed, "native viewer");
+        const auto dpi = GetDpiForWindow(window);
+        auto caption = [&](int code, Box box, bool cancel = false) {
+            POINT p{LONG((box.x + box.w / 2) * dpi / 96), LONG((box.y + box.h / 2) * dpi / 96)};
+            auto local = MAKELPARAM(p.x, p.y);
+            check(ClientToScreen(window, &p), "window coordinate");
+            auto screen = MAKELPARAM(p.x, p.y);
+            check(SendMessageW(window, WM_NCHITTEST, 0, screen) == code, "nonclient button hit");
+            SendMessageW(window, WM_NCLBUTTONDOWN, code, screen);
+            check(GetCapture() == window, "caption capture");
+            v.sync(false, false, false, L"直连 · 9 ms", 0, 1, L"传递");
+            check(GetCapture() == window, "view-only refresh cancelled caption click");
+            SendMessageW(window, WM_LBUTTONUP, 0, cancel ? MAKELPARAM(20, 150) : local);
+            check(GetCapture() != window && !commands, "caption click escaped");
+        };
+        RECT outer{}, client{};
+        auto bounds = [&] {
+            GetWindowRect(window, &outer);
+            GetClientRect(window, &client);
+            MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+        };
+        bounds();
+        check(outer.top == client.top && outer.left < client.left && outer.bottom > client.bottom,
+              "duplicate native caption or missing sizing frame");
+        auto initial = outer;
+        caption(HTCLOSE, v.tools.stop, true);
+        check(!closed, "drag-out closed viewer");
+        caption(HTMAXBUTTON, v.tools.maximize);
+        check(IsZoomed(window), "maximize caption");
+        MONITORINFO monitor{sizeof(monitor)};
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
+        bounds();
+        check(EqualRect(&client, &monitor.rcWork), "maximized viewer does not respect work area");
+        v.toggle();
+        bounds();
+        check(v.full && EqualRect(&client, &monitor.rcMonitor), "fullscreen sizing");
+        auto suggested = client;
+        InflateRect(&suggested, 160, 90);
+        SendMessageW(window, WM_DPICHANGED, MAKELONG(144, 144), reinterpret_cast<LPARAM>(&suggested));
+        bounds();
+        check(EqualRect(&client, &monitor.rcMonitor), "fullscreen DPI scaling");
+        SetWindowPos(window, nullptr, 0, 0, 910, 670, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SendMessageW(window, WM_DISPLAYCHANGE, 32, 0);
+        bounds();
+        check(EqualRect(&client, &monitor.rcMonitor), "fullscreen display change");
+        v.toggle();
+        check(!v.full && IsZoomed(window), "lost maximized position after fullscreen");
+        caption(HTMAXBUTTON, v.tools.maximize);
+        bounds();
+        check(!IsZoomed(window) && EqualRect(&outer, &initial), "restore caption");
+        caption(HTMINBUTTON, v.tools.minimize);
+        check(IsIconic(window), "minimize caption");
+        ShowWindow(window, SW_RESTORE);
+        caption(HTCLOSE, v.tools.stop);
+        check(closed, "close caption");
+        v.close();
+    }
+
     void sharing_bar() {
+        for (UINT dpi : {96u, 120u, 144u, 192u}) {
+            const RECT work{-1920, -100, 0, 940};
+            const RECT wide = Window::strip_bounds(work, dpi, false);
+            const RECT folded = Window::strip_bounds(work, dpi, true);
+            check(wide.right == work.right - MulDiv(12, dpi, 96) &&
+                      wide.bottom == work.bottom - MulDiv(12, dpi, 96) &&
+                      wide.left >= work.left && wide.right == folded.right && wide.top == folded.top &&
+                      folded.left > wide.left && folded.right - folded.left == MulDiv(144, dpi, 96),
+                  "work-area anchor or fold direction");
+        }
         const auto dpi = GetDpiForWindow(app.window);
         int w = MulDiv(610, dpi, 96), h = MulDiv(46, dpi, 96);
         HWND bar = CreateWindowExW(WS_EX_NOACTIVATE, L"NestLink.Sharing", L"Offline", WS_POPUP, 0, 0, w, h,
                                    nullptr, nullptr, GetModuleHandleW(nullptr), &app);
-        check(bar && !IsWindowVisible(bar), "hidden sharing toolbar");
+        check(bar && !IsWindowVisible(bar) && SendMessageW(bar, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE,
+              "hidden non-activating sharing toolbar");
+        app.strip = bar;
         app.runtime.call = CallState::hosting;
-        auto stop = MAKELPARAM(w - MulDiv(45, dpi, 96), h / 2);
+        app.runtime.peer = "Office-PC";
+        app.runtime.controlling = true;
+        app.strip_control = true;
+        app.place_strip(bar, dpi);
+        auto draw = [&](const char* name) {
+            RECT r{};
+            GetClientRect(bar, &r);
+            w = r.right;
+            h = r.bottom;
+            auto dc = CreateCompatibleDC(nullptr);
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = w;
+            info.bmiHeader.biHeight = -h;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            void* pixels{};
+            auto dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+            auto previous = SelectObject(dc, dib);
+            check(dc && dib && previous, "sharing surface");
+            app.paint_strip(dc, r, dpi);
+            GdiFlush();
+            preview(name, info, pixels);
+            SelectObject(dc, previous);
+            DeleteObject(dib);
+            DeleteDC(dc);
+        };
+        draw("sharing-open");
+        auto toggle = MAKELPARAM(w - MulDiv(21, dpi, 96), h / 2);
+        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, toggle);
+        SendMessageW(bar, WM_LBUTTONUP, 0, toggle);
+        check(!app.strip_folded, "non-local input folded a sharing notification");
+        auto stop = MAKELPARAM(w - MulDiv(72, dpi, 96), h / 2);
         SendMessageW(bar, WM_LBUTTONUP, 0, stop);
         check(app.runtime.call == CallState::hosting, "unrelated release ended session");
         SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, stop);
         SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(5, h / 2));
         check(app.runtime.call == CallState::hosting, "drag off ended session");
+        app.fold_strip(true);
+        draw("sharing-folded");
+        check(app.strip_folded && w == MulDiv(144, dpi, 96), "folded client width");
+        toggle = MAKELPARAM(w - MulDiv(21, dpi, 96), h / 2);
+        SendMessageW(bar, WM_MOUSEMOVE, 0, toggle);
+        check(app.strip_hover == Window::StripAction::fold, "folded chevron hit");
+        SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, toggle);
+        SendMessageW(bar, WM_LBUTTONUP, 0, toggle);
+        check(app.runtime.call == CallState::hosting && app.strip_folded, "hidden hit box");
+        app.update_viewer();
+        check(app.strip_folded, "status refresh unfolded the strip");
+        app.runtime.controlling = false;
+        app.update_viewer(true);
+        check(!app.strip_folded, "a permission change must reveal the host controls");
+        auto same_point = MAKELPARAM(MulDiv(610, dpi, 96) - MulDiv(21, dpi, 96), h / 2);
+        SendMessageW(bar, WM_MOUSEMOVE, 0, same_point);
+        check(app.strip_hover == Window::StripAction::fold, "expand changed the chevron hit target");
+        app.fold_strip(true);
+        SendMessageW(bar, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+        stop = MAKELPARAM(w - MulDiv(64, dpi, 96), h / 2);
         SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, stop);
         SendMessageW(bar, WM_LBUTTONUP, 0, stop);
-        check(app.runtime.call == CallState::idle, "sharing bar did not stop session");
-        DestroyWindow(bar);
+        check(app.runtime.call == CallState::idle, "folded sharing bar did not stop session");
+        app.show_strip(false);
     }
 
     void viewer_input() {
@@ -436,6 +665,7 @@ struct ScreenTest {
         render("remote", 1060, 664);
         check(app.max_scroll == 0, "three rows should fit");
         viewer_layout();
+        caption_window();
         runtime.call = CallState::viewing;
         runtime.peer_id = "pc2";
         render("remote-active", 772, 536);

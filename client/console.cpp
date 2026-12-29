@@ -31,11 +31,11 @@ Station local_station() {
 }
 
 namespace {
-bool on_logon_desktop(HDESK desk) {
+bool on_desktop(HDESK desk, const wchar_t* expected) {
     wchar_t name[64]{};
     DWORD size{};
     return desk && GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), &size) &&
-           !_wcsicmp(name, L"Winlogon");
+           !_wcsicmp(name, expected);
 }
 
 // UAC, secure attention and sign-in can all use the same desktop. Require the
@@ -61,18 +61,44 @@ LoginSurface sign_in_window(HWND window) {
 } // namespace
 
 LoginSurface login_identity() {
-    if (local_station() != Station::locked || !on_logon_desktop(GetThreadDesktop(GetCurrentThreadId())))
+    if (local_station() != Station::locked ||
+        !on_desktop(GetThreadDesktop(GetCurrentThreadId()), L"Winlogon"))
         return {"session"};
     auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     if (!desk)
         return {"unavailable"};
-    const bool active = on_logon_desktop(desk);
+    const bool active = on_desktop(desk, L"Winlogon");
     CloseDesktop(desk);
     if (!active)
         return {"desktop"};
     auto foreground = GetForegroundWindow();
     const auto surface = sign_in_window(foreground);
     return foreground == GetForegroundWindow() ? surface : LoginSurface{"foreground"};
+}
+
+bool default_input_desktop() {
+    auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desk)
+        return false;
+    const bool active = on_desktop(desk, L"Default");
+    CloseDesktop(desk);
+    return active;
+}
+
+// Windows 11 can put LockApp on Default while WTS is locked. Only the
+// original interactive client checks this. The worker stays on Winlogon.
+LoginSurface curtain_identity() {
+    const auto covered = [] { return local_station() == Station::locked && default_input_desktop(); };
+    if (!covered() || !on_desktop(GetThreadDesktop(GetCurrentThreadId()), L"Default"))
+        return {"session"};
+    const auto window = GetForegroundWindow();
+    auto owner = sign_in_window(window);
+    DWORD session{};
+    if (owner.kind != "curtain" || !owner.valid() || !ProcessIdToSessionId(owner.pid, &session) ||
+        session != WTSGetActiveConsoleSessionId())
+        return {"other"};
+    owner.window = window;
+    return covered() && window == GetForegroundWindow() ? owner : LoginSurface{"foreground"};
 }
 
 ConsolePermit::ConsolePermit(std::shared_ptr<ConsoleApproval> previous) {
@@ -148,6 +174,13 @@ bool ConsoleView::capture(Picture& picture, int limit, bool force, bool cursor) 
     check(local_station() == Station::locked, "console station");
     const auto current = stage.load();
     if (current == ConsoleStage::probing) {
+        // Win+L can leave LockApp on the locked user desktop for minutes.
+        // No worker is needed there. Let Runtime present its one-shot
+        // action without depending on an inactive Winlogon desktop.
+        if (!data.pipe && default_input_desktop()) {
+            last_probe = "desktop";
+            return false;
+        }
         if (!data.pipe)
             connect();
         check(data.send(R"({"kind":"probe"})", cancel.value), "console probe request");

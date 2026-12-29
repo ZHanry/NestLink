@@ -292,6 +292,24 @@ def browser(ws):
             assert tab.evaluate("inputSequence") == 0
 
         waiting_for_logon(1)
+        ticket = secrets.token_hex(16)
+        channel.send(dict(kind="curtain", ticket=ticket))
+        reveal = tab.get_by_role("button", name="显示 Windows 登录界面")
+        reveal.wait_for()
+        assert tab.evaluate("locked && !inputGrant && !firstFrame")
+        assert tab.locator("#transfer").is_disabled() and tab.locator("#monitor").is_hidden()
+        tab.keyboard.press("a")
+        assert tab.evaluate("inputSequence") == 0
+        reveal.evaluate("b => b.click()")
+        assert reveal.is_visible()
+        channel.send(dict(kind="curtain", ticket=""))
+        reveal.wait_for(state="detached")
+        ticket = secrets.token_hex(16)
+        channel.send(dict(kind="curtain", ticket=ticket))
+        reveal.click()
+        assert channel.event("showLogin") == {"kind": "showLogin", "ticket": ticket}
+        reveal.wait_for(state="detached")
+        waiting_for_logon(1)
         initial_grant = secrets.token_hex(8)
         channel.send(dict(kind="rights", control=True, locked=False, desktop="console", grant=initial_grant))
         # Synthetic 640x360 HEVC Main IDR from the Windows encoder. No browser encoder required.

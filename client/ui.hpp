@@ -43,8 +43,13 @@ class Window {
     unsigned timer_ms{500};
     bool show_diagnostics{};
     int visitor_down{}, history_offset{};
-    enum class StripAction { none, finish, permission, share, quality };
-    StripAction strip_down{};
+    enum class StripAction { none, fold, finish, permission, share, quality };
+    StripAction strip_down{}, strip_hover{};
+    bool strip_folded{}, strip_offer{}, strip_control{};
+    static RECT strip_bounds(RECT work, UINT dpi, bool folded);
+    void place_strip(HWND wnd, UINT dpi);
+    void fold_strip(bool folded);
+    void paint_strip(HDC dc, RECT bounds, UINT dpi);
     Json history = Json::array();
     bool history_more{};
     Clock::time_point visitor_deadline{};

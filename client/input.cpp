@@ -1,4 +1,5 @@
 #include "media.hpp"
+#include "curtain.hpp"
 
 namespace nl::win {
 namespace {
@@ -17,6 +18,23 @@ INPUT key_input(WORD key, bool down, bool extended = false) {
     return item;
 }
 } // namespace
+
+bool CurtainDesk::idle() {
+    for (int key : {VK_SPACE, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
+        if (GetAsyncKeyState(key) & 0x8000)
+            return false;
+    return true;
+}
+
+unsigned CurtainDesk::press() {
+    INPUT pair[]{key_input(VK_SPACE, true, false), key_input(VK_SPACE, false, false)};
+    return SendInput(2, pair, sizeof(INPUT));
+}
+
+bool CurtainDesk::lift() {
+    auto up = key_input(VK_SPACE, false, false);
+    return SendInput(1, &up, sizeof(up)) == 1;
+}
 
 bool Control::allowed() const {
     return console ? expected.valid() && login_identity() == expected : accessible_desktop();

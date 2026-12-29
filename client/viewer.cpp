@@ -31,22 +31,35 @@ void Viewer::open(const wstring& peer, std::function<void(Json)> send, std::func
     // Let the remote user's IME compose the forwarded physical keys. Do
     // not change the input method of any other local window.
     ImmAssociateContextEx(handle, nullptr, 0);
+    SetWindowPos(handle, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(handle, SW_SHOWNORMAL);
     SetForegroundWindow(handle);
 }
 
 void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
-                  const wstring& transfer, const string& state, const string& stage, int target_fps, int target_mbps,
-                  bool new_grant) {
+                  const wstring& transfer, const string& state, const string& stage, int target_fps,
+                  int target_mbps, bool new_grant) {
     // A refreshed grant can keep the same visible access mode. Never
     // assign its credentials to key messages from the previous grant.
     if (new_grant)
         keys.stop();
     const bool switched = desktop != state;
+    if (switched || new_grant) {
+        curtain_key = 0;
+        if (pressed == Tool::signin) {
+            pressed = Tool::none;
+            tool_down = false;
+            if (window && GetCapture() == window)
+                ReleaseCapture();
+        }
+    }
     if (switched)
         picture = {};
     desktop = state;
     phase = stage;
+    if (phase == "direct" && connected == Clock::time_point{})
+        connected = Clock::now();
     share = transfer;
     control = operate;
     locked = hidden;
@@ -58,11 +71,14 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     if (locked || recovering || monitor != selected)
         picture = {};
     if (switched || !control || locked || recovering || monitor != selected) {
-        pending_move = drag = false;
+        const bool remote_drag = std::exchange(drag, false);
+        pending_move = false;
         shape = 0;
         next_move = {};
         last_x = last_y = -1;
-        if (window && GetCapture() == window)
+        // Windows also captures this HWND for caption clicks, moves and
+        // resizing. A view-only status refresh must not cancel those.
+        if (remote_drag && window && GetCapture() == window)
             ReleaseCapture();
     }
     monitor = selected;
@@ -89,6 +105,8 @@ void Viewer::show(Picture&& p) {
 void Viewer::close() {
     keys.stop();
     local_menus = 0;
+    menu_closed.reset();
+    curtain_key = 0;
     key_error = false;
     canvas.reset_target();
     if (window)
@@ -96,9 +114,10 @@ void Viewer::close() {
     window = nullptr;
     picture = {};
     full = drag = pending_move = false;
-    hide_bar = over_bar = tool_down = stop_pressed = full_tip = false;
-    hovered = Tool::none;
-    edge_since = hide_after = {};
+    hide_bar = over_bar = tool_down = full_tip = false;
+    hovered = pressed = Tool::none;
+    edge_since = hide_after = connected = {};
+    elapsed = header = 0;
     tools = {};
     shape = 0;
     painted_cursor = false;
@@ -114,15 +133,17 @@ void Viewer::toggle() {
         MONITORINFO info{sizeof(info)};
         GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info);
         auto r = info.rcMonitor;
+        full = true;
         SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
     } else {
+        full = false;
         SetWindowLongPtrW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
         SetWindowPlacement(window, &restore);
         SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE);
     }
-    full = !full;
     full_tip = full;
+    hovered = pressed = Tool::none;
     hide_bar = over_bar = false;
     edge_since = {};
     hide_after = Clock::now() + 2s;
@@ -137,7 +158,7 @@ void Viewer::paint(HDC dc) {
     // Full-screen controls float above the image. Revealing them must not
     // rescale the picture or change the mapping of remote coordinates.
     const auto old_header = header;
-    header = full && hide_bar && picture.width ? 0 : MulDiv(48, dpi, 96);
+    header = full && hide_bar && picture.width ? 0 : MulDiv(caption_height, dpi, 96);
     const int inset = full ? 0 : header;
     int w = bounds.right, h = bounds.bottom - inset;
     if (w <= 0 || h <= 0)
@@ -185,7 +206,7 @@ void Viewer::paint(HDC dc) {
     }
     RECT bar{0, 0, w, picture.width ? header : bounds.bottom};
     float width = w / scale;
-    tools = {};
+    tools = header ? layout(width) : Toolbar{};
     if (!gpu && bar.bottom)
         canvas.begin(dc, bar, static_cast<float>(dpi));
     if (!picture.width && phase == "failed" && !recovering) {
@@ -197,6 +218,18 @@ void Viewer::paint(HDC dc) {
         tools.retry = {width / 2 - 70, cy + 35, 140, 40};
         canvas.rect(tools.retry, hovered == Tool::retry ? purple_dark : purple, 9);
         canvas.text(tools.retry, L"重新连接", 14, white, true, Align::center);
+    } else if (!picture.width && curtain()) {
+        // This is local UI. Nothing on the locked user's desktop is mirrored.
+        const float cy = (bounds.bottom + header) / (2 * scale);
+        canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
+        canvas.circle(width / 2, cy - 70, 25, 0x322b51);
+        canvas.icon(Icon::lock, width / 2 - 12, cy - 82, 24, 0xc6b7ff);
+        canvas.text({0, cy - 36, width, 30}, L"对方电脑已锁屏", 19, white, true, Align::center);
+        canvas.text({10, cy - 2, width - 20, 26}, L"点击下方按钮或按空格键，然后按 Windows 提示验证身份。",
+                    13, 0xc4c6da, false, Align::center);
+        tools.signin = {width / 2 - 104, cy + 43, 208, 42};
+        canvas.rect(tools.signin, hovered == Tool::signin ? purple_dark : purple, 8);
+        canvas.text(tools.signin, L"显示 Windows 登录界面", 14, white, true, Align::center);
     } else if (!picture.width) {
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
         canvas.text({0, 0, width, bounds.bottom / scale},
@@ -231,99 +264,9 @@ void Viewer::paint(HDC dc) {
     }
 }
 
-Viewer::Tool Viewer::Toolbar::at(float x, float y) const {
-    if (quality.contains(x, y))
-        return Tool::quality;
-    if (rate.contains(x, y))
-        return Tool::rate;
-    if (transfer.contains(x, y))
-        return Tool::transfer;
-    if (monitor.contains(x, y))
-        return Tool::monitor;
-    if (fullscreen.contains(x, y))
-        return Tool::fullscreen;
-    if (stop.contains(x, y))
-        return Tool::stop;
-    if (retry.contains(x, y))
-        return Tool::retry;
-    return Tool::none;
-}
-
-void Viewer::draw_toolbar(float width) {
-    const bool narrow = width < 800.f;
-    const bool compact = width < 625.f;
-    float right = width - 12;
-    auto take = [&](float w) {
-        Box b{right - w, 8, w, 32};
-        right = b.x - 8;
-        return b;
-    };
-    auto paint = [&](Box b, Tool tool, wstring_view text, Color fill = 0x403e58) {
-        canvas.rect(b, hovered == tool ? tool == Tool::stop ? 0xa22c45 : 0x565372 : fill, 7);
-        if (!text.empty())
-            canvas.text(b, text, 13, white, true, Align::center);
-    };
-    canvas.rect({0, 0, width, 48}, 0x25263b);
-    const bool failed = phase == "failed" || phase == "disabled";
-    const auto dot = failed ? 0xff8695 : recovering || phase != "direct" ? 0xf1bf69 : 0x64dbb6;
-    canvas.circle(18, 24, 4, dot);
-    tools.quality = {32, 8, compact ? 102.f : 132.f, 32};
-    const float state_left = tools.quality.right() + 14;
-    paint(tools.quality, Tool::quality, L"");
-    if (!compact)
-        canvas.icon(Icon::network, 42, 17, 14, dot);
-    canvas.text({compact ? 34.f : 60.f, 8, 99, 32}, route, 13, white, true, Align::center);
-    tools.stop = take(86);
-    paint(tools.stop, Tool::stop, L"结束远控", 0xbc3e55);
-    tools.fullscreen = take(narrow ? 36.f : full ? 104.f : 78.f);
-    paint(tools.fullscreen, Tool::fullscreen, L"");
-    canvas.icon(full ? Icon::shrink : Icon::full, tools.fullscreen.x + 10, 16, 16, white);
-    if (!narrow)
-        canvas.text({tools.fullscreen.x + 34, 8, tools.fullscreen.w - 40, 32}, full ? L"退出全屏" : L"全屏",
-                    13, white, true);
-    if (displays > 1) {
-        tools.monitor = take(narrow ? 58.f : 88.f);
-        paint(tools.monitor, Tool::monitor,
-              (narrow ? L"" : L"屏幕 ") + std::to_wstring(monitor + 1) + L"/" + std::to_wstring(displays));
-    }
-    if (desktop != "console" && desktop != "negotiating" && !locked && !recovering) {
-        tools.transfer = take(compact ? 62.f : 80.f);
-        paint(tools.transfer, Tool::transfer, share == L"传递" ? L"传输" : share,
-              share == L"待接收" ? purple : 0x403e58);
-        const float rate_width = narrow ? 113.f : 145.f;
-        const bool short_label = right - rate_width - 8 < state_left + 42;
-        tools.rate = take(short_label ? 62.f : rate_width);
-        const auto rate = std::to_wstring(fps) + L" FPS";
-        paint(tools.rate, Tool::rate, short_label ? rate : video_tier(mbps) + L" · " + rate +
-                                                               (narrow ? L"" : L"  ▾"));
-    }
-    const auto state = wstring(desktop == "negotiating" ? L"未连接"
-                               : desktop == "console"   ? L"Windows 登录"
-                               : control                ? L"可操作"
-                                                        : L"仅查看");
-    const float remaining = right - state_left;
-    if (remaining >= 42) {
-        auto caption = state;
-        if (key_error && remaining >= 205)
-            caption += L"   系统快捷键由本机处理";
-        else if (keys.active() && remaining >= 330 && full_tip)
-            caption += L"   顶部中央唤出工具栏，Ctrl+Alt+Home 返回本机";
-        else if (keys.active() && remaining >= 225)
-            caption += L"   Ctrl+Alt+Home 返回本机";
-        else if (keys.active() && remaining >= 156)
-            caption += L"   Ctrl+Alt+Home";
-        else if (full_tip && remaining >= 278 && !may_type())
-            caption += L"   顶部中央唤出工具栏，F11 退出全屏";
-        else if (full_tip && remaining >= 154 && !may_type())
-            caption += L"   F11 退出全屏";
-        else if (remaining > 148)
-            caption += L"   " + name;
-        canvas.text({state_left, 0, remaining, 48}, caption, 13, white, true);
-    }
-}
-
 void Viewer::auto_hide(Clock::time_point now) {
-    if (!full || drag || tool_down || !picture.width || recovering || locked || share == L"待接收")
+    if (!full || drag || tool_down || local_menus || !picture.width || recovering || locked ||
+        share == L"待接收")
         return;
     if (hide_bar && edge_since != Clock::time_point{} && now - edge_since >= 300ms) {
         hide_bar = false;
@@ -341,6 +284,8 @@ void Viewer::auto_hide(Clock::time_point now) {
 }
 
 HCURSOR Viewer::pointer_icon(POINT point) const {
+    if (hovered == Tool::signin && curtain())
+        return LoadCursorW(nullptr, IDC_HAND);
     if (point.y < header)
         return LoadCursorW(nullptr, hovered != Tool::none && !drag ? IDC_HAND : IDC_ARROW);
     if (locked || recovering || !picture.width || !PtInRect(&content, point))
@@ -390,6 +335,7 @@ void Viewer::update_keys() {
 void Viewer::local_menu(bool enter) {
     if (enter) {
         const bool reset = may_type();
+        pending_move = false;
         ++local_menus;
         keys.stop();
         if (reset)
@@ -420,8 +366,7 @@ void Viewer::shortcut(WPARAM generation, LPARAM data) {
     // clicks and pre-focus modifier releases before the new shortcut.
     const DWORD when = DWORD(uint64_t(data) >> 32);
     MSG next{};
-    while (keys.accepts(generation) &&
-           PeekMessageW(&next, window, 0, 0, PM_NOREMOVE | PM_QS_INPUT) &&
+    while (keys.accepts(generation) && PeekMessageW(&next, window, 0, 0, PM_NOREMOVE | PM_QS_INPUT) &&
            next.message != WM_QUIT && LONG(when - next.time) > 0 &&
            PeekMessageW(&next, window, 0, 0, PM_REMOVE | PM_QS_INPUT)) {
         DispatchMessageW(&next);
@@ -435,6 +380,15 @@ void Viewer::shortcut(WPARAM generation, LPARAM data) {
 }
 
 void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
+    if (local_menus)
+        return;
+    // TrackPopupMenu may leave the outside press queued for this window.
+    // Only clicks that started after the menu closed belong to the viewer.
+    if (menu_closed && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN)) {
+        const DWORD cutoff = *std::exchange(menu_closed, std::nullopt);
+        if (LONG(DWORD(GetMessageTime()) - cutoff) <= 0)
+            return;
+    }
     POINT position{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     // Wheel coordinates are in screen space, including on a secondary monitor.
     if (msg == WM_MOUSEWHEEL && window && !ScreenToClient(window, &position))
@@ -443,8 +397,8 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
     const float scale = window ? GetDpiForWindow(window) / 96.f : 1.f;
     const auto tool = tools.at(x / scale, y / scale);
     if (msg == WM_MOUSEMOVE && !drag && window) {
-        if (!(wp & MK_LBUTTON))
-            tool_down = stop_pressed = false;
+        if (!(wp & MK_LBUTTON) && GetCapture() != window)
+            tool_down = false;
         RECT client{};
         // Keep the top corners available for remote menus and window buttons.
         if (full && hide_bar && y >= 0 && y < 2 && !(wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) &&
@@ -470,40 +424,21 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
         }
     }
     if (msg == WM_LBUTTONUP && std::exchange(tool_down, false)) {
-        if (std::exchange(stop_pressed, false) && tool == Tool::stop && end)
-            end();
+        const auto down = std::exchange(pressed, Tool::none);
+        if (window && GetCapture() == window)
+            ReleaseCapture();
+        if (tool != Tool::none && down == tool)
+            activate(tool);
         return;
     }
-    if (msg == WM_LBUTTONDOWN)
-        tool_down = stop_pressed = false;
-    if ((y < header || tool == Tool::retry) && !drag) {
+    if ((y < header || tool == Tool::retry || tool == Tool::signin) && !drag) {
         if (msg == WM_LBUTTONDOWN) {
             pending_move = false;
             edge_since = {};
             tool_down = true;
-            stop_pressed = tool == Tool::stop;
-            if (tool == Tool::fullscreen)
-                toggle();
-            else if (input && !recovering) {
-                // TrackPopupMenu with TPM_NONOTIFY keeps our focus and may
-                // not deliver WM_ENTERMENULOOP. Give the whole dialog to Windows.
-                const bool local = tool == Tool::rate || tool == Tool::transfer || tool == Tool::quality;
-                if (local)
-                    local_menu(true);
-                if (tool == Tool::quality)
-                    input({{"kind", "quality"}});
-                else if (tool == Tool::rate && !locked && desktop.empty())
-                    input({{"kind", "rate_menu"}});
-                else if (tool == Tool::retry && phase == "failed")
-                    input({{"kind", "retry_direct"}});
-                else if (tool == Tool::transfer && desktop != "console" && desktop != "negotiating" &&
-                         !locked)
-                    input({{"kind", "share"}});
-                else if (tool == Tool::monitor && displays > 1)
-                    input({{"kind", "select"}, {"screen", (monitor + 1) % displays}});
-                if (local)
-                    local_menu(false);
-            }
+            pressed = tool;
+            if (window)
+                SetCapture(window);
         }
         return;
     }
@@ -572,6 +507,46 @@ LRESULT CALLBACK Viewer::procedure(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_NCCALCSIZE: {
+            if (full)
+                break;
+            // Keep Windows' side and bottom sizing frame. Reclaim only the
+            // caption, leaving the same off-screen inset on all sides when
+            // maximized. rgrc[0] is also the first member of NCCALCSIZE_PARAMS.
+            auto area = reinterpret_cast<RECT*>(lp);
+            const auto outer = *area;
+            DefWindowProcW(window, msg, wp, lp);
+            area->top = outer.top + (IsZoomed(window) ? outer.bottom - area->bottom : 0);
+            return 0;
+        }
+        case WM_NCACTIVATE:
+            return DefWindowProcW(window, msg, wp, -1);
+        case WM_NCHITTEST:
+            return hit_test({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        case WM_NCMOUSEMOVE: {
+            auto tool = wp == HTMINBUTTON   ? Tool::minimize
+                        : wp == HTMAXBUTTON ? Tool::maximize
+                        : wp == HTCLOSE     ? Tool::stop
+                                            : Tool::none;
+            if (!drag && tool != hovered) {
+                hovered = tool;
+                TRACKMOUSEEVENT track{sizeof(track), TME_NONCLIENT | TME_LEAVE, window, 0};
+                TrackMouseEvent(&track);
+                InvalidateRect(window, nullptr, FALSE);
+            }
+            break;
+        }
+        case WM_NCLBUTTONDOWN:
+        case WM_NCLBUTTONDBLCLK:
+        case WM_NCLBUTTONUP:
+            if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE) {
+                POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                if (!full && !drag && ScreenToClient(window, &p))
+                    mouse(msg == WM_NCLBUTTONUP ? WM_LBUTTONUP : WM_LBUTTONDOWN,
+                          msg == WM_NCLBUTTONUP ? 0 : MK_LBUTTON, MAKELPARAM(p.x, p.y));
+                return 0;
+            }
+            break;
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT && set_pointer())
                 return TRUE;
@@ -586,6 +561,11 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_SIZE:
+            if (wp != SIZE_MINIMIZED) {
+                auto dpi = GetDpiForWindow(window);
+                header = full && hide_bar && picture.width ? 0 : MulDiv(caption_height, dpi, 96);
+                tools = header ? layout(LOWORD(lp) * 96.f / dpi) : Toolbar{};
+            }
             update_keys();
             InvalidateRect(window, nullptr, FALSE);
             return 0;
@@ -599,21 +579,27 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             local_menu(true);
             break;
         case WM_EXITMENULOOP:
+            menu_closed = GetTickCount();
+            [[fallthrough]];
         case WM_EXITSIZEMOVE:
             local_menu(false);
             break;
         case ViewerKeys::message:
             shortcut(wp, lp);
             return 0;
+        case WM_NCMOUSELEAVE:
         case WM_MOUSELEAVE:
             hovered = Tool::none;
             over_bar = false;
-            tool_down = stop_pressed = false;
+            if (GetCapture() != window) {
+                tool_down = false;
+                pressed = Tool::none;
+            }
             edge_since = {};
             hide_after = Clock::now() + 800ms;
             InvalidateRect(window, nullptr, FALSE);
             return 0;
-        case WM_TIMER:
+        case WM_TIMER: {
             if (keys.unavailable()) {
                 keys.stop();
                 key_error = true;
@@ -625,8 +611,20 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             // corresponding focus notification, without another SETFOCUS.
             update_keys();
             flush_move();
-            auto_hide(Clock::now());
+            auto now = Clock::now();
+            auto_hide(now);
+            if (connected != Clock::time_point{}) {
+                const int seconds =
+                    int(std::chrono::duration_cast<std::chrono::seconds>(now - connected).count());
+                if (seconds != std::exchange(elapsed, seconds) && header && window && !IsIconic(window)) {
+                    RECT area{};
+                    GetClientRect(window, &area);
+                    area.bottom = header;
+                    InvalidateRect(window, &area, FALSE);
+                }
+            }
             return 0;
+        }
         case WM_GETMINMAXINFO:
             reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {MulDiv(565, GetDpiForWindow(window), 96),
                                                                  MulDiv(320, GetDpiForWindow(window), 96)};
@@ -634,18 +632,25 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CLOSE:
             end();
             return 0;
+        case WM_CANCELMODE:
+            if (tool_down && GetCapture() == window)
+                ReleaseCapture();
+            break;
         case WM_CAPTURECHANGED:
-            tool_down = stop_pressed = false;
+            tool_down = false;
+            pressed = Tool::none;
             if (!drag)
                 return 0;
             [[fallthrough]];
         case WM_KILLFOCUS:
+            curtain_key = 0;
             if (msg == WM_KILLFOCUS) {
                 keys.stop();
                 if (window)
                     InvalidateRect(window, nullptr, FALSE);
             }
-            tool_down = stop_pressed = false;
+            tool_down = false;
+            pressed = Tool::none;
             over_bar = false;
             hovered = Tool::none;
             edge_since = {};
@@ -678,6 +683,14 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP: {
             bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            if (curtain() && !local_menus && (wp == VK_SPACE || wp == VK_RETURN) &&
+                (msg == WM_KEYDOWN || msg == WM_KEYUP)) {
+                if (down && !(lp & (1 << 30)))
+                    curtain_key = wp;
+                else if (!down && std::exchange(curtain_key, WPARAM{}) == wp)
+                    activate(Tool::signin);
+                return 0;
+            }
             const bool local = !may_type() || !desktop.empty();
             if (local && wp == VK_F11) {
                 if (down && !(lp & (1 << 30)))
@@ -695,10 +708,21 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 (paste ? ViewerKeys::paste : 0) | (lp & (1 << 30) ? ViewerKeys::repeat : 0));
             return 0;
         }
+        case WM_DISPLAYCHANGE:
         case WM_DPICHANGED: {
-            auto r = reinterpret_cast<RECT*>(lp);
-            SetWindowPos(window, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
-                         SWP_NOZORDER);
+            RECT r{};
+            if (full) {
+                MONITORINFO info{sizeof(info)};
+                if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info))
+                    break;
+                r = info.rcMonitor;
+            } else if (msg == WM_DPICHANGED)
+                r = *reinterpret_cast<RECT*>(lp);
+            else
+                break;
+            SetWindowPos(window, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            InvalidateRect(window, nullptr, FALSE);
             return 0;
         }
     }

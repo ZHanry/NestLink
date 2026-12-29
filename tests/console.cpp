@@ -17,7 +17,7 @@ struct ScriptedDesk final : SignInDesk {
     LoginSurface now{"curtain", 10};
     std::function<void()> capturing; // One shot, runs inside capture.
     std::vector<string> actions;
-    bool held{}, releasable = true;
+    bool held{}, releasable = true, accepts = true;
 
     LoginSurface surface() override { return now; }
 
@@ -30,6 +30,8 @@ struct ScriptedDesk final : SignInDesk {
 
     bool apply(const Json& event, const LoginSurface& target) override {
         check(target.valid() && target == now, "stale input reached another surface");
+        if (!accepts)
+            return false;
         held = flag(event, "down");
         actions.push_back(string(now.kind) + ":" + string(str(event, "kind")));
         return true;
@@ -126,6 +128,21 @@ void sign_in_transitions() {
         session.handle(click);
         const Actions expected{"logon:button"};
         check(desk.actions == expected, "input on the bound surface");
+    }
+    {
+        // Windows can refuse input after the helper verified the foreground.
+        ScriptedDesk desk;
+        desk.now = logon;
+        SignInSession session(desk);
+        reply(session, probe, "logon", "refusal probe");
+        prime(session, "refusal frame");
+        desk.accepts = false;
+        session.handle(press);
+        desk.accepts = true;
+        session.handle(lift);
+        session.handle(click);
+        check(desk.actions.empty(), "input after a refused event");
+        reply(session, frame, "wait", "refusal kept the old grant");
     }
     const std::vector<std::pair<LoginSurface, LoginSurface>> changes{{curtain, logon},
                                                                      {logon, curtain},
@@ -365,6 +382,8 @@ int hosted_console(int argc, wchar_t** argv) {
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        // Match the DPI context used by the installed client and helper.
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if (argc > 1)
             return hosted_console(argc, argv);
         for (auto state : {Station::normal, Station::locked, Station::offline})

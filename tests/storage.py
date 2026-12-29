@@ -48,7 +48,7 @@ async def enroll(password):
     for invalid in (form, dict(form, publicKey=public), dict(form, deviceKey=proof), {**device, "web": True}):
         code, body = t.request("/api/v1/login", invalid)
         assert code == 400 and json.loads(body)["error"] == "identity"
-    for wrong in ("1.1.0", "other", t.VERSION + " "):
+    for wrong in ("1.2.0", "1.1.0", "other", t.VERSION + " "):
         code, body = t.request("/api/v1/login", {**device, "version": wrong})
         assert code == 400 and json.loads(body)["error"] == "version"
     code, body = t.request("/api/v1/login", device)

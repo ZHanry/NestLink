@@ -111,9 +111,28 @@ function cover(message) {
   firstFrame = false;
   showFrameCursor(false);
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
+  const refocus = $("cover").contains(document.activeElement);
   $("cover").textContent = message;
   $("cover").hidden = false;
   $("frame-status").textContent = "";
+  if (refocus) screenCanvas.focus({preventScroll: true});
+}
+
+// The clock runs on the user's desktop on some Windows versions. Never
+// expose that desktop, or give the browser a general input grant to it.
+function signInPrompt(current, ticket) {
+  cover("对方电脑已锁屏");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "primary";
+  button.textContent = "显示 Windows 登录界面";
+  button.addEventListener("click", event => {
+    if (!event.isTrusted || !button.isConnected || current !== channel || !current.direct || recovering ||
+        !control || !locked || desktopState !== "locked" || inputGrant || !session) return;
+    current.tell({kind:"showLogin", ticket});
+    cover("正在等待 Windows 登录界面…");
+  });
+  $("cover").append(button);
 }
 
 function access() {
@@ -233,6 +252,14 @@ async function remoteData(current, data) {
   if (data[0] === 66) { receiveBlock(data); return; }
   if (data[0] === 74) {
     const j = JSON.parse(decode.decode(data.subarray(1)));
+    if (j.kind === "curtain") {
+      if (!locked || !control || desktopState !== "locked" || inputGrant ||
+          host?.temporary !== false || host.user !== state.user) return;
+      if (j.ticket === "") cover("正在等待 Windows 登录界面…");
+      else if (typeof j.ticket === "string" && /^[a-f0-9]{32}$/.test(j.ticket))
+        signInPrompt(current, j.ticket);
+      return;
+    }
     if (["offer","accept","cancel","receipt"].includes(j.kind)) return transferEvent(j);
     if (j.kind === "rights") {
       current.observedIp = displayIp(j.peerIp);
@@ -241,7 +268,7 @@ async function remoteData(current, data) {
       locked = j.locked === true;
       cancelAnimationFrame(moveHandle);
       moveHandle = inputSequence = 0;
-      inputGrant = j.grant || "";
+      inputGrant = locked || !control ? "" : j.grant || "";
       if (!locked && control && !/^[a-f0-9]{16}$/.test(inputGrant)) throw new Error("identity");
       const next = typeof j.desktop === "string" ? j.desktop : "";
       if (next === "console" && (!control || locked || host?.temporary !== false || host.user !== state.user))
@@ -271,7 +298,7 @@ async function remoteData(current, data) {
         "对方电脑已锁屏，解锁后自动继续");
       access();
     }
-    if (j.kind === "display" && Number.isInteger(j.count) && j.count > 0 && j.count <= 16 &&
+    if (j.kind === "display" && !locked && Number.isInteger(j.count) && j.count > 0 && j.count <= 16 &&
         Number.isInteger(j.screen) && j.screen >= 0 && j.screen < j.count) {
       screens = j.count;
       // A new video path can deliver the IDR ahead of the display message.

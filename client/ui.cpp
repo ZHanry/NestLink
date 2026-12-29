@@ -20,9 +20,11 @@ HWND Window::create(HINSTANCE app, bool preview) {
     wc.lpszClassName = window_class;
     RegisterClassExW(&wc);
     wc.lpszClassName = L"NestLink.Sharing";
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = strip_proc;
     RegisterClassExW(&wc);
     wc.lpszClassName = L"NestLink.Visitor";
+    wc.style = 0;
     wc.lpfnWndProc = visitor_proc;
     RegisterClassExW(&wc);
     RECT work{};
@@ -144,112 +146,6 @@ void Window::tray_menu() {
         PostMessageW(window, WM_CLOSE, 0, 0);
     }
     invalidate();
-}
-
-void Window::show_strip(bool on) {
-    strip_down = StripAction::none;
-    if (strip) {
-        DestroyWindow(strip);
-        strip = nullptr;
-    }
-    if (!on || testing)
-        return;
-    auto dpi = GetDpiForSystem();
-    int w = std::min(GetSystemMetrics(SM_CXSCREEN), MulDiv(610, dpi, 96)), h = MulDiv(46, dpi, 96);
-    strip =
-        CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"NestLink.Sharing",
-                        L"NestLink 正在共享屏幕", WS_POPUP | WS_VISIBLE,
-                        (GetSystemMetrics(SM_CXSCREEN) - w) / 2, 0, w, h, nullptr, nullptr, instance, this);
-    if (!strip)
-        PostMessageW(window, WM_APP + 23, 0, 0);
-}
-
-LRESULT CALLBACK Window::strip_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
-    auto self = reinterpret_cast<Window*>(GetWindowLongPtrW(wnd, GWLP_USERDATA));
-    if (msg == WM_NCCREATE) {
-        self = static_cast<Window*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
-        SetWindowLongPtrW(wnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-    }
-    if (self) {
-        RECT r{};
-        GetClientRect(wnd, &r);
-        const float dpi = static_cast<float>(GetDpiForWindow(wnd));
-        const float w = r.right * 96 / dpi;
-        const Box finish{w - 94, 7, 86, 32}, permission{w - 194, 7, 92, 32}, share{w - 274, 7, 72, 32};
-        const auto quality = w < 540 ? Box{w - 318, 7, 36, 32} : Box{w - 410, 7, 128, 32};
-        if (msg == WM_CLOSE) {
-            self->runtime.end();
-            return 0;
-        }
-        if (msg == WM_CANCELMODE || msg == WM_CAPTURECHANGED)
-            self->strip_down = StripAction::none;
-        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {
-            const float x = GET_X_LPARAM(lp) * 96 / dpi, y = GET_Y_LPARAM(lp) * 96 / dpi;
-            const auto hit = finish.contains(x, y)       ? StripAction::finish
-                             : permission.contains(x, y) ? StripAction::permission
-                             : share.contains(x, y)      ? StripAction::share
-                             : quality.contains(x, y)    ? StripAction::quality
-                                                         : StripAction::none;
-            if (msg == WM_LBUTTONDOWN) {
-                self->strip_down = hit == StripAction::finish || local_input() ? hit : StripAction::none;
-                if (self->strip_down != StripAction::none)
-                    SetCapture(wnd);
-                return 0;
-            }
-            const auto pressed = std::exchange(self->strip_down, StripAction::none);
-            if (GetCapture() == wnd)
-                ReleaseCapture();
-            if (hit == StripAction::none || pressed != hit)
-                return 0;
-            if (hit == StripAction::finish)
-                self->runtime.end();
-            else if (local_input()) {
-                if (hit == StripAction::permission)
-                    self->runtime.permission(!self->runtime.controlling);
-                else if (hit == StripAction::share)
-                    self->runtime.share_menu(wnd);
-                else if (hit == StripAction::quality)
-                    self->command("quality");
-            }
-            self->invalidate();
-            return 0;
-        }
-        if (msg == WM_SETCURSOR) {
-            SetCursor(LoadCursorW(nullptr, IDC_HAND));
-            return TRUE;
-        }
-        if (msg == WM_PAINT) {
-            PAINTSTRUCT ps{};
-            auto dc = BeginPaint(wnd, &ps);
-            Canvas c;
-            c.begin(dc, r, dpi);
-            c.rect({0, 0, w, 46}, 0x30273e);
-            c.circle(17, 23, 4, 0xfe8494);
-            auto& rt = self->runtime;
-            auto detail = rt.call == CallState::recovering ? L"等待重连"
-                          : rt.controlling                 ? L"正在控制"
-                                                           : L"仅查看";
-            c.text({29, 0, quality.x - 36, 46}, wstring(detail) + L" · " + wide(rt.peer), 13,
-                   palette::white, true);
-            c.rect(quality, 0x544861, 7);
-            if (quality.w < 60)
-                c.icon(Icon::network, quality.x + 9, 14, 18, palette::white);
-            else
-                c.text(quality, rt.route_label(), 13, palette::white, true, Align::center);
-            c.rect(share, rt.transfer_label() == L"待接收" ? palette::purple : 0x544861, 7);
-            c.text(share, rt.transfer_label() == L"传递" ? L"传输" : rt.transfer_label(), 13,
-                   palette::white, true, Align::center);
-            c.rect(permission, 0x544861, 7);
-            c.text(permission, rt.controlling ? L"收回键鼠" : L"允许操作", 13, palette::white, true,
-                   Align::center);
-            c.rect(finish, 0xc93959, 7);
-            c.text(finish, L"结束远控", 13, palette::white, true, Align::center);
-            c.end();
-            EndPaint(wnd, &ps);
-            return 0;
-        }
-    }
-    return DefWindowProcW(wnd, msg, wp, lp);
 }
 
 LRESULT CALLBACK Window::edit_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ptr) {

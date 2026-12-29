@@ -281,19 +281,9 @@ void console_frames(Pipe& pipe) {
 }
 
 bool accessible_desktop() {
-    DWORD session{};
-    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session ||
-        session != WTSGetActiveConsoleSessionId())
-        return false;
-    auto desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-    if (!desk)
-        return false;
-    wchar_t name[128]{};
-    DWORD n{};
-    bool active = GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), &n) &&
-                  _wcsicmp(name, L"Default") == 0;
-    CloseDesktop(desk);
-    return active;
+    // LockApp can be the foreground owner of Default while Windows is
+    // locked. A desktop name alone must never enable ordinary capture.
+    return local_station() == Station::normal && default_input_desktop();
 }
 
 std::vector<RECT> screens() {

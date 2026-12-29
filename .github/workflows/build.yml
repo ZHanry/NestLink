@@ -32,8 +32,8 @@ jobs:
         shell: pwsh
         run: |
           cmake -S . -B build/win -A x64
-          cmake --build build/win --target console_tests --config Release --parallel 4
-          ctest --test-dir build/win --output-on-failure -C Release -R '^console_session$'
+          cmake --build build/win --target console_tests curtain_tests --config Release --parallel 4
+          ctest --test-dir build/win --output-on-failure -C Release -R '^(console_session|lock_screen_curtain)$'
       - name: Share the same x64 console probe with the Windows 11 test
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

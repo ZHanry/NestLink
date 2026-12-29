@@ -12,18 +12,43 @@ class Viewer {
     WINDOWPLACEMENT restore{sizeof(WINDOWPLACEMENT)};
     bool full{}, drag{}, pending_move{}, control{true}, locked{}, recovering{};
     int monitor{}, displays{1}, fps{default_video_rate}, mbps{default_video_mbps};
-    enum class Tool { none, quality, rate, transfer, monitor, fullscreen, stop, retry };
+    static constexpr int caption_height = 38;
+    enum class Tool {
+        none,
+        quality,
+        monitor,
+        center,
+        transfer,
+        minimize,
+        maximize,
+        fullscreen,
+        stop,
+        retry,
+        signin
+    };
 
     struct Toolbar {
-        Box quality, rate, transfer, monitor, fullscreen, stop, retry;
+        Box peer, monitor, quality, status, tip, center, transfer, minimize, maximize, fullscreen, stop,
+            retry, signin;
         Tool at(float x, float y) const;
     } tools;
 
-    Tool hovered{};
-    bool hide_bar{}, over_bar{}, tool_down{}, stop_pressed{}, full_tip{};
-    Clock::time_point hide_after{}, edge_since{};
+    Tool hovered{}, pressed{};
+    bool hide_bar{}, over_bar{}, tool_down{}, full_tip{};
+    Clock::time_point hide_after{}, edge_since{}, connected{};
+    int elapsed{};
     void auto_hide(Clock::time_point);
+    Toolbar layout(float width) const;
     void draw_toolbar(float width);
+    LRESULT hit_test(POINT screen) const;
+    void activate(Tool tool);
+    void control_center();
+    void select_monitor();
+    HMENU make_menu() const;
+    void menu_choice(int id);
+    bool media_available() const;
+    bool curtain() const;
+    WPARAM curtain_key{};
     int header{}, last_x{-1}, last_y{-1};
     Clock::time_point next_move{};
     int shape{};
@@ -34,6 +59,7 @@ class Viewer {
     std::function<void(Json)> input;
     ViewerKeys keys;
     unsigned local_menus{};
+    std::optional<DWORD> menu_closed;
     bool key_error{};
     bool may_type() const;
     void update_keys();

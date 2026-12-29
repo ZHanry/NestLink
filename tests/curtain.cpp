@@ -1,0 +1,132 @@
+#include "curtain.hpp"
+#include <functional>
+#include <iostream>
+
+namespace nl::win {
+struct FakeCurtain final : CurtainPort {
+    LoginSurface now{"curtain", 41};
+    unsigned accepts = 2, serial{}, presses{};
+    bool clean = true, liftable = true, down{};
+    std::function<void()> on_release;
+
+    LoginSurface surface() override { return now; }
+
+    string nonce() override { return "offer-" + std::to_string(++serial); }
+
+    bool idle() override {
+        if (on_release)
+            on_release();
+        return clean;
+    }
+
+    unsigned press() override {
+        ++presses;
+        down = accepts == 1;
+        return accepts;
+    }
+
+    bool lift() override {
+        if (liftable)
+            down = false;
+        return liftable;
+    }
+};
+
+void curtain_tests() {
+    using namespace std::chrono_literals;
+    Clock::time_point t{};
+    t += 1h;
+    { // One gesture, one press, no replay.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        check(gate.tick(7, t) == "offer-1" && !gate.tick(7, t + 1s), "one offer");
+        check(gate.use("offer-1", 7, t) && os.presses == 1 && !os.down, "press");
+        check(!gate.use("offer-1", 7, t) && os.presses == 1, "replay");
+        check(!gate.tick(7, t + 1s), "settle");
+        check(gate.tick(7, t + 2s) == "offer-2", "new offer");
+        check(!gate.use("offer-1", 7, t + 2s) && !gate.use("", 7, t + 2s), "stale text");
+        check(gate.use("offer-2", 7, t + 2s) && os.presses == 2, "stale text spent the offer");
+    }
+    { // Nothing is offered without eligibility or the exact curtain.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        check(!gate.tick(0, t), "ineligible");
+        for (LoginSurface other : {LoginSurface{"logon", 41}, LoginSurface{"other"},
+                                   LoginSurface{"foreground"}, LoginSurface{"curtain", 0}}) {
+            os.now = other;
+            check(!gate.tick(7, t), "wrong surface");
+        }
+        os.now = {"curtain", 41};
+        check(gate.tick(7, t).has_value(), "offer");
+        os.now = {"logon", 9};
+        check(gate.tick(7, t) == "" && !gate.tick(7, t), "withdraw once");
+        check(!gate.use("offer-1", 7, t) && !os.presses, "withdrawn");
+    }
+    { // Expiry, renewal, another session and lost permission.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        gate.tick(7, t);
+        check(!gate.use("offer-1", 7, t + 30s), "expired");
+        check(gate.tick(7, t + 30s) == "offer-2" && gate.tick(7, t + 60s) == "offer-3", "renew");
+        check(!gate.use("offer-2", 7, t + 60s), "renewed");
+        check(!gate.use("offer-3", 8, t + 60s), "other session");
+        check(gate.tick(8, t + 60s) == "offer-4" && !gate.use("offer-4", 0, t + 60s), "revoked");
+        check(gate.tick(8, t + 60s) == "offer-5" && gate.tick(9, t + 60s) == "offer-6", "new rights");
+        check(!os.presses, "stale press");
+    }
+    { // The surface changes between the click and the input.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        gate.tick(7, t);
+        os.on_release = [&] { os.now.pid = 42; };
+        check(!gate.use("offer-1", 7, t) && !os.presses, "surface race");
+    }
+    { // A held key refuses the press; the button comes back.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        gate.tick(7, t);
+        os.clean = false;
+        check(!gate.use("offer-1", 7, t) && !os.presses, "held key");
+        check(gate.tick(7, t + 2s) == "offer-2", "retry after held key");
+    }
+    { // The release for a partial write still targets the same authorized window.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        gate.tick(7, t);
+        os.accepts = 1;
+        os.liftable = false;
+        check(!gate.use("offer-1", 7, t) && os.down, "half");
+        check(!gate.tick(7, t + 5s), "no offer while a key is owed");
+        os.liftable = true;
+        check(gate.tick(7, t + 6s) == "offer-2" && !os.down, "lift");
+        os.liftable = false;
+        check(!gate.use("offer-2", 7, t + 6s) && os.down, "another partial pair");
+        os.liftable = true;
+        os.now = {"logon", 22};
+        gate.tick(7, t + 9s);
+        check(os.down, "release leaked to another desktop");
+    }
+    { // Bounded attempts until the curtain really leaves.
+        FakeCurtain os;
+        CurtainGate gate(os);
+        for (unsigned i = 0; i < CurtainGate::limit; ++i, t += 3s)
+            check(gate.use(gate.tick(7, t).value(), 7, t), "attempt");
+        check(!gate.tick(7, t + 100s) && os.presses == CurtainGate::limit, "limit");
+        os.now = {"logon", 9};
+        gate.tick(7, t);
+        os.now = {"curtain", 41};
+        check(gate.tick(7, t).has_value(), "limit resets");
+    }
+}
+} // namespace nl::win
+
+int main() {
+    try {
+        nl::win::curtain_tests();
+        std::cout << "curtain ok\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << "\n";
+        return 1;
+    }
+}

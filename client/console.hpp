@@ -23,6 +23,7 @@ inline bool sign_in_surface(string_view surface) {
 struct LoginSurface {
     string_view kind = "session";
     DWORD pid{};
+    HWND window{}; // Bound locally for the user-desktop clock only.
 
     bool valid() const { return pid && sign_in_surface(kind); }
 
@@ -30,6 +31,8 @@ struct LoginSurface {
 };
 
 LoginSurface login_identity();
+LoginSurface curtain_identity();
+bool default_input_desktop();
 
 inline bool login_desktop() {
     return login_identity().valid();

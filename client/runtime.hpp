@@ -1,5 +1,6 @@
 #pragma once
 #include "media.hpp"
+#include "curtain.hpp"
 #include "network.hpp"
 #include "mesh.hpp"
 #include "tunnel.hpp"
@@ -50,6 +51,12 @@ class Runtime {
     std::shared_ptr<ConsolePermit> permit;
     std::shared_ptr<ConsoleApproval> prior_approval;
     std::shared_ptr<ConsoleView> console;
+    CurtainDesk curtain_desk;
+    CurtainGate curtain{curtain_desk};
+    uint64_t rights_serial{};
+    string curtain_ticket;
+    uint64_t curtain_scope() const;
+    void tick_curtain();
     Clock::time_point permit_retry{}, console_retry{};
     unsigned permit_ticket{}, console_failures{};
     bool attaching{}, service_problem{};
@@ -167,6 +174,7 @@ public:
     string fingerprint() const;
     void permission(bool enabled);
     void desktop_changed();
+    void show_login();
     bool console_ready() const;
     string lock_state() const;
     bool set_ice(const string& policy, const string& server, std::optional<bool> paired = {});

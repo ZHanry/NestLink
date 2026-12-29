@@ -64,6 +64,119 @@ struct ScreenTest {
               stage);
     }
 
+    int buttons{};
+    bool menu_clicked{};
+    const char* menu_error{};
+    Clock::time_point menu_deadline{};
+    static inline ScreenTest* dismissing{};
+
+    static HWND menu_window() {
+        HWND menu{};
+        while ((menu = FindWindowExW(nullptr, menu, L"#32768", nullptr)))
+            if (GetWindowThreadProcessId(menu, nullptr) == GetCurrentThreadId() && IsWindowVisible(menu))
+                return menu;
+        return nullptr;
+    }
+
+    // Low on the picture, clear of the menu below the caption.
+    POINT image_point(int eighths) const {
+        const auto& r = viewer.content;
+        POINT p{r.left + (r.right - r.left) * eighths / 8, r.top + (r.bottom - r.top) * 7 / 8};
+        ClientToScreen(viewer.owner(), &p);
+        return p;
+    }
+
+    // Never click anything except the visible test window.
+    bool click(POINT at) {
+        const auto owner = viewer.owner();
+        if (GetForegroundWindow() != owner || !MonitorFromPoint(at, MONITOR_DEFAULTTONULL) ||
+            WindowFromPoint(at) != owner || !SetCursorPos(at.x, at.y))
+            return false;
+        INPUT events[2]{};
+        events[0].type = events[1].type = INPUT_MOUSE;
+        events[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        events[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        return SendInput(2, events, sizeof(INPUT)) == 2;
+    }
+
+    // The modal loop dispatches this timer. Never throw through a callback.
+    static void CALLBACK dismiss(HWND, UINT, UINT_PTR, DWORD) {
+        if (!dismissing)
+            return;
+        auto& test = *dismissing;
+        if (Clock::now() >= test.menu_deadline) {
+            if (!test.menu_error)
+                test.menu_error = test.menu_clicked ? "outside click did not close control center"
+                                                    : "control center did not open";
+            EndMenu();
+            return;
+        }
+        if (test.menu_clicked || test.menu_error)
+            return;
+        const auto popup = menu_window();
+        if (!popup)
+            return;
+        const auto menu = reinterpret_cast<HMENU>(SendMessageW(popup, MN_GETHMENU, 0, 0));
+        const int count = menu ? GetMenuItemCount(menu) : 0;
+        wchar_t last[32]{};
+        if (count > 0)
+            GetMenuStringW(menu, count - 1, last, int(std::size(last)), MF_BYPOSITION);
+        if (wstring_view(last) != L"结束远控")
+            test.menu_error = "popup is not the control center";
+        else if (test.viewer.keys.active())
+            test.menu_error = "control center retained shortcuts";
+        else if (!(test.menu_clicked = test.click(test.image_point(1))))
+            test.menu_error = "outside click target is not the test window";
+        if (test.menu_error)
+            EndMenu();
+    }
+
+    void menu_dismissal() {
+        const auto owner = viewer.owner();
+        const auto dpi = GetDpiForWindow(owner);
+        MONITORINFO info{sizeof(info)};
+        check(GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY), &info), "menu monitor");
+        const auto& work = info.rcWork;
+        check(SetWindowPos(owner, nullptr, work.left, work.top,
+                           std::min<int>(MulDiv(800, dpi, 96), work.right - work.left),
+                           std::min<int>(MulDiv(560, dpi, 96), work.bottom - work.top),
+                           SWP_NOZORDER | SWP_NOACTIVATE),
+              "menu test window");
+        UpdateWindow(owner);
+        wait([&] { return viewer.keys.active(); }, "menu test focus");
+
+        const auto button = viewer.tools.center;
+        const float scale = dpi / 96.f;
+        POINT center{LONG((button.x + button.w / 2) * scale), LONG((button.y + button.h / 2) * scale)};
+        check(button.w > 0 && ClientToScreen(owner, &center), "control center button");
+        keys.clear();
+        buttons = 0;
+        menu_clicked = false;
+        menu_error = nullptr;
+        menu_deadline = Clock::now() + 3s;
+        dismissing = this;
+        const auto timer = SetTimer(nullptr, 0, 10, dismiss);
+        check(timer != 0, "menu timer");
+        check(click(center), "control center click target");
+        // The menu runs inside this wait's DispatchMessage, so a finished
+        // wait also means that TrackPopupMenu has returned.
+        wait([&] { return menu_clicked || menu_error; }, "control center test");
+        KillTimer(nullptr, timer);
+        dismissing = nullptr;
+        if (menu_error)
+            throw Failure(menu_error);
+
+        const auto settled = Clock::now() + 200ms;
+        wait([&] { return Clock::now() >= settled && viewer.keys.active(); }, "shortcuts after menu");
+        check(!menu_window() && !viewer.drag && !buttons && keys.empty(),
+              "menu dismissal reached the remote side");
+        // Positive control, away from the first point to avoid a double click.
+        check(click(image_point(3)), "next click target");
+        wait([&] { return buttons == 2; }, "next image click was swallowed");
+        check(keys.empty() && !viewer.drag, "image click state");
+        std::cout << "PASS: control center opens, outside click stays local, next click is forwarded\n";
+    }
+
     void run() {
         viewer.open(
             L"Keyboard test",
@@ -73,6 +186,8 @@ struct ScreenTest {
                     keys.push_back((flag(input, "down") ? 1 : -1) * number(input, "key"));
                 if (kind == "reset")
                     ++resets;
+                if (kind == "button")
+                    ++buttons;
             },
             [&] { closed = true; });
         viewer.sync(true, false, false, L"直连", 0, 2, L"传递");
@@ -105,6 +220,7 @@ struct ScreenTest {
         check(!viewer.keys.active(), "menu retained shortcuts");
         viewer.local_menu(false);
         wait([&] { return viewer.keys.active(); }, "menu return");
+        menu_dismissal();
         viewer.sync(false, false, false, L"直连", 1, 2, L"传递");
         keys.clear();
         send(registered);

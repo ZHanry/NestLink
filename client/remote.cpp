@@ -208,6 +208,8 @@ void Runtime::pause_media() {
     control.reset();
     direct_round = 0;
     input_grant.clear();
+    curtain_ticket.clear();
+    curtain.tick(0, Clock::now());
     input_sequence = last_frame = 0;
     received_frames = frame_rate = kbps = 0;
     video_bytes = 0;
@@ -342,6 +344,7 @@ void Runtime::tick_call() {
             rights();
         }
     }
+    tick_curtain();
     if (auto channel = remote.load()) {
         channel->tick();
         if (!verified) {
@@ -528,6 +531,7 @@ void Runtime::publish_rights(bool login) {
     auto channel = remote.load();
     if (!channel || !verified || !as_host || !host || !channel->direct())
         return;
+    ++rights_serial;
     stop_clipboard();
     // A delayed input from a previous grant (including before locking) must never
     // be applied after re-enabling control. Do not reuse the grant across suspension.
@@ -559,6 +563,43 @@ void Runtime::publish_rights(bool login) {
         console->stage.compare_exchange_strong(expected, login ? ConsoleStage::starting : ConsoleStage::probing);
     }
     update_clipboard();
+    notify({{"op", "rights"}});
+}
+
+// A curtain ticket permits one request to show Windows sign-in. It cannot
+// authorize input, capture, clipboard, file transfers or another session.
+uint64_t Runtime::curtain_scope() const {
+    if (!console || console->stage != ConsoleStage::probing || !host || !as_host ||
+        call != CallState::hosting || !verified || !direct_round || local_desktop != "locked" ||
+        !input_grant.empty() || choosing || !online())
+        return 0;
+    const auto channel = remote.load();
+    return channel && channel->direct() && channel->active_round() == direct_round &&
+                   can_open_console(same_account(), temporary, controlling, console_ready(), local_station())
+               ? rights_serial : 0;
+}
+
+void Runtime::tick_curtain() {
+    const auto scope = curtain_scope();
+    const auto change = curtain.tick(scope, Clock::now());
+    // A new rights message implicitly withdraws the old ticket.
+    if (!change || !scope)
+        return;
+    auto channel = remote.load();
+    if (channel && !channel->tell({{"kind", "curtain"}, {"ticket", *change}}, direct_round))
+        channel->interrupt(direct_round);
+}
+
+void Runtime::show_login() {
+    auto channel = remote.load();
+    if (curtain_ticket.empty() || !channel || !verified || !direct_round || !channel->direct() ||
+        call != CallState::viewing || !controlling || !locked || desktop != "locked" ||
+        lock_reason != "curtain" || !input_grant.empty() || !same_account())
+        return;
+    const auto ticket = std::exchange(curtain_ticket, {});
+    lock_reason = "waiting";
+    if (!channel->tell({{"kind", "showLogin"}, {"ticket", ticket}}, direct_round))
+        channel->interrupt(direct_round);
     notify({{"op", "rights"}});
 }
 
@@ -777,11 +818,14 @@ void Runtime::remote_command(const Json& j) {
     }
     if (call == CallState::viewing && kind == "rights") {
         stop_clipboard();
+        curtain_ticket.clear();
         observed_ip = display_ip(str(j, "peerIp"));
         controlling = flag(j, "control");
         locked = flag(j, "locked");
         desktop = str(j, "desktop");
         lock_reason = str(j, "lockState");
+        if (lock_reason == "curtain")
+            lock_reason = "waiting";
         const int first = number(j, "first");
         if (first > last_frame)
             last_frame = first - 1;
@@ -795,7 +839,7 @@ void Runtime::remote_command(const Json& j) {
             screen_count = 1;
         }
         input_sequence = 0;
-        input_grant = str(j, "grant");
+        input_grant = locked || !controlling ? "" : str(j, "grant");
         if (!locked && controlling && !hex_id(input_grant)) {
             end();
             error("crypto");
@@ -809,6 +853,17 @@ void Runtime::remote_command(const Json& j) {
     }
     if (!verified)
         return;
+    if (kind == "curtain" && call == CallState::viewing) {
+        const auto ticket = str(j, "ticket");
+        if (locked && controlling && desktop == "locked" && same_account() && input_grant.empty() &&
+            (lock_reason == "waiting" || lock_reason == "curtain") &&
+            (ticket.empty() || hex_id(ticket, 32))) {
+            curtain_ticket = ticket;
+            lock_reason = ticket.empty() ? "waiting" : "curtain";
+            notify({{"op", "rights"}});
+        }
+        return;
+    }
     if (kind == "clip_state") {
         receive_clipboard(j);
         return;
@@ -832,7 +887,9 @@ void Runtime::remote_command(const Json& j) {
         }
         notify({{"op", "display"}});
     } else if (host && call == CallState::hosting) {
-        if (kind == "seen")
+        if (kind == "showLogin") {
+            curtain.use(str(j, "ticket"), curtain_scope(), Clock::now());
+        } else if (kind == "seen")
             host->ack(number(j, "frame"));
         else if (kind == "peerIp" && web_peer)
             observed_ip = display_ip(str(j, "peerIp"));
