@@ -65,7 +65,7 @@ struct ScreenTest {
     }
 
     int buttons{};
-    bool menu_clicked{};
+    bool menu_clicked{}, share_popup{};
     const char* menu_error{};
     Clock::time_point menu_deadline{};
     static inline ScreenTest* dismissing{};
@@ -106,8 +106,8 @@ struct ScreenTest {
         auto& test = *dismissing;
         if (Clock::now() >= test.menu_deadline) {
             if (!test.menu_error)
-                test.menu_error = test.menu_clicked ? "outside click did not close control center"
-                                                    : "control center did not open";
+                test.menu_error =
+                    test.menu_clicked ? "outside click did not close the popup" : "popup did not open";
             EndMenu();
             return;
         }
@@ -121,18 +121,21 @@ struct ScreenTest {
         wchar_t last[32]{};
         if (count > 0)
             GetMenuStringW(menu, count - 1, last, int(std::size(last)), MF_BYPOSITION);
-        if (wstring_view(last) != L"结束远控")
-            test.menu_error = "popup is not the control center";
+        if (wstring_view(last) != (test.share_popup ? L"取消传递" : L"结束远控"))
+            test.menu_error = "unexpected viewer popup";
         else if (test.viewer.keys.active())
-            test.menu_error = "control center retained shortcuts";
+            test.menu_error = "popup retained shortcuts";
         else if (!(test.menu_clicked = test.click(test.image_point(1))))
             test.menu_error = "outside click target is not the test window";
         if (test.menu_error)
             EndMenu();
     }
 
-    void menu_dismissal() {
+    void menu_dismissal(bool transfer) {
+        share_popup = transfer;
         const auto owner = viewer.owner();
+        if (transfer)
+            viewer.sync(true, false, false, L"直连", viewer.monitor, 2, L"待接收");
         const auto dpi = GetDpiForWindow(owner);
         MONITORINFO info{sizeof(info)};
         check(GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY), &info), "menu monitor");
@@ -145,10 +148,10 @@ struct ScreenTest {
         UpdateWindow(owner);
         wait([&] { return viewer.keys.active(); }, "menu test focus");
 
-        const auto button = viewer.tools.center;
+        const auto button = transfer ? viewer.tools.transfer : viewer.tools.center;
         const float scale = dpi / 96.f;
         POINT center{LONG((button.x + button.w / 2) * scale), LONG((button.y + button.h / 2) * scale)};
-        check(button.w > 0 && ClientToScreen(owner, &center), "control center button");
+        check(button.w > 0 && ClientToScreen(owner, &center), "popup button");
         keys.clear();
         buttons = 0;
         menu_clicked = false;
@@ -157,10 +160,10 @@ struct ScreenTest {
         dismissing = this;
         const auto timer = SetTimer(nullptr, 0, 10, dismiss);
         check(timer != 0, "menu timer");
-        check(click(center), "control center click target");
+        check(click(center), "viewer popup click target");
         // The menu runs inside this wait's DispatchMessage, so a finished
         // wait also means that TrackPopupMenu has returned.
-        wait([&] { return menu_clicked || menu_error; }, "control center test");
+        wait([&] { return menu_clicked || menu_error; }, "popup test");
         KillTimer(nullptr, timer);
         dismissing = nullptr;
         if (menu_error)
@@ -174,7 +177,8 @@ struct ScreenTest {
         check(click(image_point(3)), "next click target");
         wait([&] { return buttons == 2; }, "next image click was swallowed");
         check(keys.empty() && !viewer.drag, "image click state");
-        std::cout << "PASS: control center opens, outside click stays local, next click is forwarded\n";
+        std::cout << "PASS: " << (transfer ? "transfer popup" : "control center")
+                  << " opens, outside click stays local, next click is forwarded\n";
     }
 
     void run() {
@@ -188,6 +192,19 @@ struct ScreenTest {
                     ++resets;
                 if (kind == "button")
                     ++buttons;
+                if (kind == "share") {
+                    // Same modal behavior as Runtime::share_menu, with no access to
+                    // a clipboard, files, account or network.
+                    POINT pt{};
+                    auto menu = CreatePopupMenu();
+                    if (!menu || !GetCursorPos(&pt) || !AppendMenuW(menu, MF_STRING, 4, L"取消传递"))
+                        menu_error = "transfer fixture unavailable";
+                    else
+                        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                       viewer.owner(), nullptr);
+                    if (menu)
+                        DestroyMenu(menu);
+                }
             },
             [&] { closed = true; });
         viewer.sync(true, false, false, L"直连", 0, 2, L"传递");
@@ -220,7 +237,8 @@ struct ScreenTest {
         check(!viewer.keys.active(), "menu retained shortcuts");
         viewer.local_menu(false);
         wait([&] { return viewer.keys.active(); }, "menu return");
-        menu_dismissal();
+        menu_dismissal(false);
+        menu_dismissal(true);
         viewer.sync(false, false, false, L"直连", 1, 2, L"传递");
         keys.clear();
         send(registered);

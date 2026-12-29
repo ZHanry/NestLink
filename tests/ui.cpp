@@ -192,8 +192,14 @@ struct ScreenTest {
         v.sync(true, false, false, L"直连", 0, 2, L"待接收");
         draw("viewer-offer");
         check(v.tools.transfer.w && v.tools.transfer.x >= v.tools.quality.right(), "offer action hidden");
+        v.menu_closed.reset();
         click(v.tools.transfer);
         check(action == "share", "narrow viewer clipboard offer");
+        check(v.menu_closed.has_value(), "missing transfer popup dismissal cutoff");
+        action.clear();
+        v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, picture_click);
+        v.mouse(WM_LBUTTONUP, 0, picture_click);
+        check(action.empty() && !v.drag, "queued transfer popup dismissal reached remote");
         menu = v.make_menu();
         auto old_share = GetMenuItemID(menu, 3);
         DestroyMenu(menu);
@@ -336,16 +342,22 @@ struct ScreenTest {
         }
         const auto dpi = GetDpiForWindow(app.window);
         int w = MulDiv(610, dpi, 96), h = MulDiv(46, dpi, 96);
-        HWND bar = CreateWindowExW(WS_EX_NOACTIVATE, L"NestLink.Sharing", L"Offline", WS_POPUP, 0, 0, w, h,
-                                   nullptr, nullptr, GetModuleHandleW(nullptr), &app);
-        check(bar && !IsWindowVisible(bar) && SendMessageW(bar, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE,
-              "hidden non-activating sharing toolbar");
-        app.strip = bar;
-        app.runtime.call = CallState::hosting;
-        app.runtime.peer = "Office-PC";
-        app.runtime.controlling = true;
-        app.strip_control = true;
-        app.place_strip(bar, dpi);
+        HWND bar{};
+        auto start = [&] {
+            app.show_strip(false);
+            bar = CreateWindowExW(WS_EX_NOACTIVATE, L"NestLink.Sharing", L"Offline", WS_POPUP, 0, 0, w, h,
+                                  nullptr, nullptr, GetModuleHandleW(nullptr), &app);
+            check(bar && !IsWindowVisible(bar) &&
+                      SendMessageW(bar, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE,
+                  "hidden non-activating sharing toolbar");
+            app.strip = bar;
+            app.runtime.call = CallState::hosting;
+            app.runtime.peer = "Office-PC";
+            app.runtime.controlling = true;
+            app.strip_control = true;
+            app.place_strip(bar, dpi);
+        };
+        start();
         auto draw = [&](const char* name) {
             RECT r{};
             GetClientRect(bar, &r);
@@ -403,6 +415,22 @@ struct ScreenTest {
         SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, stop);
         SendMessageW(bar, WM_LBUTTONUP, 0, stop);
         check(app.runtime.call == CallState::idle, "folded sharing bar did not stop session");
+        // An arriving offer or a rights refresh must never interrupt Stop.
+        // Use the same physical point if the strip expands under the mouse.
+        for (bool folded : {false, true}) {
+            start();
+            app.fold_strip(folded);
+            RECT area{};
+            GetClientRect(bar, &area);
+            POINT point{area.right - MulDiv(64, dpi, 96), h / 2};
+            SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y));
+            check(ClientToScreen(bar, &point), "strip point");
+            app.runtime.controlling = false;
+            app.update_viewer(true);
+            check(!app.strip_folded && ScreenToClient(bar, &point), "strip refresh position");
+            SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+            check(app.runtime.call == CallState::idle, "status refresh cancelled Stop");
+        }
         app.show_strip(false);
     }
 

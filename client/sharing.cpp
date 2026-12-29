@@ -49,9 +49,14 @@ void Window::fold_strip(bool folded) {
     if (!strip || folded == strip_folded)
         return;
     strip_folded = folded;
-    strip_hover = strip_down = StripAction::none;
-    if (GetCapture() == strip)
-        ReleaseCapture();
+    strip_hover = StripAction::none;
+    // On automatic expansion Stop grows to the left. Keep the original
+    // press and require the pointer to still be over Stop on release.
+    if (folded || strip_down != StripAction::finish) {
+        strip_down = StripAction::none;
+        if (GetCapture() == strip)
+            ReleaseCapture();
+    }
     place_strip(strip, GetDpiForWindow(strip));
 }
 

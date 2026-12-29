@@ -290,7 +290,6 @@ void Viewer::control_center() {
     DestroyMenu(menu);
     if (owner != window)
         return;
-    menu_closed = GetTickCount();
     if (choice)
         menu_choice(choice);
 }
@@ -314,7 +313,6 @@ void Viewer::select_monitor() {
         DestroyMenu(menu);
         if (owner != window)
             return;
-        menu_closed = GetTickCount();
         if (!media_available() || next < 0 || next >= displays || next == monitor)
             return;
     }
@@ -341,6 +339,8 @@ void Viewer::activate(Tool tool) {
         // Popup menus can pump rights, display changes and even a disconnect.
         // Keep all of their key events local and re-check state after closing.
         const auto owner = window;
+        const bool popup =
+            tool == Tool::center || tool == Tool::transfer || (tool == Tool::monitor && displays > 2);
         local_menu(true);
         if (tool == Tool::center)
             control_center();
@@ -350,8 +350,13 @@ void Viewer::activate(Tool tool) {
             menu_choice(menu_quality);
         else if (tool == Tool::transfer)
             menu_choice(menu_share);
-        if (owner == window)
+        if (owner == window) {
+            // The clipboard command can open a second TPM_NONOTIFY menu.
+            // Stamp after the last popup, including the direct transfer button.
+            if (popup)
+                menu_closed = GetTickCount();
             local_menu(false);
+        }
     }
 }
 } // namespace nl::win

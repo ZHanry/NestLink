@@ -234,7 +234,7 @@ python -B tests/tls.py "$bin/desktop_tests.exe" --untrusted-only
 
 长时间运行时，在独立测试进程设置 `$env:NESTLINK_SOAK_SECONDS = "3600"` 后运行 `desktop_tests.exe`。它按约 30 FPS 的上限发送合成运动画面的 H.265 视频，在回环链路上验证加密、解密、解码、回执和模拟输入。结束后移除测试凭据、临时目录和 CA 副本，释放容器。该结果不能用于估算实际公网帧率或键鼠延迟。
 
-[剪贴板测试](tests/clipboard.cpp)用两个独立端口和临时目录验证复制、取消和权限变化。[系统剪贴板测试](tests/system_clipboard.cpp)仅在隔离窗口站运行，无法创建时标为跳过。普通界面测试只用合成按键。[系统快捷键测试](tests/shortcuts.cpp)只在手动调度的 GitHub 托管一次性 Windows 测试机上运行。使用合成桌面、系统输入和进程内接收端，不连接真实被控电脑。确认日志包含快捷键顺序、控制中心打开与外部点击拦截、授权切换三条通过记录。
+[剪贴板测试](tests/clipboard.cpp)用两个独立端口和临时目录验证复制、取消和权限变化。[系统剪贴板测试](tests/system_clipboard.cpp)仅在隔离窗口站运行，无法创建时标为跳过。普通界面测试只用合成按键。[系统快捷键测试](tests/shortcuts.cpp)只在手动调度的 GitHub 托管一次性 Windows 测试机上运行。使用合成桌面、系统输入和进程内接收端，不连接真实被控电脑。确认日志包含快捷键顺序、控制中心与传输菜单的外部点击拦截、授权切换四条通过记录。
 
 浏览器验收使用加密测试端模拟普通桌面、安全桌面和已授权的 Windows 登录画面。检查显示器消息先于解锁授权到达时，登录提示不被遮盖、正常桌面恢复后屏幕信息仍可用。在 Windows 上运行 `tests/browser.py` 和 `tests/native_browser.py`，以日志确认实际 HEVC 解码。无 HEVC 的 Linux 浏览器只覆盖界面和信令。
 

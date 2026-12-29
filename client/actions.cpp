@@ -274,7 +274,8 @@ void Window::update_viewer(bool new_grant) {
     if (strip) {
         const bool offer = runtime.transfer_label() == L"待接收";
         if ((offer && !strip_offer) || strip_control != runtime.controlling) {
-            strip_down = StripAction::none;
+            if (strip_down != StripAction::finish)
+                strip_down = StripAction::none;
             fold_strip(false);
         }
         strip_offer = offer;
