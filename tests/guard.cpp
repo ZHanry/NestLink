@@ -194,14 +194,14 @@ struct Marker {
         return 0;
     }
 
-    void show(RECT area) {
+    void show(RECT area, const wchar_t* name = L"NestLink.GuardMarker") {
         MONITORINFO monitor{sizeof(monitor)};
         check(GetMonitorInfoW(MonitorFromRect(&area, MONITOR_DEFAULTTONULL), &monitor) &&
                   EqualRect(&monitor.rcMonitor, &area),
               "obsolete marker area");
         wc.lpfnWndProc = paint;
         wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"NestLink.GuardMarker";
+        wc.lpszClassName = name;
         check(RegisterClassW(&wc) != 0, "marker class");
         window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, wc.lpszClassName, L"",
                                  WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, wc.hInstance, this);
@@ -268,6 +268,110 @@ void parent_loss() {
     check(WaitForSingleObject(process.value, 30000) == WAIT_OBJECT_0 &&
               GetExitCodeProcess(process.value, &code) && !code,
           "unexpected parent exit");
+}
+
+// Give the test VM two live, independently capturable Windows desktops.
+// The fixture owns the IDD, separate from the guard, just as if another
+// monitor had been plugged into the host. Do not save the layout.
+void extended_desktop(const display::Config& baseline, SuperScreen& fixture) {
+    check(test::hosted_runner() && default_input_desktop() && baseline.paths.size() == 1,
+          "disposable single-monitor console required");
+    display::SystemCcd ccd;
+    display::Config second, extended, left;
+    check(fixture.exclusive() && !ccd.query(display::query_active, second) && second.paths.size() == 1,
+          "secondary display fixture");
+    auto plan = [](const display::Config& active, display::Config& config) {
+        const auto& path = active.paths.front();
+        auto mode = display::source_mode(active, path);
+        check(mode && display::plan(active, {path.targetInfo.adapterId, path.targetInfo.id},
+                                    {mode->width, mode->height}, config),
+              "extend source mode");
+    };
+    plan(baseline, extended);
+    plan(second, left);
+    left.paths[0].sourceInfo.modeInfoIdx = 1;
+    left.modes[0].sourceMode.position.x = -LONG(left.modes[0].sourceMode.width);
+    extended.paths.push_back(left.paths[0]);
+    extended.modes.push_back(left.modes[0]);
+    auto status = ccd.set(extended, SDC_VALIDATE | display::select_flags);
+    if (!status)
+        status = ccd.set(extended, SDC_APPLY | display::select_flags);
+    std::cout << "extend layout result=" << status << std::endl;
+    check(!status, "extend temporary desktop");
+    std::vector<Output> screens;
+    for (int i = 0; i < 40; ++i) {
+        screens = scan_outputs(true);
+        if (screens.size() == 2 && screens[1].scales.size() >= 2)
+            break;
+        Sleep(125);
+    }
+    check(screens.size() == 2 && screens[0].area.left == 0 && screens[1].area.right == 0 &&
+              screens[1].area.left < 0 && screens[0].identity != screens[1].identity,
+          "two independent screens, left of primary");
+    GuardClient session;
+    const auto& panel = screens[1];
+    const auto pick = std::find_if(panel.scales.begin(), panel.scales.end(), [&](int dpi) {
+        return dpi != panel.info.scale && dpi != screens[0].info.scale;
+    });
+    check(pick != panel.scales.end(), "no independent DPI");
+    const auto change = session.send({{"option", "scale"},
+                                      {"scale", *pick},
+                                      {"identity", utf8(panel.identity)},
+                                      {"device", utf8(panel.device)}});
+    check(flag(change, "confirm") && session.link->request({{"option", "decoded"}}), "secondary scale");
+    const auto mixed = scan_outputs(true);
+    check(mixed.size() == 2 && mixed[0].info == screens[0].info && mixed[1].info.scale == *pick &&
+              mixed[1].identity == panel.identity,
+          "mixed DPI readback");
+    std::cout << "dual primary=" << mixed[0].info.scale << "% left=" << mixed[1].info.scale
+              << "% origin=" << mixed[1].area.left << std::endl;
+    Marker primary, secondary;
+    primary.show(mixed[0].area);
+    secondary.color = RGB(156, 42, 171);
+    secondary.show(mixed[1].area, L"NestLink.SecondMarker");
+    Control input;
+    auto sample = [&](int index, Marker& marker, bool shaded) {
+        const auto& r = mixed[index].area;
+        prove(marker.window, r, marker.color, shaded);
+        check(input.apply({{"kind", "move"}, {"x", 32768}, {"y", 32768}}, r), "move pointer");
+        POINT cursor{};
+        const auto x = r.left + (r.right - r.left) / 2, y = r.top + (r.bottom - r.top) / 2;
+        for (int i = 0; i < 50; ++i) {
+            if (GetCursorPos(&cursor) && std::abs(cursor.x - x) <= 1 && std::abs(cursor.y - y) <= 1)
+                return;
+            Sleep(20);
+        }
+        std::cout << "expected " << x << "," << y << " got " << cursor.x << "," << cursor.y << std::endl;
+        check(false, "pointer on wrong monitor");
+    };
+    sample(0, primary, false);
+    sample(1, secondary, false);
+    auto shade = session.send({{"option", "shade"}, {"value", true}});
+    check(flag(shade, "shade") && str(shade, "cover").empty(), "two covers");
+    primary.color = RGB(30, 124, 198);
+    secondary.color = RGB(205, 121, 37);
+    primary.redraw();
+    secondary.redraw();
+    sample(0, primary, true);
+    sample(1, secondary, true);
+    auto restored = session.send({{"option", "restore"}});
+    auto now = scan_outputs(false);
+    check(flag(restored, "shade") && str(restored, "error").empty() && now.size() == 2 &&
+              now[1].info == panel.info,
+          "restore only the secondary screen");
+    // Windows can relocate a topmost window to the surviving panel.
+    ShowWindow(secondary.window, SW_HIDE);
+    check(fixture.stop(), "unplug external monitor");
+    now = scan_outputs(false);
+    check(now.size() == 1 && follow_output(mixed, 1, now) == 0 && now[0].info == screens[0].info,
+          "fallback to original screen");
+    primary.color = RGB(181, 41, 127);
+    primary.redraw();
+    sample(0, primary, true);
+    session.finish();
+    std::cout << "PASS: two live screens, mixed DPI, negative origin, pointer and covered pixels on "
+                 "both, secondary restored and unplugged"
+              << std::endl;
 }
 
 // Run on its own disposable VM. A lock while Super Screen is active
@@ -378,7 +482,8 @@ void hosted() {
               "stale arrival marker");
         recover_settings();
         check(pending_settings().is_null() && replacement.exclusive(), "removed another monitor");
-        check(replacement.stop() && restored(), "replacement cleanup");
+        extended_desktop(before, replacement);
+        check(!replacement.pending() && restored(), "replacement cleanup");
         std::cout << "PASS: a stale journal did not remove a newly created target" << std::endl;
     }
     parent_loss();
