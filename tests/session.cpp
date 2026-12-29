@@ -87,9 +87,16 @@ bool Control::reset() {
     return true;
 }
 
-bool Control::apply(const Json& input, const RECT&) {
+bool Control::apply(const Json& input, const RECT& area) {
 #ifdef NL_NATIVE_MOTION
-    motion::apply(input);
+    if (motion::multi) {
+        motion::input_area = area;
+        if (str(input, "kind") == "key")
+            keys.set(number(input, "key"), flag(input, "down"));
+    } else
+        motion::apply(input);
+#else
+    (void)area;
 #endif
     if (record_paste) {
         auto key = number(input, "key", 0);
@@ -108,6 +115,7 @@ int desktop_fps{}, desktop_mbps{};
 // worker dispatch and grant changes. Never start an OS settings helper.
 std::atomic<int> settings_calls{}, settings_revoked{}, settings_ended{};
 std::atomic<bool> selected_identity{};
+std::atomic<int> settings_confirmed{};
 
 class FakeSettings final : public SettingsLink {
     std::mutex mutex;
@@ -143,13 +151,17 @@ public:
                 commands.pop_front();
             }
             const auto option = str(command, "option");
-            if (option == "decoded")
+            if (option == "decoded") {
+                ++settings_confirmed;
                 continue;
+            }
             ++settings_calls;
             if (option == "lock")
                 state.lock = flag(command, "value");
             else if (option == "mute")
                 state.mute = flag(command, "value");
+            else if (option == "shade")
+                state.shade = flag(command, "value");
             else if (option == "mode") {
                 selected_identity = str(command, "identity") == "fixture-other" &&
                                     number(command, "width") == 1280 && number(command, "height") == 720;
@@ -158,6 +170,9 @@ public:
                 state.error = "unsupported";
             auto result = state.message();
             result["reply"] = true;
+#ifdef NL_NATIVE_MOTION
+            result["confirm"] = motion::multi && option == "mode";
+#endif
             notify(std::move(result));
         }
     }
@@ -573,6 +588,7 @@ void run(const string& url, const string& password, bool measure_idle) {
         check(h.profile.paired_udp == a.paired_udp && v.profile.paired_udp == b.paired_udp,
               "opt-in not restored");
 #ifdef NL_NATIVE_MOTION
+        motion::multi = scenario == "motion-catalog";
         ScreenTest surface(v, scenario);
         const bool broken = scenario == "motion-broken";
         const bool drop_first = scenario == "motion-first";
@@ -605,6 +621,21 @@ void run(const string& url, const string& password, bool measure_idle) {
         if (!repair)
             synthetic_wire = motion::record;
         static std::atomic<bool> hold_after_key{}, retired{}, stale{};
+        static std::atomic<bool> withhold_receipts{};
+        if (motion::multi) {
+            synthetic_wire = [](string_view& packet) {
+                if (packet.starts_with('V') && hold_video) {
+                    ++blocked;
+                    return false;
+                }
+                if (packet.starts_with('J') && withhold_receipts &&
+                    str(parse(packet.substr(1)), "kind") == "seen") {
+                    ++suppressed;
+                    return false;
+                }
+                return true;
+            };
+        }
         if (revoke_detail) {
             synthetic_video_busy = [] {
                 if (!hold_video)
@@ -713,7 +744,81 @@ void run(const string& url, const string& password, bool measure_idle) {
                               value.find(L"127.0.") == wstring::npos,
                           "IP leaked into copied diagnostics");
             }
-            if (slow) {
+            if (motion::multi) {
+                // Use the production Host, video decoder and input gate.
+                // Drop video only, retaining ordered control messages as
+                // barriers. No delays are needed to prove an input was lost.
+                wait("primary picture", [&] {
+                    return v.screen_count == 2 && !v.waiting_display && v.session_settings.allowed;
+                });
+                const Json move{{"kind", "move"}, {"x", 32000}, {"y", 29000}};
+                const Json press{{"kind", "key"}, {"key", 90}, {"down", true}};
+                v.input(press);
+                wait("initial key", [&] { return applied == 1; });
+                auto previous = v.displays.revision;
+                hold_video = true;
+                h.display_changed();
+                wait("same-index early catalog", [&] {
+                    return blocked > 0 && v.waiting_display && v.displays.revision > previous;
+                });
+                check(released_by_reset.test(90), "held key survived display replacement");
+                v.input({{"kind", "key"}, {"key", 90}, {"down", false}});
+                v.input(move);
+                v.input({{"kind", "button"}, {"x", 40}, {"y", 40}, {"button", 0}, {"down", true}});
+                v.select_screen(1);
+                wait("early screen switch", [&] { return v.screen == 1 && v.waiting_display; });
+                check(applied == 1, "input before same-index replacement pixels");
+                const auto skipped = blocked.load();
+                h.permission(false);
+                wait("rights skipped video", [&] { return !v.controlling && blocked > skipped; });
+                h.permission(true);
+                wait("grant before switched pixels", [&] { return v.controlling && v.waiting_display; });
+                v.input(move);
+                v.select_screen(0);
+                wait("old pixels after regrant", [&] { return v.screen == 0 && v.waiting_display; });
+                check(applied == 1, "rights watermark counted as a decoded frame");
+                secure = true;
+                h.desktop_changed();
+                wait("secure transition", [&] { return v.locked; });
+                secure = false;
+                h.desktop_changed();
+                wait("unlock before pixels", [&] { return !v.locked && v.waiting_display; });
+                v.input(move);
+                v.select_screen(1);
+                wait("delayed left display", [&] { return v.screen == 1 && v.waiting_display; });
+                check(applied == 1, "input before unlocked pixels");
+                hold_video = false;
+                h.display_changed();
+                wait("new pixels on selected display", [&] { return !v.waiting_display && v.screen == 1; });
+                check(applied == 1, "stale input replayed");
+                v.input(move);
+                wait("left monitor input", [&] { return applied == 2; });
+                check(motion::input_area.left < 0 && motion::input_area.top == -100,
+                      "wrong capture rectangle for negative origin");
+                withhold_receipts = true;
+                v.change_settings({{"option", "mode"}, {"width", 1280}, {"height", 720}});
+                wait("unacknowledged display", [&] {
+                    return v.session_settings.modified && suppressed > 0 && !v.waiting_display;
+                });
+                v.input(move);
+                wait("input despite dropped frame receipt", [&] { return applied == 3; });
+                check(v.session_settings.busy && !settings_confirmed && selected_identity,
+                      "input confirmed pending display");
+                withhold_receipts = false;
+                h.display_changed();
+                wait("confirmed display", [&] { return !v.session_settings.busy && settings_confirmed == 1; });
+                for (bool on : {true, false}) {
+                    auto after = Clock::now() + 200ms;
+                    wait("settle display", [&] { return Clock::now() >= after && !v.waiting_display; });
+                    v.change_settings({{"option", "shade"}, {"value", on}});
+                    wait("capture while shaded", [&] {
+                        return !v.session_settings.busy && v.session_settings.shade == on &&
+                               motion::captured_shade == on && !v.waiting_display;
+                    });
+                }
+                std::cout << "PASS: display and grant changes, held release, no replay, negative origin, "
+                             "independent input and receipt, privacy capture path" << std::endl;
+            } else if (slow) {
                 const auto elapsed = Clock::now() - first_tx.load();
                 check(elapsed > 6s && viewer.starts == 1 && frames_sent == 1, "slow first IDR");
                 std::cout << "PASS: slow IDR over live connection in " << motion::ms(elapsed) << " ms"

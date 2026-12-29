@@ -4,6 +4,7 @@
 // browser never sends a device ID, an arbitrary Windows mode or a path.
 const viewer = $("viewer"), viewerBar = $("viewer-tools"), ball = $("ball");
 const settingErrors = new Map(Object.entries({
+  exposed: "部分屏幕未遮挡，旁人可能看到桌面", unverified: "防窥效果待验证，旁人可能看到桌面",
   shade: "防窥未生效，被控端仍能看到桌面", mute: "无法静音，请检查被控端的音频输出",
   unmuted: "被控端已恢复声音", lock: "被控端的系统策略不允许锁屏",
   super: "虚拟屏无法独占显示，请检查驱动或占用", hotkey: "被控端的紧急退出快捷键已被占用",
@@ -71,13 +72,15 @@ function waitForSetting() {
 function receiveOptions(j) {
   if (j.busy === true) waitForSetting();
   else clearTimeout(settingsWait);
-  const previous = protections.error;
+  const previous = protections.error, priorCover = protections.cover;
   protections = {error: typeof j.error === "string" ? j.error.slice(0, 40) : ""};
+  protections.cover = ["exposed", "unverified"].includes(j.cover) ? j.cover : "";
   for (const k of ["allowed", "shade", "mute", "lock", "super", "driver", "modified", "busy"])
     protections[k] = j[k] === true;
   if (!activePanel && protections.error && previous !== protections.error)
     toast(settingErrors.get(protections.error) || "被控端未能应用设置，请重试");
   drawControls();
+  if (priorCover !== protections.cover && full) revealBall();
 }
 
 function canAdjust() {
@@ -116,18 +119,22 @@ function drawControls() {
     $(id).setAttribute("aria-checked", String(!!s[id]));
     $(id).textContent = s[id] ? "开" : "关";
   }
-  $("shade").value = s.shade ? "on" : "off";
+  $("cover-alert").hidden = !s.cover || !live;
+  $("cover-alert").textContent = settingErrors.get(s.cover) || "";
+  ball.classList.toggle("cover-warning", !!s.cover);
+  $("shade").options[1].text = s.cover ? "重新验证" : "隐私屏保";
+  $("shade").value = s.cover ? "uncertain" : s.shade ? "on" : "off";
   $("shade").disabled = !enabled;
-  $("shade-state").textContent = s.shade ? "被控端屏幕已遮挡" : "遮挡被控端屏幕";
+  $("shade-state").textContent = s.cover ? "请检查或重新验证" : s.shade ? "被控端屏幕已遮挡" : "遮挡被控端屏幕";
   $("mute-state").textContent = s.mute ? "已静音" : "关闭被控端播放声音";
   $("lock-state").textContent = s.lock ? "断开后锁定电脑" : "断开后不锁屏";
   $("super-state").textContent = s.super ? "仅虚拟屏显示" : s.driver ? "只在虚拟屏显示桌面" : "需在被控端安装虚拟屏驱动";
-  const status = !canAdjust() ? "不可更改" : s.busy ? "正在应用" : s.error ? "设置异常" :
+  const status = !canAdjust() ? "不可更改" : s.busy ? "正在应用" : s.error || s.cover ? "设置异常" :
     s.shade && s.mute && s.lock ? "已保护" : "需关注";
   $("protection").textContent = status;
   $("shield").title = "安全状态 · " + status;
   $("protection").dataset.state = $("shield").dataset.state = status;
-  const notice = !live ? "当前连接或 Windows 桌面暂不支持更改" : host?.temporary ? "临时协助中不能更改被控电脑设置" :
+  const notice = s.cover && live ? settingErrors.get(s.cover) : !live ? "当前连接或 Windows 桌面暂不支持更改" : host?.temporary ? "临时协助中不能更改被控电脑设置" :
     !control ? "仅查看模式不能更改被控电脑" : !firstFrame ? "正在等待新画面…" : !canAdjust() ? "被控端暂不允许更改设置" :
     s.busy ? "正在应用，请稍候…" : s.error ? settingErrors.get(s.error) || "被控端未能应用设置，请重试" : "";
   const warn = !notice && s.shade && !s.lock;
@@ -196,7 +203,7 @@ function revealBall() {
   clearTimeout(tuckTimer);
   clearTimeout(hoverTimer);
   ball.classList.remove("tucked");
-  if (!full || activePanel || centerOpen() || locked || !firstFrame || recovering ||
+  if (!full || activePanel || centerOpen() || locked || !firstFrame || recovering || protections.cover ||
       gesture || (exchange?.incoming && !exchange.accepted)) return;
   tuckTimer = setTimeout(() => {
     if (!ball.matches(":hover, :focus-visible")) ball.classList.add("tucked");

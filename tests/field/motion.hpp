@@ -10,7 +10,9 @@ namespace motion {
 using Time = Clock::time_point;
 inline unsigned width{1920}, height{1080};
 inline std::atomic<unsigned> latest{};
-inline std::atomic<bool> captured_local{};
+inline std::atomic<bool> captured_local{}, captured_shade{};
+inline bool multi{};
+inline RECT input_area{};
 inline int shapes{};
 inline Picture sheet;
 inline PointerState resize;
@@ -108,7 +110,15 @@ std::vector<Output> screens() {
     Output test;
     test.area = {0, 0, LONG(motion::width), LONG(motion::height)};
     test.info = {L"Test", {int(motion::width), int(motion::height)}, 100};
-    return {test};
+    if (!motion::multi)
+        return {test};
+    test.identity = L"fixture-main";
+    test.modes = {test.info.size, {1280, 720}};
+    auto left = test;
+    left.area = {-LONG(motion::width), -100, 0, LONG(motion::height) - 100};
+    left.identity = L"fixture-other";
+    left.info.name = L"Left";
+    return {test, left};
 }
 
 bool ConsoleView::capture(Picture&, int, bool, bool) {
@@ -162,6 +172,7 @@ const PointerState& DesktopSurface::pointer(const RECT&, Clock::time_point) {
 bool DesktopSurface::capture(Picture& pic, const RECT&, int limit, bool force, bool local,
                              CaptureMethod& method) {
     motion::captured_local = local;
+    motion::captured_shade = shaded;
     method = CaptureMethod::duplication;
     const auto value = motion::latest.load();
     const auto blink = motion::caret.load();

@@ -46,7 +46,8 @@ public:
 
     bool exclusive();
     bool start(const std::function<bool()>& cancelled,
-               const std::function<bool(const VirtualMark&)>& journal);
+               const std::function<bool(const VirtualMark&)>& journal,
+               const std::function<void()>& cover = {});
     bool stop(const std::function<void()>& cover = {});
     Ownership owner();
     Ownership adopt(const VirtualMark& saved);

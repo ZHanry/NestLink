@@ -67,6 +67,7 @@
     <button id="ball" hidden aria-label="控制中心" aria-controls="viewer-tools" aria-expanded="false" title="控制中心 · 拖动可贴边">
       <img src="/icon.svg" alt="" draggable="false">
     </button>
+    <div id="cover-alert" role="alert" hidden></div>
     <div id="viewer-scrim" hidden></div>
     <div class="viewer-bar" id="viewer-tools" aria-label="控制中心">
       <div class="viewer-identity">
@@ -101,7 +102,7 @@
       </div>
       <div class="setting-row">
         <span data-icon="privacy"></span><span><b>防窥模式</b><small id="shade-state"></small></span>
-        <select id="shade" aria-label="防窥模式"><option value="off">关闭</option><option value="on">隐私屏保</option></select>
+        <select id="shade" aria-label="防窥模式"><option value="off">关闭</option><option value="on">隐私屏保</option><option value="uncertain" hidden disabled>待验证</option></select>
       </div>
       <div class="setting-row">
         <span data-icon="mute"></span><span><b>被控静音</b><small id="mute-state"></small></span>

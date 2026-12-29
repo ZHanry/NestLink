@@ -20,7 +20,7 @@ Windows 的远控、控制台服务和会话辅助进程共用一份受保护的
 
 ## Windows x64
 
-使用 Visual Studio 2022 C++ 生成工具、Windows SDK、Git、CMake 和 PowerShell 7。首次构建联网获取固定版本的 JSON 头文件、数据通道源码、Wintun 和 Inno Setup。脚本核对下载摘要，验证 Wintun 与默认编译器安装程序签名。
+使用 Visual Studio 2022 C++ 生成工具、Windows SDK、Git、CMake 和 PowerShell 7。首次构建联网获取固定版本的 JSON 头文件、数据通道源码、Wintun、Amyuni USB Mobile Monitor IDD v2 和 Inno Setup。脚本核对下载摘要，验证 Wintun、虚拟显示驱动目录文件与默认编译器安装程序的签名。
 
 [数据通道构建](client/rtc/CMakeLists.txt) 固定 libdatachannel 0.25.0、libjuice、usrsctp、plog 和 Mbed TLS。Git 在构建目录应用[网卡绑定及计数接口](client/rtc/ice.patch)。本地改动和上游来源随安装包提供于 `licenses/Sources.txt`。更新依赖时，先从全新目录编译，再复验原生、网页和组网。
 
@@ -39,6 +39,18 @@ $bin = "build/win/client/Release"
 ~~~
 
 `mesh_tests.exe --timeouts` 另用真实时钟验证 UDP 的未发送、无回包和迟到回包，约需 30 秒。`ui_tests.exe` 使用演示数据和独立测试桌面。`session_tests.exe` 的采集、输入、锁屏和系统登录由测试替身处理，需下文的临时网关。可用 `session_tests.exe --idle` 先让两个实例每 500 毫秒处理一次事件，连续在线 180 秒后报告合计 CPU 时间和最高采样工作集，再测试远控。`adapter_tests.exe`、[安装测试](packaging/windows/test-install.ps1)及完整的 TLS 证书信任测试只在一次性 Windows 测试机执行。请勿在日常电脑添加测试信任根、改变网卡或切换真实桌面来运行这些用例。
+
+### 会话设置与显示回归
+
+[被控端设置](client/settings_runtime.cpp)核对当前授权、设备范围和屏幕版本。远端只能选择[本机列出的档位](client/display.cpp)。[会话助手](client/settings_guard.cpp)以当前交互用户运行，[恢复记录](client/session_changes.cpp)只存放在被控端。[虚拟屏](client/virtual_display.cpp)核对设备实例、监视器路径和本次接入时间后才清理。[窗口面板](client/viewer_panels.cpp)与[网页面板](web/controls.js)只展示已确认的结果。
+
+~~~powershell
+ctest --test-dir build/win -C Release --output-on-failure -R '^(session_settings|session_guard|display_modes|display_topology|floating_ball|desktop_ui_layout)$'
+~~~
+
+这些测试使用合成设备、隔离桌面及回显子进程。通过 GitHub Actions 手动运行完整工作流时，托管 Windows 测试机额外执行真实驱动安装、临时显示、遮罩、撤销、系统锁屏和卸载。关注日志中的 `SKIP`，尤其是缺少交互桌面、可控音频设备或 HEVC 的情况。切勿在日常电脑上运行破坏性分支。具体检查点见[专项验收](docs/acceptance.md#07-的专项检查)。
+
+安装包仅包含 Amyuni 原始驱动的 INF、CAT、x64 DLL 和未修改的许可，不包含厂商的设备管理工具。调整版本时需要同时核对[构建脚本](packaging/windows/build.ps1)、[安装逻辑](client/display_driver.cpp)、上游许可及[用户说明](docs/guide.md#显示设置与超级屏)。
 
 ### Windows 智能直连与画面回归
 
@@ -63,7 +75,7 @@ python @lab motion-5ms-repair motion-5ms-repair-p
 python @lab motion-15ms-detail motion-15ms-still motion-15ms-caret
 & "$bin/video_quality_test.exe"
 & "$bin/video_quality_test.exe" --switch
-python @lab motion-first motion-ack motion-delay motion-frozen motion-switch
+python @lab motion-first motion-ack motion-delay motion-frozen motion-switch motion-catalog
 ~~~
 
 开发时可只执行受影响的场景。`wan-stall` 丢弃一次额外 STUN 回复，在已配对的复核阶段叠加 65 毫秒调度延迟，核对原事务补发和同一条真实通道。`standard` 验证同账号、锁屏、撤权和临时协助。`late-ordinary` 与 `mid-decline` 核实常规路径先接通或用户中途关闭增强探测时会停止额外测量。`remember` 更换全部端口再次连接，`remember-change` 同时改变端口分配规律。`competition` 让常规 ICE 和增强测量共享同一个模拟出口。`mesh-preempt` 验证桌面优先和组网重新排队。`mesh-wait-recheck` 将组网的首次测量推迟到第二轮，并让第五组端口的确认结果发生变化。核对两端重新测量一次，只接触复核后的对端，随后验证服务授权和撤权。

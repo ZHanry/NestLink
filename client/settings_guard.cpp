@@ -108,14 +108,26 @@ class Guard {
     SessionSettings state;
     Clock::time_point confirm_by{};
     bool shortcut{}, closing{};
-    Clock::time_point next_audio{};
+    Clock::time_point next_audio{}, next_proof{};
 
-    bool refresh_cover(bool force = false) {
-        if (!shade.active() || shade.ensure(state.lock, force) || shade.ensure(state.lock, true))
-            return true;
-        shade.clear();
-        state.error = "shade";
-        return false;
+    void hold_cover() {
+        if (shade.active())
+            shade.hold(state.lock, true);
+    }
+
+    void refresh_cover(bool reprove = false, const std::function<bool()>& cancelled = {}) {
+        if (!shade.active())
+            return;
+        // Never silently uncover a previously protected desktop if a
+        // topology change makes the proof inconclusive. Report uncertainty
+        // and retry in place. Emergency exit and explicit Off still work.
+        const bool interrupted = shade.changed();
+        const auto now = Clock::now();
+        const bool retry = !shade.issue().empty() && now >= next_proof;
+        const auto budget = reprove || interrupted ? 3000ms : retry || shade.issue().empty() ? 400ms : 0ms;
+        if (budget > 0ms)
+            next_proof = now + 2s;
+        shade.ensure(state.lock, reprove, budget, cancelled);
     }
 
     bool hotkey() {
@@ -127,6 +139,7 @@ class Guard {
 
     void update() {
         state.shade = shade.active();
+        state.cover = shade.issue();
         state.super = screen.active();
         state.modified = changes.modified();
         if (!state.shade && !screen.pending() && std::exchange(shortcut, false))
@@ -147,7 +160,7 @@ class Guard {
         bool ok = true;
         if (!id.empty() && screen.owner() == Ownership::ours)
             ok = changes.restore_displays(id.identity());
-        if (!screen.stop([&] { refresh_cover(true); }))
+        if (!screen.stop([&] { hold_cover(); }))
             return false;
         return changes.detached() && ok;
     }
@@ -229,16 +242,20 @@ public:
         } else if ((option == "shade" || option == "super") && enabled && !hotkey())
             state.error = "hotkey";
         else if (option == "shade") {
+            const bool was = shade.active();
             if (!enabled)
                 shade.clear();
-            ok = !enabled || shade.ensure(state.lock, true);
+            ok = !enabled || shade.ensure(state.lock, true, 3000ms, cancelled);
+            if (!ok && !was)
+                shade.clear();
         } else if (option == "super") {
             if (enabled) {
                 if (screen.active())
                     ok = screen.exclusive();
                 else if (stop_super()) {
-                    ok = screen.start(cancelled,
-                                      [&](const VirtualMark& id) { return changes.attached(id); });
+                    ok = screen.start(
+                        cancelled, [&](const VirtualMark& id) { return changes.attached(id); },
+                        [&] { hold_cover(); });
                     if (!ok && !screen.pending())
                         changes.detached();
                 }
@@ -247,7 +264,8 @@ public:
         }
         if (!ok && state.error.empty())
             state.error = option;
-        refresh_cover(changes_display(option));
+        if (option != "shade")
+            refresh_cover(changes_display(option), cancelled);
         update();
         const bool confirm =
             ok && (option == "mode" || option == "scale" || (option == "super" && enabled));
@@ -269,7 +287,7 @@ public:
             state.error = rollback() ? "changed" : "restore";
             reverted = true;
         }
-        refresh_cover();
+        refresh_cover(reverted);
         if (!screen.pending() && !changes.settle())
             state.error = "restore";
         if (!state.mute && changes.pending_audio() && Clock::now() >= next_audio) {
@@ -302,7 +320,10 @@ public:
                 Sleep(100);
             if (!display_ok)
                 display_ok = attempt([&] { return rollback(); });
-            attempt([&] { return refresh_cover(); });
+            attempt([&] {
+                hold_cover();
+                return true;
+            });
         }
         const bool lock_ok = revoke || !state.lock || attempt(lock_desktop);
         shade.clear();

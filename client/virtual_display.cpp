@@ -75,7 +75,8 @@ bool SuperScreen::exclusive() {
 }
 
 bool SuperScreen::start(const std::function<bool()>& cancelled,
-                        const std::function<bool(const VirtualMark&)>& journal) {
+                        const std::function<bool(const VirtualMark&)>& journal,
+                        const std::function<void()>& cover) {
     if (pending())
         return exclusive();
     adapter = virtual_adapter();
@@ -133,7 +134,7 @@ bool SuperScreen::start(const std::function<bool()>& cancelled,
         }
         Sleep(125);
     }
-    stop();
+    stop(cover);
     return false;
 }
 

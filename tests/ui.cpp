@@ -245,6 +245,12 @@ struct ScreenTest {
         v.configure(inventory, warning, false);
         check(v.setting_warning > Clock::now() && !v.local_menus, "unseen privacy error");
         draw("viewer-warning");
+        warning = options;
+        warning.cover = "unverified";
+        v.configure(inventory, warning, false);
+        check(v.setting_warning == Clock::time_point{} && !v.options.cover.empty(),
+              "persistent privacy warning coupled to toast");
+        draw("viewer-unverified");
         v.configure(inventory, options, false);
         check(v.setting_warning == Clock::time_point{}, "obsolete settings error");
         v.sync(false, false, false, L"直连", 0, 2, L"传递");

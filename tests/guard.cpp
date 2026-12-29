@@ -115,7 +115,8 @@ void prove(HWND marker, const RECT& area, COLORREF wanted, bool shaded) {
     int streak = 0, hits = 0, tries = 0;
     bool raw = false, outside = false;
     Above order;
-    const auto end = GetTickCount64() + 3000;
+    const auto start = GetTickCount64();
+    const auto end = start + 4000;
     do {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
@@ -145,8 +146,9 @@ void prove(HWND marker, const RECT& area, COLORREF wanted, bool shaded) {
         if (streak < 2)
             Sleep(50);
     } while (streak < 2 && GetTickCount64() < end);
-    std::cout << "marker shaded=" << shaded << " tries=" << tries << " hits=" << hits << "/5 raw=" << raw
-              << " outside=" << outside << " cover=" << order.cover << " otherAbove=" << order.other
+    std::cout << "marker shaded=" << shaded << " elapsed_ms=" << GetTickCount64() - start
+              << " tries=" << tries << " hits=" << hits << "/5 raw=" << raw << " outside=" << outside
+              << " cover=" << order.cover << " otherAbove=" << order.other
               << " inputDesktop=" << default_input_desktop() << std::endl;
     check(streak == 2, shaded ? "marker hidden by privacy cover" : "marker missing before or after cover");
 }
@@ -380,11 +382,52 @@ void hosted() {
         std::cout << "PASS: temporary scale " << value << "%" << std::endl;
         break;
     }
+    Marker across;
+    auto active = scan_outputs(false).at(0);
+    across.show(active.area);
+    prove(across.window, active.area, across.color, false);
     check(flag(toggle("shade", true), "shade"), "cover while undoing super screen");
+    prove(across.window, active.area, across.color, true);
+    // Sample window lifetimes independently while the guard reconfigures
+    // CCD. This checks cover retention, not what reaches a physical panel.
+    unsigned samples{}, missing{};
+    std::jthread watch([&](std::stop_token stop) {
+        do {
+            HWND window{};
+            bool held = false;
+            for (int i = 0; i < 32; ++i) {
+                window = FindWindowExW(nullptr, window, L"NestLink.Privacy", nullptr);
+                if (!window)
+                    break;
+                if (IsWindowVisible(window) && (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_LAYERED)) {
+                    held = true;
+                    break;
+                }
+            }
+            ++samples;
+            missing += !held;
+            Sleep(5);
+        } while (!stop.stop_requested());
+    });
     auto undo = toggle("super", false);
-    check(!flag(undo, "super") && flag(undo, "shade") && str(undo, "error").empty() && restored(),
+    watch.request_stop();
+    watch.join();
+    std::cout << "cover window samples=" << samples << " absent=" << missing << std::endl;
+    check(samples && !missing, "all covers disappeared during switch");
+    check(!flag(undo, "super") && flag(undo, "shade") && str(undo, "cover").empty() &&
+              str(undo, "error").empty() && restored(),
           "virtual output not restored or privacy cover lost");
+    // Position the same window under the restored cover without raising
+    // it, so a stale virtual display image cannot pass this check.
+    const auto physical = scan_outputs(false).at(0).area;
+    check(SetWindowPos(across.window, nullptr, physical.left + 48, physical.top + 48, 128, 128,
+                       SWP_NOACTIVATE | SWP_NOZORDER),
+          "move covered marker");
+    across.color = RGB(42, 117, 218);
+    across.redraw();
+    prove(across.window, physical, across.color, true);
     check(!flag(toggle("shade", false), "shade"), "remove restored cover");
+    std::cout << "PASS: covered virtual to physical transition with new remote pixels" << std::endl;
     check(flag(toggle("super", true), "super"), "second virtual display");
     auto rollback = guard.wait("rollback", 35s);
     check(str(rollback, "error") == "noFrame" && !flag(rollback, "super") && restored(), "unseen frame");

@@ -341,7 +341,8 @@ void Viewer::paint(HDC dc) {
     tools = header ? layout(width) : Toolbar{};
     // The DC renderer clears its target. Composite video and overlays in
     // the same pass instead of clearing pixels behind the floating ball.
-    const bool warning = setting_warning != Clock::time_point{} && panel == Panel::none &&
+    const bool warning = (setting_warning != Clock::time_point{} || !options.cover.empty()) &&
+                         panel == Panel::none &&
                          media_available() && drop_state == DropState::none;
     const bool overlay = full || panel != Panel::none || warning;
     const RECT bar{0, 0, w, picture.width && !overlay ? header : bounds.bottom};
@@ -438,9 +439,10 @@ void Viewer::draw_ball() {
     const Box b = ball.view();
     const float cx = b.x + b.w / 2, cy = b.y + b.h / 2, r = b.w / 2;
     const bool offer = share == L"待接收";
-    const bool attention = offer || recovering || phase != "direct";
+    const bool privacy = !options.cover.empty();
+    const bool attention = privacy || offer || recovering || phase != "direct";
     canvas.circle(cx, cy, r, ink, ball.hot() ? 1.f : .88f);
-    canvas.ring(cx, cy, r - 1, attention ? amber : white, attention ? 2.f : 1.f);
+    canvas.ring(cx, cy, r - 1, privacy ? red : attention ? amber : white, attention ? 2.f : 1.f);
     if (ball.compact()) {
         const float x = ball.dock().side == BallSide::left ? b.right() - 6 : b.x + 6;
         canvas.line(x, cy - 7, x, cy + 7, white, 2.5f);
@@ -449,7 +451,7 @@ void Viewer::draw_ball() {
     canvas.brand(cx - 11, cy - 11, 22);
     if (attention) {
         canvas.circle(cx + 15, cy - 15, 6, white);
-        canvas.circle(cx + 15, cy - 15, 4.5f, offer ? purple : amber);
+        canvas.circle(cx + 15, cy - 15, 4.5f, privacy ? red : offer ? purple : amber);
     }
 }
 
@@ -895,7 +897,7 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(window, nullptr, FALSE);
             if (full) {
                 bool changed = ball.hold(local_menus || metrics.is_open() || !picture.width ||
-                                         recovering || locked || share == L"待接收", now);
+                                         recovering || locked || !options.cover.empty() || share == L"待接收", now);
                 if (ball.tick(now) || changed) {
                     InvalidateRect(window, nullptr, FALSE);
                     refresh_pointer();

@@ -2,7 +2,7 @@
 
 **自建远程控制、虚拟组网和内网穿透服务。** 在 Windows 上接入设备，在另一台电脑或浏览器里打开远程桌面。账号、设备和授权由自己的 Ubuntu 服务器管理。
 
-[English](README.en.md) · [下载 1.4.0](https://github.com/ZHanry/NestLink/releases/tag/v1.4.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [下载 1.5.0](https://github.com/ZHanry/NestLink/releases/tag/v1.5.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 客户端的远程控制页，设备与账号为演示数据](docs/images/remote.png)
 
@@ -16,11 +16,11 @@
 
 ## 下载与安装
 
-| 平台 | 1.4.0 正式版 |
+| 平台 | 1.5.0 正式版 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-ubuntu-server.tar.gz) |
-| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.4.0/NestLink-1.4.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
+| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.5.0/NestLink-1.5.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.5.0/NestLink-1.5.0-ubuntu-server.tar.gz) |
+| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.5.0/NestLink-1.5.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
 
 已有配套服务器域名和账号时，只需安装 Windows 客户端。自行搭建请先部署服务端。
 
@@ -34,7 +34,7 @@ Windows 安装程序未做发行者签名。请从本页下载，安装前核对
 2. 在 Ubuntu 的空目录中运行下方命令。需要 curl、Python 3 和可用的软件源。脚本从 GitHub 下载并校验服务端包，选择架构，安装 systemd 服务，接入系统 Caddy。已有自管反向代理时，请先看[自有网关](docs/guide.md#自有网关)。
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.4.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.5.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. 在服务器执行 `sudo cat /var/lib/nestlink/initial-password`。打开 `https://console.example.com`，用 `admin` 和初始密码登录，在「账号设置」改密。给其他使用者创建独立账号。
@@ -42,10 +42,18 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/
 ### 连接第一台电脑
 
 1. 在被控电脑安装并打开 NestLink，填入服务器域名和账号，确认「允许远程控制本机」已开启。个人电脑可选保持登录和随 Windows 登录启动。
-2. 在另一台支持 HEVC 解码的 Windows 电脑或支持 HEVC WebCodecs 的新版 Edge、Chrome 登录同一账号，点击目标设备旁的「连接」。Windows 在标题栏的「控制中心」切换全屏，网页直接点「全屏」。全屏时将鼠标移到上边缘中央稍停，即可唤出操作栏。
+2. 在另一台支持 HEVC 解码的 Windows 电脑或支持 HEVC WebCodecs 的新版 Edge、Chrome 登录同一账号，点击目标设备旁的「连接」。Windows 在标题栏的「控制中心」切换全屏，网页直接点「全屏」。全屏后点屏幕侧边的悬浮球打开控制中心。可拖到左边或右边，闲置时自动收起。
 3. 被控端可以在右下角共享卡片收回键鼠或结束连接。点右箭头收起后只显示一个左箭头，点它即可展开。也可右键单击托盘图标，选择「结束远控」。允许远控时，同账号默认支持[锁屏连接](docs/guide.md#锁屏与身份验证)，连接后自动从 Win+L 的时间和壁纸页转到登录界面，仍须按 Windows 提示验证身份。开机未登录或已注销时设备离线，UAC 安全桌面需要本机确认。
 
-![Windows 远控标题栏，包含显示器、连接时间、控制中心和窗口按钮](docs/images/caption.png)
+![Windows 远控标题栏，设备名旁有安全盾牌和显示屏入口](docs/images/caption.png)
+
+### 保护被控电脑和切换显示屏
+
+- **设备名旁的盾牌**　打开「安全状态」，分别选择「防窥模式 → 隐私屏保」「被控静音」和「自动锁屏」。三项默认关闭。仅开启防窥时，断开后桌面会再次可见。要让 Windows 在断开时锁定，请同时开启自动锁屏。
+- **显示屏**　按名称切换显示器。选中一块屏幕后，可临时调整被控端的分辨率和系统缩放。点「还原显示」或断开连接即可恢复。原始大小 1:1 只影响控制端的显示方式。
+- **超级屏**　需要在被控端安装时勾选「安装超级屏虚拟显示驱动」。启用后仅在新创建的虚拟屏上显示桌面，实体屏暂时停止输出。驱动由 [Amyuni Technologies Inc.](https://www.amyuni.com/) 提供，许可提示可能包含广告。普通切屏、防窥、静音和自动锁屏无需此驱动。
+
+更改被控电脑设置需要同账号、已获操作权的普通桌面连接。仅查看和临时协助可以切换观看的屏幕。防窥或超级屏启用时，被控端可按 **Ctrl+Alt+Shift+F10** 紧急结束远控。防窥无法遮挡所有系统界面。详见[安全状态](docs/guide.md#安全状态)及[显示设置与超级屏](docs/guide.md#显示设置与超级屏)。
 
 ### 调节画面、快捷键与剪贴板
 

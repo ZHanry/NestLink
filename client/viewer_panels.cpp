@@ -12,6 +12,10 @@ wstring size_label(Resolution size) {
 }
 
 wstring setting_error(string_view why) {
+    if (why == "exposed")
+        return L"部分屏幕未遮挡，旁人可能看到桌面";
+    if (why == "unverified")
+        return L"防窥效果待验证，旁人可能看到桌面";
     if (why == "shade")
         return L"防窥未生效，被控端仍能看到桌面";
     if (why == "mute")
@@ -73,7 +77,8 @@ void Viewer::draw_warning(float width, float height) {
     Box box{(width - w) * .5f, height - 62, w, 40};
     canvas.rect(box, ink, 10);
     canvas.icon(Icon::shield, box.x + 12, box.y + 11, 18, white);
-    canvas.text({box.x + 37, box.y, w - 48, box.h}, setting_error(options.error), 13, white);
+    canvas.text({box.x + 37, box.y, w - 48, box.h},
+                setting_error(options.cover.empty() ? options.error : options.cover), 13, white);
 }
 
 wstring Viewer::screen_label(int index, bool details) const {
@@ -171,7 +176,7 @@ void Viewer::draw_panel(float width, float height) {
     canvas.text({b.x + 16, b.y, 180, title_h}, safety ? L"安全状态" : L"显示设置", 15, ink, true);
     const bool editable = control && !assistance && options.allowed && media_available();
     const bool protected_now = options.shade && options.mute && options.lock;
-    const bool failed = !options.error.empty();
+    const bool failed = !options.error.empty() || !options.cover.empty();
     if (safety) {
         const bool grey = !editable || options.busy;
         auto status = !editable       ? L"不可更改"
@@ -230,8 +235,11 @@ void Viewer::draw_panel(float width, float height) {
         };
         if (safety) {
             if (i == 0) {
-                title(Icon::eye_off, L"防窥模式", options.shade ? L"被控端屏幕已遮挡" : L"遮挡被控端屏幕");
-                choice(options.shade ? L"隐私屏保" : L"关闭", 108);
+                title(Icon::eye_off, L"防窥模式",
+                      !options.cover.empty() ? L"请检查或重新验证"
+                      : options.shade        ? L"被控端屏幕已遮挡"
+                                             : L"遮挡被控端屏幕");
+                choice(!options.cover.empty() ? L"待验证" : options.shade ? L"隐私屏保" : L"关闭", 108);
             } else if (i == 1) {
                 title(Icon::mute, L"被控静音", options.mute ? L"已静音" : L"关闭被控端播放声音");
                 toggle(options.mute);
@@ -268,7 +276,7 @@ void Viewer::draw_panel(float width, float height) {
                          : assistance   ? L"临时协助不能更改被控电脑的设置"
                          : !editable    ? L"等待被控端授权"
                          : options.busy ? L"正在应用，请稍候…"
-                         : failed       ? setting_error(options.error)
+                         : failed ? setting_error(options.cover.empty() ? options.error : options.cover)
                          : safety && options.shade && !options.lock
                              ? L"未开启自动锁屏，断开后桌面将直接可见"
                          : safety ? L"本次连接有效，结束时恢复画面与声音"
@@ -321,7 +329,10 @@ void Viewer::panel_action(int row) {
         return;
     if (panel == Panel::safety) {
         if (row == 0)
-            pick(row, {L"关闭", L"隐私屏保"}, options.shade ? 1 : 0);
+            pick(row, {L"关闭", options.cover.empty() ? L"隐私屏保" : L"重新验证"},
+                 !options.cover.empty() ? -1
+                 : options.shade        ? 1
+                                        : 0);
         else
             input({{"kind", "settings"},
                    {"option", row == 1 ? "mute" : "lock"},

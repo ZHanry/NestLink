@@ -81,7 +81,7 @@ struct VirtualMark {
 
 struct SessionSettings {
     bool allowed{}, shade{}, mute{}, lock{}, super{}, driver{}, modified{}, busy{};
-    string error;
+    string error, cover;
     bool operator==(const SessionSettings&) const = default;
 
     Json message() const;

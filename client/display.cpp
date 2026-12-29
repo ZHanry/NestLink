@@ -237,13 +237,15 @@ Json SessionSettings::message() const {
             {"driver", driver},
             {"modified", modified},
             {"busy", busy},
+            {"cover", cover},
             {"error", error}};
 }
 
 SessionSettings SessionSettings::read(const Json& msg) {
     return {flag(msg, "allowed"),  flag(msg, "shade"), flag(msg, "mute"),
             flag(msg, "lock"),     flag(msg, "super"), flag(msg, "driver"),
-            flag(msg, "modified"), flag(msg, "busy"),  str(msg, "error").substr(0, 40)};
+            flag(msg, "modified"), flag(msg, "busy"),  str(msg, "error").substr(0, 40),
+            str(msg, "cover").substr(0, 20)};
 }
 
 std::optional<Json> setting_request(const Json& msg, const std::vector<Resolution>& modes,

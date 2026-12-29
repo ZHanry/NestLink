@@ -69,6 +69,12 @@ int main() {
             state.mute = bits & 2;
             state.lock = bits & 4;
             check(SessionSettings::read(state.message()) == state, "independent switches");
+            if (state.shade) {
+                for (auto issue : {"unverified", "exposed"}) {
+                    state.cover = issue;
+                    check(SessionSettings::read(state.message()) == state, "privacy warning");
+                }
+            }
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         auto real = scan_outputs(true); // inventory only, no OS settings changed
