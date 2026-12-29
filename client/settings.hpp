@@ -12,6 +12,12 @@ public:
     virtual void close(bool revoke) = 0;
 };
 
+// A revocation must survive a driver stall, a closed pipe and loss of
+// the parent process. Both processes retain the same one-way signal.
+inline wstring settings_disarm(wstring_view nonce) {
+    return LR"(Local\NestLink.Disarm-)" + wstring(nonce);
+}
+
 std::shared_ptr<SettingsLink> make_settings_link();
 bool virtual_driver_present();
 int settings_main(wstring_view parent, wstring_view nonce);

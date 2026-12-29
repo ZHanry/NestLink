@@ -452,6 +452,7 @@ def browser(ws):
         channel.send(dict(options, error="super"))
         expect(tab.locator("#display-note")).to_contain_text("虚拟屏无法独占")
         expect(tab.locator("#super")).to_have_attribute("aria-checked", "false")
+        expect(tab.locator("#shield")).to_have_attribute("data-state", "已保护")
         tab.locator("#restore").click()
         check_command(7, "restore")
         options.update(modified=False, driver=False)
@@ -520,12 +521,24 @@ def browser(ws):
         assert tab.locator(".viewer-bar").is_hidden()
         assert tab.locator(".stage").evaluate("c => c.clientHeight === innerHeight")
         tab.wait_for_function("() => ball.classList.contains('tucked')")
-        tab.mouse.move(5, 352)
+        tab.mouse.move(0, 352)
         tab.wait_for_function("() => !ball.classList.contains('tucked')")
-        ball.click()
+        tab.wait_for_function("() => ball.getBoundingClientRect().left >= 7.9")
+        assert tab.evaluate("document.elementFromPoint(0, 352) === ball"), "click at the revealed left edge leaked"
+        tab.mouse.click(0, 352)
         tab.locator(".viewer-bar").wait_for()
         if os.getenv("NESTLINK_PREVIEW"):
             tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-center.png", animations="disabled")
+        tab.set_viewport_size(dict(width=320, height=680))
+        expect(tab.locator(".viewer-bar")).to_be_visible()
+        assert tab.locator(".viewer-bar").evaluate("""bar => bar.scrollWidth <= bar.clientWidth &&
+            [...bar.querySelectorAll("select,button")].every(el => {
+              const rect = el.getBoundingClientRect();
+              if (!rect.width) return true;
+              const hit = document.elementFromPoint(rect.left + 5, rect.top + rect.height / 2);
+              return rect.right <= innerWidth && rect.left >= 0 && hit && el.contains(hit);
+            })"""), "floating ball obscured a control at phone width"
+        tab.set_viewport_size(dict(width=1152, height=704))
         tab.locator("#shield").click()
         expect(tab.locator("#safety-panel")).to_be_visible()
         expect(tab.locator(".viewer-bar")).to_be_hidden()
@@ -538,6 +551,15 @@ def browser(ws):
         tab.mouse.up()
         assert ball.bounding_box()["x"] > 1070 and tab.locator(".viewer-bar").is_hidden()
         assert tab.evaluate("heldButtons.size === 0 && !gesture")
+        expect(tab.locator("#screen")).to_be_focused(timeout=1500)
+        for char, code in [("a", 65), ("Space", 32)]:
+            tab.keyboard.press(char)
+            for down in (True, False):
+                key = channel.event("key")
+                assert key["grant"] == grant and key["key"] == code and key["down"] == down
+        assert tab.locator(".viewer-bar").is_hidden()
+        tab.mouse.move(1151, 190)
+        assert tab.evaluate("document.elementFromPoint(1151, 190) === ball"), "revealed right edge leaked"
         tab.touchscreen.tap(1122, 190)
         tab.locator(".viewer-bar").wait_for()
         tab.touchscreen.tap(250, 360)
@@ -560,6 +582,8 @@ def browser(ws):
         expect(tab.locator("#safety-note")).to_contain_text("防窥效果待验证")
         tab.locator("#shade").select_option("on")
         check_command(8, "shade", value=True)
+        expect(tab.locator("#safety-note")).to_contain_text("防窥效果待验证")
+        expect(tab.locator("#cover-alert")).to_be_visible()
         channel.send(dict(options, cover="exposed"))
         expect(tab.locator("#safety-note")).to_contain_text("部分屏幕未遮挡")
         tab.keyboard.press("Escape")

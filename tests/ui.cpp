@@ -239,6 +239,40 @@ struct ScreenTest {
         action.clear();
         click({550, 400, 20, 20});
         check(!v.local_menus && action.empty() && !v.drag, "outside dismissal forwarded");
+        if (isolated) {
+            // Run in the real TrackPopupMenu loop on the private desktop.
+            // The hidden STATIC owner does not forward WM_ENTERMENULOOP,
+            // so the picker itself must protect the input path.
+            static thread_local Viewer* popup{};
+            static thread_local bool refreshed{}, blocked{}, fallback{};
+            popup = &v;
+            action.clear();
+            v.show_panel(Viewer::Panel::displays);
+            v.paint(dc);
+            auto timer = SetTimer(nullptr, 0, 60, [](HWND, UINT, UINT_PTR id, DWORD) {
+                if (refreshed) {
+                    fallback = true;
+                    KillTimer(nullptr, id);
+                    EndMenu();
+                    return;
+                }
+                if (!popup || !popup->picker)
+                    return;
+                refreshed = true;
+                popup->sync(true, false, false, L"直连", 0, 2, L"传递", "", "direct", 60, 14, true);
+                blocked = !popup->may_type() && popup->local_menus;
+                popup->handle(WM_KEYDOWN, VK_DOWN, 0);
+                popup->handle(WM_KEYDOWN, VK_RETURN, 0);
+            });
+            check(timer != 0, "picker timer");
+            v.panel_action(2);
+            KillTimer(nullptr, timer);
+            popup = nullptr;
+            check(refreshed && blocked && !fallback && v.panel == Viewer::Panel::none && !v.picker &&
+                      !v.local_menus && v.may_type() && action != "key" && action != "settings",
+                  "grant changed while resolution menu held local input");
+            v.menu_closed.reset();
+        }
         auto warning = options;
         warning.error = "shade";
         warning.shade = false;

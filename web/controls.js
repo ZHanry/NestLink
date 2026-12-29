@@ -10,6 +10,7 @@ const settingErrors = new Map(Object.entries({
   super: "虚拟屏无法独占显示，请检查驱动或占用", hotkey: "被控端的紧急退出快捷键已被占用",
   restore: "设置未完全还原，请在被控端检查", changed: "显示器已变化，请重新选择",
   noFrame: "画面没有恢复，已还原显示设置", busy: "上一次操作还在处理，请稍后重试",
+  slow: "被控端设置仍未完成，请检查防窥和显示状态",
   guard: "无法启动设置助手，请在被控端检查", timeout: "未收到设置确认，请检查连接"
 }));
 let displayInfo, protections = {}, settingsSequence = 0, settingsWait;
@@ -129,19 +130,23 @@ function drawControls() {
   $("mute-state").textContent = s.mute ? "已静音" : "关闭被控端播放声音";
   $("lock-state").textContent = s.lock ? "断开后锁定电脑" : "断开后不锁屏";
   $("super-state").textContent = s.super ? "仅虚拟屏显示" : s.driver ? "只在虚拟屏显示桌面" : "需在被控端安装虚拟屏驱动";
-  const status = !canAdjust() ? "不可更改" : s.busy ? "正在应用" : s.error || s.cover ? "设置异常" :
+  const safetyError = s.cover || ["shade", "mute", "unmuted", "lock", "hotkey", "guard",
+    "restore", "slow", "timeout"].includes(s.error);
+  const status = !canAdjust() ? "不可更改" : s.busy && s.error !== "slow" ? "正在应用" : safetyError ? "设置异常" :
     s.shade && s.mute && s.lock ? "已保护" : "需关注";
   $("protection").textContent = status;
   $("shield").title = "安全状态 · " + status;
   $("protection").dataset.state = $("shield").dataset.state = status;
   const notice = s.cover && live ? settingErrors.get(s.cover) : !live ? "当前连接或 Windows 桌面暂不支持更改" : host?.temporary ? "临时协助中不能更改被控电脑设置" :
     !control ? "仅查看模式不能更改被控电脑" : !firstFrame ? "正在等待新画面…" : !canAdjust() ? "被控端暂不允许更改设置" :
-    s.busy ? "正在应用，请稍候…" : s.error ? settingErrors.get(s.error) || "被控端未能应用设置，请重试" : "";
+    s.busy && s.error !== "slow" ? "正在应用，请稍候…" :
+    s.error && (safetyError || activePanel !== $("safety-panel")) ? settingErrors.get(s.error) || "被控端未能应用设置，请重试" : "";
   const warn = !notice && s.shade && !s.lock;
   $("safety-note").textContent = notice || (warn ? "未开启自动锁屏，断开后桌面将直接可见" : "防窥与静音在结束远控后自动还原");
   $("display-note").textContent = notice || "仅在远控期间生效，断开后自动还原";
   $("safety-note").classList.toggle("warn", !!warn);
-  for (const id of ["safety-note", "display-note"]) $(id).classList.toggle("failure", status === "设置异常");
+  $("safety-note").classList.toggle("failure", status === "设置异常");
+  $("display-note").classList.toggle("failure", !!(s.error || s.cover));
   if (activePanel === $("display-panel") && $("monitor").hidden) showPanel(null);
   positionTools();
 }
@@ -308,6 +313,8 @@ for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) ball.ad
   }
   gesture = null;
   positionTools();
+  if (ignoreClick && !viewer.hidden && !activePanel && !centerOpen() && !$("modal").open)
+    screenCanvas.focus({preventScroll: true});
   revealBall();
 });
 ball.addEventListener("click", event => {

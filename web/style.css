@@ -139,7 +139,7 @@ dialog button.wide { justify-content: space-between; margin-top: 12px }
   overflow: auto; overscroll-behavior: contain; gap: 10px; padding: 16px; border: 1px solid #605c7f;
   border-radius: 14px; box-shadow: 0 8px 30px #0004;
 }
-#viewer.immersive.center-open .viewer-bar { visibility: visible }
+#viewer.immersive.center-open .viewer-bar { visibility: visible; z-index: 6 }
 #viewer.immersive .viewer-identity { flex-basis: 100% }
 #viewer.immersive #peer { flex: 0 1 auto; max-width: 38% }
 #viewer.immersive #monitor { flex: 1 1 130px }
@@ -319,6 +319,9 @@ dialog a { display: inline-block; color: var(--accent); font-weight: 600 }
 #ball.cover-warning { border: 2px solid #ff93a8 }
 #ball:active { cursor: grabbing }
 #ball img { width: 23px; pointer-events: none }
+/* Keep clicks at the revealed cap local after the ball slides out. */
+#ball:not(.tucked)::before { content: ""; position: absolute; left: -10px; width: 16px; height: 36px }
+#ball.right:not(.tucked)::before { left: auto; right: -10px }
 #ball.tucked { transform: translateX(-38px); opacity: .86 }
 #ball.right.tucked { transform: translateX(38px) }
 #ball.tucked img { display: none }

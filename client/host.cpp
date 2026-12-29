@@ -283,11 +283,21 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     login.area = {0, 0, 1, 1};
                     next.push_back(login);
                 } else
-                    next = screens();
+                    next = screens(previous_screen < 0 ? std::span<const Output>{} : std::span<const Output>{monitors});
                 checked = start;
-                std::lock_guard lock(mutex);
+                std::unique_lock lock(mutex);
                 if (stopped || refresh || configuring || source != view)
                     continue;
+                if (next.empty()) {
+                    // No usable input rectangle until the next successful
+                    // inventory. Keep only the local list for identification.
+                    capture_lost = display_dirty = true;
+                    active = {};
+                    catalog.clear();
+                    previous_screen = -1;
+                    changed.wait_for(lock, 350ms, [&] { return stopped || refresh; });
+                    continue;
+                }
                 if (next != monitors || display_dirty) {
                     if (!view)
                         selected = follow_output(monitors, selected, next);
@@ -299,14 +309,6 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     revision = revision == INT_MAX ? 1 : revision + 1;
                     display_first = serial < INT_MAX ? serial + 1 : INT_MAX;
                 }
-            }
-            if (monitors.empty()) {
-                capture_lost = true;
-                std::unique_lock lock(mutex);
-                active = {};
-                previous_screen = -1;
-                changed.wait_for(lock, 350ms, [&] { return stopped || refresh; });
-                continue;
             }
             int monitor{}, generation{}, first{};
             {

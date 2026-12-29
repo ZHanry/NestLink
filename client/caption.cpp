@@ -147,7 +147,7 @@ void Viewer::draw_toolbar(float width) {
     canvas.text(bar.peer, name, 12.5f, text, true);
     if (hovered == Tool::safety || panel == Panel::safety)
         canvas.rect(bar.safety, hover, 7);
-    const auto safety_color = !options.error.empty() || !options.cover.empty() ? red : !options.allowed ? mid :
+    const auto safety_color = options.safety_error() ? red : !options.allowed ? mid :
                               options.shade && options.mute && options.lock ? green : amber;
     canvas.icon(Icon::shield, bar.safety.x + 5, 10, 18, safety_color);
     canvas.circle(bar.safety.right() - 6, 25, 4, title);

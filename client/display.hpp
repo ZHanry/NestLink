@@ -27,9 +27,14 @@ struct Output {
     std::vector<Resolution> modes;
     std::vector<int> scales;
 
-    bool operator==(const Output& other) const {
+    bool same_source(const Output& other) const {
         return EqualRect(&area, &other.area) && device == other.device && identity == other.identity &&
-               info == other.info && modes == other.modes && scales == other.scales;
+               adapter.HighPart == other.adapter.HighPart && adapter.LowPart == other.adapter.LowPart &&
+               source == other.source && info == other.info;
+    }
+
+    bool operator==(const Output& other) const {
+        return same_source(other) && modes == other.modes && scales == other.scales;
     }
 };
 
@@ -84,12 +89,18 @@ struct SessionSettings {
     string error, cover;
     bool operator==(const SessionSettings&) const = default;
 
+    bool safety_error() const {
+        return !cover.empty() || error == "shade" || error == "mute" || error == "unmuted" ||
+               error == "lock" || error == "hotkey" || error == "guard" || error == "restore" ||
+               error == "slow" || error == "timeout";
+    }
+
     Json message() const;
     static SessionSettings read(const Json& msg);
 };
 
-std::vector<Output> scan_outputs(bool choices);
-std::vector<Output> screens();
+std::vector<Output> scan_outputs(bool choices, std::span<const Output> previous = {});
+std::vector<Output> screens(std::span<const Output> previous);
 int follow_output(const std::vector<Output>& before, int previous, const std::vector<Output>& after);
 Json display_list(const std::vector<Output>& outputs, int selected, int revision, int first);
 std::optional<ScaleRange> scale_range(const Output& output);

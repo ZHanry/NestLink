@@ -62,7 +62,7 @@ private:
         return dx * dx + dy * dy <= r * r;
     }
 
-    // Between the ball and its edge. It keeps the ball out but claims no input.
+    // Keep the ball out as the pointer travels between the cap and its body.
     bool corridor(float x, float y) const {
         return y >= at.y && y < at.y + size && (home.side == BallSide::left ? x < at.x + size : x >= at.x);
     }
@@ -122,6 +122,13 @@ public:
 
     // Reserve the pixels still on screen as well as the current position.
     bool owns(float x, float y) const {
+        // A pointer at the very edge must still click the cap it just
+        // revealed, even after the ball has glided 8 DIPs away from it.
+        if (over && !tucked && phase == Phase::rest) {
+            const auto cap = target(true);
+            if (covers({cap.x, cap.y, size, size}, x, y))
+                return true;
+        }
         return (visible() && covers(view(), x, y)) || (painted && covers(*painted, x, y));
     }
 

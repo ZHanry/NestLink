@@ -101,6 +101,7 @@ template <class F> bool attempt(F&& f) noexcept {
 }
 
 class Guard {
+    HANDLE disarmed{};
     WindowsPort io;
     SessionChanges changes{io};
     SuperScreen screen;
@@ -185,7 +186,10 @@ class Guard {
     }
 
 public:
-    Guard() { state.driver = virtual_driver_present(); }
+    explicit Guard(HANDLE signal = nullptr)
+        : disarmed(signal) {
+        state.driver = virtual_driver_present();
+    }
 
     ~Guard() {
         if (!closing) {
@@ -277,6 +281,26 @@ public:
         return reply;
     }
 
+    bool armed() const { return state.lock; }
+
+    bool unrestored() const {
+        return screen.pending() || !changes.attached().empty() || changes.deferred();
+    }
+
+    Json suspend() {
+        // Give the physical console back on Win+L. Keep just the armed
+        // disconnect lock across Windows sign-in, never the input grant.
+        const bool display_ok = attempt([&] { return rollback(); });
+        shade.clear();
+        const bool sound_ok = attempt([&] { return changes.sound(); });
+        state.mute = false;
+        state.error = display_ok && sound_ok ? "" : "restore";
+        update();
+        auto report = state.message();
+        report["rollback"] = true;
+        return report;
+    }
+
     Json check_state() {
         const auto before = state;
         bool reverted = false;
@@ -325,7 +349,10 @@ public:
                 return true;
             });
         }
-        const bool lock_ok = revoke || !state.lock || attempt(lock_desktop);
+        // An explicit revoke wins even when a driver call outlives both
+        // the parent's shutdown deadline and the pipe carrying "revoke".
+        const bool cancelled = disarmed && WaitForSingleObject(disarmed, 0) != WAIT_TIMEOUT;
+        const bool lock_ok = revoke || cancelled || !state.lock || attempt(lock_desktop);
         shade.clear();
         const bool audio_ok = attempt([&] { return changes.sound(); });
         update();
@@ -371,15 +398,18 @@ int settings_main(wstring_view parent, wstring_view nonce) {
               "guard");
         auto owner = claim();
         check(bool(owner), "guard");
-        Guard guard;
+        Handle disarmed(OpenEventW(SYNCHRONIZE, FALSE, settings_disarm(nonce).c_str()));
+        check(bool(disarmed), "guard");
+        Guard guard(disarmed.value);
         check(guard.recover(), "restore");
-        bool revoke = false;
+        bool revoke = false, suspended = false;
         auto next = Clock::now() + 500ms;
         auto cancelled = [&] {
             MSG key{};
             char next_command[7]{};
             DWORD count{};
-            if (PeekMessageW(&key, nullptr, WM_HOTKEY, WM_HOTKEY, PM_NOREMOVE) ||
+            if (WaitForSingleObject(disarmed.value, 0) != WAIT_TIMEOUT ||
+                PeekMessageW(&key, nullptr, WM_HOTKEY, WM_HOTKEY, PM_NOREMOVE) ||
                 WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT ||
                 !PeekNamedPipe(pipe.pipe.value, next_command, sizeof(next_command), &count, nullptr,
                                nullptr))
@@ -394,6 +424,13 @@ int settings_main(wstring_view parent, wstring_view nonce) {
             const auto event = MsgWaitForMultipleObjectsEx(2, waits, 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (event == WAIT_OBJECT_0 || event == WAIT_FAILED)
                 break;
+            if (suspended && local_station() == Station::normal && default_input_desktop()) {
+                // CCD may have refused every request during sign-in. Retry
+                // before accepting a new edit on the ordinary desktop.
+                if (guard.unrestored() && !pipe.send(guard.suspend().dump(), process.value))
+                    break;
+                suspended = false;
+            }
             if (event == WAIT_OBJECT_0 + 1) {
                 auto text = pipe.take();
                 if (text == "revoke" || text == "end") {
@@ -418,7 +455,18 @@ int settings_main(wstring_view parent, wstring_view nonce) {
                 DispatchMessageW(&msg);
             }
             if (Clock::now() >= next || guard.cover_changed()) {
-                if (local_station() != Station::normal) {
+                const auto station = local_station();
+                if (station == Station::locked && guard.armed()) {
+                    if (!suspended || guard.unrestored()) {
+                        const auto report = guard.suspend();
+                        if ((!suspended || !guard.unrestored()) && !pipe.send(report.dump(), process.value))
+                            break;
+                    }
+                    suspended = true;
+                    next = Clock::now() + (guard.unrestored() ? 2s : 250ms);
+                    continue;
+                }
+                if (station != Station::normal) {
                     revoke = true;
                     break;
                 }

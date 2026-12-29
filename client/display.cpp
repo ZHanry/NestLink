@@ -80,7 +80,7 @@ void choices(Output& entry) {
 }
 } // namespace
 
-std::vector<Output> scan_outputs(bool details) {
+std::vector<Output> scan_outputs(bool details, std::span<const Output> previous) {
     // Use the same primary-first order for capture, display selection and input.
     std::vector<Output> result;
     result.reserve(16);
@@ -112,7 +112,16 @@ std::vector<Output> scan_outputs(bool details) {
     if (!ccd.query(display::query_active, topology))
         for (auto& entry : result) {
             identify(entry, topology);
-            if (details)
+            if (!details || entry.identity.empty())
+                continue;
+            // Only periodic polls can reuse modes. Explicit display events,
+            // switch requests and the guard's final check always ask Windows.
+            const auto found = std::find_if(previous.begin(), previous.end(),
+                                            [&](const Output& old) { return entry.same_source(old); });
+            if (found != previous.end()) {
+                entry.modes = found->modes;
+                entry.scales = found->scales;
+            } else
                 choices(entry);
         }
     return result;
@@ -173,7 +182,13 @@ int follow_output(const std::vector<Output>& before, int previous, const std::ve
     if (previous >= 0 && previous < int(before.size())) {
         const auto& old = before[previous];
         for (int i = 0; i < int(after.size()); ++i)
-            if (old.identity.empty() ? old.device == after[i].device : old.identity == after[i].identity)
+            if (!old.identity.empty() && old.identity == after[i].identity)
+                return i;
+        // A temporarily unavailable CCD name may still have a stable GDI
+        // source. Never override a positive identity mismatch this way.
+        for (int i = 0; i < int(after.size()); ++i)
+            if ((old.identity.empty() || after[i].identity.empty()) && !old.device.empty() &&
+                old.device == after[i].device)
                 return i;
     }
     return 0;
@@ -242,9 +257,15 @@ Json SessionSettings::message() const {
 }
 
 SessionSettings SessionSettings::read(const Json& msg) {
-    return {flag(msg, "allowed"),  flag(msg, "shade"), flag(msg, "mute"),
-            flag(msg, "lock"),     flag(msg, "super"), flag(msg, "driver"),
-            flag(msg, "modified"), flag(msg, "busy"),  str(msg, "error").substr(0, 40),
+    return {flag(msg, "allowed"),
+            flag(msg, "shade"),
+            flag(msg, "mute"),
+            flag(msg, "lock"),
+            flag(msg, "super"),
+            flag(msg, "driver"),
+            flag(msg, "modified"),
+            flag(msg, "busy"),
+            str(msg, "error").substr(0, 40),
             str(msg, "cover").substr(0, 20)};
 }
 

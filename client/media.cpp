@@ -286,8 +286,8 @@ bool accessible_desktop() {
     return local_station() == Station::normal && default_input_desktop();
 }
 
-std::vector<Output> screens() {
-    return scan_outputs(true);
+std::vector<Output> screens(std::span<const Output> previous) {
+    return scan_outputs(true, previous);
 }
 
 struct DesktopSurface::Impl {

@@ -34,13 +34,14 @@ jobs:
           cmake -S . -B build/win -A x64
           cmake --build build/win --target console_tests curtain_tests --config Release --parallel 4
           ctest --test-dir build/win --output-on-failure -C Release -R '^(console_session|lock_screen_curtain)$'
-      - name: Share the same x64 console probe with the Windows 11 test
+      - name: Share Windows probes with the isolated lock tests
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: console-probe
           path: |
             build/win/client/Release/console_tests.exe
+            build/win/client/Release/guard_tests.exe
             build/win/client/Release/datachannel.dll
           retention-days: 1
           if-no-files-found: error
@@ -93,6 +94,36 @@ jobs:
           path: dist/*.exe
           retention-days: 2
           if-no-files-found: error
+
+  display-lock:
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.console_only }}
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: windows
+          path: package
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: console-probe
+          path: probe
+      - name: Check Windows sign-in after an independent lock during Super Screen
+        shell: pwsh
+        env:
+          NESTLINK_RUNNER: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:NESTLINK_RUNNER -ne 'github-hosted' -or (Test-Path "$env:ProgramFiles\NestLink")) {
+            throw 'Expected a fresh hosted VM'
+          }
+          $path = (Get-Item package/NestLink-*-setup.exe).FullName
+          $flags = @('/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES','/SP-','/TASKS="superscreen"')
+          $job = Start-Process -FilePath $path -ArgumentList $flags -PassThru -WindowStyle Hidden -Wait
+          if ($job.ExitCode) { throw "Installer exited with $($job.ExitCode)" }
+          & ./probe/guard_tests.exe --hosted-lock
 
   lock-screen:
     if: github.event_name == 'workflow_dispatch'

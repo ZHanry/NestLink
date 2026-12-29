@@ -48,7 +48,7 @@ $bin = "build/win/client/Release"
 ctest --test-dir build/win -C Release --output-on-failure -R '^(session_settings|session_guard|display_modes|display_topology|floating_ball|desktop_ui_layout)$'
 ~~~
 
-这些测试使用合成设备、隔离桌面及回显子进程。通过 GitHub Actions 手动运行完整工作流时，托管 Windows 测试机额外执行真实驱动安装、临时显示、遮罩、撤销、系统锁屏和卸载。关注日志中的 `SKIP`，尤其是缺少交互桌面、可控音频设备或 HEVC 的情况。切勿在日常电脑上运行破坏性分支。具体检查点见[专项验收](docs/acceptance.md#07-的专项检查)。
+这些测试使用合成设备、隔离桌面及回显子进程。通过 GitHub Actions 手动运行完整工作流时，托管 Windows 测试机额外执行真实驱动安装、临时显示、遮罩、撤销、系统锁屏和卸载。独立的 `display-lock` 任务会在另一台临时 Windows 测试机上开启超级屏并触发系统锁屏，检查虚拟目标已拔出、断开锁屏仍然有效。关注日志中的 `SKIP`，尤其是缺少交互桌面、可控音频设备或 HEVC 的情况。切勿在日常电脑上运行破坏性分支。具体检查点见[专项验收](docs/acceptance.md#07-的专项检查)。
 
 安装包仅包含 Amyuni 原始驱动的 INF、CAT、x64 DLL 和未修改的许可，不包含厂商的设备管理工具。调整版本时需要同时核对[构建脚本](packaging/windows/build.ps1)、[安装逻辑](client/display_driver.cpp)、上游许可及[用户说明](docs/guide.md#显示设置与超级屏)。
 

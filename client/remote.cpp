@@ -305,7 +305,10 @@ void Runtime::desktop_changed() {
     if (blocked()) {
         // UAC and a transient display outage suspend the grant. Neither
         // is a local revocation of the already armed disconnect lock.
-        if (local_desktop == "locked" || local_desktop == "offline")
+        // A local Windows lock ends display/audio changes, but the same
+        // authorized call can resume after sign-in. Keep its disconnect
+        // lock armed until an explicit revoke or the end of this call.
+        if (local_desktop == "offline" || (local_desktop == "locked" && !session_settings.lock))
             stop_settings(true);
         stop_files(false);
     }
@@ -374,6 +377,19 @@ void Runtime::tick_call() {
         }
     }
     confirm_display();
+    if (call == CallState::hosting && host && settings_guard && session_settings.busy &&
+        settings_timeout != Clock::time_point{} && Clock::now() >= settings_timeout) {
+        // A driver call can take longer than its documented timeout. Keep
+        // the guard (including any armed lock) and serialize further changes
+        // until its reply. Resume on the GDI path with a fresh display map.
+        settings_timeout = {};
+        if (setting_hold) {
+            control.reset();
+            host->configure_display(false, true);
+        }
+        session_settings.error = "slow";
+        publish_settings();
+    }
     if (call == CallState::viewing && session_settings.busy && Clock::now() >= settings_timeout) {
         session_settings.busy = false;
         session_settings.error = "timeout";

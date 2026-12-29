@@ -35,6 +35,15 @@ int main() {
         check(follow_output(old, 1, {swap, main, left}) == 2 && follow_output(old, 1, {main, swap}) == 0 &&
                   left != swap,
               "hotplug identity");
+        auto unnamed = left;
+        unnamed.identity.clear();
+        check(follow_output(old, 1, {main, unnamed}) == 1 &&
+                  follow_output({main, unnamed}, 1, {main, left}) == 1 &&
+                  follow_output(old, 1, {main, unnamed, left}) == 2,
+              "temporary CCD identity loss");
+        auto remapped = left;
+        ++remapped.source;
+        check(!left.same_source(remapped) && !left.same_source(swap), "stale display mode reuse");
         auto packet = display_list(old, 1, 17, 73);
         check(packet.dump().find("private-panel") == string::npos &&
                   packet.dump().find("device-b") == string::npos,
@@ -43,6 +52,15 @@ int main() {
         check(list && list->revision == 17 && list->monitors[1] == left.info &&
                   list->scales == left.scales && list->modes == left.modes,
               "display packet");
+        auto maximum = main;
+        maximum.info.name.assign(64, L'屏');
+        maximum.modes.clear();
+        for (int i = 0; i < 96; ++i)
+            maximum.modes.push_back({32768 - i, 32768 - i});
+        maximum.scales.assign(scale_steps.begin(), scale_steps.end());
+        const auto full = display_list(std::vector<Output>(16, maximum), 15, INT_MAX, INT_MAX);
+        check(full.dump().size() + 1 < max_text && DisplayList::parse(full).has_value(),
+              "maximal display catalog");
         packet["scales"].push_back(800);
         check(!DisplayList::parse(packet), "invalid DPI");
         packet["scales"] = Json::array();
@@ -79,6 +97,7 @@ int main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         auto real = scan_outputs(true); // inventory only, no OS settings changed
         if (!real.empty()) {
+            check(scan_outputs(true, real) == real, "periodic display mode reuse");
             auto sample = display_list(real, 0, 1, 1);
             check(DisplayList::parse(sample).has_value() && sample.dump().size() < max_text, "inventory");
             for (const auto& item : real)

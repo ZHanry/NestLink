@@ -118,6 +118,7 @@ void Runtime::apply_settings(const Json& msg) {
         host->configure_display(true, session_settings.shade);
     }
     session_settings.busy = true;
+    settings_timeout = Clock::now() + 18s;
     session_settings.error.clear();
     next_change = Clock::now() + 60ms;
     if (!settings_guard->request(std::move(*change))) {
@@ -145,6 +146,8 @@ void Runtime::settings_reply(const std::shared_ptr<SettingsLink>& active, const 
     }
     if (flag(reply, "finished")) {
         stop_settings(true);
+        retry_settings();
+        publish_settings();
         return;
     }
     if (flag(reply, "closed")) {
@@ -160,18 +163,22 @@ void Runtime::settings_reply(const std::shared_ptr<SettingsLink>& active, const 
     const bool pending = !completed && session_settings.busy;
     session_settings = SessionSettings::read(reply);
     session_settings.busy = pending;
+    if (pending && settings_timeout == Clock::time_point{})
+        session_settings.error = "slow";
     const bool moved = was_shaded != session_settings.shade || was_super != session_settings.super ||
                        flag(reply, "rollback");
     if (moved || (completed && setting_hold)) {
-        const bool holding = pending && setting_hold;
+        const bool holding = pending && setting_hold && settings_timeout != Clock::time_point{};
         const int serial = host->configure_display(holding, session_settings.shade);
         if (flag(reply, "rollback") || was_super != session_settings.super)
             confirm_after = -1;
         if (!holding && (flag(reply, "confirm") || confirm_after >= 0))
             confirm_after = serial;
     }
-    if (completed)
+    if (completed) {
         setting_hold = false;
+        settings_timeout = {};
+    }
     publish_settings();
 }
 } // namespace nl::win

@@ -22,9 +22,28 @@ int echo(wstring_view parent, wstring_view nonce) {
     check(GetNamedPipeServerProcessId(pipe.pipe.value, &pid) && pid == DWORD(decimal(utf8(parent))) &&
               same_program(pid),
           "test guard identity");
+    Handle disarmed(OpenEventW(SYNCHRONIZE, FALSE, settings_disarm(nonce).c_str()));
+    check(disarmed && WaitForSingleObject(disarmed.value, 0) == WAIT_TIMEOUT, "early revoke");
     auto command = parse(pipe.receive(nullptr, 6000), mtu);
     check(str(command, "option") == "probe" && pipe.send(R"({"reply":true})"), "test guard send");
+    // Simulate a delayed operation: do not read a single shutdown byte
+    // before observing the independent, persistent revocation signal.
+    if (flag(command, "end")) {
+        check(pipe.receive(nullptr, 6000) == "end" &&
+                  WaitForSingleObject(disarmed.value, 0) == WAIT_TIMEOUT,
+              "end cancelled lock");
+        return pipe.send(R"({"finished":true})") ? 0 : 1;
+    }
+    check(WaitForSingleObject(disarmed.value, 5000) == WAIT_OBJECT_0, "revoke hidden by driver stall");
     check(pipe.receive(nullptr, 6000) == "revoke", "test guard disarm");
+    if (flag(command, "delayed")) {
+        for (int i = 0; i < 5; ++i)
+            if (!pipe.send(R"({"busy":true})"))
+                return 1;
+        return pipe.send(R"({"finished":true,"deferred":true,"restoreFailed":true})") ? 0 : 1;
+    }
+    if (flag(command, "lost"))
+        return 0;
     return pipe.send(R"({"finished":true})") ? 0 : 1;
 }
 
@@ -251,6 +270,46 @@ void parent_loss() {
           "unexpected parent exit");
 }
 
+// Run on its own disposable VM. A lock while Super Screen is active
+// must allow the person at the physical console to see Windows sign-in.
+void hosted_lock() {
+    check(test::hosted_runner() && local_station() == Station::normal && default_input_desktop(),
+          "disposable interactive console required");
+    for (int i = 0; i < 40 && !virtual_driver_present(); ++i)
+        Sleep(250);
+    display::SystemCcd ccd;
+    display::Config baseline, current;
+    check(virtual_driver_present() && !ccd.query(display::query_active, baseline) &&
+              !baseline.paths.empty(),
+          "no baseline");
+    GuardClient guard;
+    check(flag(guard.send({{"option", "lock"}, {"value", true}}), "lock"), "arm on disconnect");
+    check(flag(guard.send({{"option", "super"}, {"value", true}}), "super"), "exclusive display");
+    check(guard.link->request({{"option", "decoded"}}), "confirm virtual desktop");
+    auto list = scan_outputs(false);
+    check(list.size() == 1 && list.front().identity.ends_with(L'\n'), "virtual monitor identity");
+    auto path = list.front().identity;
+    path.pop_back();
+    const auto id = monitor_arrival(path);
+    check(id && LockWorkStation(), "lock while displaying on virtual screen");
+    auto report = guard.wait("rollback", 25s);
+    for (int i = 0; i < 60 && monitor_arrival(path) == id; ++i)
+        Sleep(100);
+    const LONG status = ccd.query(display::query_active, current);
+    const bool unplugged = monitor_arrival(path) == 0;
+    std::cout << "locked display query=" << status << " active=" << current.paths.size()
+              << " removed=" << unplugged << " armed=" << flag(report, "lock")
+              << " super=" << flag(report, "super") << " error=" << str(report, "error") << std::endl;
+    check(local_station() == Station::locked && flag(report, "lock"), "auto-lock lost at sign-in");
+    check(unplugged, "virtual monitor still connected at sign-in");
+    if (!status)
+        check(display::signature(current) == display::signature(baseline), "physical layout at sign-in");
+    guard.finish();
+    std::cout
+        << "PASS: Windows locked during Super Screen, virtual monitor removed, disconnect lock retained"
+        << std::endl;
+}
+
 void hosted() {
     check(test::hosted_runner(), "use a disposable GitHub-hosted VM");
     DisableProcessWindowsGhosting();
@@ -454,14 +513,39 @@ int wmain(int argc, wchar_t** argv) {
         check(argc == 2, "guard test argument");
         if (wstring_view(argv[1]) == L"--abandon")
             return abandon();
-        if (wstring_view(argv[1]) == L"--hosted") {
+        if (wstring_view(argv[1]) == L"--hosted-lock") {
+            hosted_lock();
+        } else if (wstring_view(argv[1]) == L"--hosted") {
             hosted();
         } else {
             check(wstring_view(argv[1]) == L"--pipe" && !test::hosted_runner(), "unexpected test mode");
             GuardClient guard;
             guard.send({{"option", "probe"}});
             guard.finish();
-            std::cout << "PASS: authenticated child and explicit disarm" << std::endl;
+            GuardClient normal;
+            normal.send({{"option", "probe"}, {"end", true}});
+            normal.link->close(false);
+            normal.wait("finished");
+            normal.worker.join();
+            std::cout << "PASS: authenticated child, disarm before pipe read and normal end" << std::endl;
+            for (bool delayed : {true, false}) {
+                GuardClient tail;
+                tail.send({{"option", "probe"}, {delayed ? "delayed" : "lost", true}});
+                tail.link->close(true);
+                tail.worker.join();
+                int terminals = 0;
+                for (const auto& event : tail.replies) {
+                    if (flag(event, "finished") || flag(event, "closed")) {
+                        ++terminals;
+                        check(delayed ? flag(event, "finished") && flag(event, "restoreFailed") &&
+                                            flag(event, "deferred")
+                                      : flag(event, "closed"),
+                              "wrong terminal status");
+                    }
+                }
+                check(terminals == 1, "missing or duplicate settings cleanup status");
+            }
+            std::cout << "PASS: cleanup status delivered after pending messages or child exit" << std::endl;
         }
         return 0;
     } catch (const std::exception& e) {

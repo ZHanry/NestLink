@@ -34,6 +34,8 @@ wstring setting_error(string_view why) {
         return L"显示器已变化，请重新选择";
     if (why == "noFrame")
         return L"画面没有恢复，已还原显示设置";
+    if (why == "slow")
+        return L"被控端设置仍未完成，请检查防窥和显示状态";
     if (why == "timeout")
         return L"未收到设置确认，请检查连接";
     if (why == "busy")
@@ -115,6 +117,8 @@ void Viewer::show_panel(Panel next) {
 void Viewer::close_panel() {
     if (panel == Panel::none)
         return;
+    if (picker)
+        EndMenu();
     panel = Panel::none;
     panel_box = {};
     panel_pressed = panel_hover = panel_focus = -1;
@@ -176,11 +180,12 @@ void Viewer::draw_panel(float width, float height) {
     canvas.text({b.x + 16, b.y, 180, title_h}, safety ? L"安全状态" : L"显示设置", 15, ink, true);
     const bool editable = control && !assistance && options.allowed && media_available();
     const bool protected_now = options.shade && options.mute && options.lock;
-    const bool failed = !options.error.empty() || !options.cover.empty();
+    const bool failed = options.safety_error() || (!safety && !options.error.empty());
     if (safety) {
-        const bool grey = !editable || options.busy;
+        const bool waiting = options.busy && options.error != "slow";
+        const bool grey = !editable || waiting;
         auto status = !editable       ? L"不可更改"
-                      : options.busy  ? L"正在应用"
+                      : waiting       ? L"正在应用"
                       : failed        ? L"保护异常"
                       : protected_now ? L"已保护"
                                       : L"需关注";
@@ -272,15 +277,15 @@ void Viewer::draw_panel(float width, float height) {
         }
     }
     canvas.line(b.x + 16, b.bottom() - note_h, right, b.bottom() - note_h, palette::line);
-    const wstring note = !control       ? L"仅查看时不能更改被控电脑的设置"
-                         : assistance   ? L"临时协助不能更改被控电脑的设置"
-                         : !editable    ? L"等待被控端授权"
-                         : options.busy ? L"正在应用，请稍候…"
-                         : failed ? setting_error(options.cover.empty() ? options.error : options.cover)
-                         : safety && options.shade && !options.lock
-                             ? L"未开启自动锁屏，断开后桌面将直接可见"
-                         : safety ? L"本次连接有效，结束时恢复画面与声音"
-                                  : L"仅在远控期间生效，断开后自动还原";
+    const wstring note =
+        !control     ? L"仅查看时不能更改被控电脑的设置"
+        : assistance ? L"临时协助不能更改被控电脑的设置"
+        : !editable  ? L"等待被控端授权"
+        : options.busy && options.error != "slow" && options.cover.empty() ? L"正在应用，请稍候…"
+        : failed ? setting_error(options.cover.empty() ? options.error : options.cover)
+        : safety && options.shade && !options.lock ? L"未开启自动锁屏，断开后桌面将直接可见"
+        : safety                                   ? L"本次连接有效，结束时恢复画面与声音"
+                                                   : L"仅在远控期间生效，断开后自动还原";
     canvas.text({b.x + 16, b.bottom() - note_h, w - 32, note_h}, note, 12,
                 failed && editable                         ? red
                 : safety && options.shade && !options.lock ? brown
@@ -301,6 +306,9 @@ void Viewer::pick(int row, const std::vector<wstring>& labels, int current) {
     POINT where{MulDiv(int(panel_box.right() - 16), dpi, 96),
                 MulDiv(int(panel_box.y + title_h + (row + 1) * row_h - 5), dpi, 96)};
     ClientToScreen(owner, &where);
+    // TrackPopupMenu runs a nested loop. A grant or DPI change may close
+    // the panel before the popup returns. Retain a separate input guard.
+    local_menu(true);
     picker = true;
     const int selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY, where.x,
                                         where.y, 0, owner, nullptr) -
@@ -309,6 +317,7 @@ void Viewer::pick(int row, const std::vector<wstring>& labels, int current) {
     picker = false;
     if (owner != window)
         return;
+    local_menu(false);
     menu_closed = GetTickCount();
     if (stage != panel || !panel_enabled(row) || revision != inventory.revision || !input || selected < 0 ||
         selected >= int(labels.size()) || current == selected)

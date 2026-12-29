@@ -114,7 +114,7 @@ int desktop_fps{}, desktop_mbps{};
 // Keep real direct-channel framing, authorization, monitor selection,
 // worker dispatch and grant changes. Never start an OS settings helper.
 std::atomic<int> settings_calls{}, settings_revoked{}, settings_ended{};
-std::atomic<bool> selected_identity{};
+std::atomic<bool> selected_identity{}, delay_setting{};
 std::atomic<int> settings_confirmed{};
 
 class FakeSettings final : public SettingsLink {
@@ -145,6 +145,8 @@ public:
             {
                 std::unique_lock lock(mutex);
                 wake.wait(lock, [&] { return done || !commands.empty(); });
+                while (!done && delay_setting)
+                    wake.wait_for(lock, 20ms);
                 if (done)
                     return;
                 command = std::move(commands.front());
@@ -795,6 +797,14 @@ void run(const string& url, const string& password, bool measure_idle) {
                 wait("left monitor input", [&] { return applied == 2; });
                 check(motion::input_area.left < 0 && motion::input_area.top == -100,
                       "wrong capture rectangle for negative origin");
+                const auto prior_inventory = v.displays.revision;
+                motion::miss_scan = true;
+                h.display_changed();
+                wait("recover temporarily missing catalog", [&] {
+                    return !motion::miss_scan && v.displays.revision > prior_inventory &&
+                           !v.waiting_display && v.session_settings.allowed;
+                });
+                check(v.screen == 1, "temporary display outage reset the chosen monitor");
                 withhold_receipts = true;
                 v.change_settings({{"option", "mode"}, {"width", 1280}, {"height", 720}});
                 wait("unacknowledged display", [&] {
@@ -816,6 +826,25 @@ void run(const string& url, const string& password, bool measure_idle) {
                                motion::captured_shade == on && !v.waiting_display;
                     });
                 }
+                // Hold the settings reply longer than the host watchdog.
+                // Slow driver calls may not strand the video worker.
+                auto after = Clock::now() + 200ms;
+                wait("settle before stalled guard", [&] { return Clock::now() >= after; });
+                const auto revision = v.displays.revision;
+                delay_setting = true;
+                v.change_settings({{"option", "shade"}, {"value", true}});
+                wait("resume picture despite stalled guard", [&] {
+                    return v.session_settings.error == "slow" && v.displays.revision > revision &&
+                           v.session_settings.busy && motion::captured_shade && !v.waiting_display;
+                });
+                check(!v.session_settings.shade, "unconfirmed privacy shown as enabled");
+                delay_setting = false;
+                wait("late guard reply", [&] {
+                    return !v.session_settings.busy && v.session_settings.shade &&
+                           v.session_settings.error.empty() && !v.waiting_display;
+                });
+                std::cout << "PASS: video resumes on guard deadline, delayed privacy confirmation accepted"
+                          << std::endl;
                 std::cout << "PASS: display and grant changes, held release, no replay, negative origin, "
                              "independent input and receipt, privacy capture path" << std::endl;
             } else if (slow) {
@@ -1695,6 +1724,9 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("first input in fresh call", [&] { return applied == 2; });
     const string old_grant = last_grant;
     check(hex_id(old_grant), "missing input grant");
+    wait("pre-lock settings", [&] { return v.session_settings.allowed; });
+    v.change_settings({{"option", "lock"}, {"value", true}});
+    wait("arm on new session", [&] { return v.session_settings.lock && !v.session_settings.busy; });
     unlocked = false;
     h.desktop_changed();
     v.set_video(120, 14);
@@ -1716,8 +1748,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     check(hex_id(last_grant) && last_grant != old_grant, "reused input grant after lock");
     const string unlocked_grant = last_grant, active_call = v.sid;
     wait("post-unlock settings", [&] { return v.session_settings.allowed; });
-    v.change_settings({{"option", "lock"}, {"value", true}});
-    wait("arm on new session", [&] { return v.session_settings.lock && !v.session_settings.busy; });
+    check(v.session_settings.lock && h.session_settings.lock && settings_revoked == 1,
+          "Windows sign-in during the same call disarmed auto-lock");
     secure = true;
     h.desktop_changed();
     wait("settings suspended by secure prompt", [&] { return v.locked && !v.session_settings.allowed; });

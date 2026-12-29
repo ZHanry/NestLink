@@ -12,6 +12,7 @@ inline unsigned width{1920}, height{1080};
 inline std::atomic<unsigned> latest{};
 inline std::atomic<bool> captured_local{}, captured_shade{};
 inline bool multi{};
+inline std::atomic<bool> miss_scan{};
 inline RECT input_area{};
 inline int shapes{};
 inline Picture sheet;
@@ -106,7 +107,9 @@ inline bool record(string_view& packet) {
 }
 } // namespace motion
 
-std::vector<Output> screens() {
+std::vector<Output> screens(std::span<const Output>) {
+    if (motion::miss_scan.exchange(false))
+        return {};
     Output test;
     test.area = {0, 0, LONG(motion::width), LONG(motion::height)};
     test.info = {L"Test", {int(motion::width), int(motion::height)}, 100};
