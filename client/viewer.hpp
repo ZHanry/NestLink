@@ -109,6 +109,11 @@ class Viewer {
     DropState drop_state{};
     Clock::time_point failed_drop{};
     void drop_change(DropState next);
+    wstring copy_message;
+    Clock::time_point copy_until{};
+    string chosen_ticket;
+    std::vector<wstring> chosen_files;
+    void cancel_position();
     std::function<SignalView()> measure;
     void open_metrics();
     void close_metrics();
@@ -125,6 +130,9 @@ class Viewer {
     LRESULT handle(UINT, WPARAM, LPARAM);
 
 public:
+    void copy_notice(wstring message);
+    void choose_position(const string& ticket, std::vector<wstring> paths);
+    std::optional<POINT> drop_position(POINTL screen) const;
     void set_drop(DropHooks hooks) { drop_hooks = std::move(hooks); }
 
     void set_metrics(std::function<SignalView()> source) { measure = std::move(source); }

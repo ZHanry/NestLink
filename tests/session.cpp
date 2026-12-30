@@ -10,6 +10,12 @@
 #endif
 
 namespace nl::win {
+// Never inspect the physical desktop in the gateway test. Exercise the
+// real session grant, display mapping and request/reply on the wire.
+wstring drop_folder(POINT point) {
+    return point.x == 1919 && point.y == 1079 ? L"C:\\fixture\\destination" : L"";
+}
+
 std::atomic<bool> unlocked = true;
 std::atomic<bool> secure = false;
 unsigned applied{};
@@ -353,6 +359,7 @@ struct Client {
     Runtime app;
     std::shared_ptr<test::TestClipboard> port;
     HWND window{};
+    int file_offers{};
     int invites{}, starts{}, resumes{}, connections{}, frames{}, service_failures{}, approvals{};
 #ifdef NL_DIRECT_LOOPBACK
     Clock::time_point first_frame{}, last_frame{};
@@ -393,6 +400,8 @@ struct Client {
                 ++approvals;
             if (op == "invite")
                 ++invites;
+            if (op == "transfer" && str(event, "status") == "offer")
+                ++file_offers;
             if (op == "start") {
                 starting = true;
                 resumed = flag(event, "resumed");
@@ -1138,6 +1147,10 @@ void run(const string& url, const string& password, bool measure_idle) {
                     check(opened - first < 32s, "peer waited for a cancelled upgrade");
                 const auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
                 check(h.direct() && v.direct(), "direct desktop");
+                for (const auto& log : {h.diagnostics_log(), v.diagnostics_log()})
+                    check(log.find("直连已建立") != string::npos &&
+                              log.find("尚未直连  ·  双向心跳正常") == string::npos,
+                          "logged stale media state during direct transition");
                 if (scenario == "one-site")
                     check(h.quality(true).at(19).second.ends_with(L"第二站不可用") &&
                               v.quality(true).at(18).second.ends_with(L"第二站不可用"),
@@ -1178,10 +1191,13 @@ void run(const string& url, const string& password, bool measure_idle) {
                 wait("input", [&] { return applied == 1; });
                 const auto prior = last_grant;
                 check(hex_id(prior), "missing grant");
+                if (scenario == "new-binding")
+                    wait("stable session", [&] { return Clock::now() - opened >= 21s; });
                 if (scenario == "recovery" || scenario == "rebuild-loss" || scenario == "resume" ||
-                    scenario == "readonly" || scenario == "sustain" || scenario == "outage") {
-                    const bool restricted =
-                        scenario == "readonly" || scenario == "sustain" || scenario == "outage";
+                    scenario == "readonly" || scenario == "sustain" || scenario == "outage" ||
+                    scenario == "new-binding") {
+                    const bool restricted = scenario == "readonly" || scenario == "sustain" ||
+                                            scenario == "outage" || scenario == "new-binding";
                     if (restricted) {
                         h.permission(false);
                         wait("restricted", [&] { return !v.controlling; });
@@ -1291,10 +1307,10 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("default clipboard sharing after mutual consent", sharing);
     check(!host.port->reads && !viewer.port->reads, "read clipboard before new copy");
     {
-        check(v.sends_directly() == !v.administrator && !h.sends_directly(), "send shortcut grant");
+        check(v.sends_directly() && !h.sends_directly() && v.file_hint().empty(), "send shortcut grant");
         auto session = v.open_files();
-        check(session && session->automatic() == !v.administrator && !h.open_files(), "file permissions");
-        if (session->automatic()) {
+        check(session && session->automatic() && !h.open_files(), "file permissions including admin");
+        {
             const string data(7 * chunk + 53, 'Z');
             const auto local = viewer.port->dir / L"exchange.bin";
             std::ofstream(local, std::ios::binary).write(data.data(), data.size());
@@ -1314,6 +1330,8 @@ void run(const string& url, const string& password, bool measure_idle) {
             });
             std::ifstream received(viewer.port->dir / L"exchange (2).bin", std::ios::binary);
             check(string(std::istreambuf_iterator<char>(received), {}) == data, "wire file contents");
+            check(!host.file_offers && !viewer.file_offers && files.drives[0] && files.drives[1],
+                  "unexpected manual offer or missing drive picker");
             // A viewer-only desktop interruption retires our worker while
             // the host can keep its grant. A reopened pane must be usable.
             const auto old_ticket = v.file_ticket();
@@ -1348,8 +1366,7 @@ void run(const string& url, const string& password, bool measure_idle) {
             wait("folder access restored", [&] { return !manual->alive() && sharing(); });
             check(v.open_files() && v.open_files()->automatic(),
                   "authorized folder access needs no extra opt-in");
-        } else
-            std::cout << "SKIP: automatic folder access is disabled for elevated clients\n";
+        }
     }
     host.port->copy({"来自被控端"});
     h.clipboard_changed();
@@ -1514,6 +1531,18 @@ void run(const string& url, const string& password, bool measure_idle) {
     });
     check(v.displays.monitors.size() == 2 && v.displays.monitors.at(1).name == L"Left",
           "named multi-monitor inventory");
+    {
+        std::optional<wstring> destination;
+        auto receive = [&](wstring path) { destination = std::move(path); };
+        check(v.locate_drop({65535, 65535}, receive), "location request");
+        wait("remote drop target", [&] { return destination.has_value(); });
+        check(*destination == L"C:\\fixture\\destination", "wrong monitor or position");
+        destination.reset();
+        check(v.locate_drop({0, 0}, receive), "unsupported location");
+        wait("drop refused", [&] { return destination.has_value(); });
+        check(destination->empty(), "invalid target became a directory");
+        std::cout << "PASS: authenticated drop position and unsupported surface\n";
+    }
     v.select_screen(1);
     wait("select left monitor", [&] { return v.screen == 1 && v.displays.revision == 2; });
     --v.displays.revision;
@@ -2011,12 +2040,13 @@ void run(const string& url, const string& password, bool measure_idle) {
     const auto invites_before_files = host.invites;
     v.ask(a.id, {}, true);
     wait("standalone files", [&] { return h.direct() && !v.file_ticket().empty(); });
+    check(v.drop_ticket().empty() && !v.locate_drop({}, [](wstring) {}), "file grant permits screen lookup");
     check(v.files_only && h.files_only && !v.controlling && !h.controlling && !h.card_control() &&
               private_clipboards() && host.invites == invites_before_files,
           "unexpected file-only grant");
-    check(v.sends_directly() == !v.administrator && !h.sends_directly(), "file-only send shortcut");
+    check(v.sends_directly() && !h.sends_directly() && v.file_hint().empty(), "file-only send shortcut");
     const auto files = v.open_files();
-    check(files && files->automatic() == !v.administrator, "file-only download grant");
+    check(files && files->automatic(), "file-only download grant including admin");
 #ifdef NL_DIRECT_LOOPBACK
     const auto opened_files = Clock::now();
     wait("file-only idle beyond hello retry", [&] { return Clock::now() - opened_files >= 16s; });
@@ -2027,7 +2057,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.permission(true);
     v.input({{"kind", "key"}, {"key", 90}, {"down", true}});
     v.change_settings({{"option", "lock"}, {"value", true}});
-    if (files->automatic()) {
+    {
+        const auto offers = host.file_offers;
         const string bytes(3 * chunk + 11, 'Q');
         std::ofstream(viewer.port->dir / L"only.bin", std::ios::binary).write(bytes.data(), bytes.size());
         FileState state;
@@ -2043,6 +2074,7 @@ void run(const string& url, const string& password, bool measure_idle) {
             return state.jobs.size() == 2 && state.jobs.back().status == FileStatus::done;
         });
         check(test::bytes(viewer.port->dir / L"only (2).bin") == bytes, "file-only bytes");
+        check(host.file_offers == offers && state.drives[1], "standalone listing or unwanted prompt");
     }
     check(!v.controlling && !h.controlling && !v.session_settings.allowed &&
               viewer.frames == frames_before_files && applied == input_before_files &&

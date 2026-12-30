@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include <shlobj.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -49,11 +50,19 @@ struct ScreenTest {
                         {L"文档.zip", false, 1880000, ticks}};
         f.state.panes[0] = local;
         f.state.panes[1] = remote;
+        f.state.drives[0] = 1u << 2;               // C:
+        f.state.drives[1] = (1u << 3) | (1u << 4); // D: and E:
         f.state.jobs = {
             {"1", false, local->path, L"", L"示例图片.png", {}, 2289000, FileStatus::running, 63},
             {"2", true, L"", local->path, L"报价单.pdf", {}, 218170, FileStatus::done, 100}};
         f.update(true);
         auto left = f.panes[0].list, right = f.panes[1].list;
+        auto local_path = f.panes[0].path, peer_path = f.panes[1].path;
+        check(SendMessageW(local_path, CB_GETCOUNT, 0, 0) == 2 &&
+                  SendMessageW(peer_path, CB_GETCOUNT, 0, 0) == 3 &&
+                  SendMessageW(peer_path, CB_FINDSTRINGEXACT, WPARAM(-1), LPARAM(L"D:\\")) == 1 &&
+                  SendMessageW(peer_path, CB_FINDSTRINGEXACT, WPARAM(-1), LPARAM(L"C:\\")) == CB_ERR,
+              "drive choices must come from the correct side");
         check(ListView_GetItemCount(left) == 4 && ListView_GetItemCount(right) == 3 &&
                   ListView_GetItemCount(f.queue) == 2,
               "dual listings and queue");
@@ -116,6 +125,13 @@ struct ScreenTest {
         f.incoming(L"");
         f.command(FileWindow::upload);
         check(!f.panes[0].checked && f.panes[1].checked == 1, "independent pane checks");
+        remote->path = L"D:\\";
+        f.update(true);
+        wchar_t displayed[64]{};
+        GetWindowTextW(peer_path, displayed, 64);
+        check(wstring(displayed) == remote->path &&
+                  !IsWindowEnabled(GetDlgItem(f.window, FileWindow::remote_base + FileWindow::up)),
+              "drive root label and navigation");
         remote->error = L"目录不可用";
         check(!f.add_files({LR"(C:\Demo\Report.pdf)"}) && f.warning == L"请先打开可用的接收目录",
               "destination error");
@@ -489,6 +505,21 @@ struct ScreenTest {
         v.full = false;
         const auto old_content = v.content;
         v.content = {-1280, -682, 1280, 758};
+        auto drop_at = [&](POINT point) {
+            check(ClientToScreen(v.window, &point), "drop to screen");
+            return v.drop_position({point.x, point.y});
+        };
+        const auto at = drop_at({115, 118});
+        check(at && at->x == MulDiv(1395, 65535, 2559) && at->y == MulDiv(800, 65535, 1439),
+              "panned drop matches pointer");
+        check(!drop_at({10, 2}) && !drop_at({-2, 120}), "toolbar or clipped point accepted");
+        const auto saved_hooks = v.drop_hooks;
+        v.set_drop({[] {return string("ticket");}, {}, {}});
+        v.choose_position("ticket", {L"C:\\sample.txt"});
+        check(!v.chosen_files.empty() && !v.may_type(), "choose target suspends keyboard forwarding");
+        v.handle(WM_KEYDOWN, VK_ESCAPE, 0);
+        check(v.chosen_files.empty() && v.chosen_ticket.empty(), "escape cancels placement");
+        v.set_drop(saved_hooks);
         v.mouse(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(115, 118));
         check(action == "button" && number(sent, "x") == MulDiv(1395, 65535, 2559) &&
                   number(sent, "y") == MulDiv(800, 65535, 1439),
@@ -1824,6 +1855,26 @@ int wmain(int argc, wchar_t** argv) {
                       log.find("192.0.2.1") == std::string::npos &&
                       std::count(log.begin(), log.end(), '+') == 256,
                   "redacted and bounded diagnostic export");
+        }
+        if (argc == 2 && wstring_view(argv[1]) == L"--native-copy") {
+            ComPtr<IOperationsProgressDialog> dialog;
+            hr(CoCreateInstance(CLSID_ProgressDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)),
+               "create copy dialog");
+            hr(dialog->StartProgressDialog(nullptr, OPPROGDLG_DONTDISPLAYDESTPATH), "start dialog");
+            hr(dialog->SetOperation(SPACTION_COPYING), "shell copying");
+            hr(dialog->SetMode(PDM_INDETERMINATE), "preparing");
+            hr(dialog->SetMode(PDM_RUN), "progress mode");
+            ComPtr<IShellItem> folder;
+            const auto root = std::filesystem::current_path().wstring();
+            hr(SHCreateItemFromParsingName(root.c_str(), nullptr, IID_PPV_ARGS(&folder)), "folder");
+            hr(dialog->UpdateLocations(folder.Get(), nullptr, folder.Get()), "remote copy location");
+            hr(dialog->UpdateProgress(1, 3, 1, 2, 0, 1), "native progress");
+            PDOPSTATUS status{};
+            hr(dialog->GetOperationStatus(&status), "status");
+            hr(dialog->StopProgressDialog(), "stop dialog");
+            check(status == PDOPS_RUNNING, "native dialog not running");
+            std::cout << "PASS native Windows Shell copy progress on private desktop\n";
+            return 0;
         }
         ScreenTest test;
         test.isolated = bool(desktop);

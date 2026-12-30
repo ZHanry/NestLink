@@ -50,7 +50,7 @@ wstring file_status(const FileJob& job) {
 }
 
 wstring remote_label(wstring_view path) {
-    return join_file(L"下载", path);
+    return drive_path(path) ? wstring(path) : join_file(L"下载", path);
 }
 
 wstring caption_of(HWND window) {
@@ -197,16 +197,6 @@ void FileWindow::initialize() {
         pane.path = child(base + address, WC_COMBOBOXW, L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL);
         SendMessageW(pane.path, CB_LIMITTEXT, 2048, 0);
         SendMessageW(pane.path, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"下载"));
-        if (!side) {
-            const auto drives = GetLogicalDrives();
-            for (int d = 0; d < 26; ++d)
-                if (drives & (1u << d)) {
-                    wchar_t drive[]{wchar_t(L'A' + d), L':', L'\\', 0};
-                    auto t = GetDriveTypeW(drive);
-                    if (t == DRIVE_FIXED || t == DRIVE_REMOVABLE)
-                        SendMessageW(pane.path, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(drive));
-                }
-        }
         pane.list = table_view(base + table, true);
         columns(pane.list, {L"名称", L"修改时间", L"类型", L"大小"});
     }
@@ -228,7 +218,7 @@ void FileWindow::initialize() {
                                   warning = L"请拖入不超过 128 个本地文件";
                               InvalidateRect(window, nullptr, FALSE);
                           },
-                          [this](const string& token, std::vector<wstring> files) {
+                          [this](const string& token, std::vector<wstring> files, POINTL) {
                               return token == ticket && add_files(std::move(files));
                           }});
     SetTimer(window, 1, 125, nullptr);
@@ -393,6 +383,8 @@ void FileWindow::paint(HDC dc) {
                 status += L"  ·  已选 " + std::to_wstring(pane.checked) + L" 项";
             if (data->more)
                 status += L"  ·  可输入子目录";
+            else if (pane.drives && !pane.checked)
+                status += L"  ·  展开地址栏可切换磁盘";
         }
         canvas.text({b.x + 11, b.bottom() - 28, b.w - 22, 27}, status, 12,
                     data && !data->error.empty() ? red : muted);
@@ -466,6 +458,16 @@ void FileWindow::refresh_table(int side) {
     auto& pane = panes[side];
     auto list = pane.list;
     changing = true;
+    if (pane.drives != state.drives[side]) {
+        pane.drives = state.drives[side];
+        while (SendMessageW(pane.path, CB_GETCOUNT, 0, 0) > 1)
+            SendMessageW(pane.path, CB_DELETESTRING, 1, 0);
+        for (int d = 0; d < 26; ++d)
+            if (pane.drives & (1u << d)) {
+                wchar_t drive[]{wchar_t(L'A' + d), L':', L'\\', 0};
+                SendMessageW(pane.path, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(drive));
+            }
+    }
     SendMessageW(list, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(list);
     pane.checked = 0;
@@ -540,8 +542,8 @@ void FileWindow::controls() {
         const auto base = side ? remote_base : local_base;
         const bool enabled = !side || automatic;
         enable(base + back, enabled && !p.history.empty());
-        enable(base + up,
-               enabled && p.listing && (side ? !p.listing->path.empty() : p.listing->path.size() > 3));
+        enable(base + up, enabled && p.listing && !p.listing->path.empty() &&
+                              !(drive_path(p.listing->path) && p.listing->path.size() == 3));
         enable(base + refresh, enabled);
         enable(base + make_folder, enabled && ready(side));
         enable(base + address, enabled);
@@ -630,7 +632,8 @@ void FileWindow::submit(int side) {
             value.clear();
         if (side && value.starts_with(L"下载\\"))
             value.erase(0, 3);
-        while (value.size() > (side ? 0u : 3u) && value.back() == L'\\')
+        const auto root = drive_path(value) ? 3u : 0u;
+        while (value.size() > root && value.back() == L'\\')
             value.pop_back();
         navigate(side, std::move(value));
     }
@@ -699,18 +702,17 @@ bool FileWindow::add_files(std::vector<wstring> paths) {
     return true;
 }
 
-void FileWindow::choose_files() {
-    auto before = session;
+std::vector<wstring> select_local_files(HWND owner) {
     std::vector<wchar_t> buffer(65536);
     OPENFILENAMEW ofn{sizeof(ofn)};
-    ofn.hwndOwner = window;
+    ofn.hwndOwner = owner;
     ofn.lpstrTitle = L"选择要发送的本地文件";
     ofn.lpstrFile = buffer.data();
     ofn.nMaxFile = DWORD(buffer.size());
     ofn.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR |
                 OFN_DONTADDTORECENT | OFN_PATHMUSTEXIST | OFN_NODEREFERENCELINKS;
-    if (!GetOpenFileNameW(&ofn) || before != session || !window)
-        return;
+    if (!GetOpenFileNameW(&ofn))
+        return {};
     std::vector<wstring> paths;
     wstring folder(buffer.data());
     auto first = buffer.data() + folder.size() + 1;
@@ -719,6 +721,14 @@ void FileWindow::choose_files() {
     else
         for (auto name = first; *name; name += wcslen(name) + 1)
             paths.push_back(join_file(folder, name));
+    return paths;
+}
+
+void FileWindow::choose_files() {
+    auto before = session;
+    auto paths = select_local_files(window);
+    if (paths.empty() || before != session || !window)
+        return;
     warning.clear();
     if (!add_files(std::move(paths)) && warning.empty()) {
         warning = L"请检查接收目录或分批添加";

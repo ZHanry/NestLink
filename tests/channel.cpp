@@ -971,15 +971,16 @@ int main(int argc, char** argv) {
         while (Clock::now() < until && received != 2)
             pump();
         check(received == 2, "direct reassembly");
-        // The host sends heartbeats on its UI tick. Simulate one brief
-        // pause while the data channel and both callback threads stay live.
+        // Stop the host UI longer than the listener's silence timeout.
+        // Both data-channel callbacks can still prove a round trip.
         const int live_round = number(two.diagnostics(), "round");
-        until = Clock::now() + 4500ms;
+        until = Clock::now() + 10s;
         while (Clock::now() < until) {
             two.tick();
-            check(two.direct(), "brief host tick delay retired the selected channel");
+            check(two.direct(), "host UI delay retired a responsive data channel");
             std::this_thread::sleep_for(20ms);
         }
+        check(number(two.diagnostics(), "rtt") >= 0, "listener never verified the silent path");
         check(one.send(payload) && two.send(reply), "traffic after a delayed heartbeat");
         until = Clock::now() + 2s;
         while (Clock::now() < until && received != 4)

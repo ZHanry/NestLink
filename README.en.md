@@ -2,7 +2,7 @@
 
 **Self-hosted remote desktop, private networking and service publishing.** Connect a Windows PC, then open its desktop from another PC or a browser. Your Ubuntu server manages accounts, devices and permissions.
 
-[简体中文](README.md) · [Download 1.6.0](https://github.com/ZHanry/NestLink/releases/tag/v1.6.0) · [Setup guide](docs/guide.md) · [How it works](#how-it-works) · [Security](SECURITY.md) · [Development](CONTRIBUTING.md)
+[简体中文](README.md) · [Download 1.7.0](https://github.com/ZHanry/NestLink/releases/tag/v1.7.0) · [Setup guide](docs/guide.md) · [How it works](#how-it-works) · [Security](SECURITY.md) · [Development](CONTRIBUTING.md)
 
 ![Remote control in the Windows client with example devices](docs/images/remote.png)
 
@@ -16,15 +16,15 @@ Remote desktop and virtual networking require **direct P2P connectivity**. Some 
 
 ## Downloads
 
-| Platform | 1.6.0 stable release |
+| Platform | 1.7.0 stable release |
 | --- | --- |
-| Windows 10 22H2 or Windows 11 x64 | [Windows installer](https://github.com/ZHanry/NestLink/releases/download/v1.6.0/NestLink-1.6.0-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | [Server and web console](https://github.com/ZHanry/NestLink/releases/download/v1.6.0/NestLink-1.6.0-ubuntu-server.tar.gz) |
-| Both packages | [SHA-256 checksums](https://github.com/ZHanry/NestLink/releases/download/v1.6.0/NestLink-1.6.0-sha256.txt) |
+| Windows 10 22H2 or Windows 11 x64 | [Windows installer](https://github.com/ZHanry/NestLink/releases/download/v1.7.0/NestLink-1.7.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS with systemd, x64 or ARM64 | [Server and web console](https://github.com/ZHanry/NestLink/releases/download/v1.7.0/NestLink-1.7.0-ubuntu-server.tar.gz) |
+| Both packages | [SHA-256 checksums](https://github.com/ZHanry/NestLink/releases/download/v1.7.0/NestLink-1.7.0-sha256.txt) |
 
 If you already have a matching server address and account, install only the Windows client. Otherwise set up the server first.
 
-The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha256sum` to verify your download. **Use matching 1.6.0 packages for a fresh installation.** Back up any existing deployment, install the server in a clean environment and uninstall any other client before installing this one. Create accounts, register devices and set permissions again.
+The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha256sum` to verify your download. **Use matching 1.7.0 packages for a fresh installation.** Back up any existing deployment, install the server in a clean environment and uninstall any other client before installing this one. Create accounts, register devices and set permissions again.
 
 **Remote desktop requires H.265 support.** Check that the host can encode HEVC and the viewer can decode it before retiring your existing deployment. Keep another way to reach unattended PCs. On Windows, check the HEVC Video Extensions and graphics driver. A browser must expose HEVC decoding through WebCodecs over HTTPS.
 
@@ -34,7 +34,7 @@ The Windows installer is unsigned. Use PowerShell `Get-FileHash` or Linux `sha25
 2. Run this command in an empty directory on Ubuntu with curl, Python 3 and access to Ubuntu packages. The installer checks the GitHub asset digest, selects the CPU architecture, sets up systemd and integrates with the system Caddy service. For a self-managed proxy, see the [external gateway instructions](docs/guide.md#自有网关).
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.6.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.7.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. Run `sudo cat /var/lib/nestlink/initial-password` on the server. Open `https://console.example.com`, sign in as `admin` and change the password in account settings. Create separate accounts for other people.
@@ -60,7 +60,8 @@ Changing host settings requires an ordinary desktop session with control granted
 - **Video**　Use Control Center in the Windows title bar or the quality and FPS menus in the web viewer. Choose a frame rate limit of 30, 60, 90, 120 or 144 FPS and a video bitrate limit of 8, 14 or 30 Mbps. The default is 60 FPS at 14 Mbps. At 30 Mbps, the encoder can refine small text after scrolling stops. Select 1:1 to see actual pixels and move to an edge to pan. Click the signal icon for live measurements and the display scale.
 - **Shortcuts**　On an ordinary desktop with control granted, the focused Windows viewer forwards Win, Win+Shift+S, Print Screen, Alt+Tab, Alt+F4 and F11 to the host. Press **Ctrl+Left Alt+Home** to minimize the viewer and return to your PC. Windows, device drivers and browsers can reserve some shortcuts.
 - **Clipboard**　Windows PCs on the same account share new plain text (1 MiB in UTF-8), screenshots and local files (20 files totaling up to 128 MiB) in both directions while control is granted. Sharing continues across apps. Pressing Ctrl+V or Shift+Insert in the viewer may send the current copy even if it was copied before connecting or while sharing was off. Turn off sharing in Account settings on either PC before copying sensitive information.
-- **Files**　Select File Transfer next to an online device to send files without opening a remote desktop. During a session, open File Transfer in Control Center or drag files onto the viewer. Authorized PCs on the same account running at standard privileges can send and retrieve files directly in the host’s Downloads folder. Assistance, view-only, web and elevated sessions require confirmation for each file. Each file can be up to 128 MiB.
+- **Files**　Select File Transfer beside an online device or open it from Control Center during a remote session. Same-account Windows clients with an authorized file session or remote control can send and retrieve files without per-file approval. Both panes open in Downloads and let you choose a local fixed or removable drive. This also works when either client runs as administrator. Folder access depends on the privileges of the running client. Each file can be up to 128 MiB.
+- **Drag and drop**　Drop local files onto the remote desktop, an empty area of the File Explorer file list or a folder icon. Copying starts there with a Windows progress dialog. If Windows blocks drops into an elevated viewer, use **Control Center → Choose files and pick a destination…** and click the destination in the viewer. Recipients still confirm each file in assistance, view-only and web sessions, and when the host initiates a transfer to the viewer.
 - **Connection logs**　On Windows, select Export redacted log next to Reconnect after a failed attempt. The device list and Account settings also offer the log until you exit the app. In a browser, export from Connection quality or save the previous log from the device list.
 
 For temporary assistance, sign in with your own accounts on the same server. Share a one-time code valid for five minutes. Compare the security codes over a trusted channel. The person at the host chooses whether to allow viewing or control. Keep account passwords private.
@@ -83,7 +84,7 @@ The server uses Boost.Asio and Beast. `Store` persists accounts, device public k
 
 **Smart Direct is the Windows default.** LAN, IPv6 and regular ICE paths can connect immediately. When both Windows peers authorize and support enhanced checks, public mapping verification can start during the first negotiation. The client prefers a verified source. At most one inferred port on the same public egress is checked after the mapping pattern has been measured and confirmed for the pair. Mutual verification precedes ICE on that socket. Redundant probes stop when a path is ready.
 
-Recent successful strategies guide future attempts for the same device and network. Each session rechecks identity, permissions and endpoints. An interruption pauses input and transfers. Recovery refreshes input credentials. Browser sessions use browser-supported WebRTC paths.
+Recent successful strategies guide future attempts for the same device and network. Each session rechecks identity, permissions and endpoints. Windows peers can repeat a disrupted port check once. When a regular heartbeat is late, the other peer can probe the verified channel. An interruption pauses input and transfers. Recovery refreshes input credentials. Browser sessions use browser-supported WebRTC paths.
 
 > **Network privacy**　Smart Direct and explicit physical adapter selection can bypass a VPN or proxy and disclose your IP to peers and STUN services. Enhanced checks may contact Stuntman and, if needed, resolve that host through Cloudflare DNS over HTTPS. In the Windows client’s account settings, follow system routing, select an adapter or disable enhanced checks in advanced connection settings. [Details](SECURITY.md#直连与诊断)
 

@@ -52,6 +52,35 @@ void Window::layout_edits() {
     font = next;
 }
 
+bool Window::drop_files(const string& ticket, std::vector<wstring> paths, POINTL point) {
+    auto position = viewer.drop_position(point);
+    if (!position || paths.empty() || paths.size() > task_limit || ticket.empty() ||
+        ticket != runtime.drop_ticket())
+        return false;
+    const bool started = runtime.locate_drop(*position, [this, ticket, paths = std::move(paths)](wstring target) {
+        if (target.empty() || runtime.drop_ticket() != ticket) {
+            viewer.copy_notice(L"无法确定位置，请拖到远端桌面或打开的文件夹");
+            return;
+        }
+        std::vector<FileJob> jobs;
+        for (const auto& path : paths) {
+            std::filesystem::path file(path);
+            jobs.push_back({{}, false, file.parent_path().wstring(), target, file.filename().wstring()});
+        }
+        if (!copy_progress.copy(viewer.owner(), runtime.open_files(), std::move(jobs))) {
+            viewer.copy_notice(L"未能复制，请检查连接或传输队列");
+            return;
+        }
+        viewer.copy_notice(L"复制到 " + target);
+        copy_progress.tick();
+    });
+    if (started) {
+        viewer.copy_notice(L"正在识别远端位置…");
+        pulse.wake();
+    }
+    return started;
+}
+
 void Window::setup() {
     COLORREF caption = RGB(255, 255, 255);
     DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
@@ -66,10 +95,10 @@ void Window::setup() {
         SendMessageW(e, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
     }
     viewer.set_metrics([this] { return signal(); });
-    viewer.set_drop({[this] { return runtime.file_ticket(); },
+    viewer.set_drop({[this] { return runtime.drop_ticket(); },
                      {},
-                     [this](const string& ticket, std::vector<wstring> paths) {
-                         return ticket == runtime.file_ticket() && open_files(std::move(paths));
+                     [this](const string& ticket, std::vector<wstring> paths, POINTL point) {
+                         return drop_files(ticket, std::move(paths), point);
                      }});
     runtime.notify = [this](const Json& j) { event(j); };
     runtime.frame = [this](Picture&& p) { viewer.show(std::move(p)); };
@@ -315,7 +344,11 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (!turn)
                 return 0;
             auto previous = runtime.status;
-            const auto interval = runtime.tick();
+            auto interval = runtime.tick();
+            if (copy_progress.active()) {
+                copy_progress.tick();
+                interval = std::min(interval, 100u);
+            }
             turn.next(interval);
             if (!pulse.active() && interval != timer_ms && !testing &&
                 SetTimer(window, 1, interval, nullptr))
@@ -404,6 +437,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             show_visitor(false);
             show_strip(false);
             file_window.close();
+            copy_progress.detach();
             viewer.close();
             runtime.shutdown();
             if (font) {

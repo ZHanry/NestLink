@@ -50,8 +50,18 @@ class Runtime {
     wstring download_path;
     string manual_file;
     uint64_t file_epoch{};
-    bool file_ready{}, peer_folders{}, peer_admin{};
+    bool file_ready{}, peer_folders{};
     string folder_grant;
+    struct DropLookup {
+        string id;
+        Clock::time_point deadline{};
+        std::function<void(wstring)> deliver;
+        std::future<wstring> result;
+        int monitor{}, revision{}, frame{};
+        RECT area{};
+    } placement;
+    void drop_command(const Json& j);
+    void poll_drop();
 
     const string& file_grant() const { return files_only ? folder_grant : input_grant; }
 
@@ -234,6 +244,8 @@ public:
     bool fake_stun() const { return ice.dns == "fake"; }
 
     string file_ticket() const;
+    string drop_ticket() const;
+    bool locate_drop(POINT point, std::function<void(wstring)> deliver);
     std::shared_ptr<FileSession> open_files();
     wstring file_hint() const;
     FileActivity file_activity() const;

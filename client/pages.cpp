@@ -569,9 +569,7 @@ void Window::draw_modal() {
             canvas.icon(Icon::chevron, logs.right() - 22, logs.y + 14, 16, purple);
             canvas.text(
                 {x + 30, y + 356, w - 60, 43},
-                runtime.administrator
-                    ? L"管理员模式下暂停目录访问，文件需接收方确认。\n退出登录后停止自动登录。"
-                    : L"同账号授权设备可访问“下载”，临时协助需接收方确认。\n退出登录后停止自动登录。",
+                L"同账号已授权的 Windows 设备可直接访问本地磁盘。\n临时协助需确认。退出登录后停止自动登录。",
                 12.5f, muted, false, Align::left, true);
             canvas.rect({x + 30, y + 401, w - 60, 1}, palette::line);
             canvas.text({x + 30, y + 418, 252, 40}, build_label(), 12.5f, muted);

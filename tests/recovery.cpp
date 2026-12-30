@@ -88,8 +88,8 @@ void user_profile() {
     check(!starts_at_login() && set_start_at_login(true) && starts_at_login() &&
               set_start_at_login(false) && !starts_at_login(),
           "startup preference in test registry");
-    constexpr wchar_t old_key[] = LR"(Software\NestLink\Desktop\Direct\1.5)";
-    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.6)";
+    constexpr wchar_t old_key[] = LR"(Software\NestLink\Desktop\Direct\1.6)";
+    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.7)";
     constexpr BYTE marker[]{3, 1, 4, 1, 5};
     check(RegSetKeyValueW(HKEY_CURRENT_USER, old_key, L"Profile", REG_BINARY, marker, sizeof(marker)) ==
               ERROR_SUCCESS,

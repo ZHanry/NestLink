@@ -94,7 +94,7 @@ private:
     unsigned original_route{}; // only meaningful while original_interfaces is not empty
     std::array<std::shared_ptr<Route>, 3> routes;
     std::unique_ptr<paired_udp::Retry> paired;
-    bool pairing_udp{}, first_mapped{};
+    bool pairing_udp{}, first_mapped{}, renewable{};
     const string peer_device;
     string smart_status{"off"};
     bool smart_peer{}, smart_tried{}, preferred_udp{}, restoring_ordinary{};

@@ -52,6 +52,8 @@ public:
     virtual string reason() const = 0;
     virtual string comparison() const = 0;
     virtual bool can_defer() const = 0;
+    virtual bool can_resurvey() const = 0;
+    virtual bool renew() = 0;
     virtual void selected() = 0;
     virtual void input(const Json&) = 0;
     virtual State poll(const Send& send) = 0;

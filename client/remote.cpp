@@ -180,7 +180,7 @@ void Runtime::send_hello() {
     if (!verified || call != CallState::viewing || !channel || !direct_round ||
         channel->active_round() != direct_round)
         return;
-    Json request{{"kind", "hello"}, {"filesOnly", files_only}, {"admin", administrator}};
+    Json request{{"kind", "hello"}, {"filesOnly", files_only}};
     if (!files_only)
         request.update({{"pointerShapes", true},
                         {"fps", preferred_fps},
@@ -209,7 +209,6 @@ void Runtime::stop_media() {
 
 void Runtime::pause_media() {
     ++path_epoch;
-    peer_admin = false;
     stop_settings(false);
     displays = {};
     screen = 0;
@@ -700,7 +699,6 @@ void Runtime::publish_rights(bool login) {
                         {"grant", input_grant},
                         {"control", controlling},
                         {"folders", !hidden && !login && host_folders()},
-                        {"admin", administrator},
                         {"locked", hidden},
                         {"desktop", login ? "console" : local_desktop},
                         {"lockState", temporary || !controlling ? "" : reason},
@@ -990,7 +988,6 @@ void Runtime::begin_host(const Json& hello) {
     record(L"已收到画面请求");
     host = std::make_shared<Host>(sid, direct_round, flag(hello, "pointerShapes"));
     observed_ip = display_ip(str(hello, "peerIp"));
-    peer_admin = flag(hello, "admin");
     host->request_video(number(hello, "fps"), number(hello, "mbps"));
     rights();
     tasks.start([this, active = host, channel] {
@@ -1087,9 +1084,8 @@ void Runtime::remote_command(const Json& j) {
             if (auto channel = remote.load())
                 channel->tell({{"kind", "keyframe"}}, direct_round);
         file_ready = !locked && desktop.empty();
-        peer_admin = flag(j, "admin");
-        peer_folders = file_ready && same_account() && controlling && !web_peer && !peer_admin &&
-                       hex_id(input_grant) && flag(j, "folders");
+        peer_folders = file_ready && same_account() && controlling && !web_peer && hex_id(input_grant) &&
+                       flag(j, "folders");
         update_clipboard();
         notify({{"op", "rights"}});
         return;
@@ -1105,6 +1101,10 @@ void Runtime::remote_command(const Json& j) {
             lock_reason = ticket.empty() ? "waiting" : "curtain";
             notify({{"op", "rights"}});
         }
+        return;
+    }
+    if (kind == "dropPoint" || kind == "dropFolder") {
+        drop_command(j);
         return;
     }
     if (kind == "open_files") {

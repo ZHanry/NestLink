@@ -199,6 +199,8 @@ void Runtime::share_menu(HWND owner, wstring* queue) {
         auto path = choose(dialog);
         if (path.empty() || !valid() || file_ticket() != ticket)
             return;
+        if (queue && files && !files->alive())
+            return;
         if (queue && sends_directly())
             *queue = std::move(path);
         else

@@ -1,4 +1,7 @@
 #include "files.hpp"
+#include "file_progress.hpp"
+#include "drop_folder.hpp"
+#include <shlobj.h>
 #include <fstream>
 #include <iostream>
 
@@ -20,10 +23,11 @@ string read_file(const fs::path& path) {
 }
 
 struct Scratch {
-    fs::path dir = fs::temp_directory_path() / (L"NestLink-Files-" + random_name());
+    fs::path dir;
     fs::path a{dir / "viewer"}, b{dir / "host"};
 
-    Scratch() {
+    explicit Scratch(const fs::path& base = fs::temp_directory_path())
+        : dir(base / (L"NestLink-Files-" + random_name())) {
         fs::create_directories(a);
         fs::create_directories(b);
     }
@@ -104,6 +108,151 @@ struct Pair : Scratch {
 
     FileJob push(wstring name, wstring target = {}) { return {{}, false, a.wstring(), target, name}; }
 };
+
+void queued_size() {
+    Pair pair;
+    write_file(pair.a / L"one.bin", string(300000, 'x'));
+    pair.viewer.pause(true);
+    std::vector<FileJob> jobs{pair.push(L"one.bin")};
+    pair.viewer.enqueue(std::move(jobs));
+    pair.wait([&] { return !pair.view.jobs.empty(); }, "queued");
+    check(pair.view.jobs[0].bytes == 300000, "size known while queued");
+}
+
+struct FakeDialog final : IOperationsProgressDialog {
+    ULONG refs{1}; // owned by the test
+    PDOPSTATUS status{PDOPS_RUNNING};
+    OPPROGDLGF flags{};
+    int starts{}, stops{};
+    ULONGLONG points{}, points_total{}, size_total{}, items_total{};
+
+    STDMETHODIMP QueryInterface(REFIID id, void** out) override {
+        const bool known = id == __uuidof(IUnknown) || id == __uuidof(IOperationsProgressDialog);
+        *out = known ? this : nullptr;
+        if (known)
+            AddRef();
+        return known ? S_OK : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs; }
+    STDMETHODIMP_(ULONG) Release() override { return --refs; }
+    STDMETHODIMP StartProgressDialog(HWND, OPPROGDLGF value) override {
+        flags = value;
+        ++starts;
+        return S_OK;
+    }
+    STDMETHODIMP StopProgressDialog() override { ++stops; return S_OK; }
+    STDMETHODIMP SetOperation(SPACTION) override { return S_OK; }
+    STDMETHODIMP SetMode(PDMODE) override { return S_OK; }
+    STDMETHODIMP UpdateProgress(ULONGLONG p, ULONGLONG pt, ULONGLONG, ULONGLONG st, ULONGLONG,
+                                ULONGLONG it) override {
+        points = p;
+        points_total = pt;
+        size_total = st;
+        items_total = it;
+        return S_OK;
+    }
+    STDMETHODIMP UpdateLocations(IShellItem*, IShellItem*, IShellItem*) override { return S_OK; }
+    STDMETHODIMP ResetTimer() override { return S_OK; }
+    STDMETHODIMP PauseTimer() override { return S_OK; }
+    STDMETHODIMP ResumeTimer() override { return S_OK; }
+    STDMETHODIMP GetMilliseconds(ULONGLONG*, ULONGLONG*) override { return E_NOTIMPL; }
+    STDMETHODIMP GetOperationStatus(PDOPSTATUS* out) override { *out = status; return S_OK; }
+};
+
+struct CopyRig {
+    Pair pair;
+    FakeDialog dialog;
+    std::vector<CopyResult> results;
+    std::shared_ptr<FileSession> session{std::shared_ptr<void>{}, &pair.viewer}; // not owning
+    CopyProgress progress{[this](const CopyResult& r) { results.push_back(r); },
+                          [this](IOperationsProgressDialog** out) {
+                              dialog.AddRef();
+                              *out = &dialog;
+                              return S_OK;
+                          }};
+
+    void copy(std::initializer_list<const wchar_t*> names) {
+        std::vector<FileJob> jobs;
+        for (auto name : names)
+            jobs.push_back(pair.push(name));
+        check(progress.copy(nullptr, session, std::move(jobs)), "copy accepted");
+    }
+
+    void until(auto condition, const char* why) {
+        const auto end = Clock::now() + 15s;
+        while (!condition()) {
+            check(Clock::now() < end, why);
+            progress.tick();
+            std::this_thread::sleep_for(5ms);
+        }
+    }
+};
+
+void copy_cancel() {
+    CopyRig rig;
+    write_file(rig.pair.a / L"one.bin", string(300000, 'x'));
+    write_file(rig.pair.a / L"two.bin", string(1000, 'y'));
+    rig.pair.hold = true;
+    rig.copy({L"one.bin", L"two.bin"});
+    rig.until([&] { return rig.pair.stalled && rig.dialog.starts == 1 && rig.dialog.size_total > 0; }, "dialog shown");
+    check(rig.dialog.size_total == 301000 && rig.dialog.items_total == 2, "true totals");
+    check(rig.dialog.points < rig.dialog.points_total, "not complete before saved");
+    check(!(rig.dialog.flags & OPPROGDLG_ENABLEPAUSE), "no false pause");
+    rig.dialog.status = PDOPS_CANCELLED;
+    rig.until([&] { return !rig.results.empty(); }, "cancel settles");
+    check(rig.results[0].canceled == 2 && rig.results[0].saved == 0, "both canceled");
+    check(rig.dialog.stops == 1, "dialog closed once");
+    check(!fs::exists(rig.pair.b / L"one.bin") && !fs::exists(rig.pair.b / L"two.bin"), "nothing saved");
+}
+
+void copy_revoked() {
+    CopyRig rig;
+    write_file(rig.pair.a / L"one.bin", string(300000, 'x'));
+    rig.pair.hold = true;
+    rig.copy({L"one.bin"});
+    rig.until([&] { return rig.pair.stalled && rig.dialog.starts == 1 && rig.dialog.size_total > 0; }, "dialog shown");
+    rig.pair.allowed = false;
+    rig.until([&] { return !rig.results.empty(); }, "revocation settles");
+    check(rig.results[0].saved == 0 && rig.results[0].failed + rig.results[0].canceled == 1,
+          "revoked is not success");
+    check(rig.dialog.stops == 1, "dialog closed");
+}
+
+void copy_keeps_existing() {
+    CopyRig rig;
+    write_file(rig.pair.a / L"same.txt", "new");
+    write_file(rig.pair.b / L"same.txt", "old");
+    rig.copy({L"same.txt"});
+    rig.until([&] { return !rig.results.empty(); }, "conflict settles");
+    check(rig.results[0].saved == 1 && rig.results[0].renamed == 1, "saved under a new name");
+    check(read_file(rig.pair.b / L"same.txt") == "old", "existing file kept");
+}
+
+void copy_full_queue() {
+    CopyRig rig;
+    rig.pair.viewer.pause(true);
+    rig.pair.viewer.enqueue(std::vector<FileJob>(task_limit, rig.pair.push(L"manager.txt")));
+    rig.copy({L"dropped.txt"});
+    rig.until([&] { return !rig.results.empty(); }, "worker refusal");
+    check(rig.results[0].failed == 1 && !rig.progress.active() && rig.dialog.starts == rig.dialog.stops,
+          "queue full must dismiss the dialog and report failure");
+}
+
+void copy_isolated() {
+    CopyRig rig;
+    write_file(rig.pair.a / L"manual.txt", "manual");
+    write_file(rig.pair.a / L"dropped.txt", "dropped");
+    rig.pair.viewer.pause(true);
+    rig.pair.viewer.enqueue({rig.pair.push(L"manual.txt")});
+    rig.copy({L"dropped.txt"});
+    rig.until([&] { return rig.dialog.items_total == 1 && rig.dialog.size_total == 7; }, "one batch");
+    rig.dialog.status = PDOPS_CANCELLED;
+    rig.until([&] { return !rig.results.empty(); }, "cancel batch");
+    rig.pair.viewer.pause(false);
+    rig.pair.wait([&] { return rig.pair.view.jobs.front().status == FileStatus::done; }, "other job");
+    check(read_file(rig.pair.b / L"manual.txt") == "manual" && !fs::exists(rig.pair.b / L"dropped.txt"),
+          "cancel affected file manager");
+}
 
 void pinned(const fs::path& from, const char* why) {
     auto to = from;
@@ -280,6 +429,62 @@ void mixed_queue() {
         "refresh after partial success");
 }
 
+void drive_navigation() {
+    // User TEMP is typically under the hidden AppData folder. Put the
+    // explicit drive path under the test working directory instead.
+    Scratch visible(fs::current_path());
+    Pair p;
+    fs::remove(p.b);
+    p.viewer.browse(true);
+    p.wait([&] { return p.view.panes[1] && !p.view.panes[1]->loading; }, "missing Downloads");
+    auto volume = visible.b.root_path().wstring();
+    const auto mask = 1u << (towupper(volume.front()) - L'A');
+    check(!p.view.panes[1]->error.empty() && (p.view.drives[1] & mask), "no drive recovery");
+    p.viewer.browse(true, visible.b.wstring(), L"目标");
+    p.wait(
+        [&] {
+            const auto& pane = p.view.panes[1];
+            return pane->path == visible.b.wstring() && !pane->loading && pane->rows.size() == 1;
+        },
+        "browse drive and create folder");
+    const auto folder = visible.b / L"目标";
+    const string bytes = "explicit drive path";
+    write_file(p.a / "send.txt", bytes);
+    p.viewer.enqueue({p.push(L"send.txt", folder.wstring()),
+                      {{}, true, folder.wstring(), p.a.wstring(), L"send.txt", {}, bytes.size()}});
+    p.wait([&] { return p.view.jobs.size() == 2 && p.view.jobs.back().status == FileStatus::done; },
+           "drive push and pull");
+    check(read_file(folder / "send.txt") == bytes && read_file(p.a / "send (2).txt") == bytes,
+          "wrong drive target");
+    FileFolder checked;
+    check(checked.open_shared({}, volume), "drive root");
+    check(SetFileAttributesW(folder.c_str(), FILE_ATTRIBUTE_HIDDEN) &&
+              !checked.open_shared({}, folder.wstring()),
+          "hidden folder accepted");
+    for (auto path : {LR"(C:relative)", LR"(C:\..\escape)", LR"(C:\one\..\two)", LR"(C:/forward)",
+                      LR"(C:\\nested)", LR"(C:\x:stream)", LR"(1:\)", LR"(\\server\share)", LR"(\\?\C:\)"})
+        check(!shared_folder(path) && !checked.open_shared(p.b.wstring(), path), "unsafe drive path");
+    check(!fs::exists(p.b), "missing Downloads recreated");
+}
+
+void drop_destinations() {
+    Scratch visible(fs::current_path());
+    write_file(visible.b / "test.txt", "not a folder");
+    auto resolve = [](const fs::path& path) {
+        ComPtr<IShellItem> item;
+        hr(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item)), "shell item");
+        return drop_folder_path(item.Get());
+    };
+    check(resolve(visible.b) == visible.b.wstring(), "shell folder identity");
+    check(resolve(visible.b / "test.txt").empty(), "file icon treated as folder");
+    ComPtr<IShellItem> computer;
+    hr(SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&computer)),
+       "This PC");
+    check(drop_folder_path(computer.Get()).empty() && drop_folder_path(nullptr).empty(),
+          "virtual shell item became a folder");
+    check(drop_folder({LONG_MIN, LONG_MIN}).empty(), "offscreen point must not choose Downloads");
+}
+
 void manual_queue() {
     struct Manual : Scratch {
         std::atomic<unsigned> offered{}, canceled{}, wire{};
@@ -428,8 +633,20 @@ void commit_gate() {
 
 int main() {
     try {
+        Com com(COINIT_APARTMENTTHREADED);
+        queued_size();
+        copy_cancel();
+        copy_revoked();
+        copy_keeps_existing();
+        copy_isolated();
+        copy_full_queue();
+        std::cout << "PASS native dialog, cancel isolation, revoke, collision, queue sizes\n";
         exchange();
         std::cout << "PASS exchange\n";
+        drive_navigation();
+        std::cout << "PASS drive_navigation\n";
+        drop_destinations();
+        std::cout << "PASS drop_destinations\n";
         manual_queue();
         std::cout << "PASS manual queue\n";
         mixed_queue();

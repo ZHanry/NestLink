@@ -256,6 +256,7 @@ unsigned Runtime::tick() {
             update_ice(IceChange::network);
     }
     tick_call();
+    poll_drop();
     tick_clipboard();
     probe_routes();
     unsigned interval = !paste_input.empty() ? 15 : sync || console ? 100 : 500;
@@ -279,6 +280,8 @@ unsigned Runtime::tick() {
     }
     if (auto channel = remote.load(); channel && verified)
         interval = std::min(interval, channel->poll_ms());
+    if (!placement.id.empty())
+        interval = std::min(interval, 40u);
     if (settings_retry != Clock::time_point{})
         interval = std::min(interval, 250u);
     return interval;

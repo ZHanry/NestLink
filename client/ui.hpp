@@ -3,6 +3,7 @@
 #include "pulse.hpp"
 #include "viewer.hpp"
 #include "file_window.hpp"
+#include "file_progress.hpp"
 #include <commctrl.h>
 
 namespace nl::win {
@@ -83,6 +84,10 @@ class Window {
     Runtime runtime;
     Viewer viewer;
     FileWindow file_window;
+    CopyProgress copy_progress{[this](const CopyResult& result) {
+        viewer.copy_notice(copy_text(result));
+    }};
+    bool drop_files(const string& ticket, std::vector<wstring> paths, POINTL point);
     bool open_files(std::vector<wstring> paths = {});
     SignalPopup strip_metrics;
     SignalView signal() const;

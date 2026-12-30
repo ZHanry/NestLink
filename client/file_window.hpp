@@ -5,6 +5,8 @@
 #include <commctrl.h>
 
 namespace nl::win {
+std::vector<wstring> select_local_files(HWND owner);
+
 class FileWindow {
     friend struct ScreenTest;
 
@@ -32,6 +34,7 @@ class FileWindow {
         HWND path{}, list{};
         std::shared_ptr<const FileListing> listing;
         std::vector<wstring> history;
+        DWORD drives{};
         int checked{};
         bool creating{};
         Box bounds;

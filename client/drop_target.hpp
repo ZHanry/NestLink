@@ -18,7 +18,7 @@ struct DropHooks {
     std::function<std::string()> ticket;
     std::function<void(DropState)> changed;
     // Queue the work and return at once: the drag source is blocked meanwhile.
-    std::function<bool(const std::string&, std::vector<std::wstring>)> dropped;
+    std::function<bool(const std::string&, std::vector<std::wstring>, POINTL)> dropped;
 };
 
 class DropTarget final : public IDropTarget {

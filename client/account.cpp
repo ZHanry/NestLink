@@ -122,7 +122,7 @@ bool set_start_at_login(bool enabled) {
 
 namespace {
 // A fresh installation must not inherit another release's credentials or grants.
-constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.6)";
+constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.7)";
 constexpr wchar_t value[] = L"Profile";
 
 struct Blob {

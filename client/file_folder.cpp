@@ -13,6 +13,11 @@ bool safe_name(const wstring& name) {
            !(name.starts_with(L".nestlink-") && name.ends_with(L".part"));
 }
 
+bool local_volume(const wchar_t* root) {
+    auto type = GetDriveTypeW(root);
+    return type == DRIVE_FIXED || type == DRIVE_REMOVABLE;
+}
+
 bool components(wstring_view path) {
     if (path.empty())
         return true;
@@ -40,8 +45,27 @@ wstring downloads_directory() {
     return result;
 }
 
+DWORD file_drives() {
+    auto drives = GetLogicalDrives();
+    for (int d = 0; d < 26; ++d) {
+        wchar_t root[]{wchar_t(L'A' + d), L':', L'\\', 0};
+        if ((drives & (1u << d)) && !local_volume(root))
+            drives &= ~(1u << d);
+    }
+    return drives;
+}
+
+bool drive_path(wstring_view path) {
+    return path.size() >= 3 && path.substr(1, 2) == L":\\" &&
+           ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z'));
+}
+
 bool relative_folder(wstring_view path) {
     return path.size() <= 2048 && components(path);
+}
+
+bool shared_folder(wstring_view path) {
+    return relative_folder(drive_path(path) ? path.substr(3) : path);
 }
 
 wstring join_file(wstring_view dir, wstring_view name) {
@@ -59,16 +83,19 @@ void sort_files(FileListing& listing) {
     });
 }
 
+bool FileFolder::open_shared(const wstring& downloads, const wstring& path) {
+    if (drive_path(path))
+        return open(path.substr(0, 3), path.substr(3));
+    return open(downloads, path);
+}
+
 bool FileFolder::open(const wstring& local, const wstring& relative) {
     held.clear();
     absolute.clear();
-    if (local.size() < 3 || local.size() > 32760 || !iswalpha(local.front()) ||
-        local.substr(1, 2) != L":\\" || !components(wstring_view(local).substr(3)) ||
+    if (local.size() > 32760 || !drive_path(local) || !components(wstring_view(local).substr(3)) ||
         !relative_folder(relative))
         return false;
-    auto volume = local.substr(0, 3);
-    const auto drive = GetDriveTypeW(volume.c_str());
-    if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE)
+    if (!local_volume(local.substr(0, 3).c_str()))
         return false;
     const auto path = join_file(local, relative);
     if (path.size() > 32760)

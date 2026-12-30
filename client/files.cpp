@@ -41,6 +41,7 @@ struct FileSession::Impl {
     Allowed allowed;
     Manual manual;
     std::atomic<bool> stopped{};
+    std::atomic<uint64_t> submissions{};
     std::atomic<FileActivity> activity{};
     Clock::time_point activity_deadline{}, check_at{};
     std::mutex mutex;
@@ -160,12 +161,13 @@ struct FileSession::Impl {
             request = fresh_id();
             cursor = 0;
             listing_deadline = Clock::now() + 20s;
-            if (prefix.empty() || !relative_folder(path) ||
+            if (prefix.empty() || !shared_folder(path) ||
                 !tell({{"kind", "list"}, {"id", request}, {"path", utf8(path)}, {"create", utf8(create)}}))
                 list_result(L"无法读取远端目录");
             return;
         }
         FileFolder local;
+        state.drives[0] = file_drives();
         auto gate = [&] { return live(); };
         if (!local.open(path))
             next->error = L"无法打开此本地目录";
@@ -182,6 +184,8 @@ struct FileSession::Impl {
 
     void send_page() {
         Json page{{"kind", "page"}, {"id", request}, {"from", cursor}, {"more", remote->more}};
+        if (!cursor)
+            page["drives"] = file_drives();
         Json rows = Json::array();
         // No further page is sent until this one has been consumed.
         size_t bytes{};
@@ -205,8 +209,10 @@ struct FileSession::Impl {
         activity_deadline = Clock::now() + 4s;
         auto path = wide(str(msg, "path")), create = wide(str(msg, "create"));
         FileFolder folder;
-        if (!msg.contains("path") || !msg["path"].is_string() || !folder.open(root, path)) {
-            status(id, "inaccessible");
+        if (!msg.contains("path") || !msg["path"].is_string() || !folder.open_shared(root, path)) {
+            // The Downloads known folder may have been moved or deleted.
+            // Offer the drive picker even when the first listing fails.
+            tell({{"kind", "inaccessible"}, {"id", id}, {"drives", file_drives()}});
             return;
         }
         if (!create.empty() && !folder.create(create, [&] { return live(true); })) {
@@ -215,7 +221,7 @@ struct FileSession::Impl {
         }
         auto next = std::make_shared<FileListing>();
         if (!folder.scan(*next, [&] { return live(); })) {
-            status(id, "inaccessible");
+            tell({{"kind", "inaccessible"}, {"id", id}, {"drives", file_drives()}});
             return;
         }
         remote = std::move(next);
@@ -326,7 +332,7 @@ struct FileSession::Impl {
         active = std::make_unique<ActiveFile>();
         active->id = job.id;
         if (job.pull) {
-            if (prefix.empty() || !relative_folder(job.source) || !active->folder.open(job.target)) {
+            if (prefix.empty() || !shared_folder(job.source) || !active->folder.open(job.target)) {
                 fail(L"请检查接收目录");
                 return true;
             }
@@ -379,7 +385,7 @@ struct FileSession::Impl {
             auto offer = item->description();
             offer["kind"] = "put";
             offer["path"] = utf8(job.target);
-            if (!relative_folder(job.target) || !tell(std::move(offer)))
+            if (!shared_folder(job.target) || !tell(std::move(offer)))
                 fail(L"无法发送到此目录");
         }
         return true;
@@ -412,7 +418,7 @@ struct FileSession::Impl {
         active = std::make_unique<ActiveFile>();
         active->id = id;
         activity = put ? FileActivity::receiving : FileActivity::sending;
-        if (!active->folder.open(root, wide(str(msg, "path")))) {
+        if (!active->folder.open_shared(root, wide(str(msg, "path")))) {
             fail();
             return;
         }
@@ -464,6 +470,8 @@ struct FileSession::Impl {
                 return;
             }
         } else if (remote && request == id) {
+            if (!cursor && (kind == "page" || kind == "inaccessible"))
+                state.drives[1] = std::max(0, number(msg, "drives", 0)) & 0x03ffffff;
             if (kind == "page")
                 accept_page(msg);
             else if (kind == "mkdir_failed") {
@@ -471,7 +479,7 @@ struct FileSession::Impl {
                 browse(true, path, {});
                 notice(L"新建远端文件夹失败，请检查名称和权限");
             } else
-                list_result(L"无法打开远端目录，请检查“下载”位置及权限");
+                list_result(L"无法打开远端目录，请检查路径和权限或选择其他磁盘");
             return;
         }
         if (!active || id != active->id)
@@ -651,11 +659,13 @@ void FileSession::browse(bool remote, wstring path, wstring create) {
     });
 }
 
-void FileSession::enqueue(std::vector<FileJob> jobs) {
+uint64_t FileSession::enqueue(std::vector<FileJob> jobs) {
     if (impl->host || jobs.empty())
-        return;
-    impl->post([p = impl.get(), jobs = std::move(jobs)]() mutable {
+        return 0;
+    const auto submitted = ++impl->submissions;
+    impl->post([p = impl.get(), jobs = std::move(jobs), submitted]() mutable {
         auto& state = p->state;
+        state.enqueued = submitted;
         state.notice.clear();
         if (jobs.size() + state.jobs.size() > task_limit)
             std::erase_if(state.jobs, [](auto& job) { return job.status == FileStatus::done; });
@@ -667,18 +677,31 @@ void FileSession::enqueue(std::vector<FileJob> jobs) {
             job.id = fresh_id();
             job.status = FileStatus::queued;
             job.percent = 0;
+            if (!job.pull && !job.bytes && valid_file_name(utf8(job.name))) {
+                WIN32_FILE_ATTRIBUTE_DATA info{};
+                FileFolder folder;
+                if (p->live() && folder.open(job.source) &&
+                    GetFileAttributesExW(join_file(job.source, job.name).c_str(), GetFileExInfoStandard, &info))
+                    job.bytes = uint64_t(info.nFileSizeHigh) << 32 | info.nFileSizeLow;
+            }
             state.jobs.push_back(std::move(job));
         }
         p->publish();
     });
+    return submitted;
 }
 
-void FileSession::cancel(string id) {
-    impl->post([p = impl.get(), id = std::move(id)] {
+void FileSession::cancel(string id, string batch) {
+    impl->post([p = impl.get(), id = std::move(id), batch = std::move(batch)] {
+        const auto selected = [&](const FileJob& job) {
+            return (id.empty() || job.id == id) && (batch.empty() || job.batch == batch);
+        };
         for (auto& job : p->state.jobs)
-            if ((id.empty() || job.id == id) && job.status == FileStatus::queued)
+            if (selected(job) && job.status == FileStatus::queued)
                 job.status = FileStatus::canceled;
-        if (p->active && (id.empty() || p->active->id == id)) {
+        auto current = p->active ? p->find(p->active->id) : nullptr;
+        if (p->active && (current ? selected(*current)
+                                  : batch.empty() && (id.empty() || id == p->active->id))) {
             if (p->active->committing)
                 p->state.notice = L"对方正在保存，已无法取消";
             else
@@ -694,6 +717,7 @@ void FileSession::retry(string id) {
             job && (job->status == FileStatus::failed || job->status == FileStatus::canceled)) {
             job->status = FileStatus::queued;
             job->id = fresh_id();
+            job->batch.clear();
             job->error.clear();
             job->percent = 0;
             p->publish();

@@ -20,18 +20,22 @@ struct FileListing {
 };
 
 wstring downloads_directory();
+DWORD file_drives();
+bool drive_path(wstring_view path);
 bool relative_folder(wstring_view path);
+bool shared_folder(wstring_view path);
 wstring join_file(wstring_view dir, wstring_view name);
 void sort_files(FileListing& listing);
 
-// Keep every ancestor open without delete sharing. A peer can only supply
-// relative names under the host's own Downloads directory.
+// Keep every ancestor open without delete sharing. For an explicit drive
+// path, check every component below the volume root like a remote subfolder.
 class FileFolder {
     std::vector<Handle> held;
     wstring absolute;
 
 public:
     bool open(const wstring& local, const wstring& relative = {});
+    bool open_shared(const wstring& downloads, const wstring& path);
     bool scan(FileListing& result, const std::function<bool()>& current) const;
     bool create(const wstring& name, const std::function<bool()>& current) const;
     std::shared_ptr<Transfer> read(const wstring& name, bool remote) const;

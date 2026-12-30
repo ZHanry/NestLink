@@ -52,6 +52,10 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     if (new_grant || hidden || offline || !state.empty() || stage != "direct")
         close_panel();
     const bool switched = desktop != state;
+    if (new_grant || switched || !operate || hidden || offline || monitor != selected) {
+        cancel_position();
+        copy_message.clear();
+    }
     const bool repaint = switched || new_grant || control != operate || locked != hidden ||
                          recovering != offline || monitor != selected || displays != count ||
                          phase != stage;
@@ -136,6 +140,54 @@ void Viewer::show(Picture&& p) {
     // first. Never synchronously scale every queued frame in Runtime::dispatch.
 }
 
+void Viewer::copy_notice(wstring message) {
+    if (!window)
+        return;
+    copy_message = std::move(message);
+    copy_until = Clock::now() + 4s;
+    InvalidateRect(window, nullptr, FALSE);
+}
+
+void Viewer::choose_position(const string& ticket, std::vector<wstring> paths) {
+    if (!window || paths.empty() || ticket.empty() || !drop_hooks.ticket || ticket != drop_hooks.ticket())
+        return;
+    if (paths.size() > drop_limit) {
+        copy_notice(L"一次最多选择 128 个文件");
+        return;
+    }
+    chosen_files = std::move(paths);
+    chosen_ticket = ticket;
+    copy_message.clear();
+    local_menu(true);
+    InvalidateRect(window, nullptr, FALSE);
+}
+
+void Viewer::cancel_position() {
+    if (chosen_ticket.empty())
+        return;
+    chosen_ticket.clear();
+    chosen_files.clear();
+    local_menu(false);
+    if (window)
+        InvalidateRect(window, nullptr, FALSE);
+}
+
+std::optional<POINT> Viewer::drop_position(POINTL screen) const {
+    POINT pt{screen.x, screen.y};
+    RECT bounds{};
+    if (!window || !picture.width || !control || locked || recovering || !desktop.empty() ||
+        panel != Panel::none || !ScreenToClient(window, &pt) || !GetClientRect(window, &bounds) ||
+        pt.y < header || !PtInRect(&bounds, pt) || !PtInRect(&content, pt))
+        return {};
+    const float factor = 96.f / GetDpiForWindow(window);
+    if (full && ball.owns(pt.x * factor, pt.y * factor))
+        return {};
+    const auto w = content.right - content.left, h = content.bottom - content.top;
+    if (w < 2 || h < 2)
+        return {};
+    return POINT{MulDiv(pt.x - content.left, 65535, w - 1), MulDiv(pt.y - content.top, 65535, h - 1)};
+}
+
 void Viewer::drop_change(DropState next) {
     const auto active = [](DropState state) {
         return state == DropState::ready || state == DropState::refused;
@@ -151,6 +203,9 @@ void Viewer::drop_change(DropState next) {
 
 void Viewer::close() {
     drops.reset();
+    chosen_files.clear();
+    chosen_ticket.clear();
+    copy_message.clear();
     drop_state = {};
     failed_drop = {};
     metrics.close();
@@ -428,13 +483,15 @@ void Viewer::paint(HDC dc) {
     }
     if (header)
         draw_toolbar(width);
-    const bool feedback = drop_state != DropState::none;
+    const bool feedback = drop_state != DropState::none || !chosen_ticket.empty() || !copy_message.empty();
     const bool ready = drop_state == DropState::ready;
-    auto label = !feedback                         ? wstring{}
-                 : ready                           ? L"松开发送文件到 " + name
-                 : drop_state == DropState::failed ? wstring(L"未能发送，请检查连接或分批拖入文件")
+    auto label = !chosen_ticket.empty() ? wstring(L"单击远端桌面或文件夹 · Esc 取消")
+                 : drop_state == DropState::none ? copy_message
+                 : ready                           ? wstring(L"松开复制到远端桌面或文件夹")
+                 : drop_state == DropState::failed ? wstring(L"未发送，请拖到远端桌面或文件夹内")
                                                    : wstring(L"当前无法接收文件");
-    const auto feedback_box = Box{width / 2 - 155, (bounds.bottom / scale - 46) / 2, 310, 46};
+    const float notice_width = std::min(420.f, width - 12);
+    const auto feedback_box = Box{(width - notice_width) / 2, header / scale + 12, notice_width, 46};
     if ((gpu || overlay) && feedback) {
         if (ready)
             canvas.stroke({3, header / scale + 3, width - 6, (bounds.bottom - header) / scale - 6}, purple,
@@ -667,6 +724,20 @@ bool Viewer::ball_mouse(UINT msg, WPARAM wp, float bx, float by, Clock::time_poi
 }
 
 void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
+    if (!chosen_ticket.empty()) {
+        if (msg == WM_RBUTTONDOWN) {
+            cancel_position();
+        } else if (msg == WM_LBUTTONDOWN) {
+            auto ticket = chosen_ticket;
+            auto paths = std::move(chosen_files);
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            cancel_position();
+            if (!ClientToScreen(window, &pt) || !drop_hooks.dropped ||
+                !drop_hooks.dropped(ticket, std::move(paths), {pt.x, pt.y}))
+                copy_notice(L"未复制，请点选远端桌面或文件夹");
+        }
+        return;
+    }
     if (local_menus && (panel == Panel::none || picker || local_menus > 1))
         return;
     // TrackPopupMenu may leave the outside press queued for this window.
@@ -926,6 +997,10 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             auto now = Clock::now();
             if (!handoff_drawn && handoff_hint != Clock::time_point{} && now >= handoff_hint)
                 InvalidateRect(window, nullptr, FALSE);
+            if (!copy_message.empty() && now >= copy_until) {
+                copy_message.clear();
+                InvalidateRect(window, nullptr, FALSE);
+            }
             if (drop_state == DropState::failed && now >= failed_drop)
                 drop_change(DropState::none);
             if (setting_warning != Clock::time_point{} && now >= setting_warning) {
@@ -990,6 +1065,7 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KILLFOCUS:
             curtain_key = 0;
             if (msg == WM_KILLFOCUS) {
+                cancel_position();
                 ball.cancel(Clock::now());
                 close_panel();
                 close_metrics();
@@ -1030,6 +1106,11 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP: {
             bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            if (!chosen_ticket.empty()) {
+                if (wp == VK_ESCAPE && down)
+                    cancel_position();
+                return 0;
+            }
             if (panel != Panel::none) {
                 if (down && !picker && !(lp & (1 << 30)))
                     panel_key(wp);

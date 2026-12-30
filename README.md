@@ -2,7 +2,7 @@
 
 **自建远程控制、虚拟组网和内网穿透服务。** 在 Windows 上接入设备，在另一台电脑或浏览器里打开远程桌面。账号、设备和授权由自己的 Ubuntu 服务器管理。
 
-[English](README.en.md) · [下载 1.6.0](https://github.com/ZHanry/NestLink/releases/tag/v1.6.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
+[English](README.en.md) · [下载 1.7.0](https://github.com/ZHanry/NestLink/releases/tag/v1.7.0) · [安装与使用](docs/guide.md) · [实现思路](#实现思路) · [安全说明](SECURITY.md) · [开发与验证](CONTRIBUTING.md)
 
 ![Windows 客户端的远程控制页，设备与账号为演示数据](docs/images/remote.png)
 
@@ -16,11 +16,11 @@
 
 ## 下载与安装
 
-| 平台 | 1.6.0 正式版 |
+| 平台 | 1.7.0 正式版 |
 | --- | --- |
-| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.6.0/NestLink-1.6.0-win-x64-setup.exe) |
-| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.6.0/NestLink-1.6.0-ubuntu-server.tar.gz) |
-| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.6.0/NestLink-1.6.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
+| Windows 10 22H2 或 Windows 11 x64 | [Windows 安装程序](https://github.com/ZHanry/NestLink/releases/download/v1.7.0/NestLink-1.7.0-win-x64-setup.exe) |
+| Ubuntu 24.04 LTS，x64 或 ARM64，使用 systemd | [服务端与网页控制台](https://github.com/ZHanry/NestLink/releases/download/v1.7.0/NestLink-1.7.0-ubuntu-server.tar.gz) |
+| 两个安装包的文件摘要 | [SHA-256 清单](https://github.com/ZHanry/NestLink/releases/download/v1.7.0/NestLink-1.7.0-sha256.txt) · [核对方法](docs/guide.md#核对文件并安装) |
 
 已有配套服务器域名和账号时，只需安装 Windows 客户端。自行搭建请先部署服务端。
 
@@ -34,7 +34,7 @@ Windows 安装程序未做发行者签名。请从本页下载，安装前核对
 2. 在 Ubuntu 的空目录中运行下方命令。需要 curl、Python 3 和可用的软件源。脚本从 GitHub 下载并校验服务端包，选择架构，安装 systemd 服务，接入系统 Caddy。已有自管反向代理时，请先看[自有网关](docs/guide.md#自有网关)。
 
 ~~~sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.6.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/ZHanry/NestLink/contents/install.sh?ref=v1.7.0' -o nestlink-install.sh && sudo bash nestlink-install.sh console.example.com
 ~~~
 
 3. 在服务器执行 `sudo cat /var/lib/nestlink/initial-password`。打开 `https://console.example.com`，用 `admin` 和初始密码登录，在「账号设置」改密。给其他使用者创建独立账号。
@@ -60,7 +60,8 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/
 - **画面**　在 Windows 标题栏点「控制中心」，分别选择「画质上限」和「帧率上限」。网页使用画质、帧率菜单。帧率上限可选 30、60、90、120、144 FPS。高清、超清、原画的视频码率上限分别为 8、14、30 Mbps。默认超清 60 FPS。原画在画面停稳后按余量补清文字。查看小字可选择「原始大小 1:1」，移到边缘平移。点信号图标就地查看实测帧率、编解码和显示比例。
 - **快捷键**　Windows 远控窗口有焦点且获准操作普通桌面时，Win、Win+Shift+S、Print Screen、Alt+Tab、Alt+F4 和 F11 等发往远端。按 **Ctrl+左 Alt+Home** 最小化窗口，回到本机。Windows 保留的组合键和浏览器快捷键有[例外](docs/guide.md#会话中的操作)。
 - **共享剪贴板**　同账号 Windows 两端获准操作后，其他应用写入的纯文字、截图和本地文件也可双向同步。切到其他窗口时仍有效。控制端按 Ctrl+V 或 Shift+Insert 还可发送连接前或共享关闭期间复制的内容。复制敏感信息前请在任一端「账号设置」关闭共享。详见[范围和限制](docs/guide.md#共享剪贴板)。
-- **文件传输**　在设备列表点「文件传输」即可单独传文件，不会打开远控桌面。远控中也可从「控制中心」打开[双栏窗口](docs/guide.md#文件传输)，或直接拖入文件。同账号、已授权的两台普通权限 Windows 客户端可直接发送和取回被控端「下载」中的文件。临时协助、仅查看、网页和管理员模式由接收方逐项确认。每个文件最多 128 MiB。
+- **文件传输**　在设备旁点「文件传输」，或在远控中从「控制中心」打开[双栏窗口](docs/guide.md#文件传输)。同账号 Windows 客户端在获准的独立文件会话或有操作权的远控中，可以直接发送和取回文件，无需被控端逐项确认。两栏默认打开「下载」，可切换本地固定盘和移动盘。管理员模式也适用，能访问的目录取决于运行权限。单文件上限为 128 MiB。
+- **拖入远控画面**　将本机文件拖到远端桌面、资源管理器文件区空白处或普通文件夹图标，直接复制到该位置，显示 Windows 复制进度。若管理员窗口不接受拖放，选「控制中心 → 选择文件并点选位置…」，再点击远端目标。临时协助、仅查看、网页及被控端主动发送仍需接收方确认。
 - **连接日志**　Windows 直连失败时，在「重新连接」旁点「导出脱敏日志」。关掉远控窗口后，仍可从设备列表或「账号设置」导出本次运行的记录。网页在「连接质量」中导出，或回到设备列表点「导出上次日志」。
 
 仅帮别人处理一次问题时，使用[临时协助](docs/guide.md#临时协助与传递)。双方登录同一服务器上的各自账号。协助码 5 分钟内有效，双方核对安全码后，由被协助者在本机选择权限。无需共享账号密码。
@@ -83,7 +84,7 @@ flowchart LR
 
 **Windows 默认使用智能直连。** 局域网、可用的 IPv6 和常规 ICE 可以先接通。双方获准并支持增强探测时，首轮协商就能复核公网映射，无需先等普通连接失败。优先使用已验证的实际来源。只有分配顺序经对照和配对复核后，才可能验证同一公网出口的一个推算端口。双向验证通过后，在原 UDP 套接字上进行 ICE 协商，路径建立后停止多余探测。
 
-客户端按设备和网络环境记住近期成功策略。下次优先尝试有效路径，重新核对身份、权限和端点。短时断网会暂停输入和传递，恢复时更新输入凭证。浏览器使用自身支持的 WebRTC 路径。
+客户端按设备和网络环境记住近期成功策略。下次优先尝试有效路径，重新核对身份、权限和端点。Windows 两端在端口复核受干扰时可重新测量一次。已验证的通道上，常规心跳延迟时另一端可主动补测。短时断网会暂停输入和传递，恢复时更新输入凭证。浏览器使用自身支持的 WebRTC 路径。
 
 > **网络隐私**　智能直连或指定物理网卡可能绕过代理、VPN，让对端和 STUN 服务看见真实 IP。增强探测可能额外访问 Stuntman，必要时通过 Cloudflare 的 HTTPS DNS 查询该站域名。在 Windows 客户端的「账号设置 → 直连设置」中可跟随系统路由、指定网卡，或在高级设置关闭增强探测。[了解具体请求和保存范围](SECURITY.md#直连与诊断)
 

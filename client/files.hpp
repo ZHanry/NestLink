@@ -12,13 +12,16 @@ struct FileJob {
     FileStatus status{FileStatus::queued};
     int percent{};
     wstring error;
+    string batch; // nonempty only for a viewer copy dialog
 };
 
 struct FileState {
     std::shared_ptr<const FileListing> panes[2];
+    DWORD drives[2]{};
     std::vector<FileJob> jobs;
     wstring notice;
     unsigned version{};
+    uint64_t enqueued{}; // Last submission processed, including queue-full replies.
     bool paused{};
 };
 
@@ -43,8 +46,8 @@ public:
     void manual_update(string id, FileStatus state, int percent = 0);
 
     void browse(bool remote, wstring path = {}, wstring create = {});
-    void enqueue(std::vector<FileJob> files);
-    void cancel(string id = {});
+    uint64_t enqueue(std::vector<FileJob> files);
+    void cancel(string id = {}, string batch = {});
     void retry(string id);
     void pause(bool enabled);
     void clear();

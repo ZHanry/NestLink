@@ -75,9 +75,11 @@ struct Fixture {
     std::string live = "session-a";
     std::vector<DropState> states;
     std::vector<std::wstring> sent;
+    POINTL delivered{};
     DropTarget* target = new DropTarget(
         DropHooks{[this] { return live; }, [this](DropState state) { states.push_back(state); },
-                  [this](const std::string&, std::vector<std::wstring> paths) {
+                  [this](const std::string&, std::vector<std::wstring> paths, POINTL point) {
+                      delivered = point;
                       if (!accept)
                           return false;
                       sent = std::move(paths);
@@ -97,7 +99,7 @@ struct Fixture {
     }
 
     DWORD drop(Files& data, DWORD effect = DROPEFFECT_COPY) {
-        check(target->Drop(&data, 0, {}, &effect) == S_OK, "Drop");
+        check(target->Drop(&data, 0, {-1278, 842}, &effect) == S_OK, "Drop");
         return effect;
     }
 };
@@ -116,6 +118,7 @@ void test_copy() {
     check(f.enter(data, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_COPY, "copy only, never move");
     check(f.over() == DROPEFFECT_COPY && !data.reads, "hover does not read paths");
     check(f.drop(data) == DROPEFFECT_COPY && f.sent == data.paths, "all paths delivered");
+    check(f.delivered.x == -1278 && f.delivered.y == 842, "release point, including negative screen origin");
     check(f.states == std::vector{DropState::ready, DropState::none} && !f.target->dragging(),
           "hover cleared");
 }

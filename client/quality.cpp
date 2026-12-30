@@ -307,8 +307,11 @@ QualityRows Runtime::quality(bool copy) const {
     auto channel = remote.load();
     auto local = channel ? channel->diagnostics() : Json{};
     const auto& other = channel ? channel->peer_info() : Json{};
-    auto rows = quality_rows(as_host ? local : other, as_host ? other : local, web_peer, direct(),
-                             channel ? channel->phase() : "waiting", copy, as_host);
+    // Phase changes are recorded before the media workers switch rounds.
+    // Use the same transport snapshot for both the phase and its selection.
+    auto rows =
+        quality_rows(as_host ? local : other, as_host ? other : local, web_peer, flag(local, "direct"),
+                     channel ? str(local, "stage") : "waiting", copy, as_host);
     if (!copy) {
         // The address the peer sees can differ from our local candidate behind NAT.
         // Only render this echo for the current direct path, never for a previous call.

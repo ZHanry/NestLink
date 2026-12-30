@@ -126,7 +126,7 @@ STDMETHODIMP DropTarget::DragLeave() {
     return S_OK;
 }
 
-STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL, DWORD* effect) {
+STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL point, DWORD* effect) {
     if (!data || !effect)
         return E_INVALIDARG;
     const DWORD allowed = *effect;
@@ -140,7 +140,7 @@ STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL, DWORD* effect) {
             auto paths = drop_paths(data);
             // GetData may pump messages, so check the grant again.
             if (!paths.empty() && current() == admitted && hooks.dropped)
-                delivered = hooks.dropped(admitted, std::move(paths));
+                delivered = hooks.dropped(admitted, std::move(paths), point);
         } catch (...) {
         }
     }

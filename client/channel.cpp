@@ -23,6 +23,7 @@ constexpr auto round_limit = 14s;
 // echo, the next 500 ms tick and propagation before the listener times out.
 constexpr auto echo_timeout = 6s;
 constexpr auto ping_silence = echo_timeout + 1500ms;
+constexpr auto stable_period = 20s;
 constexpr int attempt_limit = 3;
 constexpr auto max_round = 24s;
 // Leave the library's whole 7.5 s check schedule within round_limit.
@@ -226,15 +227,17 @@ struct Channel::Route {
             return;
         const char kind = part.front();
         part.remove_prefix(1);
-        if (kind == 'h' && !initiator && !part.empty() && part.size() <= 10) {
+        if (kind == 'h' && (!initiator || confirmed) && !part.empty() && part.size() <= 10) {
             unreported = 0;
             auto response = "a" + string(part);
-            if (rtcSendMessage(dc, response.data(), static_cast<int>(response.size())) >= 0)
+            if (rtcSendMessage(dc, response.data(), static_cast<int>(response.size())) >= 0 && !initiator) {
                 probe.last = Clock::now();
+                probe.pending.clear();
+            }
             return;
         }
-        if (kind == 'a' && initiator) {
-            if (probe.pong(part) && confirmed) {
+        if (kind == 'a' && (initiator || confirmed)) {
+            if (probe.pong(part) && confirmed && initiator) {
                 unreported = 0;
                 inbox->answered = probe.sent;
                 inbox->heartbeat(false);
@@ -297,6 +300,10 @@ Channel::~Channel() {
 void Channel::retire(int keep) {
     // Stop new writers and drain any in-flight send before deleting a handle.
     if (keep < 0) {
+        // Freeze this decision when the route ends. A delayed pause from the
+        // peer must not turn a short-lived path into an established one.
+        if (healthy != Clock::time_point{})
+            renewable = held_round() && Clock::now() - healthy >= stable_period;
         frame_ms = -1;
         viewer_video = false;
         if (smart_status == "selected")
@@ -730,14 +737,21 @@ void Channel::end_pairing(const string& why, bool notify) {
     bool deferred = false;
     if (pairing_udp && notify)
         send_pairing({{"verified", false}, {"why", why}});
-    if (pairing_udp && paired && paired->can_defer()) {
-        const bool busy = why == "busy";
-        if (busy || (pairing_id && tries < attempt_limit &&
-                     (paired_udp::mapping_failure(why) || why == "stun" || why == "interface"))) {
+    if (pairing_udp && paired) {
+        const bool early = paired->can_defer();
+        const bool busy = early && why == "busy";
+        const bool quiet = pairing_id && tries < attempt_limit &&
+                           (early ? paired_udp::mapping_failure(why) || why == "stun" || why == "interface"
+                                  : (why == "live" || why == "unstable") && paired->can_resurvey());
+        if (renewable && why == "proof" && paired->renew()) {
+            renewable = false;
+            smart_tried = false;
+            next_survey = {};
+        } else if (busy || quiet) {
             // Contention can postpone the first survey until round two.
-            // Only a parallel survey has a pairing_id. A disturbed control
-            // can get one quiet recheck before peer contact, never a chain
-            // of rechecks. Keep the normal ICE attempt limit.
+            // Only a parallel survey has a pairing_id. A disturbed control or
+            // live recheck can get one quiet survey before final binding,
+            // never a chain of rechecks. Keep the normal ICE attempt limit.
             paired->restart();
             smart_tried = false;
             deferred = !busy && offer && began == Clock::time_point{} && stage == "checking";
@@ -853,7 +867,7 @@ void Channel::retry(string why, bool immediate) {
     // A recently working LAN or ordinary ICE route did not fail discovery.
     // Retry ICE first. If it stalls, try_smart can still join this round.
     restoring_ordinary = smart_peer && healthy != Clock::time_point{} && !held_round();
-    const bool established = healthy != Clock::time_point{} && now - healthy >= 20s;
+    const bool established = healthy != Clock::time_point{} && now - healthy >= stable_period;
     const bool reset = immediate || established;
     if (paired && reset)
         paired->restart();
@@ -1340,7 +1354,10 @@ void Channel::poll_routes(Clock::time_point now) {
                                                           : 0);
             if (offer && r->confirmed && r->probe.rtt >= 0)
                 measured_rtt = r->probe.rtt;
-            if (offer && open && r->nominated) {
+            // The host UI drives the usual ping. During a long UI operation
+            // its callback can still echo on this exact, confirmed stream.
+            // A matched reply proves transport liveness, never frame delivery.
+            if (open && r->nominated && (offer || (r->confirmed && now - r->probe.activity() >= 3s))) {
                 auto ping = r->probe.ping(now, 1s);
                 if (!ping.empty())
                     heartbeat = "h" + ping;

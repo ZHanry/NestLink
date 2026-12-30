@@ -641,6 +641,23 @@ public:
         return work && work->survey && !work->survey->committed && !session->binding_exchanged;
     }
 
+    bool can_resurvey() const override {
+        // A live marker only contacted the exchanged seed. Never run another
+        // survey once either side has sent a final binding for proof.
+        return work && work->survey && work->survey->committed && !session->binding_exchanged;
+    }
+
+    bool renew() override {
+        // Reuse failed after both peers returned to the old path. Allow one
+        // fresh measurement per established channel, never for a silent WSS,
+        // an unproven binding or a flapping connection.
+        if (!work || work->survey || !returned)
+            return false;
+        session->verified.reset();
+        session->binding_exchanged = attempted = false;
+        return true;
+    }
+
     void selected() override {
         if (auto recent = history.lock(); recent && calibrated)
             recent->calibration = std::move(calibrated);

@@ -7,7 +7,7 @@ using namespace palette;
 namespace {
 constexpr int menu_quality = 1, menu_share = 2, menu_fullscreen = 3, menu_end = 4, menu_files = 5,
               menu_size = 6, menu_safety = 4000, menu_displays = 4001, menu_ball_left = 4002,
-              menu_ball_right = 4003;
+              menu_ball_right = 4003, menu_place = 4004;
 constexpr int bitrate_base = 1000;
 
 wstring duration_label(int seconds) {
@@ -253,6 +253,8 @@ HMENU Viewer::make_menu() const {
         }
         AppendMenuW(menu, MF_STRING, menu_share, (L"剪贴板与传输\t" + share).c_str());
         AppendMenuW(menu, MF_STRING, menu_files, L"文件传输…");
+        if (drop_hooks.ticket && !drop_hooks.ticket().empty())
+            AppendMenuW(menu, MF_STRING, menu_place, L"选择文件并点选位置…");
         AppendMenuW(menu, MF_STRING | (actual_size ? MF_CHECKED : 0), menu_size,
                     L"原始大小 1:1\t移到边缘平移");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -294,6 +296,8 @@ void Viewer::menu_choice(int id) {
             input({{"kind", "share"}});
         else if (id == menu_files)
             input({{"kind", "files"}});
+        else if (id == menu_place)
+            input({{"kind", "place_files"}});
         else if (id == menu_size) {
             actual_size = !actual_size;
             offset = {};

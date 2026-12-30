@@ -221,7 +221,11 @@ void Window::event(const Json& j) {
                         runtime.show_login();
                     else if (kind == "files")
                         open_files();
-                    else if (kind == "share")
+                    else if (kind == "place_files") {
+                        auto ticket = runtime.drop_ticket();
+                        if (!ticket.empty() && !testing)
+                            viewer.choose_position(ticket, select_local_files(viewer.owner()));
+                    } else if (kind == "share")
                         share(viewer.owner());
                     else if (kind == "video")
                         runtime.set_video(number(input, "fps"), number(input, "mbps"));
@@ -280,6 +284,7 @@ void Window::event(const Json& j) {
         show_visitor(false);
         show_strip(false);
         file_window.close();
+        copy_progress.detach();
         viewer.close();
         if (modal == Modal::waiting || modal == Modal::quality)
             set_modal(Modal::none);

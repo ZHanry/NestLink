@@ -246,11 +246,11 @@ void Window::paint_strip(HDC dc, RECT bounds, UINT dpi) {
         c.text(layout.status,
                recovering                                                  ? L"等待重连"
                : Clock::now() < strip_notice                               ? L"请在本机操作"
-               : runtime.files_only && activity == FileActivity::listing   ? L"文件传输 · 浏览下载"
+               : runtime.files_only && activity == FileActivity::listing   ? L"文件传输 · 浏览目录"
                : runtime.files_only && activity == FileActivity::sending   ? L"文件传输 · 发送中"
                : runtime.files_only && activity == FileActivity::receiving ? L"文件传输 · 接收中"
                : runtime.files_only                                        ? L"仅文件传输"
-               : activity == FileActivity::listing                         ? L"受控中 · 正在浏览下载"
+               : activity == FileActivity::listing                         ? L"受控中 · 正在浏览目录"
                : activity == FileActivity::sending                         ? L"受控中 · 正在发送文件"
                : activity == FileActivity::receiving                       ? L"受控中 · 正在接收文件"
                : runtime.session_settings.super                            ? L"受控中 · 超级屏"

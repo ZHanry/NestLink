@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from sequence_pair import SequenceLab, SEED, FIRST_LIVE, SENDER, LOCAL, COOKIE
 
-RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage"}
+RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage", "new-binding"}
 DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion-delay",
            "motion-frozen", "motion-broken", "motion-catalog"}
 MOTION = {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
@@ -36,7 +36,7 @@ WAN = ({"wan", "wan-basic", "anchor-loss", "late-survey", "stable", "auto-wlan",
        | SWAP | MOTION | WAN_LOSS | set(WLAN_DNS))
 SUCCESS = {"unit", "reverse-host", "auth-source", "loss", "churn", "quiet", "auto", "manual",
            "busy-live", "busy-control",
-           "assist", "mesh", "remember", "remember-change", "competition", "disturbed",
+           "assist", "mesh", "remember", "remember-change", "remember-live", "competition", "disturbed",
            "mesh-wait", "mesh-wait-recheck", "mesh-preempt"} | RECOVERY | WAN | AUTH_SEED
 SINGLE = set()
 NO_EXTRA = {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied", "files-blocked"} | DAMAGED
@@ -97,6 +97,7 @@ class NativeLab(SequenceLab):
         self.allocations = []
         self.binding_trace = []
         self.generation = 1
+        self.prior_markers = 0
         self.late_marker = None
         self.outage = self.silenced = 0
         self.proxy = None
@@ -106,6 +107,8 @@ class NativeLab(SequenceLab):
             self.proxy = stack.enter_context(socketserver.ThreadingTCPServer((LOCAL, 0), SilentViewer))
             self.proxy.lab, self.proxy.target = self, url.port
         model = case if case in {"auth-source", "loss", "rebuild-loss", "mismatch", "silent"} else "unit"
+        if case == "new-binding":
+            model = "rebuild-loss"
         if case in BUSY_LIVE:
             model = "mismatch"
         if case in AUTH_SEED:
@@ -164,30 +167,63 @@ class NativeLab(SequenceLab):
             self.expected = self.direct = self.exits[src][dst]
         return self.exits[src][dst]
 
+    def renew_exits(self):
+        # Retain the old sockets without routing them. New checks must use
+        # fresh mappings, not packets addressed to any previous binding.
+        self.block_base += 256
+        self.generation += 1
+        self.prior_markers = self.tx["B", "marker"]
+        self.inside.clear()
+        self.outside.clear()
+        self.tags.clear()
+        self.exits.clear()
+        self.sockets = {"A": [], "B": []}
+        self.announced.clear()
+        self.public_map.clear()
+        self.return_path.clear()
+        self.a_targets.clear()
+        self.winners.clear()
+        self.ice.clear()
+        self.path_appeared = self.got_code = False
+
+    def retry_live(self):
+        assert not self.a_targets
+        sent = self.tx["B", "marker"] - self.prior_markers
+        if sent == 2:
+            # Both fresh marker groups were disturbed. One quiet survey
+            # can start before the final binding, never a chain of retries.
+            assert self.case in {"mismatch", "remember-live"}
+            assert self.generation == (3 if self.case == "remember-live" else 2)
+            self.renew_exits()
+            if self.case == "remember-live":
+                self.mode = "unit"
+            return
+        assert sent == 1
+        self.generation += 1
+        self.block_base += 256
+        del self.sockets["B"][FIRST_LIVE:]
+        # Only the measured side allocates new sockets.
+        # The peer's seed must keep its original mapping.
+        self.public_map = {2: self.public_map[2]}
+        if self.case in BUSY_LIVE:
+            self.mode = "unit"
+            sender, old, target = self.late_marker
+            sender.sendto(old, target)
+
     def ordinary(self, src, service, data):
         # Give each ordinary ICE agent a genuine local mapped address, with
         # endpoint-dependent filtering which rejects packets at that port.
         assert service is self.services[0] and len(data) > 20 and data[4:8] == COOKIE
-        if self.case.startswith("remember") and self.generation == 1 and self.path_appeared and src not in self.blocked:
+        if ((self.case.startswith("remember") or self.case == "new-binding") and self.generation == 1
+                and self.path_appeared and src not in self.blocked):
             assert self.auxiliary == 26 and len(self.a_targets) == 1 and len(self.winners) == 2
-            self.generation += 1
+            self.renew_exits()
             if self.case == "remember-change":
                 self.mode = "double"
-            # A second call to the same device gets entirely different UDP
-            # ports. The first call's sockets are retained but no longer routed.
-            self.block_base += 256
-            self.inside.clear()
-            self.outside.clear()
-            self.tags.clear()
-            self.exits.clear()
-            self.sockets = {"A": [], "B": []}
-            self.announced.clear()
-            self.public_map.clear()
-            self.return_path.clear()
-            self.a_targets.clear()
-            self.winners.clear()
-            self.ice.clear()
-            self.path_appeared = self.got_code = False
+            elif self.case == "remember-live":
+                self.mode = "mismatch"
+            else:
+                self.mode = "unit"
         if src not in self.blocked:
             if self.case == "competition" and src[0] != LOCAL:
                 self.allocated += 1
@@ -344,7 +380,8 @@ class NativeLab(SequenceLab):
                         # both go directly from block zero to the two seeds.
                         first_slots = 8 if self.case == "repeat-first" else 4
                         fast = (self.case in {"stable", "both-vary"} or
-                                (self.case in IRREGULAR | {"remember"} and self.generation == 2))
+                                (self.case in IRREGULAR | {"remember", "remember-live", "new-binding"}
+                                 and self.generation == 2))
                         if (fast and len(self.sockets["B"]) == first_slots and src not in self.anchor_probes and
                                 len(self.anchor_probes) == (8 if self.repeat_anchor else 4 * self.generation)):
                             self.sockets["B"].extend([None] * (SEED - first_slots))
@@ -357,6 +394,8 @@ class NativeLab(SequenceLab):
                             self.block_base += 256
                             self.sockets["B"].clear()
                             self.public_map.clear()
+                        if self.mode == "mismatch" and len(self.sockets["B"]) == FIRST_LIVE + 4:
+                            self.retry_live()
                         if src[0] == self.anchor_address and len(self.sockets["B"]) < SEED:
                             self.anchor_probe(sock, data, src)
                             continue
@@ -375,18 +414,6 @@ class NativeLab(SequenceLab):
                             self.generation = 2
                             self.block_base += 256
                             self.public_map.clear()
-                        if self.case in BUSY_LIVE | {"mismatch"} and len(self.sockets["B"]) == FIRST_LIVE + 4:
-                            assert not self.a_targets and self.tx["B", "marker"] == 1
-                            self.generation += 1
-                            self.block_base += 256
-                            del self.sockets["B"][FIRST_LIVE:]
-                            # Only the measured side allocates new sockets.
-                            # The peer's seed must keep its original mapping.
-                            self.public_map = {2: self.public_map[2]}
-                            if self.case in BUSY_LIVE:
-                                self.mode = "unit"
-                                sender, old, target = self.late_marker
-                                sender.sendto(old, target)
                         if len(self.sockets["B"]) == SEED:
                             self.got_code = True
                         self.create(src, "A" if src[0] == self.anchor_address else "B")
@@ -483,7 +510,7 @@ class NativeLab(SequenceLab):
             else:
                 assert not self.a_targets
             if self.case == "mismatch":
-                assert self.generation == 2 and self.tx["B", "marker"] == 2
+                assert self.generation == 4 and self.tx["B", "marker"] == 4
         else:
             sender = SEED if self.case in SEED_PROOF else SENDER
             assert self.ice == {("A", 0), ("B", sender)}
@@ -504,9 +531,13 @@ class NativeLab(SequenceLab):
             if self.case in RECOVERY:
                 assert before and not self.cut and (self.case == "resume" or self.lost)
                 assert all(self.tx[side, "marker"] > before[side, "marker"] for side in "AB")
-                if self.case != "rebuild-loss":
+                if self.case == "rebuild-loss":
+                    assert self.generation == 1 and self.auxiliary == 26
+                else:
                     if self.case == "outage":
                         assert self.silenced and time.monotonic() >= self.outage + 20
+                    elif self.case == "new-binding":
+                        assert self.generation == 2 and self.auxiliary == 32
                     else:
                         assert len(self.blocked) == 2, "unnecessary fresh ICE discovery"
                     assert all(self.tx[side, "ice"] > before[side, "ice"] for side in "AB")
@@ -520,6 +551,8 @@ class NativeLab(SequenceLab):
                 assert self.generation == 2 and self.auxiliary == 32
             if self.case == "remember-change":
                 assert self.generation == 2 and self.auxiliary == 52
+            if self.case == "remember-live":
+                assert self.generation == 4 and self.auxiliary == 60
             if self.case in {"disturbed", "busy-control"}:
                 assert self.generation == 2 and self.auxiliary == 30
             if self.case in BUSY_LIVE:
