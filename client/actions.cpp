@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include <commdlg.h>
 
 namespace nl::win {
 wstring explain(const string& code) {
@@ -26,7 +27,8 @@ wstring explain(const string& code) {
         {"busy", L"设备已有远控会话，请稍后重试。"},
         {"denied", L"请求被拒绝或已取消。"},
         {"timeout", L"等待响应超时，请重试。"},
-        {"locked", L"锁屏时不能使用临时协助。"},
+        {"locked", L"请先解锁被控电脑，再传输文件或发起临时协助。"},
+        {"direct", L"无法建立直连。可在账号设置中导出脱敏日志。"},
         {"lock_off", L"被控电脑暂时无法在锁屏时连接，请先在本机解锁。"},
         {"lock_service", L"被控电脑的锁屏服务尚未就绪，正在自动重试。"},
         {"lock_system", L"Windows 要求在被控电脑上确认，完成后可继续。"},
@@ -181,7 +183,7 @@ void Window::event(const Json& j) {
                                              : L"虚拟网络未就绪。请重新检查两端连接。");
     } else if (op == "signed_out") {
         page = Page::remote;
-        remember = show_password = false;
+        show_password = false;
         set_modal(Modal::none);
         reset_edits();
         show();
@@ -200,24 +202,27 @@ void Window::event(const Json& j) {
             history.push_back(row);
     } else if (op == "start") {
         show_visitor(false);
-        if (modal == Modal::assist || modal == Modal::waiting)
+        if (modal == Modal::assist || (modal == Modal::waiting && !runtime.files_only))
             set_modal(Modal::none);
         if (runtime.call == CallState::hosting) {
             if (!strip)
                 show_strip(true);
-        } else if (!flag(j, "resumed")) {
+        } else if (!runtime.files_only && !flag(j, "resumed")) {
             viewer.open(
                 wide(runtime.peer),
                 [this](Json input) {
                     auto kind = str(input, "kind");
                     if (kind == "retry_direct")
                         command("retry_direct");
-                    else if (kind == "showLogin")
+                    else if (kind == "export_log") {
+                        if (!testing)
+                            export_log(viewer.owner());
+                    } else if (kind == "showLogin")
                         runtime.show_login();
                     else if (kind == "files")
                         open_files();
                     else if (kind == "share")
-                        runtime.share_menu(viewer.owner());
+                        share(viewer.owner());
                     else if (kind == "video")
                         runtime.set_video(number(input, "fps"), number(input, "mbps"));
                     else if (kind == "settings")
@@ -231,11 +236,18 @@ void Window::event(const Json& j) {
         }
         update_viewer();
     } else if (op == "open_files") {
-        open_files();
+        if (modal == Modal::waiting)
+            set_modal(Modal::none);
+        if (!open_files() && runtime.files_only) {
+            runtime.end();
+            notice(L"无法打开文件窗口，连接已结束。", true);
+        }
     } else if (op == "clipboard") {
         update_viewer();
     } else if (op == "transfer") {
         auto status = str(j, "status");
+        if (runtime.files_only && !runtime.hosting())
+            file_window.incoming(runtime.incoming_file_label());
         update_viewer();
         if (status == "offer") {
             if (strip)
@@ -285,11 +297,33 @@ void Window::event(const Json& j) {
     invalidate();
 }
 
+void Window::share(HWND owner) {
+    const auto ticket = runtime.file_ticket();
+    wstring path;
+    runtime.share_menu(owner, &path);
+    if (path.empty())
+        return;
+    const bool queued =
+        ticket == runtime.file_ticket() && runtime.sends_directly() &&
+        (runtime.files_only ? file_window.add_files({std::move(path)}) : open_files({std::move(path)}));
+    if (!queued)
+        notice(L"未能开始发送，请在文件窗口重试。", true);
+}
+
 bool Window::open_files(std::vector<wstring> paths) {
     auto current = runtime.open_files();
-    if (!current || !file_window.open(viewer.owner(), current, wide(machine_name()), wide(runtime.peer),
-                                      runtime.file_hint(), paths.empty()))
+    file_window.finish = nullptr;
+    if (runtime.files_only)
+        file_window.finish = [this, sid = runtime.sid] {
+            if (runtime.files_only && runtime.sid == sid)
+                runtime.end();
+        };
+    file_window.receive = [this](HWND owner) { share(owner); };
+    if (!current ||
+        !file_window.open(runtime.files_only ? window : viewer.owner(), current, wide(machine_name()),
+                          wide(runtime.peer), runtime.file_hint(), paths.empty()))
         return false;
+    file_window.incoming(runtime.incoming_file_label());
     return paths.empty() || file_window.add_files(std::move(paths));
 }
 
@@ -378,7 +412,7 @@ void Window::primary() {
             auto user = utf8(edit(1));
             std::transform(user.begin(), user.end(), user.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            runtime.sign_in(utf8(edit(0)), user, utf8(edit(2)), remember);
+            runtime.sign_in(utf8(edit(0)), user, utf8(edit(2)));
             invalidate();
         }
         return;
@@ -514,6 +548,43 @@ void Window::primary() {
     set_modal(Modal::none);
 }
 
+void Window::export_log(HWND owner) {
+    if (exporting)
+        return;
+    exporting = true;
+
+    struct Reset {
+        bool& busy;
+
+        ~Reset() { busy = false; }
+    } guard{exporting};
+
+    if (!owner)
+        owner = window;
+    wchar_t name[MAX_PATH]{L"NestLink-diagnostics.txt"};
+    OPENFILENAMEW save{sizeof(save)};
+    save.hwndOwner = owner;
+    save.lpstrTitle = L"导出本次运行的脱敏日志";
+    save.lpstrFilter = L"文本文件 (*.txt)\0*.txt\0";
+    save.lpstrFile = name;
+    save.nMaxFile = MAX_PATH;
+    save.lpstrDefExt = L"txt";
+    save.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_DONTADDTORECENT;
+    if (!GetSaveFileNameW(&save))
+        return;
+    auto content = runtime.diagnostics_log();
+    Handle file(
+        CreateFileW(name, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    DWORD written{};
+    const bool ok = file &&
+                    WriteFile(file.value, content.data(), DWORD(content.size()), &written, nullptr) &&
+                    written == content.size();
+    if (!ok && owner != window && IsWindow(owner))
+        MessageBoxW(owner, L"日志保存失败，请换个位置。", L"NestLink", MB_OK | MB_ICONWARNING);
+    else if (owner == window)
+        notice(ok ? L"已导出脱敏日志" : L"日志保存失败，请换个位置。", !ok);
+}
+
 void Window::command(const string& key) {
     auto split = key.find(':');
     auto action = key.substr(0, split);
@@ -544,8 +615,6 @@ void Window::command(const string& key) {
         primary();
     else if (action == "cancel")
         cancel();
-    else if (action == "remember")
-        remember = !remember;
     else if (action == "eye") {
         show_password = !show_password;
         SendMessageW(edits[2], EM_SETPASSWORDCHAR, show_password ? 0 : L'\x25cf', 0);
@@ -559,11 +628,9 @@ void Window::command(const string& key) {
             notice(L"无法更新开机启动，请检查 Windows 启动应用设置。", true);
         else
             validation.clear();
-    } else if (action == "share_downloads" && modal == Modal::settings) {
-        if (testing)
-            runtime.profile.share_downloads = !runtime.profile.share_downloads;
-        else if (!runtime.hosting() || local_input())
-            runtime.set_downloads(!runtime.profile.share_downloads);
+    } else if (action == "export_log") {
+        if (!testing)
+            export_log();
     } else if (action == "share_clipboard" && modal == Modal::settings) {
         if (testing)
             runtime.profile.share_clipboard = !runtime.profile.share_clipboard;
@@ -628,7 +695,12 @@ void Window::command(const string& key) {
         SetForegroundWindow(viewer.owner());
     } else if (action == "end_session" && runtime.peer_id == id)
         runtime.end();
-    else if (action == "ask")
+    else if (action == "files") {
+        if (runtime.call == CallState::idle)
+            runtime.ask(id, {}, true);
+        else if (runtime.peer_id == id && !runtime.hosting() && !open_files())
+            notice(L"文件传输暂不可用，请等待连接完成。");
+    } else if (action == "ask")
         runtime.ask(id);
     else if (action == "forget")
         set_modal(Modal::remove_device, id);

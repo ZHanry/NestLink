@@ -537,8 +537,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
     parser.add_argument("--mode", choices=("normal", "remap", "symmetric", "blocked", "delayed", "noise", "crossing",
-                                           "v6extra-host", "v6extra-viewer", *sticky, *late, *alternate, *one_sided), default="normal")
+                                           "dual-system", "v6extra-host", "v6extra-viewer", *sticky, *late, *alternate, *one_sided), default="normal")
     args = parser.parse_args()
+    if args.mode == "dual-system":
+        # Two dual-stack PCs, both with a separate system route. Before
+        # the fix, only the first round combines their two system sockets.
+        pair = ("127.0.0.1", "127.0.0.1")
+        with translated_ports(pair=pair, crossing=True, echo=(True,), limit=22) as lab:
+            test = subprocess.run([args.exe, "--dual-system", f"127.0.0.1:{lab.port}"], timeout=86)
+            print("Dual stack: attempted pairs after round one", sorted(lab.tried),
+                  "skew", lab.skew_ms, "packets delivered", lab.forwarded, flush=True)
+            test.check_returncode()
+            assert len(lab.echoed) == 1 and lab.links == {pair}
+            assert lab.skew_ms and min(lab.skew_ms) < 80 and lab.count < 22
+            assert {pair, ("127.0.0.2", "127.0.0.3"), ("127.0.0.2", "127.0.0.1"),
+                    ("127.0.0.1", "127.0.0.3")} <= lab.tried
+        raise SystemExit(0)
     if args.mode == "crossing":
         with translated_ports(crossing=True) as lab:
             test = subprocess.run([args.exe, "--crossing", f"127.0.0.1:{lab.port}"], timeout=86)

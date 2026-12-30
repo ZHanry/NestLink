@@ -58,16 +58,19 @@ int Host::switch_source(bool pause, const std::shared_ptr<ConsoleView>& view, bo
     if (source != view) {
         if (source)
             source->stop();
+        // Sign-in borrows index 0. The desktop gets its own monitor back.
+        selected = cross_login(bool(source), bool(view), selected, desktop_choice);
         source = view;
-        selected = 0;
         display_dirty = true;
     }
     active = {};
+    display_first = serial < INT_MAX ? serial + 1 : INT_MAX;
+    announcing = true;
     paused = pause;
     client_cursor = local_pointer;
     refresh = true;
     changed.notify_all();
-    return serial < INT_MAX ? serial + 1 : INT_MAX;
+    return display_first;
 }
 
 void Host::stop() {
@@ -109,7 +112,9 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         Clock::time_point encoder_fault{}, last_input{};
         int previous_screen = -1;
         PointerFeed feed;
-        std::vector<Output> monitors;
+        // Survives sign-in, so the way back starts from the known desktop.
+        Topology desktop(detail_lane(), screens);
+        bool describe = false, deferred = false;
         bool shade = false;
         auto checked = Clock::now();
         RECT area{};
@@ -172,8 +177,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     settle = {};
                     continue;
                 }
-                if (configuring) {
-                    changed.wait_for(lock, 100ms, [&] { return stopped || !configuring; });
+                if (configuring || announcing) {
+                    changed.wait_for(lock, 100ms, [&] { return stopped || (!configuring && !announcing); });
                     continue;
                 }
                 shade = shaded;
@@ -276,19 +281,31 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 continue;
             }
             bool topology_changed = false;
-            if (start - checked > 2s || previous_screen < 0) {
-                std::vector<Output> next;
-                if (view) {
-                    Output login;
-                    login.area = {0, 0, 1, 1};
-                    next.push_back(login);
+            int monitor{}, generation{}, first{};
+            std::optional<Topology::Snapshot> next;
+            if (!view) {
+                if (start - checked > 2s || previous_screen < 0) {
+                    bool fresh{};
+                    {
+                        std::lock_guard lock(mutex);
+                        fresh = display_dirty;
+                    }
+                    next = desktop.look(fresh);
+                    checked = start;
                 } else
-                    next = screens(previous_screen < 0 ? std::span<const Output>{} : std::span<const Output>{monitors});
-                checked = start;
+                    next = desktop.late();
+            }
+            {
                 std::unique_lock lock(mutex);
                 if (stopped || refresh || configuring || source != view)
                     continue;
-                if (next.empty()) {
+                auto change = Topology::Change::none;
+                if (next) {
+                    int choice = selected;
+                    change = desktop.merge(std::move(*next), choice);
+                    selected = choice;
+                }
+                if (change == Topology::Change::lost) {
                     // No usable input rectangle until the next successful
                     // inventory. Keep only the local list for identification.
                     capture_lost = display_dirty = true;
@@ -298,35 +315,28 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     changed.wait_for(lock, 350ms, [&] { return stopped || refresh; });
                     continue;
                 }
-                if (next != monitors || display_dirty) {
-                    if (!view)
-                        selected = follow_output(monitors, selected, next);
-                    monitors = std::move(next);
-                    catalog = view ? std::vector<Output>{} : monitors;
+                if (change == Topology::Change::desktop || display_dirty) {
+                    catalog = view ? std::vector<Output>{} : desktop.outputs();
                     active = {};
                     display_dirty = false;
                     topology_changed = true;
                     revision = revision == INT_MAX ? 1 : revision + 1;
                     display_first = serial < INT_MAX ? serial + 1 : INT_MAX;
+                } else if (change == Topology::Change::details) {
+                    catalog = desktop.outputs();
+                    describe = true;
                 }
-            }
-            int monitor{}, generation{}, first{};
-            {
-                std::lock_guard lock(mutex);
-                if (refresh || configuring || source != view)
-                    continue;
+                catalog_known = !view && desktop.detailed();
                 monitor = selected;
                 generation = revision;
-                first = serial < INT_MAX ? serial + 1 : INT_MAX;
+                first = display_first;
             }
-            const bool switched = topology_changed || monitor != previous_screen ||
-                                  !EqualRect(&area, &monitors[monitor].area);
-            area = monitors[monitor].area;
+            const RECT bounds = view ? RECT{0, 0, 1, 1} : desktop.outputs()[monitor].area;
+            const bool switched =
+                topology_changed || monitor != previous_screen || !EqualRect(&area, &bounds);
+            area = bounds;
             if (switched && !view) {
-                if (!channel->tell(display_list(monitors, monitor, generation, first), round)) {
-                    channel->interrupt(round);
-                    return;
-                }
+                describe = true;
                 if (topology_changed) {
                     // A device can be replaced without changing its desktop coordinates.
                     surface.reset();
@@ -334,6 +344,16 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     settle = {};
                     feed = {};
                     notify({{"op", "topology"}, {"screen", monitor}, {"revision", generation}});
+                }
+            }
+            // Use the first serial for this revision even if the full list arrives late.
+            // Input still requires a matching revision and a frame on this monitor.
+            if (describe && !view) {
+                describe = !channel->send_stats(
+                    "J" + display_list(desktop.outputs(), monitor, generation, first).dump(), round);
+                if (deferred != describe) {
+                    deferred = describe;
+                    notify({{"op", "display_delivery"}, {"pending", deferred}});
                 }
             }
             previous_screen = monitor;

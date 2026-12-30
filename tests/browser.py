@@ -193,7 +193,32 @@ def browser(ws):
             tab.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/web-login.png")
         assert tab.evaluate("""() => {
           const endpoint = 'stun:example.test:28748';
-          return stunAddress('8.8.8.8', endpoint) === 'stun:8.8.8.8:28748' &&
+          const extra = stunAddress6('2606:4700:4700::1111', endpoint);
+          if (extra !== 'stun:[2606:4700:4700::1111]:28748' ||
+              stunAddress6('2606:4700::1', 'stun:127.0.0.1:3478') ||
+              ['2001:db8::1', '::1', '2002:402::1', '::ffff:192.168.1.1', '3fff::1', 'fe80::2', '2001::1',
+               'fd00::1', 'ff02::1', '2001:xyz::1', '2001:a::1]:443'].some(s => stunAddress6(s, endpoint)))
+            return false;
+          const primary = "stun:127.0.0.1:3478";
+          const mock = {masked:0, global6:0};
+          DirectRoute.prototype.countFamily.call(mock, 'example.local', true);
+          if (mock.masked !== 1 || mock.global6) return false;
+          const pc = directPeer(primary, "stun:[::1]:3478");
+          const targets = pc.getConfiguration().iceServers.flatMap(s => s.urls);
+          pc.close();
+          if (!targets.includes(primary) || targets.some(s => !s.startsWith("stun:"))) return false;
+          const previous = window.RTCPeerConnection;
+          let tried = false;
+          try {
+            window.RTCPeerConnection = class extends previous {
+              constructor(c) {
+                if (Array.isArray(c.iceServers[0].urls)) { tried = true; throw Error("unsupported"); }
+                super(c);
+              }
+            };
+            directPeer(primary, "stun:[::1]:3478").close();
+          } finally { window.RTCPeerConnection = previous; }
+          return tried && stunAddress('8.8.8.8', endpoint) === 'stun:8.8.8.8:28748' &&
             !stunAddress('8.8.8.8', 'stun:127.0.0.1:3478') &&
             ['198.18.0.2','192.168.0.1','127.1.1.1','100.64.0.1','1.2.3.256','1.2.3.04','example.test']
               .every(s => !stunAddress(s, endpoint));
@@ -233,12 +258,14 @@ def browser(ws):
                 rule.wait_for(state="detached")
         studio = tab.locator(".row:not(.off)").filter(has_text="Studio-PC")
         start = studio.get_by_role("button", name="连接", exact=True)
+        files = studio.get_by_role("button", name="文件传输", exact=True)
         for code, caption in (("off", "已锁屏，等待本机解锁"), ("authorization", "当前 Windows 会话未授权"),
                               ("service", "锁屏服务准备中"), ("system", "等待本机确认"),
                               ("ready", "已锁屏 · 可登录 Windows")):
             send(ws, "allow", enabled=True, locked=True, desktop="locked", lockState=code)
             studio.get_by_text(caption, exact=False).wait_for()
             assert start.is_enabled() == (code == "ready")
+            assert files.is_disabled()
         # An unsupported browser must not ask the host for access.
         supported = tab.evaluate("canDecodeVideo()")
         tab.evaluate("""() => {
@@ -248,6 +275,42 @@ def browser(ws):
         start.click()
         tab.locator("#toast").filter(has_text="无法解码 H.265").wait_for()
         assert tab.evaluate("!waiting && !session && !checkingVideo")
+        # File access is a separate authenticated context, also on browsers without HEVC.
+        send(ws, "allow", enabled=True, locked=False, desktop="")
+        expect(files).to_be_enabled()
+        files.click()
+        invite = receive(ws, "invite")
+        assert invite["filesOnly"] and not invite["temporary"]
+        send(ws, "answer", sid=invite["sid"], accept=True, filesOnly=True, control=False,
+             nonce=secrets.token_hex(16))
+        opened = receive(ws, "start")
+        assert opened["filesOnly"] and not opened["control"]
+        channel = Channel(identity, host_id, opened)
+        channel.connect(tab, ws)
+        assert channel.hello == {"kind": "hello", "filesOnly": True}
+        channel.send(dict(kind="rights", filesOnly=True, control=False))
+        expect(tab.locator("#file-pick")).to_be_enabled()
+        assert tab.evaluate("filesReady && !control && !inputGrant && !firstFrame && $('viewer').hidden")
+        file_id = secrets.token_hex(8)
+        channel.send(dict(kind="offer", id=file_id, name="decline.bin", size=4, type="file"))
+        tab.locator("#file-accept").wait_for()
+        assert tab.evaluate("exchange.incoming && !exchange.accepted")
+        assert tab.evaluate("""endedMessage('closed').includes('未完成的文件') &&
+            !$('file-session').dispatchEvent(new Event('drop', {cancelable:true}))""")
+        tab.locator("#file-accept").focus()
+        tab.keyboard.press("Escape")
+        tab.get_by_role("button", name="继续传输", exact=True).click()
+        assert tab.evaluate("filesOnly && exchange.incoming && !exchange.accepted")
+        tab.locator("#file-cancel").click()
+        assert channel.event("cancel")["id"] == file_id
+        assert tab.evaluate("!exchange && !downloadUrl")
+        channel.send(dict(kind="rights", filesOnly=True, control=False, locked=True))
+        assert receive(ws, "ended")["sid"] == invite["sid"]
+        expect(tab.locator("#file-session")).to_be_hidden()
+        assert tab.evaluate("""!filesOnly && !session && !filesReady && !inputGrant &&
+            lastReport.includes('用途  文件传输') && !lastReport.includes('传输画面') &&
+            !lastReport.includes('decline.bin') && !lastReport.includes('Studio-PC')""")
+        print("PASS: file-only without HEVC, manual decline, lock ends access, redacted log", flush=True)
         tab.evaluate("() => { window.VideoDecoder = window.originalDecoder; }")
         if not supported:
             assert os.getenv("NESTLINK_TEST_UI_ONLY") == "1", "HEVC required for the real browser test"
@@ -745,8 +808,14 @@ def browser(ws):
         key = channel.event("key")
         assert key["grant"] == login_grant and key["screen"] == 0 and key["down"] and key["key"] == 81
         assert channel.event("key")["down"] is False
+        before = tab.evaluate("({id:session, round:channel.generation})")
         channel.send(dict(kind="rights",control=False,locked=False))
         tab.get_by_text("仅查看 · 直连").wait_for()
+        assert tab.evaluate("""!firstFrame && !shownFrame && !inputGrant && !$('cover').hidden &&
+            !!switchingDesktop && !$('cover').textContent &&
+            !context.getImageData(1, 1, 1, 1).data.slice(0, 3).some(Boolean)""")
+        tab.locator("#cover").filter(has_text="正在返回桌面").wait_for()
+        assert tab.evaluate("({id:session, round:channel.generation})") == before
         tab.keyboard.press("q")
         channel.send(dict(kind="rights",control=False,locked=True))
         tab.locator("#cover").wait_for()
@@ -760,6 +829,9 @@ def browser(ws):
                 break
         else:
             raise AssertionError("unlock resume")
+        assert tab.evaluate("({id:session, round:channel.generation})") == before
+        assert tab.evaluate("!switchingDesktop && $('cover').hidden && firstFrame")
+        print("PASS: sign-in and desktop use one ICE round, clear pixels before presenting new frames", flush=True)
         channel.send(dict(options, allowed=True))  # cannot elevate view-only rights
         tab.locator("#monitor").click()
         assert tab.locator("#outputs").is_enabled() and tab.locator("#mode").is_disabled()

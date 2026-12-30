@@ -54,7 +54,7 @@ jobs:
               'late-adapter', 'late-adapter-host', 'late-adapter-gone', 'late-adapter-drop', 'late-adapter-mesh'
               'late-system', 'late-system-host', 'late-system-gone'
               'second-host', 'second-viewer', 'second-mixed', 'second-both', 'first-retained'
-              'v6extra-host', 'v6extra-viewer'
+              'dual-system', 'v6extra-host', 'v6extra-viewer'
           )
           # Independent loopback fixtures use OS-assigned ports. Bound the
           # number of pairs so these timed checks fit within the Windows job.
@@ -120,7 +120,7 @@ jobs:
             throw 'Expected a fresh hosted VM'
           }
           $path = (Get-Item package/NestLink-*-setup.exe).FullName
-          $flags = @('/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES','/SP-','/TASKS="superscreen"')
+          $flags = @('/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES','/SP-')
           $job = Start-Process -FilePath $path -ArgumentList $flags -PassThru -WindowStyle Hidden -Wait
           if ($job.ExitCode) { throw "Installer exited with $($job.ExitCode)" }
           & ./probe/guard_tests.exe --hosted-lock

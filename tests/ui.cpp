@@ -104,6 +104,16 @@ struct ScreenTest {
         render_files("files-small", 820, 520, 96);
         render_files("files-large", 964, 620, 144);
         render_files("files-200", 820, 520, 192);
+        int opened = 0;
+        f.receive = [&](HWND owner) { opened += owner == f.window; };
+        f.incoming(L"待接收");
+        f.command(FileWindow::download);
+        f.incoming(L"43%");
+        f.command(FileWindow::download);
+        wchar_t progress[64]{};
+        GetDlgItemTextW(f.window, FileWindow::download, progress, 64);
+        check(opened == 2 && wstring(progress) == L"接收中 43%", "manual receive and cancel affordance");
+        f.incoming(L"");
         f.command(FileWindow::upload);
         check(!f.panes[0].checked && f.panes[1].checked == 1, "independent pane checks");
         remote->error = L"目录不可用";
@@ -185,6 +195,17 @@ struct ScreenTest {
         };
         click(v.tools.retry);
         check(action == "retry_direct", "retry in viewer");
+        check(v.tools.retry.x >= 12 && v.tools.retry.right() < v.tools.logs.x &&
+                  v.tools.retry.y == v.tools.logs.y,
+              "failed actions overlap");
+        action.clear();
+        click(v.tools.logs);
+        check(action == "export_log" && !v.local_menus, "log export in viewer");
+        v.phase = "direct";
+        action.clear();
+        click(v.tools.logs);
+        check(action.empty(), "stale log button");
+        v.phase = "failed";
         v.sync(true, false, false, L"直连 · 5 ms", 0, 2, L"传递");
         DisplayList inventory;
         inventory.revision = 3;
@@ -537,6 +558,21 @@ struct ScreenTest {
         v.paint(dc);
         v.handle(WM_KEYUP, VK_SPACE, 0);
         check(action.empty(), "stale clock action after revocation");
+        v.sync(true, false, false, L"直连", 0, 1, L"传递", "console");
+        check(v.handoff_hint > Clock::now() && !v.picture.width && !v.may_type(), "login handoff");
+        v.show(Picture{2, 2, std::vector<BYTE>(16)});
+        check(v.handoff_hint == Clock::time_point{}, "login frame ends handoff");
+        v.sync(true, false, false, L"直连", 0, 1, L"传递", "", "direct", 60, 14, true);
+        check(v.returning && !v.picture.width && !v.may_type() && v.handoff_hint > Clock::now(),
+              "return to desktop must clear sign-in pixels and input immediately");
+        v.handoff_hint = Clock::now() - 1ms;
+        draw("viewer-unlock");
+        check(v.handoff_drawn, "return hint");
+        v.sync(true, true, false, L"直连", 0, 1, L"传递", "lock_curtain");
+        check(v.curtain() && v.handoff_hint == Clock::time_point{}, "clock action hidden");
+        v.sync(true, true, false, L"直连", 0, 1, L"传递", "lock_waiting");
+        v.sync(false, false, true, L"离线", 0, 1, L"传递", "negotiating", "retry");
+        check(v.handoff_hint == Clock::time_point{} && v.recovering, "actual outage hidden");
         for (auto peer : {L"HL", L"张三的电脑", L"DESKTOP-OFFICE-LONG-LABEL", L"客户端开发工作站"}) {
             v.name = peer;
             for (auto state : {"", "console", "secure"}) {
@@ -1374,6 +1410,8 @@ struct ScreenTest {
         check(window != nullptr, "window");
         sharing_card();
         file_manager();
+        app.toast.clear();
+        app.validation.clear();
         render("login", 1060, 664);
         check(GetWindowLongPtrW(app.edits[2], GWL_STYLE) & ES_PASSWORD, "password field");
         app.command("eye");
@@ -1426,12 +1464,21 @@ struct ScreenTest {
         runtime.peer.clear();
         runtime.peer_user.clear();
         runtime.peer_key.clear();
-        app.toast.clear(); // The previous test exercised an incoming transfer.
+        runtime.call = CallState::idle;
         render("remote-small", 772, 536);
+        const auto has_action = [&](const string& key) {
+            return std::any_of(app.hits.begin(), app.hits.end(),
+                               [&](const auto& h) { return h.key == key; });
+        };
+        check(has_action("export_log"), "main log export at minimum size");
+        check(has_action("ask:pc2") && has_action("files:pc2") && !has_action("files:pc3") &&
+                  has_action("ask:pc4") && !has_action("files:pc4"),
+              "files and desktop permissions at minimum size");
         check(std::any_of(app.hits.begin(), app.hits.end(),
                           [](auto& hit) { return hit.key == "forget:pc2"; }),
               "remove device action");
         render("remote", 1060, 664);
+        check(has_action("export_log"), "log export on full main page");
         check(app.max_scroll == 0, "three rows should fit");
         viewer_layout();
         caption_window();
@@ -1535,10 +1582,8 @@ struct ScreenTest {
               "unexpected account settings controls");
         check(clickable("share_clipboard") == 1 && runtime.profile.share_clipboard,
               "default clipboard preference");
-        check(clickable("share_downloads") == 1 && runtime.profile.share_downloads, "downloads preference");
-        app.command("share_downloads");
-        check(!runtime.profile.share_downloads, "disable downloads");
-        app.command("share_downloads");
+        check(!clickable("share_downloads") && clickable("export_log") == 1,
+              "log replaces download setting");
         app.command("share_clipboard");
         check(!runtime.profile.share_clipboard, "disable clipboard sharing");
         runtime.profile.allow = false;
@@ -1765,6 +1810,21 @@ int wmain(int argc, wchar_t** argv) {
 
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
         InitCommonControlsEx(&controls);
+        {
+            Runtime diagnostics;
+            diagnostics.notify = [](const nl::Json&) {};
+            diagnostics.error("offline");
+            for (int i = 0; i < 300; ++i)
+                diagnostics.error("private-name\r\n192.0.2.1");
+            diagnostics.error("timeout");
+            const auto log = diagnostics.diagnostics_log();
+            check(log.starts_with("\xef\xbb\xbfNestLink ") && log.find("timeout") != std::string::npos &&
+                      log.find("offline") == std::string::npos &&
+                      log.find("private-name") == std::string::npos &&
+                      log.find("192.0.2.1") == std::string::npos &&
+                      std::count(log.begin(), log.end(), '+') == 256,
+                  "redacted and bounded diagnostic export");
+        }
         ScreenTest test;
         test.isolated = bool(desktop);
         if (argc == 2 && wstring_view(argv[1]) != L"--isolated") {

@@ -39,7 +39,7 @@ SUCCESS = {"unit", "reverse-host", "auth-source", "loss", "churn", "quiet", "aut
            "assist", "mesh", "remember", "remember-change", "competition", "disturbed",
            "mesh-wait", "mesh-wait-recheck", "mesh-preempt"} | RECOVERY | WAN | AUTH_SEED
 SINGLE = set()
-NO_EXTRA = {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied"} | DAMAGED
+NO_EXTRA = {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied", "files-blocked"} | DAMAGED
 ORDINARY_WINS = {"late-ordinary", "mid-decline"}
 PAIRED = SUCCESS | NO_EXTRA | {"mismatch", "silent", "cancel", "both-vary", "both-vary-repeat"} | ORDINARY_WINS
 
@@ -427,7 +427,7 @@ class NativeLab(SequenceLab):
             env["NESTLINK_FIXTURE_STALL"] = "1"
         if self.case == "quiet":
             env["NESTLINK_FIXTURE_QUIET"] = "1"
-        if self.case in SUCCESS - {"rebuild-loss"}:
+        if self.case == "files-blocked" or self.case in SUCCESS - {"rebuild-loss"}:
             env["NESTLINK_FIXTURE_WAN"] = "1"
         if self.proxy:
             env["NESTLINK_FIXTURE_PROXY"] = str(self.proxy.server_address[1])

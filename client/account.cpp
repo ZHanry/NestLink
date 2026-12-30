@@ -122,7 +122,7 @@ bool set_start_at_login(bool enabled) {
 
 namespace {
 // A fresh installation must not inherit another release's credentials or grants.
-constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.5)";
+constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.6)";
 constexpr wchar_t value[] = L"Profile";
 
 struct Blob {
@@ -197,7 +197,6 @@ Profile Profile::device(const string& url, const string& account) {
     profile.device_key = str(record, "proof");
     profile.id = str(record, "id");
     profile.allow = flag(record, "allow");
-    profile.share_downloads = !record.contains("shareDownloads") || flag(record, "shareDownloads");
     profile.share_clipboard = !record.contains("shareClipboard") || flag(record, "shareClipboard");
     profile.load_routes(record);
     const auto routes = protected_read((device_value(profile.address, account) + L"-Routes").c_str());
@@ -240,7 +239,6 @@ Profile Profile::load() {
         if (local.id != str(j, "id"))
             return profile;
         local.token = str(j, "token");
-        local.remember = true;
         local.network = std::max(0, number(j, "network"));
         return local;
     } catch (const Failure&) {
@@ -262,10 +260,9 @@ bool Profile::save() const {
                                                                    {"stunServer", stun_server},
                                                                    {"smartDirect", paired_udp},
                                                                    {"shareClipboard", share_clipboard},
-                                                                   {"shareDownloads", share_downloads},
                                                                    {"tunnels", tunnels}}))
             return false;
-        if (remember)
+        if (hex_id(token, 64))
             session.update({{"id", id}, {"token", token}, {"network", network}});
     }
     return protected_write(value, session);

@@ -1,12 +1,13 @@
 #include "hub.hpp"
 
 namespace nl {
-void Hub::update_stun(string address) {
-    if (address == stun_address || (!address.empty() && !public_stun_ip(address)))
+void Hub::update_stun(string address, bool v6) {
+    auto& previous = v6 ? stun_address6 : stun_address;
+    if (address == previous)
         return;
-    stun_address = std::move(address);
+    previous = std::move(address);
     for (const auto& [id, peer] : peers)
-        peer->tell({{"op", "stun"}, {"stunAddress", stun_address}});
+        peer->tell({{"op", "stun"}, {"stunAddress", stun_address}, {"stunAddress6", stun_address6}});
 }
 
 Peer* Hub::online(const string& id) const {
@@ -57,6 +58,7 @@ void Hub::attach(const std::shared_ptr<Peer>& peer, Device d) {
                 {"version", version},
                 {"stunServer", stun_endpoint_name()},
                 {"stunAddress", stun_address},
+                {"stunAddress6", stun_address6},
                 {"resume", resumable ? call->sid : ""}});
     if (resumable) {
         peer->call = call;

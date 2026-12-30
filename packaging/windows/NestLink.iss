@@ -53,12 +53,11 @@ Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "languages\LICENSE.Inno-Setup.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "languages\README.md"; DestDir: "{app}\licenses"; DestName: "ChineseSimplified-translation.md"; Flags: ignoreversion
 
-Source: "{#Payload}\display\usbmmIdd.inf"; DestDir: "{app}\display"; Tasks: superscreen; Flags: ignoreversion
-Source: "{#Payload}\display\usbmmidd.cat"; DestDir: "{app}\display"; Tasks: superscreen; Flags: ignoreversion
-Source: "{#Payload}\display\x64\usbmmIdd.dll"; DestDir: "{app}\display\x64"; Tasks: superscreen; Flags: ignoreversion
+Source: "{#Payload}\display\usbmmIdd.inf"; DestDir: "{app}\display"; Flags: ignoreversion
+Source: "{#Payload}\display\usbmmidd.cat"; DestDir: "{app}\display"; Flags: ignoreversion
+Source: "{#Payload}\display\x64\usbmmIdd.dll"; DestDir: "{app}\display\x64"; Flags: ignoreversion
 
 [Tasks]
-Name: "superscreen"; Description: "{cm:SuperScreen}"; GroupDescription: "{cm:DisplayOptions}"; Flags: unchecked
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Icons]
@@ -72,16 +71,12 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Filename: "{app}\NestLink.exe"; Description: "{cm:LaunchProgram,NestLink}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Messages]
-chinesesimp.WelcomeLabel2=默认允许同账号设备直接操作本机，可在「远程控制」关闭。普通启动支持拖放。获准操作时默认共享剪贴板和“下载”文件夹，可在账号设置关闭。%n%n远控和组网仅走直连。智能直连可能绕过代理或 VPN。对端和探测服务可见公网 IP。增强探测默认开启，可能使用 Stuntman STUN 和 Cloudflare DNS，可在「直连设置 → 高级设置」关闭。%n%n将安装本机控制台服务。登录 NestLink 并允许远控后，同账号默认可连接锁屏，仍须通过 Windows 身份验证。
-english.WelcomeLabel2=Same-account devices can control this PC without asking each time. Turn this off in Remote Control. Standard mode supports drag and drop. Clipboard and Downloads sharing are on by default for authorized control. Disable them in Account settings.%n%nDirect connections may bypass proxies or VPNs and expose your IP to peers and services. Extra probes may use Stuntman STUN and Cloudflare DNS. Disable them in Connection settings > Advanced.%n%nSetup installs a console service. Remote control includes same-account lock screen access after NestLink sign-in. Windows authentication is still required.
+chinesesimp.WelcomeLabel2=默认允许同账号设备直接操作本机，可在「远程控制」关闭。登录后会保持登录。同账号获准操作时可直传“下载”文件夹中的文件。剪贴板共享可在账号设置关闭。%n%n远控和组网仅走直连。智能直连可能绕过代理或 VPN。对端和探测服务可见公网 IP。增强探测默认开启，可能使用 Stuntman STUN 和 Cloudflare DNS，可在「直连设置 → 高级设置」关闭。%n%n将安装控制台服务和超级屏虚拟显示驱动（Amyuni，可能显示广告）。同账号可连接锁屏，仍需 Windows 身份验证。
+english.WelcomeLabel2=Same-account devices can control this PC without asking each time. Turn this off in Remote Control. You stay signed in. Authorized PCs can transfer files in Downloads. Disable clipboard sharing in Account settings.%n%nDirect connections may bypass proxies or VPNs and expose your IP to peers and services. Extra probes may use Stuntman STUN and Cloudflare DNS. Disable them in Connection settings > Advanced.%n%nIncludes the console service and Amyuni virtual display driver (may show ads). Lock screen access still requires Windows authentication.
 chinesesimp.SetupAppRunningError=%1 正在运行。%n%n请右键点击托盘图标，选择「退出 NestLink」，再点「确定」继续安装。
 english.SetupAppRunningError=%1 is running.%n%nRight-click its system tray icon, choose Exit NestLink, then click OK to continue.
 
 [CustomMessages]
-chinesesimp.DisplayOptions=可选组件
-english.DisplayOptions=Optional components
-chinesesimp.SuperScreen=安装超级屏虚拟显示驱动（Amyuni，许可提示可能显示广告）
-english.SuperScreen=Install the Super Screen virtual display driver (Amyuni, may show ads)
 chinesesimp.DisplayError=未能配置超级屏驱动。其他功能可以正常使用。请检查 Windows 设备管理器及已有的虚拟显示驱动。
 english.DisplayError=Super Screen setup failed. Other functions remain available. Check existing virtual display adapters in Windows Device Manager.
 chinesesimp.Unsafe=安装位置不受系统保护。请先移除重定向或为本机使用默认安装目录。
@@ -144,7 +139,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and (not ManageService('--install-service')) then
     RaiseException(CustomMessage('ServiceError'));
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('superscreen') then
+  if CurStep = ssPostInstall then
     if not ManageService('--install-display') then
       SuppressibleMsgBox(CustomMessage('DisplayError'), mbInformation, MB_OK, IDOK);
 end;

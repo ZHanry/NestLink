@@ -163,15 +163,9 @@ void Window::draw_login() {
     field(0, {x, y + 115, w, 44}, L"服务器地址", L"例如  console.example.com");
     field(1, {x, y + 201, w, 44}, L"账号", L"输入账号");
     field(2, {x, y + 287, w, 44}, L"密码", L"输入密码", true);
-    Box checkbox{x, y + 350, 154, 24};
-    canvas.rect({x, y + 353, 17, 17}, remember ? purple : white, 5);
-    if (remember)
-        canvas.icon(Icon::check, x + 1, y + 354, 15, white, 3);
-    else
-        canvas.stroke({x + 0.5f, y + 353.5f, 16, 16}, hover == "remember" ? purple : 0xc0c2d1, 4);
-    canvas.text({x + 26, y + 349, w - 26, 25}, L"在这台电脑保持登录", 13, mid);
-    add(checkbox, "remember");
-    focus(checkbox, "remember");
+    canvas.text({x, y + 342, w - 96, 43}, L"登录后自动保持登录。\n公用电脑用完后请退出登录。", 12.5f, mid,
+                false, Align::left, true);
+    button({x + w - 90, y + 346, 90, 32}, "export_log", L"导出日志", Style::quiet);
     auto busy = runtime.status == Status::signing_in;
     button({x, y + 394, w, 46}, "login", busy ? L"正在登录…" : L"登录", Style::primary, {}, !busy);
     if (!validation.empty())

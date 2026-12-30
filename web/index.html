@@ -56,6 +56,7 @@
     <section class="page">
       <header><div><h1 id="title"></h1><p id="description"></p></div><div id="summary"></div></header>
       <div id="remote-actions" class="actions">
+        <button id="failure-export" type="button" hidden>导出上次日志</button>
         <button data-action="history">访问记录</button>
         <button data-action="assist">临时协助</button>
       </div>
@@ -151,9 +152,34 @@
         </details>
         <div class="quality-actions">
           <button id="quality-retry">重试直连</button>
+          <button id="quality-export">导出日志</button>
           <button id="quality-copy">复制脱敏诊断</button>
         </div>
       </section>
+    </div>
+  </section>
+  <section id="file-session" hidden role="dialog" aria-modal="true" aria-labelledby="file-title" tabindex="-1">
+    <div class="file-card">
+      <div class="file-head">
+        <span class="badge" data-icon="file"></span>
+        <div class="detail"><h2 id="file-title">文件传输</h2><small id="file-peer"></small></div>
+        <button id="file-close" type="button">结束</button>
+      </div>
+      <p id="file-state" class="status" role="status"></p>
+      <div id="file-item" hidden>
+        <b id="file-name"></b><small id="file-size"></small>
+        <progress id="file-progress" max="100" value="0" aria-label="传递进度" hidden></progress>
+      </div>
+      <p id="file-result" role="status"></p>
+      <div class="actions">
+        <button id="file-report" type="button" hidden>查看脱敏诊断</button>
+        <button id="file-retry" type="button" hidden>重试直连</button>
+        <button id="file-cancel" type="button" hidden>取消传递</button>
+        <button id="file-accept" type="button" class="primary" hidden>接收</button>
+        <button id="file-pick" type="button" class="primary" disabled>选择文件</button>
+      </div>
+      <small>一次一个文件，最大 128 MiB。此窗口不显示或操作对方桌面，也不能浏览对方文件夹。</small>
+      <input id="file-input" type="file" hidden>
     </div>
   </section>
   <div id="toast" role="status" hidden></div>

@@ -54,6 +54,10 @@ ctest --test-dir build/win -C Release --output-on-failure -R '^(session_settings
 
 ### Windows 智能直连与画面回归
 
+[调度测试](tests/pulse.cpp)在真实 Windows 消息循环里模拟持续重绘、批处理中追加消息、回调异常和嵌套弹窗。即使没有定时器兜底，已排队的撤权消息也应先于后到的消息送达。[显示列表测试](tests/inventory.cpp)检查布局变动后丢弃过时的设备信息。
+
+`standard` 包含独立文件会话，核对空闲 16 秒后仍可直传、锁屏撤销和日志脱敏。`files-blocked` 仅允许地址探测，检查三轮失败后由控制端报告直连失败。`motion-catalog` 让显示驱动在直连后继续阻塞至少 12 秒，同时让首次显示列表和会话设置发送遇到满队列。检查首帧先到、设置补发、旧授权失效及真实发送失败后的恢复。
+
 使用 [native_pair.py](tests/field/native_pair.py) 在 Windows 进程中运行两套客户端。测试替换桌面来源、系统输入和登录界面，使用合成画面、独立剪贴板、临时注册表和回环网卡。临时网关需要本机 Docker Desktop、已缓存的 `python:3.13-slim` 以及配套的 Linux x64 服务端文件。容器不连接外网。以下命令沿用上面的构建目录，服务端文件路径可按本机调整。
 
 ~~~powershell
@@ -61,7 +65,7 @@ cmake --build build/win --config Release --target native_pair_test native_mesh_t
 $version = (Get-Content -Raw VERSION).Trim()
 $gateway = "build/NestLink-$version-server/bin/amd64"
 $lab = @("-B", "tests/field/overlap_lab.py", "--native", "--server", $gateway, "--bin", $bin)
-python @lab standard ordinary host-only viewer-only decline mid-decline late-ordinary
+python @lab standard ordinary files-blocked host-only viewer-only decline mid-decline late-ordinary
 python @lab wan wan-loss wan-stall wan-basic auto remember remember-change competition disturbed
 python @lab stable one-site both-vary both-vary-repeat irregular repeat-first partial-control late-survey
 python @lab --media-link --signaling-ms 320 auto-wlan swap swap-busy anchor-loss busy-control busy-live
@@ -194,6 +198,8 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 | `--multipath --late-offer` | 第一条路径失败后延迟送达第二份连接描述，验证同一轮内仍能直连。 |
 | `--slow-idr` | 每个方向限速 135000 字节/秒，在同一轮直连中接收大尺寸 HEVC 首帧，测试两个方向连续小包排队，并核对双向文件内容。 |
 | `--motion --interrupt` | 连续 H.265 视频漏发参考帧，验证 WebCodecs 请求关键帧。关闭数据通道，检查恢复前后绘制帧数和过期画面。 |
+| `--mapped --files-only --blocked` | 三轮失败后保留重试和导出日志，未传输文件。 |
+| `--mapped --files-only` | 禁用网页视频解码，验证独立文件传输、逐项确认、双向重传和关闭后的脱敏日志下载。 |
 | `--mapped --late --motion` | 仅交换端口转换后的反射候选，双方发包后才允许 UDP 通过，候选延迟 4.7 秒后验证连接和连续画面。 |
 | `--mapped --interrupt` | 令既有 UDP 映射静默失效，验证新端口上的再次直连和授权更新。 |
 | `--late` | 两端增量候选延迟 4.7 秒，仍能建立直连。 |
@@ -213,6 +219,8 @@ python -B tests/native_browser.py "$bin/desktop_tests.exe"
 `tests/channel.cpp` 使用 IPv4、IPv6 回环分别核对双向检查计数、绑定、提名及收发。用 `& "$bin/channel_tests.exe" --self` 在本机物理 IPv4 地址上跑双端自测，只向本机地址发包。它不能证明两台机器之间的可达性。[计数代码](client/rtc/probe.c) 按套接字区分映射服务器、其他来源、不同端口和有效检查。`delayed` 模拟往返约 210 毫秒的数据路径，`noise` 验证无关来包不会计为检查响应。`tests/gateway.py` 在临时网络环境中先复现内部代理 Host 错误，验证只修改授权请求的 Host 后平滑加载，核对有效网站、未启用网站和公网入口。
 
 `crossing` 使用同进程两个原生端点和独立轮询周期，只交换映射候选。测试信令单程延迟 160 毫秒，首包相差超过或等于 80 毫秒时，该模拟路径本轮不再通过。这是专门的时序压力用例。请勿据此推算一般 NAT 的成功率。
+
+`dual-system` 模拟两台各有一张双栈物理网卡的 Windows 客户端。第一轮注入误投回复，随后仅放行两端系统路由相差不到 80 ms 的首个检查。须在第三轮的槽位 1 同时选择两条非绑定路径，保留物理网卡对和两种交叉尝试。
 
 六个 `sticky` 用例只在回环上运行。第一轮阻断对端数据，给选定的系统路径返回与检查事务匹配、来自映射服务地址且未通过对端认证的回复。其他路径收到错误事务号和无关数据。第二轮分别只放行物理到物理、物理到系统、系统到物理，组网用例不依赖诊断回报。`sticky-dual` 检查对端已占满三个路径名额时不替换任何组合，`sticky-unmapped` 检查本机物理网卡未取得映射时不开额外配对。各用例都核对双方提名、尝试过的组合和双向加密消息。
 

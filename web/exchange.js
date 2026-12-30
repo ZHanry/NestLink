@@ -4,8 +4,10 @@ const blockSize = 32768;
 const fileLimit = 128 * 1024 * 1024;
 let exchange, transferTimeout, activeDialog, downloadUrl;
 
+let fileResult = "", pickedFor, retryDraw;
+
 function transferAllowed() {
-  return channel?.direct && !locked && !desktopState && !recovering;
+  return channel?.direct && !locked && !desktopState && !recovering && (!filesOnly || filesReady);
 }
 
 function safeFileName(name) {
@@ -27,26 +29,51 @@ function updateTransfer() {
     ball.classList.toggle("pending", incoming);
     revealBall();
   }
+  if (filesOnly) drawFiles();
   if (t) transferTimeout = setTimeout(() => stopTransfer("传递超时", true), t.accepted ? 30000 : 90000);
 }
 
 function stopTransfer(reason, cancel = false) {
-  if (exchange && cancel) channel?.tell({kind: "cancel", id: exchange.id});
-  clearTimeout(exchange?.retry);
+  const t = exchange;
+  if (t && cancel) channel?.tell({kind: "cancel", id: t.id});
+  clearTimeout(t?.retry);
   exchange = null;
   if (activeDialog?.isConnected) hideModal();
+  if (filesOnly && t && reason) fileResult = t.name + " · " + reason;
+  if (t) mark(cancel ? "传输取消" : t.confirmed === t.size ? "传输完成" : "传输结束");
   updateTransfer();
-  if (reason) toast(reason);
+  if (reason && !filesOnly) toast(reason);
 }
-
-function clearTransfer() {
-  stopTransfer();
+function clearTransfer(reason) {
+  stopTransfer(reason);
   if (downloadUrl) URL.revokeObjectURL(downloadUrl);
   downloadUrl = null;
 }
+function offerTransfer(type, blob, name = "") {
+  if (!transferAllowed() || exchange || (filesOnly && type !== "file")) return false;
+  if (!blob || blob.size > (type === "text" ? 65536 : fileLimit) ||
+      (type === "text" ? !blob.size : !safeFileName(name))) {
+    toast(filesOnly ? "单个文件限 128 MB，请检查文件和文件名。" : "文字限 64 KB，文件限 128 MB，请检查内容和文件名。");
+    return false;
+  }
+  const description = {kind: "offer", id: nonce().slice(0, 16), size: blob.size, name, type};
+  exchange = {...description, blob, offset: 0, confirmed: 0, pending: new Map()};
+  channel.tell(description);
+  updateTransfer();
+  return true;
+}
+function acceptTransfer(t) {
+  if (!t || exchange !== t || !t.incoming || t.accepted || !transferAllowed()) return;
+  t.accepted = true;
+  t.blocks = [];
+  t.pending = new Map();
+  channel.tell({kind: "accept", id: t.id});
+  hideModal();
+  updateTransfer();
+}
 
 function transferMenu() {
-  if (!transferAllowed()) return;
+  if (filesOnly || !transferAllowed()) return;
   releaseInput();
   const box = activeDialog = element("div");
   const t = exchange;
@@ -54,15 +81,7 @@ function transferMenu() {
     box.append(element("p", t.type === "text" ? "剪贴板文字" : t.name), element("p", t.size.toLocaleString() + " 字节"));
     const actions = [button("关闭", hideModal), button(t.incoming && !t.accepted ? "拒绝" : "取消传递",
       () => stopTransfer("已取消", true))];
-    if (t.incoming && !t.accepted) actions.push(button("接收", () => {
-      if (exchange !== t || !transferAllowed()) return;
-      t.accepted = true;
-      t.blocks = [];
-      t.pending = new Map();
-      channel.tell({kind: "accept", id: t.id});
-      hideModal();
-      updateTransfer();
-    }, "primary"));
+    if (t.incoming && !t.accepted) actions.push(button("接收", () => acceptTransfer(t), "primary"));
     modal(t.incoming ? "接收内容" : "正在发送", box, actions);
     return;
   }
@@ -74,17 +93,9 @@ function transferMenu() {
   file.type = "file";
   file.hidden = true;
   const submit = (type, blob, name = "") => {
-    if (!box.isConnected || !transferAllowed() || exchange) return;
-    if (!blob || blob.size > (type === "text" ? 65536 : fileLimit) ||
-        (type === "text" ? !blob.size || field.value.includes("\0") : !safeFileName(name))) {
-      toast("文字限 64 KB，文件限 128 MB，请检查内容和文件名。");
-      return;
-    }
-    const description = {kind: "offer", id: nonce().slice(0,16), size: blob.size, name, type};
-    exchange = {...description, blob, offset: 0, confirmed: 0, pending: new Map()};
-    channel.tell(description);
-    hideModal();
-    updateTransfer();
+    if (!box.isConnected || filesOnly) return;
+    if (type === "text" && field.value.includes("\0")) { toast("请检查文字内容。"); return; }
+    if (offerTransfer(type, blob, name)) hideModal();
   };
   file.onchange = () => {
     const selected = file.files[0];
@@ -118,14 +129,14 @@ function transferMenu() {
 async function transferEvent(j) {
   if (!/^[a-f0-9]{16}$/.test(j.id)) return;
   if (j.kind === "offer") {
-    if (!transferAllowed() || exchange || !Number.isInteger(j.size) || j.size < 0 || j.size > fileLimit ||
+    if (!transferAllowed() || exchange || (filesOnly && j.type !== "file") || !Number.isInteger(j.size) || j.size < 0 || j.size > fileLimit ||
         !["text", "file"].includes(j.type) || (j.type === "text" && (!j.size || j.size > 65536)) ||
         (j.type === "file" && !safeFileName(j.name))) {
       channel.tell({kind: "cancel", id: j.id});
       return;
     }
     exchange = {incoming: true, id: j.id, name: j.name, size: j.size, type: j.type, confirmed: 0};
-    toast("对方请求传递内容，请点击“待接收”查看。");
+    if (!filesOnly) toast("对方请求传递内容，请点击“待接收”查看。");
     updateTransfer();
     return;
   }
@@ -208,3 +219,109 @@ function receiveBlock(data) {
   }
 }
 $("transfer").addEventListener("click", transferMenu);
+
+function fileRights(current, j) {
+  if (j.filesOnly !== true || j.control !== false || j.grant || j.folders || j.fileGrant ||
+      host?.temporary !== false || host.user !== state.user) throw new Error("identity");
+  clearTimeout(proofDeadline);
+  if (j.locked === true) {
+    const text = endedMessage("locked");
+    end();
+    toast(text);
+    return;
+  }
+  current.observedIp = displayIp(j.peerIp);
+  current.helloAttempts = 0;
+  filesReady = true;
+  mark("文件会话已就绪");
+  updateTransfer();
+}
+
+function openFiles(name) {
+  $("file-peer").textContent = name;
+  if (!$("file-session").hidden) return;
+  $("file-session").hidden = false;
+  $("file-session").focus({preventScroll: true});
+}
+function closeFiles() {
+  filesOnly = filesReady = false;
+  fileResult = "";
+  pickedFor = null;
+  clearTimeout(retryDraw);
+  $("file-input").value = "";
+  for (const id of ["file-peer", "file-name", "file-size", "file-result"]) $(id).textContent = "";
+  $("file-session").hidden = true;
+}
+function drawFiles() {
+  if (!filesOnly) return;
+  clearTimeout(retryDraw);
+  const t = exchange, live = Boolean(transferAllowed());
+  const failed = !recovering && ["failed", "disabled"].includes(channel?.stage);
+  $("file-state").textContent = recovering || !channel ? "网络中断，正在恢复加密会话…"
+    : !channel.direct ? pathMessage()
+    : !filesReady ? "正在等待对方电脑准备…" : "已直连。对方在电脑上确认后才会接收文件。";
+  $("file-state").classList.toggle("on", live);
+  $("file-item").hidden = !t;
+  if (t) {
+    $("file-name").textContent = t.name;
+    $("file-size").textContent = t.size.toLocaleString() + " 字节 · " + (t.accepted ?
+      (t.incoming ? "正在接收" : "正在发送") : t.incoming ? "对方请求发送给你" : "等待对方接收");
+    $("file-progress").value = Math.floor(100 * t.confirmed / Math.max(1, t.size));
+  }
+  $("file-progress").hidden = !t?.accepted;
+  $("file-result").textContent = t ? "" : fileResult;
+  $("file-pick").hidden = Boolean(t) || failed;
+  $("file-pick").disabled = !live;
+  $("file-accept").hidden = !t?.incoming || t.accepted;
+  $("file-cancel").hidden = !t;
+  $("file-cancel").textContent = t?.incoming && !t.accepted ? "拒绝" : "取消传递";
+  $("file-report").hidden = !failed;
+  $("file-retry").hidden = !failed || channel.stage !== "failed" || channel.unsupported;
+  const rest = failed ? 5000 - (performance.now() - channel.lastRetry) : 0;
+  $("file-retry").disabled = rest > 0;
+  if (rest > 0) retryDraw = setTimeout(drawFiles, rest);
+}
+function requestFileClose() {
+  if (!exchange) { end(); return; }
+  const call = channel, pending = exchange;
+  modal("结束文件传输", "还有文件未传完。结束连接并取消本次传输？", [
+    button("继续传输", hideModal),
+    button("结束传输", () => {
+      hideModal();
+      if (filesOnly && channel === call && exchange === pending) end();
+    }, "danger")
+  ]);
+}
+$("file-close").onclick = requestFileClose;
+$("file-retry").onclick = () => channel?.retry();
+$("file-report").onclick = () => { if (channel) showReport(reportText(channel)); };
+$("file-accept").onclick = () => acceptTransfer(exchange);
+$("file-cancel").onclick = () => stopTransfer("已取消", true);
+$("file-pick").onclick = () => {
+  if (!transferAllowed() || exchange) return;
+  pickedFor = channel;
+  $("file-input").click();
+};
+$("file-input").onchange = event => {
+  const [selected] = event.target.files, owner = pickedFor;
+  event.target.value = "";
+  pickedFor = null;
+  if (!selected) return;
+  // The call may have ended or changed while the system picker was open.
+  if (!filesOnly || !owner || owner !== channel || !transferAllowed()) {
+    toast("连接已变化，文件没有发送。请重新选择。");
+    return;
+  }
+  offerTransfer("file", selected, selected.name);
+};
+$("file-session").onkeydown = event => {
+  if (event.key === "Escape" && !$("modal").open) {
+    event.preventDefault();
+    requestFileClose();
+  }
+};
+// Dropping a local file on a browser page must not navigate away from the session.
+for (const type of ["dragover", "drop"]) $("file-session").addEventListener(type, event => {
+  event.preventDefault();
+  if (type === "drop") toast("请点「选择文件」，每次发送一个文件。");
+});

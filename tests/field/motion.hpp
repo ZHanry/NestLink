@@ -12,7 +12,7 @@ inline unsigned width{1920}, height{1080};
 inline std::atomic<unsigned> latest{};
 inline std::atomic<bool> captured_local{}, captured_shade{};
 inline bool multi{};
-inline std::atomic<bool> miss_scan{};
+inline std::atomic<bool> miss_scan{}, delay_inventory{}, reading_inventory{};
 inline RECT input_area{};
 inline int shapes{};
 inline Picture sheet;
@@ -107,21 +107,43 @@ inline bool record(string_view& packet) {
 }
 } // namespace motion
 
-std::vector<Output> screens(std::span<const Output>) {
-    if (motion::miss_scan.exchange(false))
-        return {};
+static std::vector<Output> simulated_screens() {
     Output test;
     test.area = {0, 0, LONG(motion::width), LONG(motion::height)};
     test.info = {L"Test", {int(motion::width), int(motion::height)}, 100};
     if (!motion::multi)
         return {test};
-    test.identity = L"fixture-main";
+    test.device = test.identity = L"fixture-main";
     test.modes = {test.info.size, {1280, 720}};
     auto left = test;
     left.area = {-LONG(motion::width), -100, 0, LONG(motion::height) - 100};
-    left.identity = L"fixture-other";
+    left.device = left.identity = L"fixture-other";
     left.info.name = L"Left";
     return {test, left};
+}
+
+std::vector<Output> screens() {
+    if (motion::miss_scan.exchange(false))
+        return {};
+    auto geometry = simulated_screens();
+    for (auto& screen : geometry) {
+        screen.info.name.clear();
+        screen.modes.clear();
+        screen.identity.clear();
+    }
+    return geometry;
+}
+
+DetailLane& detail_lane() {
+    static DetailLane lane([](std::span<const Output>) {
+        motion::reading_inventory = true;
+        const auto until = Clock::now() + 20s;
+        while (motion::delay_inventory && Clock::now() < until)
+            std::this_thread::sleep_for(10ms);
+        motion::reading_inventory = false;
+        return simulated_screens();
+    });
+    return lane;
 }
 
 bool ConsoleView::capture(Picture&, int, bool, bool) {

@@ -74,13 +74,14 @@ void Window::setup() {
     runtime.notify = [this](const Json& j) { event(j); };
     runtime.frame = [this](Picture&& p) { viewer.show(std::move(p)); };
     if (!testing) {
+        runtime.wake = [this] { pulse.wake(); };
         runtime.init(window, system_clipboard(window));
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
         tray(true);
-        SetTimer(window, 1, timer_ms, nullptr);
+        if (!pulse.start(window, tick_message))
+            SetTimer(window, 1, timer_ms, nullptr);
     }
-    remember = runtime.profile.remember;
     reset_edits();
 }
 
@@ -306,10 +307,18 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
             key(wp);
             return 0;
+        case tick_message:
         case WM_TIMER: {
+            if (msg == WM_TIMER && (wp != 1 || pulse.active()))
+                break;
+            Pulse::Turn turn(pulse);
+            if (!turn)
+                return 0;
             auto previous = runtime.status;
-            if (auto interval = runtime.tick();
-                interval != timer_ms && !testing && SetTimer(window, 1, interval, nullptr))
+            const auto interval = runtime.tick();
+            turn.next(interval);
+            if (!pulse.active() && interval != timer_ms && !testing &&
+                SetTimer(window, 1, interval, nullptr))
                 timer_ms = interval;
             if (visitor)
                 InvalidateRect(visitor, nullptr, FALSE);
@@ -340,12 +349,14 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_DISPLAYCHANGE:
             runtime.display_changed();
+            pulse.wake();
             break;
         case WM_WTSSESSION_CHANGE:
             if (wp == WTS_SESSION_LOGOFF)
                 runtime.shutdown();
             else
                 runtime.desktop_changed();
+            pulse.wake();
             return 0;
         case WM_POWERBROADCAST:
             if (wp == PBT_APMSUSPEND)
@@ -384,6 +395,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_DESTROY:
             exiting = true;
+            pulse.stop();
             KillTimer(window, 1);
             if (!testing) {
                 tray(false);

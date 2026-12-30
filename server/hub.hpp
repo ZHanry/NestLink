@@ -9,7 +9,7 @@ namespace nl {
 struct Call {
     string sid, host, viewer, host_user, viewer_user, host_key, viewer_key, host_nonce, viewer_nonce;
     int64_t deadline{};
-    bool live{}, suspended{}, control{}, temporary{};
+    bool live{}, suspended{}, control{}, temporary{}, files_only{};
     // Ephemeral correlation for bounded, coarse path reports. Never log the SID.
     unsigned serial{};
 
@@ -105,9 +105,9 @@ public:
         , domain(std::move(domain)) {}
 
     int stun_port{};
-    string stun_server, stun_address;
+    string stun_server, stun_address, stun_address6;
 
-    void update_stun(string address);
+    void update_stun(string address, bool v6);
 
     string stun_endpoint_name() const {
         if (!stun_server.empty())

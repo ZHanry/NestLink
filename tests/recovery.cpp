@@ -88,8 +88,8 @@ void user_profile() {
     check(!starts_at_login() && set_start_at_login(true) && starts_at_login() &&
               set_start_at_login(false) && !starts_at_login(),
           "startup preference in test registry");
-    constexpr wchar_t old_key[] = LR"(Software\NestLink\Desktop\Direct\1.2)";
-    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.5)";
+    constexpr wchar_t old_key[] = LR"(Software\NestLink\Desktop\Direct\1.5)";
+    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.6)";
     constexpr BYTE marker[]{3, 1, 4, 1, 5};
     check(RegSetKeyValueW(HKEY_CURRENT_USER, old_key, L"Profile", REG_BINARY, marker, sizeof(marker)) ==
               ERROR_SUCCESS,
@@ -106,7 +106,6 @@ void user_profile() {
     check(!p.paired_udp, "explicit refusal");
     p.token = utf8(random_name() + random_name());
     p.id = utf8(random_name()).substr(0, 16);
-    p.remember = true;
     p.allow = false;
     p.ice_policy = "auto";
     p.stun_server = "stun.example.com:3478";
@@ -234,7 +233,7 @@ void recovery(const string& url, const string& password) {
     {
         App app;
         auto& rt = app.runtime;
-        rt.sign_in(url, "admin", password, true);
+        rt.sign_in(url, "admin", password);
         if (GetEnvironmentVariableW(L"NESTLINK_TEST_HANDSHAKE", nullptr, 0)) {
             app.wait([&] { return rt.status == Status::offline; }, 25s);
             check(app.logins == 0, "handshake should time out");

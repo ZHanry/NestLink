@@ -14,6 +14,7 @@ PORT = os.getenv("NESTLINK_TEST_HTTPS", "19242")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe")
 parser.add_argument("--slow-idr", action="store_true", help="pace a large HEVC IDR and transfers over mapped UDP")
+parser.add_argument("--files-only", action="store_true", help="file session, no video capability or input")
 parser.add_argument("--full-size", action="store_true", help="transfer 128 MiB in each direction")
 parser.add_argument("--interrupt", action="store_true", help="close the active WebRTC path before input")
 parser.add_argument("--heartbeat", action="store_true", help="drop direct heartbeat echoes on an open path")
@@ -46,6 +47,7 @@ assert not (args.mapped and (args.multipath or args.pinned))
 assert not args.third_round or (args.mapped and not (
     no_direct or args.restore or args.interrupt or args.slow or args.late))
 env = {**os.environ, "NESTLINK_SYNTHETIC_HOST": "1", "NESTLINK_TEST_FULL_FILE": "1" if full else "0",
+       "NESTLINK_TEST_FILES_ONLY": "1" if args.files_only else "0",
        "NESTLINK_TEST_MULTIPATH": "1" if args.multipath else "0",
        "NESTLINK_TEST_PINNED": "1" if args.pinned else "0",
        "NESTLINK_TEST_SLOW_IDR": "1" if args.slow_idr else "0",
@@ -61,6 +63,19 @@ def wait_until(page, expression, seconds=15):
             return
         page.wait_for_timeout(80)
     raise AssertionError(expression)
+
+def saved_report(page, text):
+    page.locator("#failure-export").click()
+    box = page.locator("#modal")
+    with page.expect_download() as saved:
+        box.get_by_role("button", name="保存文件").click()
+    report = saved.value.path().read_text(encoding="utf-8-sig")
+    assert text in report and " ms  " in report and "协商轮次" in report, report
+    assert not any(item in report for item in ("Native-Synthetic", "127.0.0.1", "candidate:",
+                                              "roundtrip.bin", "fixture.bin", env["NESTLINK_TEST_PASSWORD"]))
+    box.get_by_role("button", name="关闭").click()
+    print("PASS: redacted log download after closing session", flush=True)
+
 
 def send_without_path(page):
     # Must be dropped, not queued. The host also fails on a file block without a transfer.
@@ -216,6 +231,57 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
     try:
         assert child.stdout.readline().strip() == "READY"
         row = page.locator(".row:not(.off)").filter(has_text="Native-Synthetic").first
+        if args.files_only:
+            page.evaluate("""() => {
+              window.VideoDecoder = undefined;
+              canDecodeVideo = () => { throw Error("unexpected video check"); };
+            }""")
+            row.get_by_role("button", name="文件传输", exact=True).click()
+            if no_direct:
+                wait_until(page, "channel?.stage === 'failed'", 84)
+                assert page.evaluate("""filesOnly && !filesReady && !exchange && !inputGrant &&
+                    channel.generation === 3 && !channel.direct && !$('file-report').hidden &&
+                    !$('file-retry').hidden && $('file-state').textContent.includes('重试直连') &&
+                    !$('file-state').textContent.includes('连接质量')""")
+                page.locator("#file-close").click()
+                out = child.communicate(timeout=12)[0]
+                assert child.returncode == 0 and "application bytes via WSS 0" in out and not errors, (out, errors)
+                saved_report(page, "直连失败")
+                print("PASS: file-only exposes retry and diagnostic actions on blocked UDP;", out, flush=True)
+                raise SystemExit(0)
+            wait_until(page, "filesReady && channel?.direct", 45)
+            assert page.evaluate("""filesOnly && !firstFrame && !lastFrame && !inputGrant &&
+                !control && $('viewer').hidden && !$('file-session').hidden && !exchange &&
+                !offerTransfer('text', new Blob(['no']), 'text')""")
+            for width in [320, 376, 1152]:
+                page.set_viewport_size({"width": width, "height": 640})
+                assert page.evaluate("""$('file-session').scrollWidth <= innerWidth &&
+                    $('file-pick').getBoundingClientRect().right <= innerWidth""")
+                if os.getenv("NESTLINK_PREVIEW"):
+                    page.screenshot(path=f"{os.environ['NESTLINK_PREVIEW']}/file-session-{width}.png")
+            if full:
+                page.set_default_timeout(180000)  # same transfer budget as the desktop viewer
+            with page.expect_file_chooser() as dialog:
+                page.locator("#file-pick").click()
+            dialog.value.set_files(source)
+            page.locator("#file-accept").wait_for()
+            assert filecmp.cmp(source, destination, shallow=False)
+            assert page.evaluate("exchange.incoming && !exchange.accepted && !exchange.confirmed")
+            page.locator("#file-accept").click()
+            with page.expect_download() as download:
+                page.get_by_role("link", name="保存文件").click()
+            assert filecmp.cmp(source, download.value.path(), shallow=False)
+            page.get_by_role("button", name="关闭", exact=True).click()
+            wait_until(page, "checking === 0 && signals > 0")
+            assert page.evaluate("business === 0 && !firstFrame && !inputGrant && !downloadUrl")
+            page.locator("#file-close").click()
+            out = child.communicate(timeout=12)[0]
+            assert child.returncode == 0 and "PASS: file-only" in out and not errors, (out, errors)
+            assert page.evaluate("!filesOnly && !filesReady && !exchange && !session && !pickedFor")
+            saved_report(page, "文件会话已就绪")
+            print("PASS: file round trip without video support, explicit receipt,",
+                  source.stat().st_size, "bytes;", out, flush=True)
+            raise SystemExit(0)
         row.get_by_role("button", name="连接", exact=True).click()
         if no_direct:
             wait_until(page, "channel?.stage === 'failed'", 84)
@@ -249,6 +315,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
             page.get_by_role("button", name="结束远控").click()
             out = child.communicate(timeout=12)[0]
             assert child.returncode == 0 and "application bytes via WSS 0" in out and not errors, (out, errors)
+            saved_report(page, "直连失败")
             print("PASS: three bounded rounds, no frame, no grant, no transfer;", out, flush=True)
             raise SystemExit(0)
         else:
@@ -458,7 +525,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
         page.locator("#transfer").click()
         if full or args.slow_idr:
             page.set_default_timeout(180000)
-        page.locator('input[type=file]').set_input_files(source)
+        page.locator('#modal input[type=file]').set_input_files(source)
         page.get_by_role("button", name="待接收", exact=True).click()
         assert filecmp.cmp(source, destination, shallow=False)
         page.get_by_role("button", name="接收", exact=True).click()

@@ -390,10 +390,18 @@ void synthetic_host(const Endpoint& ep, const string& password) {
     auto sid = str(invitation, "sid");
     CHECK(flag(invitation, "web"));
     auto host_nonce = utf8(random_name());
-    a.link.tell(
-        {{"op", "answer"}, {"sid", sid}, {"accept", true}, {"control", true}, {"nonce", host_nonce}});
+    const bool files_only = setting(L"NESTLINK_TEST_FILES_ONLY") == "1";
+    CHECK(flag(invitation, "filesOnly") == files_only);
+    a.link.tell({{"op", "answer"},
+                 {"sid", sid},
+                 {"accept", true},
+                 {"control", !files_only},
+                 {"filesOnly", files_only},
+                 {"nonce", host_nonce}});
     auto start = a.wait("start");
-    auto context = "call/" + sid + "/" + str(start, "viewerNonce") + "/" + host_nonce;
+    CHECK(flag(start, "filesOnly") == files_only && flag(start, "control") != files_only);
+    auto context =
+        (files_only ? "call/files/" : "call/") + sid + "/" + str(start, "viewerNonce") + "/" + host_nonce;
     std::atomic<bool> verified{}, seen{}, input{}, refresh{};
     bool motion = setting(L"NESTLINK_TEST_MOTION") == "1";
     const bool slow_idr = setting(L"NESTLINK_TEST_SLOW_IDR") == "1";
@@ -437,8 +445,10 @@ void synthetic_host(const Endpoint& ep, const string& password) {
                 return;
             auto j = parse(string_view(data).substr(1));
             auto kind = str(j, "kind");
-            if (kind == "hello")
+            if (kind == "hello") {
+                CHECK(flag(j, "filesOnly") == files_only);
                 verified = true;
+            }
             if (kind == "keyframe")
                 refresh = true;
             if (kind == "seen") {
@@ -493,6 +503,15 @@ void synthetic_host(const Endpoint& ep, const string& password) {
         }
         if (verified && !started && channel.direct()) {
             started = true;
+            if (files_only) {
+                CHECK(channel.tell({{"kind", "rights"},
+                                    {"filesOnly", true},
+                                    {"control", false},
+                                    {"folders", false},
+                                    {"fileGrant", ""}}));
+                direct = true;
+                continue;
+            }
             grant = utf8(random_name()).substr(0, 16);
             CHECK(
                 channel.tell({{"kind", "rights"}, {"grant", grant}, {"control", true}, {"locked", false}}));
@@ -587,13 +606,15 @@ void synthetic_host(const Endpoint& ep, const string& password) {
             }
             auto event = parse(string_view(data).substr(1));
             auto kind = str(event, "kind");
+            if (files_only)
+                CHECK(kind == "hello" || kind == "offer" || kind == "accept" || kind == "receipt");
             if (kind == "key" && number(event, "key") == 65 && flag(event, "down") &&
                 str(event, "grant") == grant && !grant.empty() && number(event, "sequence") > 0 &&
                 number(event, "frame") >= (lost ? 4 : 1) && number(event, "revision") == (lost ? 2 : 1) &&
                 number(event, "screen") == 0)
                 input = true;
             if (kind == "offer") {
-                CHECK(input && ack >= 2 && direct && !transfer);
+                CHECK((files_only ? !input && !ack : input && ack >= 2) && direct && !transfer);
                 transfer = Transfer::offer(event);
                 CHECK(transfer && !transfer->clipboard && transfer->size > 4 * chunk);
                 CHECK(transfer->accept(output));
@@ -617,8 +638,15 @@ void synthetic_host(const Endpoint& ep, const string& password) {
                     CHECK(returned == 192 && !lost);
                 if (motion)
                     CHECK(repaired && ack == last_picture && (!switching || (lost && recovered)));
-                std::cout << "PASS: WebCrypto, CNG, direct H.265, input and two-way file retry; direct="
-                          << direct << " interrupted=" << lost << " recovered=" << recovered << std::endl;
+                if (files_only) {
+                    CHECK(grant.empty() && !seen && !refresh && !input && !ack && !lost && signal_bytes);
+                    std::cout << "PASS: file-only direct, no display, grant, input or WSS file data"
+                              << std::endl;
+                } else {
+                    std::cout << "PASS: WebCrypto, CNG, direct H.265, input and two-way file retry; direct="
+                              << direct << " interrupted=" << lost << " recovered=" << recovered
+                              << std::endl;
+                }
                 // Allow the browser to save the completed file before ending the call.
                 a.wait("ended");
                 return;

@@ -197,6 +197,7 @@ void Host::rescan() {
         return;
     active = catalog.at(selected).area;
     display_dirty = false;
+    catalog_known = true;
     check(channel->tell(display_list(catalog, selected, ++revision, 1)), "synthetic displays");
 }
 
@@ -494,7 +495,6 @@ void run(const string& url, const string& password, bool measure_idle) {
         auto p = Profile::device(url, "admin");
         auto credentials = login(ep, p, password, name);
         p.bind(str(credentials, "id"));
-        p.remember = true;
         p.token = str(credentials, "token");
         return p;
     };
@@ -522,6 +522,8 @@ void run(const string& url, const string& password, bool measure_idle) {
         a.paired_udp = false;
     if (scenario == "host-only")
         b.paired_udp = false;
+    if (scenario == "files-blocked")
+        a.paired_udp = b.paired_udp = false;
     auto rebound = a;
     rebound.bind(b.id);
     check(rebound.paired_udp == a.paired_udp && rebound.ice_policy == a.ice_policy &&
@@ -591,6 +593,7 @@ void run(const string& url, const string& password, bool measure_idle) {
               "opt-in not restored");
 #ifdef NL_NATIVE_MOTION
         motion::multi = scenario == "motion-catalog";
+        motion::delay_inventory = motion::multi;
         ScreenTest surface(v, scenario);
         const bool broken = scenario == "motion-broken";
         const bool drop_first = scenario == "motion-first";
@@ -624,7 +627,26 @@ void run(const string& url, const string& password, bool measure_idle) {
             synthetic_wire = motion::record;
         static std::atomic<bool> hold_after_key{}, retired{}, stale{};
         static std::atomic<bool> withhold_receipts{};
+        static std::atomic<unsigned> metadata{}, settings{}, grants{};
+        static std::atomic<bool> fail_description{};
         if (motion::multi) {
+            // A full SCTP queue before the first display list and settings.
+            // These descriptions can be retried without restarting the call.
+            synthetic_sealed = [](string_view data) {
+                if (fail_description && data.starts_with('J') &&
+                    str(parse(data.substr(1)), "kind") == "display" && fail_description.exchange(false))
+                    throw Failure("send");
+            };
+            synthetic_metadata_busy = [](string_view data) {
+                auto kind = str(parse(data), "kind");
+                if (kind == "rights")
+                    ++grants;
+                if (kind == "display")
+                    return ++metadata == 1;
+                if (kind == "settingsState")
+                    return ++settings == 1;
+                return false;
+            };
             synthetic_wire = [](string_view& packet) {
                 if (packet.starts_with('V') && hold_video) {
                     ++blocked;
@@ -705,8 +727,10 @@ void run(const string& url, const string& password, bool measure_idle) {
             };
         }
         v.ask(a.id);
-        Clock::time_point cut_at{};
+        Clock::time_point cut_at{}, direct_start{};
         wait("motion desktop", [&] {
+            if (direct_start == Clock::time_point{} && h.direct() && v.direct())
+                direct_start = Clock::now();
             if (broken)
                 return frames_sent && idle();
             if (cut && frames_sent && cut_at == Clock::time_point{} &&
@@ -747,6 +771,30 @@ void run(const string& url, const string& password, bool measure_idle) {
                           "IP leaked into copied diagnostics");
             }
             if (motion::multi) {
+                std::cout << "Direct to first picture " << motion::ms(Clock::now() - direct_start) << " ms"
+                          << std::endl;
+                check(motion::reading_inventory && v.displays.modes.empty(),
+                      "desktop waited for the display driver");
+                wait("deferred descriptions", [&] {
+                    return v.displays.revision && metadata >= 2 && settings >= 2 &&
+                           v.session_settings.allowed;
+                });
+                // Hold the driver longer than the complete hello-retry window.
+                wait("slow catalog with working media", [&] { return Clock::now() - direct_start >= 12s; });
+                check(grants == 1 && motion::reading_inventory && h.direct() && v.direct(),
+                      "a delayed description restarted the direct path");
+                const auto log = h.diagnostics_log();
+                for (const auto* event :
+                     {"显示器列表暂缓发送", "已补发显示器列表", "会话设置暂缓发送", "已补发会话设置"})
+                    check(log.find(event) != string::npos, "missing metadata retry event");
+                const auto initial_revision = v.displays.revision;
+                motion::delay_inventory = false;
+                wait("late inventory", [&] {
+                    return v.displays.modes.size() == 2 && v.displays.revision == initial_revision;
+                });
+                std::cout << "PASS: first decoded picture while display driver blocked; accepted late "
+                             "modes without a restart"
+                          << std::endl;
                 // Use the production Host, video decoder and input gate.
                 // Drop video only, retaining ordered control messages as
                 // barriers. No delays are needed to prove an input was lost.
@@ -847,6 +895,17 @@ void run(const string& url, const string& password, bool measure_idle) {
                           << std::endl;
                 std::cout << "PASS: display and grant changes, held release, no replay, negative origin, "
                              "independent input and receipt, privacy capture path" << std::endl;
+                const auto first_grants = grants.load();
+                const auto old_frames = viewer.frames;
+                fail_description = true;
+                h.display_changed();
+                wait("send failure after sealing", [&] { return !fail_description && !h.direct(); });
+                wait("fresh catalog after retry", [&] {
+                    return h.direct() && v.direct() && grants > first_grants && v.displays.revision &&
+                           viewer.frames > old_frames && !v.waiting_display && v.session_settings.allowed;
+                });
+                std::cout << "PASS: deferred metadata on busy, fresh round after actual send failure"
+                          << std::endl;
             } else if (slow) {
                 const auto elapsed = Clock::now() - first_tx.load();
                 check(elapsed > 6s && viewer.starts == 1 && frames_sent == 1, "slow first IDR");
@@ -1020,8 +1079,14 @@ void run(const string& url, const string& password, bool measure_idle) {
             check(!h.direct() && !h.same_account() && h.temporary && !viewer.frames, "premature assist");
             h.answer(scenario != "assist-denied", false);
         } else
-            v.ask(a.id);
-        if (scenario == "assist-denied") {
+            v.ask(a.id, {}, scenario == "files-blocked");
+        if (scenario == "files-blocked") {
+            wait("file-only direct failure", idle);
+            const auto log = v.diagnostics_log();
+            check(viewer.error == "direct" && !viewer.frames && !applied && !host.invites &&
+                      log.find("直连失败") != string::npos && log.find("文件会话已就绪") == string::npos,
+                  "file-only failure hidden by host close");
+        } else if (scenario == "assist-denied") {
             wait("denied", idle);
             check(viewer.error == "denied" && !viewer.frames && !applied && host.invites == 1,
                   "declined assistance opened");
@@ -1222,6 +1287,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("default clipboard sharing after mutual consent", sharing);
     check(!host.port->reads && !viewer.port->reads, "read clipboard before new copy");
     {
+        check(v.sends_directly() == !v.administrator && !h.sends_directly(), "send shortcut grant");
         auto session = v.open_files();
         check(session && session->automatic() == !v.administrator && !h.open_files(), "file permissions");
         if (session->automatic()) {
@@ -1270,13 +1336,14 @@ void run(const string& url, const string& password, bool measure_idle) {
             check(files.jobs[0].id != old_job &&
                       test::bytes(viewer.port->dir / L"exchange (3).bin") == data,
                   "replacement viewer file contents or job identity");
-            h.set_downloads(false);
-            wait("folder access withdrawn", [&] { return !session->alive() && sharing(); });
+            h.permission(false);
+            wait("folder access withdrawn", [&] { return !session->alive() && !v.controlling; });
             auto manual = v.open_files();
-            check(manual && !manual->automatic() && !Profile::load().share_downloads,
-                  "withdrawn file permission");
-            h.set_downloads(true);
+            check(manual && !manual->automatic(), "view-only session lost the manual confirmation path");
+            h.permission(true);
             wait("folder access restored", [&] { return !manual->alive() && sharing(); });
+            check(v.open_files() && v.open_files()->automatic(),
+                  "authorized folder access needs no extra opt-in");
         } else
             std::cout << "SKIP: automatic folder access is disabled for elevated clients\n";
     }
@@ -1516,6 +1583,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("live opt-in", [&] { return h.direct() && v.direct() && v.displays.revision > 0; });
     const auto before_lock = v.displays.revision;
     check(unchanged == v.sid && host.invites == 0 && !v.controlling, "route change widened access");
+    check(!v.sends_directly() && !h.sends_directly(), "view-only direct send");
     std::cout << "PASS: native H.265 playback, missing frame repair and live route changes\n";
     auto key = Json{{"kind", "key"}, {"key", 65}, {"down", true}};
     v.input(key);
@@ -1524,6 +1592,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.desktop_changed();
     wait("same account view-only lock", [&] { return v.locked && v.desktop == "locked"; });
     v.show_login();
+    check(!v.sends_directly() && v.file_ticket().empty(), "locked desktop direct send");
     check(h.console_ready() && !v.controlling && !console_inputs && !clock_presses &&
               v.lock_reason != "curtain" && !simulated_console.lock(),
           "view only reached console");
@@ -1855,6 +1924,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.change_settings({{"option", "lock"}, {"value", true}});
     check(!v.session_settings.allowed && !h.session_settings.allowed && settings_calls == 4,
           "temporary assistance received settings access");
+    check(!v.sends_directly() && !h.sends_directly(), "temporary assistance direct send");
     check(private_clipboards(), "automatic clipboard access for temporary control");
     wait("local permission restored", [&] { return h.console_ready(); });
     clock_visible = true;
@@ -1932,8 +2002,60 @@ void run(const string& url, const string& password, bool measure_idle) {
     h.tell({{"op", "history"}});
     wait("history", [&] { return host.history.size() >= 5; });
     check(number(host.history[0], "temporary") == 1 && !host.history[0]["ended"].is_null(), "audit");
+    const auto frames_before_files = viewer.frames;
+    const auto input_before_files = applied;
+    const auto invites_before_files = host.invites;
+    v.ask(a.id, {}, true);
+    wait("standalone files", [&] { return h.direct() && !v.file_ticket().empty(); });
+    check(v.files_only && h.files_only && !v.controlling && !h.controlling && !h.card_control() &&
+              private_clipboards() && host.invites == invites_before_files,
+          "unexpected file-only grant");
+    check(v.sends_directly() == !v.administrator && !h.sends_directly(), "file-only send shortcut");
+    const auto files = v.open_files();
+    check(files && files->automatic() == !v.administrator, "file-only download grant");
+#ifdef NL_DIRECT_LOOPBACK
+    const auto opened_files = Clock::now();
+    wait("file-only idle beyond hello retry", [&] { return Clock::now() - opened_files >= 16s; });
+    check(files->alive() && v.direct() && h.direct(), "file-only hello did not settle");
+#endif
+    for (const auto& [field, value] : v.quality(true))
+        check(field != L"传输画面" && field != L"屏幕采集" && field != L"帧率", "video stats in file mode");
+    h.permission(true);
+    v.input({{"kind", "key"}, {"key", 90}, {"down", true}});
+    v.change_settings({{"option", "lock"}, {"value", true}});
+    if (files->automatic()) {
+        const string bytes(3 * chunk + 11, 'Q');
+        std::ofstream(viewer.port->dir / L"only.bin", std::ios::binary).write(bytes.data(), bytes.size());
+        FileState state;
+        files->browse(true);
+        wait("file-only browser", [&] {
+            files->snapshot(state);
+            return state.panes[1] && !state.panes[1]->loading && state.panes[1]->error.empty();
+        });
+        files->enqueue({{{}, false, viewer.port->dir.wstring(), L"", L"only.bin"},
+                        {{}, true, L"", viewer.port->dir.wstring(), L"only.bin", {}, bytes.size()}});
+        wait("file-only round trip", [&] {
+            files->snapshot(state);
+            return state.jobs.size() == 2 && state.jobs.back().status == FileStatus::done;
+        });
+        check(test::bytes(viewer.port->dir / L"only (2).bin") == bytes, "file-only bytes");
+    }
+    check(!v.controlling && !h.controlling && !v.session_settings.allowed &&
+              viewer.frames == frames_before_files && applied == input_before_files &&
+              !simulated_console.lock(),
+          "file-only desktop activity");
     unlocked = false;
     h.desktop_changed();
+    wait("standalone revoked on lock",
+         [&] { return idle() && !files->alive() && v.file_ticket().empty(); });
+    const auto log = v.diagnostics_log();
+    check(log.find("文件会话已就绪") != string::npos && log.find(a.id) == string::npos &&
+              log.find(a.identity.public_key) == string::npos && log.find(a.token) == string::npos &&
+              log.find("only.bin") == string::npos && log.find("127.0.") == string::npos &&
+              log.find("Test Host") == string::npos && log.find("candidate:") == string::npos &&
+              log.find("来自被控端") == string::npos,
+          "redacted diagnostic log");
+    std::cout << "PASS: standalone files, no desktop grants, lock revocation and retained sanitized log\n";
     wait("ready for locked reconnect", ready_locked);
     fail_console_capture = true;
     v.ask(a.id);

@@ -61,10 +61,11 @@ void Window::draw_remote(Box b) {
     std::stable_sort(devices.begin(), devices.end(),
                      [](const Json& a, const Json& b) { return flag(a, "online") && !flag(b, "online"); });
     y += h + (compact ? 16 : 24);
-    canvas.text({x, y, 168, 30}, L"我的其他设备", 16, ink, true);
+    canvas.text({x, y, 112, 30}, L"我的其他设备", 16, ink, true);
     auto stats = (runtime.online() ? std::to_wstring(count) + L" 台在线" : L"在线状态未知") + L"  /  共 " +
                  std::to_wstring(devices.size()) + L" 台";
-    canvas.text({b.right() - 190, y, 190, 30}, stats, 13, muted, false, Align::right);
+    canvas.text({x + 116, y, w - 248, 30}, stats, 13, muted);
+    button({b.right() - 124, y, 124, 30}, "export_log", L"导出脱敏日志", Style::quiet);
     y += compact ? 36 : 42;
     Box body{x, y, w, b.bottom() - y};
     if (devices.empty()) {
@@ -99,21 +100,28 @@ void Window::draw_remote(Box b) {
         const bool active = id == runtime.peer_id && !runtime.hosting() &&
                             (runtime.call == CallState::viewing || runtime.call == CallState::recovering);
         if (active)
-            label = runtime.direct() ? L"远控中 · " + runtime.route_label() : runtime.route_label();
+            label = runtime.files_only ? L"文件传输 · " + runtime.route_label()
+                    : runtime.direct() ? L"远控中 · " + runtime.route_label()
+                                       : runtime.route_label();
         const Color state = active    ? (runtime.direct() ? green : amber)
                             : !online ? muted
                             : !flag(row, "allow") || flag(row, "busy") || (locked && !unlock) ? amber
                                                                                               : green;
-        constexpr auto space = 163.f;
+        constexpr auto space = 252.f;
         card({x, y, w, 76}, 12);
         canvas.rect({x + 18, y + 17, 42, 42}, online ? 0xf0edff : backdrop, 11);
         canvas.icon(Icon::monitor, x + 28, y + 27, 22, online ? purple : muted);
         canvas.text({x + 76, y + 13, w - space - 76, 24}, wide(str(row, "name")), 15, ink, true);
         canvas.circle(x + 80, y + 51, 3.3f, state);
         canvas.text({x + 91, y + 39, w - space - 91, 23}, label, 12.5f, state);
+        const bool only = active && runtime.files_only;
+        button({b.right() - (only ? 148.f : 242.f), y + 20, 86, 36}, "files:" + id,
+               only ? L"返回文件" : L"文件传输", only ? Style::primary : Style::quiet, {},
+               active ? !runtime.file_ticket().empty() : enabled && !locked);
         if (active) {
             canvas.stroke({x, y, w, 76}, 0xbdb1f8, 12);
-            button({b.right() - 148, y + 20, 86, 36}, "return_viewer", L"返回画面", Style::primary);
+            if (!only)
+                button({b.right() - 148, y + 20, 86, 36}, "return_viewer", L"返回画面", Style::primary);
             action_icon({b.right() - 48, y + 21, 34, 34}, "end_session:" + id, Icon::close, red);
         } else {
             button({b.right() - 148, y + 20, 86, 36}, "ask:" + id, L"连接", Style::primary, {}, enabled);
@@ -298,9 +306,10 @@ void Window::draw_history(float x, float y, float w) {
         auto type = number(entry, "temporary", 0) ? L"临时协助"
                     : number(entry, "web", 0)     ? L"网页"
                                                   : L"Windows";
-        auto mode = entry["accepted"].is_null() ? L""
-                    : number(entry, "control")  ? L"  ·  可操作"
-                                                : L"  ·  仅查看";
+        auto mode = number(entry, "files_only", 0) ? L"  ·  文件传输"
+                    : entry["accepted"].is_null()  ? L""
+                    : number(entry, "control")     ? L"  ·  可操作"
+                                                   : L"  ·  仅查看";
         auto detail = wstring(stamp) + L"  ·  " + type + mode;
         auto start = number(entry, "accepted"), finish = number(entry, "ended");
         if (start > 0 && finish >= start) {
@@ -554,13 +563,16 @@ void Window::draw_modal() {
             canvas.icon(Icon::chevron, link.right() - 22, link.y + 14, 16, purple);
             const auto share = row(268, "share_clipboard", Icon::copy, L"共享剪贴板");
             switch_track(canvas, {share.right() - 50, share.y + 10, 42, 24}, runtime.profile.share_clipboard);
-            const auto folders = row(314, "share_downloads", Icon::box, L"开放“下载”文件夹");
-            switch_track(canvas, {folders.right() - 50, folders.y + 10, 42, 24},
-                         runtime.profile.share_downloads);
-            canvas.text({x + 30, y + 362, w - 60, 28},
-                        runtime.administrator ? L"管理员模式下暂停目录访问，仍可手动传输文件。"
-                                              : L"仅同账号 Windows 获准操作后可共享剪贴板和访问文件。",
-                        12.5f, muted);
+            const auto logs = row(314, "export_log", Icon::box, L"导出脱敏日志");
+            canvas.text({logs.x + 145, logs.y, logs.w - 175, logs.h}, L"本次运行", 13, purple, true,
+                        Align::right);
+            canvas.icon(Icon::chevron, logs.right() - 22, logs.y + 14, 16, purple);
+            canvas.text(
+                {x + 30, y + 356, w - 60, 43},
+                runtime.administrator
+                    ? L"管理员模式下暂停目录访问，文件需接收方确认。\n退出登录后停止自动登录。"
+                    : L"同账号授权设备可访问“下载”，临时协助需接收方确认。\n退出登录后停止自动登录。",
+                12.5f, muted, false, Align::left, true);
             canvas.rect({x + 30, y + 401, w - 60, 1}, palette::line);
             canvas.text({x + 30, y + 418, 252, 40}, build_label(), 12.5f, muted);
             button({x + w - 148, y + 420, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);
@@ -619,7 +631,9 @@ void Window::draw_modal() {
             accept = L"发起协助";
             break;
         case Modal::waiting:
-            title = runtime.temporary ? L"正在等待对方确认" : L"正在连接";
+            title = runtime.files_only  ? L"正在连接文件传输"
+                    : runtime.temporary ? L"正在等待对方确认"
+                                        : L"正在连接";
             body = runtime.temporary ? L"请与对方核对安全码。\n\n" + wide(runtime.fingerprint())
                                      : L"正在与 " + wide(runtime.peer) + L" 建立安全连接…";
             break;

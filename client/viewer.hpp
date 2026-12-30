@@ -26,18 +26,20 @@ class Viewer {
         maximize,
         safety,
         stop,
-        retry
+        retry,
+        logs
     };
 
     struct Toolbar {
-        Box peer, monitor, quality, status, tip, center, transfer, minimize, maximize, safety, stop,
-            retry;
+        Box peer, monitor, quality, status, tip, center, transfer, minimize, maximize, safety, stop, retry,
+            logs;
         Tool at(float x, float y) const;
     } tools;
 
     Tool hovered{}, pressed{};
     bool tool_down{};
-    Clock::time_point connected{};
+    Clock::time_point connected{}, handoff_hint{};
+    bool returning{}, handoff_drawn{};
     int elapsed{};
     std::bitset<3> remote_buttons;
     FloatingBall ball;

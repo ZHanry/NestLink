@@ -43,6 +43,7 @@ class FileWindow {
     HFONT font{};
     HIMAGELIST icons{};
     bool changing{}, splitting{};
+    wstring incoming_status;
     std::shared_ptr<FileSession> session;
     FileState state;
     Canvas canvas, control;
@@ -79,6 +80,10 @@ class FileWindow {
 
 public:
     ~FileWindow() { close(); }
+
+    std::function<void()> finish;
+    std::function<void(HWND)> receive;
+    void incoming(const wstring& label);
 
     bool open(HWND parent, std::shared_ptr<FileSession> current, const wstring& local, const wstring& peer,
               wstring message, bool activate = true);

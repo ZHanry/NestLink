@@ -63,6 +63,26 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
         forwarded_keys.reset();
     if (switched || new_grant)
         curtain_key = 0;
+    // Hide old pixels immediately. Only a live direct path can cross
+    // between Windows surfaces without reporting a connection change.
+    if (offline || stage != "direct" || phase != "direct") {
+        handoff_hint = {};
+        returning = false;
+    } else if (switched) {
+        const bool login = state == "console" || state == "lock_waiting";
+        returning =
+            state.empty() && (desktop == "console" || desktop.starts_with("lock_") || desktop == "locked");
+        if (login || returning) {
+            if (handoff_hint == Clock::time_point{}) {
+                handoff_hint = Clock::now() + 900ms;
+                handoff_drawn = false;
+            }
+        } else {
+            // Prompts for Space, UAC, service and authorization require
+            // immediate feedback, even inside the quiet interval.
+            handoff_hint = {};
+        }
+    }
     if (switched)
         picture = {};
     desktop = state;
@@ -107,6 +127,8 @@ void Viewer::show(Picture&& p) {
     if (picture.width != p.width || picture.height != p.height)
         offset = {};
     std::swap(picture, p);
+    handoff_hint = {};
+    returning = false;
     if (!p.width)
         update_keys();
     InvalidateRect(window, nullptr, FALSE);
@@ -158,7 +180,10 @@ void Viewer::close() {
     ball = {};
     ball.put(dock, Clock::now());
     hovered = pressed = Tool::none;
-    connected = {};
+    connected = handoff_hint = {};
+    returning = false;
+    desktop.clear();
+    phase.clear();
     elapsed = header = bar_pixels = 0;
     progress_since = {};
     badge.clear();
@@ -360,9 +385,21 @@ void Viewer::paint(HDC dc) {
         canvas.text({0, cy - 44, width, 30}, L"暂时无法直连", 19, white, true, Align::center);
         canvas.text({12, cy - 6, width - 24, 24}, L"请检查两台电脑的网络，或换一个网络后重试。", 14,
                     0xc4c6da, false, Align::center);
-        tools.retry = {width / 2 - 70, cy + 35, 140, 40};
+        tools.retry = {width / 2 - 146, cy + 35, 140, 40};
+        tools.logs = {width / 2 + 6, cy + 35, 140, 40};
         canvas.rect(tools.retry, hovered == Tool::retry ? purple_dark : purple, 9);
         canvas.text(tools.retry, L"重新连接", 14, white, true, Align::center);
+        canvas.rect(tools.logs, hovered == Tool::logs ? 0x3a3a52 : 0x26263a, 9);
+        canvas.stroke(tools.logs, 0x5c5c7a, 9);
+        canvas.text(tools.logs, L"导出脱敏日志", 14, white, true, Align::center);
+    } else if (!picture.width && handoff_hint != Clock::time_point{}) {
+        canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
+        if (Clock::now() >= handoff_hint) {
+            handoff_drawn = true;
+            canvas.text({0, 0, width, bounds.bottom / scale},
+                        returning ? L"正在返回桌面…" : L"正在打开 Windows 登录界面…", 16, white, false,
+                        Align::center);
+        }
     } else if (!picture.width && (desktop == "lock_waiting" || curtain() || desktop == "console") &&
                !recovering) {
         const float cy = (bounds.bottom + header) / (2 * scale);
@@ -685,7 +722,7 @@ void Viewer::mouse(UINT msg, WPARAM wp, LPARAM lp, Clock::time_point now) {
             activate(tool);
         return;
     }
-    if ((y < band || tool == Tool::retry) && !drag) {
+    if ((y < band || tool == Tool::retry || tool == Tool::logs) && !drag) {
         if (msg == WM_LBUTTONDOWN) {
             pending_move = false;
             tool_down = true;
@@ -887,6 +924,8 @@ LRESULT Viewer::handle(UINT msg, WPARAM wp, LPARAM lp) {
             update_keys();
             flush_move();
             auto now = Clock::now();
+            if (!handoff_drawn && handoff_hint != Clock::time_point{} && now >= handoff_hint)
+                InvalidateRect(window, nullptr, FALSE);
             if (drop_state == DropState::failed && now >= failed_drop)
                 drop_change(DropState::none);
             if (setting_warning != Clock::time_point{} && now >= setting_warning) {

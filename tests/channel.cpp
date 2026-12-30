@@ -25,7 +25,7 @@ static void mapped_link(const string& server, string_view mode) {
     // Both ends are dual-stack and one has a second adapter, which is IPv4-only in
     // "-mixed". Its pair is the only open one, or the first pair in "-retained".
     const bool mixed = mode == "--second-mixed", retained = mode == "--first-retained";
-    const bool second_both = mode == "--second-both";
+    const bool second_both = mode == "--second-both", dual_system = mode == "--dual-system";
     const bool v6extra = mode.starts_with("--v6extra-"), v6viewer = mode == "--v6extra-viewer";
     const bool alternate =
         mixed || retained || second_both || mode == "--second-host" || mode == "--second-viewer";
@@ -61,7 +61,7 @@ static void mapped_link(const string& server, string_view mode) {
             left.interfaces.front().ipv6.clear();
         }
         right.interfaces = std::move(cards);
-    } else if (sticky || alternate || v6extra) {
+    } else if (sticky || alternate || v6extra || dual_system) {
         // One loopback alias per peer stands in for its physical adapter. The
         // unbound system route of "auto" sends from 127.0.0.1.
         left.policy = right.policy = "auto";
@@ -70,7 +70,10 @@ static void mapped_link(const string& server, string_view mode) {
         left.system_route = right.system_route = 1;
         right.interfaces = left.interfaces;
         right.interfaces[0].address = "127.0.0.3";
-        if (both || offer_system) {
+        if (dual_system) {
+            left.interfaces.front().ipv6 = right.interfaces.front().ipv6 = "::1";
+            left.interfaces.front().index6 = right.interfaces.front().index6 = 1;
+        } else if (both || offer_system) {
             // A dual-stack offerer learns the far end is IPv4-only before
             // gathering. Its unused IPv6 bind must not crowd out a v4 slot.
             left.interfaces[0].ipv6 = "::1";
@@ -127,12 +130,18 @@ static void mapped_link(const string& server, string_view mode) {
         return "J" + std::to_string(n) + string(recover ? 24 * 1024 : 1, side);
     };
     std::atomic<int> from_left{}, from_right{};
-    int physical_offers = 0, physical_answers = 0;
+    int physical_offers = 0, physical_answers = 0, system_offers = 0;
     auto forward = [&](std::deque<Packet>& queue, Cipher& inspect, string data) {
         check(data.starts_with("S2"), "unexpected signaling");
         auto plain = inspect.open(string_view(data).substr(2));
         check(plain && plain->starts_with('S'), "business data on signaling");
         auto j = parse(string_view(*plain).substr(1));
+        if (str(j, "op") == "offer" && flag(j, "systemPair")) {
+            check(dual_system && number(j, "k") == 1 && number(j, "try") == 3 &&
+                      number(j, "family", 0) == 0 && !flag(j, "physical"),
+                  "unexpected coordinated system pair");
+            ++system_offers;
+        }
         if (str(j, "op") == "offer" && flag(j, "physical")) {
             check(number(j, "k") == extra_slot && number(j, "try") == extra_try && number(j, "family") == 4,
                   "unexpected additional pair");
@@ -273,7 +282,7 @@ static void mapped_link(const string& server, string_view mode) {
                 check(marked(first.diagnostics(), both || offer_system) &&
                           marked(second.diagnostics(), both || answer_system),
                       "round one marks exactly the answered system routes");
-            if (alternate && last == 1)
+            if ((alternate || dual_system) && last == 1)
                 for (const Channel* side : {&first, &second}) {
                     const auto info = side->diagnostics();
                     const auto& paths = info.at("paths");
@@ -328,6 +337,7 @@ static void mapped_link(const string& server, string_view mode) {
     if (alternate)
         check(physical_answers == 1 && physical_offers == 1,
               "expected one additional pinned IPv4 pair at both ends");
+    check(system_offers == (dual_system ? 1 : 0), "system pair count");
     for (const Channel* channel : {&first, &second}) {
         const auto stats = channel->diagnostics();
         const auto& paths = stats.at("paths");
@@ -358,7 +368,11 @@ static void mapped_link(const string& server, string_view mode) {
                       number(r, "slot") == (retained ? 0 : extra_slot) && number(r, "family") == 4 &&
                       flag(r, "bound") && flag(r, "pinned") && flag(r, "aligned"),
                   "expected the only open pair in its own slot of round three");
-        } else if (!wan)
+        } else if (dual_system)
+            check(last == 2 && number(stats, "round") == 3 && number(r, "slot") == 1 && !flag(r, "bound") &&
+                      !flag(r, "pinned") && flag(r, "aligned"),
+                  "the coordinated round must include both system routes");
+        else if (!wan)
             check(number(stats, "round") == 3 && flag(r, "aligned"),
                   "expected a coordinated third attempt");
     }
@@ -507,14 +521,15 @@ int main(int argc, char** argv) {
     try {
         const string_view mode = argc >= 2 ? argv[1] : "";
         if (argc == 3 &&
-            (mode == "--crossing" || mode == "--wan" || mode == "--wan-auto" || mode == "--sticky" ||
-             mode == "--sticky-one" || mode == "--sticky-mirror" || mode == "--sticky-mesh" ||
-             mode == "--sticky-dual" || mode == "--sticky-unmapped" || mode == "--wan-recovery" ||
-             mode == "--late-adapter" || mode == "--late-adapter-host" || mode == "--late-adapter-gone" ||
-             mode == "--late-adapter-drop" || mode == "--late-adapter-mesh" || mode == "--second-host" ||
-             mode == "--second-viewer" || mode == "--second-mixed" || mode == "--first-retained" ||
-             mode == "--late-system" || mode == "--late-system-host" || mode == "--late-system-gone" ||
-             mode == "--v6extra-host" || mode == "--v6extra-viewer" || mode == "--second-both")) {
+            (mode == "--dual-system" || mode == "--crossing" || mode == "--wan" || mode == "--wan-auto" ||
+             mode == "--sticky" || mode == "--sticky-one" || mode == "--sticky-mirror" ||
+             mode == "--sticky-mesh" || mode == "--sticky-dual" || mode == "--sticky-unmapped" ||
+             mode == "--wan-recovery" || mode == "--late-adapter" || mode == "--late-adapter-host" ||
+             mode == "--late-adapter-gone" || mode == "--late-adapter-drop" ||
+             mode == "--late-adapter-mesh" || mode == "--second-host" || mode == "--second-viewer" ||
+             mode == "--second-mixed" || mode == "--first-retained" || mode == "--late-system" ||
+             mode == "--late-system-host" || mode == "--late-system-gone" || mode == "--v6extra-host" ||
+             mode == "--v6extra-viewer" || mode == "--second-both")) {
             mapped_link(argv[2], mode);
             rtcCleanup();
             WSACleanup();
@@ -582,7 +597,20 @@ int main(int argc, char** argv) {
         auto both = dual.paths();
         auto local_only = dual;
         local_only.server.clear();
-        check(!local_only.alternate_ipv4().choices, "an alternate IPv4 probe requires STUN");
+        check(!local_only.alternate_ipv4().choices && !local_only.spare_system(),
+              "an alternate IPv4 probe requires STUN");
+        auto synthetic = dual;
+        synthetic.server = "stun.example.com:3478";
+        synthetic.dns = "fake";
+        synthetic.hint.clear();
+        check(!synthetic.alternate_ipv4().advertised() && synthetic.spare_system(),
+              "Fake-IP DNS without a public hint keeps the system pair");
+        synthetic.hint = "8.8.8.8";
+        check(synthetic.spare_system(), "a late public hint keeps the same rotation");
+        for (auto policy : {"system", "eth"}) {
+            synthetic.policy = policy;
+            check(!synthetic.spare_system(), "respect system-only and pinned policies");
+        }
         check(both.size() == 3 && both[0].family() == 4 && both[1].family() == 6 && both[1].stun.empty() &&
                   both[2].family() == 0 && !both[2].stun.empty(),
               "bounded IPv4, IPv6 and system routes");

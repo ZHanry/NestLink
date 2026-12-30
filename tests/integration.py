@@ -113,7 +113,7 @@ async def attach(ws, session, stun_server=HOST + ":28748"):
     await send(ws, "auth", version=VERSION, token=session["token"], publicKey=session["publicKey"])
     hello = await get(ws, "welcome")
     assert hello["id"] == session["id"]
-    assert hello["stunServer"] == stun_server and not hello["stunAddress"]
+    assert hello["stunServer"] == stun_server and not hello["stunAddress"] and not hello["stunAddress6"]
     return await get(ws, "state")
 
 
@@ -293,16 +293,28 @@ async def mappings(host):
 
 def binding():
     import struct
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-        udp.settimeout(2)
-        udp.connect(("127.0.0.1",28748))
-        request=bytes.fromhex("000100002112a442")+os.urandom(12)
-        udp.send(request)
-        result=udp.recv(1024)
-        assert result[:4]==bytes.fromhex("0101000c") and result[4:20]==request[4:]
-        kind,size,family,port,ip=struct.unpack("!HHHHI",result[20:])
-        assert (kind,size,family)==(32,8,1)
-        assert port^0x2112==udp.getsockname()[1] and ip^0x2112a442==0x7f000001
+    for family, host, width, tag in [(socket.AF_INET, "127.0.0.1", 4, 1), (socket.AF_INET6, "::1", 16, 2)]:
+        with socket.socket(family, socket.SOCK_DGRAM) as udp:
+            udp.settimeout(2)
+            udp.connect((host, 28748))
+            # Simulate a UDP proxy sending ICE traffic to the STUN endpoint.
+            # Such checks cannot exhaust the real mapping request budget.
+            for _ in range(16):
+                check = bytes.fromhex("0001000c2112a442") + os.urandom(12)
+                udp.send(check + struct.pack("!HHQ", 0x802a, 8, 1))
+            request = bytes.fromhex("000100002112a442") + os.urandom(12)
+            udp.send(request)
+            for _ in range(17):
+                result = udp.recv(1024)
+                if result[4:20] == request[4:]:
+                    break
+            assert result[:4] == struct.pack("!HH", 0x101, 8 + width) and result[4:20] == request[4:]
+            kind, size, af, port = struct.unpack("!HHHH", result[20:28])
+            assert (kind, size, af) == (32, 4 + width, tag)
+            assert port ^ 0x2112 == udp.getsockname()[1]
+            ip = bytes(b ^ result[4+i] for i, b in enumerate(result[28:]))
+            assert ip == socket.inet_pton(family, host)
+    print("PASS: IPv4 and IPv6 binding, separate budget for misdelivered peer checks")
 
 
 async def check_control_limits(session):

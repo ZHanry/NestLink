@@ -1,5 +1,6 @@
 #include "display.hpp"
 #include "display_topology.hpp"
+#include "inventory.hpp"
 #include <shellscalingapi.h>
 
 namespace nl::win {
@@ -83,7 +84,7 @@ void choices(Output& entry, bool details) {
 }
 } // namespace
 
-std::vector<Output> scan_outputs(bool details, std::span<const Output> previous) {
+std::vector<Output> scan_geometry() {
     // Use the same primary-first order for capture, display selection and input.
     std::vector<Output> result;
     result.reserve(16);
@@ -110,6 +111,11 @@ std::vector<Output> scan_outputs(bool details, std::span<const Output> previous)
             return list.size() < 16;
         },
         reinterpret_cast<LPARAM>(&result));
+    return result;
+}
+
+std::vector<Output> scan_outputs(bool details, std::span<const Output> previous) {
+    auto result = scan_geometry();
     display::SystemCcd ccd;
     display::Config topology;
     if (!ccd.query(display::query_active, topology))

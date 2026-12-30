@@ -253,6 +253,7 @@ void FileWindow::dispose() {
     warning.clear();
     splitting = changing = false;
     dragging = DropState::none;
+    incoming_status.clear();
     window = queue = nullptr;
 }
 
@@ -546,6 +547,12 @@ void FileWindow::controls() {
         enable(base + address, enabled);
         enable(base + table, enabled);
         auto id = side ? download : upload;
+        if (side && !incoming_status.empty()) {
+            enable(id, true);
+            title(GetDlgItem(window, id),
+                  incoming_status == L"待接收" ? L"待接收…" : L"接收中 " + incoming_status);
+            continue;
+        }
         enable(id, p.checked && ready(side) && (!automatic || ready(!side)) && (!side || automatic));
         wstring count = p.checked ? L" (" + std::to_wstring(p.checked) + L")" : L"";
         title(GetDlgItem(window, id), side ? L"← 取回到本机" + count : L"发送到远端" + count + L" →");
@@ -719,11 +726,22 @@ void FileWindow::choose_files() {
     }
 }
 
+void FileWindow::incoming(const wstring& label) {
+    incoming_status = label;
+    if (window) {
+        controls();
+        if (incoming_status == L"待接收")
+            FlashWindow(window, TRUE);
+    }
+}
+
 void FileWindow::command(int id) {
     if (!session || !session->alive())
         return;
     warning.clear();
-    if (id == upload || id == download)
+    if (id == download && !incoming_status.empty() && receive)
+        receive(window);
+    else if (id == upload || id == download)
         transfer(id == download);
     else if (id == choose)
         choose_files();
@@ -827,7 +845,7 @@ bool FileWindow::translate(MSG& msg) {
             return true;
         }
         if (code == VK_ESCAPE) {
-            close();
+            SendMessageW(window, WM_CLOSE, 0, 0);
             return true;
         }
         if (target == queue && code == VK_DELETE) {
@@ -951,9 +969,20 @@ LRESULT FileWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CREATE:
             initialize();
             return 0;
-        case WM_CLOSE:
+        case WM_CLOSE: {
+            auto current = session;
+            if (finish && (!incoming_status.empty() || IsWindowEnabled(GetDlgItem(window, cancel_all))) &&
+                MessageBoxW(window, L"还有文件未传完。结束连接并取消剩余任务？", L"文件传输",
+                            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+                return 0;
+            if (current != session || !window)
+                return 0;
+            auto on_close = finish;
             close();
+            if (on_close)
+                on_close();
             return 0;
+        }
         case WM_DESTROY:
             KillTimer(window, 1);
             drops.reset();

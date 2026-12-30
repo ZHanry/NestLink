@@ -320,7 +320,106 @@ QualityRows Runtime::quality(bool copy) const {
         rows.emplace(rows.begin() + 8, L"控制端 IP", as_host ? other_ip : local_ip);
         rows.emplace(rows.begin() + 9, L"被控端 IP", as_host ? local_ip : other_ip);
     }
+    if (files_only) {
+        std::erase_if(rows, [](const auto& row) {
+            const auto& key = row.first;
+            return key == L"帧往返" || key == L"帧率" || key == L"接收带宽" || key == L"传输画面" ||
+                   key == L"编码 / 解码" || key == L"屏幕采集";
+        });
+    }
     return rows;
+}
+
+void Runtime::record(wstring text) {
+    const auto at = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - log_start).count();
+    auto line = L"+" + std::to_wstring(at) + L" ms  " + text.substr(0, 8192) + L"\r\n";
+    log_size += line.size();
+    timeline.push_back(std::move(line));
+    while (timeline.size() > 256 || log_size > 96 * 1024) {
+        log_size -= timeline.front().size();
+        timeline.pop_front();
+    }
+}
+
+void Runtime::record_error(const string& code) {
+    static const std::set<string> known{"address",
+                                        "credentials",
+                                        "version",
+                                        "unauthorized",
+                                        "server",
+                                        "certificate",
+                                        "dns",
+                                        "connect",
+                                        "websocket",
+                                        "disconnect",
+                                        "limit",
+                                        "transfer",
+                                        "identity",
+                                        "crypto",
+                                        "disabled",
+                                        "busy",
+                                        "denied",
+                                        "timeout",
+                                        "locked",
+                                        "lock_off",
+                                        "lock_service",
+                                        "lock_system",
+                                        "lock_authorization",
+                                        "revoked",
+                                        "expired_call",
+                                        "input",
+                                        "settings_restore",
+                                        "settings_lock",
+                                        "capture",
+                                        "hevc_encoder",
+                                        "hevc_decoder",
+                                        "frame",
+                                        "offline",
+                                        "permission",
+                                        "direct",
+                                        "conflict",
+                                        "signaling",
+                                        "forbidden",
+                                        "save",
+                                        "save_access"};
+    record(L"错误  " + (known.contains(code) ? wide(code) : wstring(L"其他")));
+}
+
+void Runtime::record_path() {
+    static const Labels phases{
+        {"waiting", L"等待对端"},     {"gathering", L"收集候选"}, {"checking", L"检查连通性"},
+        {"channel", L"建立数据通道"}, {"heartbeat", L"验证心跳"}, {"direct", L"直连已建立"},
+        {"retry", L"准备重试"},       {"failed", L"直连失败"},    {"disabled", L"网卡不可用"}};
+    const auto channel = remote.load();
+    if (!channel)
+        return;
+    auto info = channel->diagnostics();
+    auto line =
+        L"协商轮次 " + std::to_wstring(number(info, "round", 0)) + L"  " + label(phases, channel->phase());
+    if (channel->phase() == "direct" || channel->phase() == "retry" || channel->phase() == "failed")
+        for (const auto& [key, value] : quality(true))
+            line += L"\r\n    " + key + L"  " + value;
+    record(std::move(line));
+}
+
+string Runtime::diagnostics_log() const {
+    SYSTEMTIME utc{};
+    GetSystemTime(&utc);
+    wchar_t stamp[32]{};
+    swprintf_s(stamp, L"%04d-%02d-%02dT%02d:%02d:%02dZ", utc.wYear, utc.wMonth, utc.wDay, utc.wHour,
+               utc.wMinute, utc.wSecond);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - log_start);
+    wstring output = L"NestLink " + wide(string(version)) + L"  Windows  " + stamp +
+                     L"\r\n脱敏日志 · 仅本次运行，时间相对程序启动 · 导出时已运行 " +
+                     std::to_wstring(elapsed.count()) + L" ms\r\n";
+    for (const auto& line : timeline)
+        output += line;
+    if (remote.load()) {
+        output += L"\r\n当前连接\r\n";
+        for (const auto& [key, value] : quality(true))
+            output += key + L"  " + value + L"\r\n";
+    }
+    return "\xef\xbb\xbf" + utf8(output);
 }
 
 string Runtime::route_phase() const {

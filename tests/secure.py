@@ -20,7 +20,8 @@ class Channel:
     def __init__(self, identity, me, j):
         key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), bytes.fromhex(j["publicKey"]))
         shared = identity.private.exchange(ec.ECDH(), key)
-        salt = ("call/" + j["sid"] + "/" + j["viewerNonce"] + "/" + j["hostNonce"]).encode()
+        context = "call/files/" if j.get("filesOnly") else "call/"
+        salt = (context + j["sid"] + "/" + j["viewerNonce"] + "/" + j["hostNonce"]).encode()
 
         def derive(sender, recipient):
             info = ("NestLink/1/" + sender + "/" + recipient).encode()

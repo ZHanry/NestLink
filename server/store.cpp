@@ -61,7 +61,7 @@ Store::Store(const string& path, bool initialize) {
         if (initialize) {
             if (app != 0 || format != 0 || !one("SELECT 1 FROM sqlite_schema LIMIT 1").empty())
                 throw std::runtime_error("Initialization requires an empty database");
-        } else if (app != 0x4e4c4e4b || format != 6) {
+        } else if (app != 0x4e4c4e4b || format != 7) {
             throw std::runtime_error("Unrecognized NestLink database. Use a fresh installation.");
         }
         rows("PRAGMA foreign_keys=ON");
@@ -98,7 +98,8 @@ Store::Store(const string& path, bool initialize) {
         CREATE TABLE access_log(
           sid TEXT PRIMARY KEY, host_user TEXT NOT NULL, viewer_user TEXT NOT NULL,
           host TEXT NOT NULL, viewer TEXT NOT NULL, host_name TEXT NOT NULL, viewer_name TEXT NOT NULL,
-          web INTEGER NOT NULL, temporary INTEGER NOT NULL, requested INTEGER NOT NULL, accepted INTEGER,
+          web INTEGER NOT NULL, temporary INTEGER NOT NULL, files_only INTEGER NOT NULL DEFAULT 0,
+          requested INTEGER NOT NULL, accepted INTEGER,
           ended INTEGER, control INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT 'pending');
         CREATE INDEX access_host ON access_log(host_user,requested DESC);
         CREATE INDEX access_viewer ON access_log(viewer_user,requested DESC);
@@ -108,7 +109,7 @@ Store::Store(const string& path, bool initialize) {
           source TEXT NOT NULL CHECK(protocol != 'https' OR source=''),
           revision TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
         PRAGMA application_id=0x4e4c4e4b;
-        PRAGMA user_version=6;
+        PRAGMA user_version=7;
         COMMIT;
     )sql",
                                        nullptr, nullptr, nullptr) != SQLITE_OK)

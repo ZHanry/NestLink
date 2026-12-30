@@ -332,3 +332,30 @@ dialog a { display: inline-block; color: var(--accent); font-weight: 600 }
 @media (prefers-reduced-motion: no-preference) {
   #ball:not(:active) { transition: transform .16s, opacity .16s }
 }
+
+html:has(#file-session:not([hidden])) { overflow: hidden }
+#file-session { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; overflow: auto; padding: 20px; background: #1a163c59; outline: none }
+.file-card { width: min(520px, 100%); padding: 30px; background: white; border-radius: 18px; box-shadow: 0 30px 80px #1a163c20 }
+.file-head { display: flex; align-items: center; gap: 14px }
+.file-head .detail { flex: 1; min-width: 0 }
+.file-head .badge { width: 48px; height: 48px; border-radius: 13px; background: var(--lavender); color: var(--accent); font-size: 18px }
+#file-state { margin-top: 22px }
+#file-item { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--stroke); border-radius: 12px; background: var(--bg) }
+#file-name { display: block; overflow-wrap: anywhere }
+#file-progress { width: 100%; height: 6px; margin-top: 12px; accent-color: var(--accent) }
+#file-result { overflow-wrap: anywhere }
+#file-result:empty { display: none }
+.file-card .actions { justify-content: flex-end; margin: 24px 0 18px }
+@media (max-width: 500px) {
+  #file-session { place-items: stretch; padding: 0; background: white }
+  .file-card { display: flex; flex-direction: column; width: 100%; min-height: 100%; padding: 20px 18px; border-radius: 0; box-shadow: none }
+  .file-card .actions { width: 100%; margin-top: auto; padding-top: 24px }
+  .file-card .actions button { flex: 1 1 40%; min-height: 46px }
+}
+@media (max-width: 440px) {
+  .device .actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr 44px }
+  .device .actions button { min-height: 44px; padding: 8px 4px }
+}
+.quality-actions { flex-wrap: wrap }
+.file-head h2 { font-size: 20px }
+#file-peer { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }

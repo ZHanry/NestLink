@@ -100,7 +100,7 @@ void Hub::suspend(Peer& p) {
     auto c = p.call;
     if (!c)
         return;
-    if (!c->live) {
+    if (!c->live || c->files_only) {
         end(c, "disconnect");
         return;
     }
@@ -134,6 +134,7 @@ void Hub::start(Call& c) {
                 {"hostNonce", c.host_nonce},
                 {"viewerNonce", c.viewer_nonce},
                 {"control", c.control},
+                {"filesOnly", c.files_only},
                 {"temporary", c.temporary}};
     // The host installs its keys first. The viewer initiates the encrypted proof of possession.
     for (auto p : {host, viewer}) {
@@ -153,7 +154,7 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
     if (op == "history") {
         auto before = std::to_string(std::max(0, number(j, "before", 0)));
         auto history = db.rows(R"(SELECT rowid AS cursor,host_user,viewer_user,host,viewer,host_name,
-            viewer_name,web,temporary,requested,accepted,ended,control,reason FROM access_log
+            viewer_name,web,temporary,files_only,requested,accepted,ended,control,reason FROM access_log
             WHERE (host_user=? OR viewer_user=?) AND (?='0' OR rowid<?)
             ORDER BY rowid DESC LIMIT 40)",
                                {d.user, d.user, before, before});
@@ -178,6 +179,8 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
             std::clog << "NestLink console desktop=" << (p.desktop.empty() ? "unknown" : p.desktop)
                       << " status=" << p.lock_state << std::endl;
         }
+        if (p.locked && p.call && p.call->files_only)
+            end(p.call, "locked");
         if (!p.allow) {
             p.assistance.clear();
             if (p.call && p.call->host == d.id)
@@ -197,6 +200,8 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
     if (op == "ask") {
         auto id = str(j, "id"), code = str(j, "code");
         bool temporary = !code.empty();
+        const bool files_only = flag(j, "filesOnly");
+        require(!files_only || (!temporary && !p.locked), "forbidden");
         require(!p.call, "busy");
         require(hex_id(str(j, "nonce"), 32), "identity");
         Peer* host = nullptr;
@@ -217,7 +222,7 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         require(host->allow, "disabled");
         require(!host->call, "busy");
         if (host->locked) {
-            require(!temporary, "locked");
+            require(!temporary && !files_only, "locked");
             require(host->desktop != "offline", "offline");
             require(host->desktop == "locked" && host->lock_state != "system", "lock_system");
             require(host->lock_state != "service", "lock_service");
@@ -235,11 +240,12 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         c->viewer_key = d.public_key;
         c->viewer_nonce = str(j, "nonce");
         c->temporary = temporary;
+        c->files_only = files_only;
         c->deadline = now() + 35;
         db.rows(R"(INSERT INTO access_log(sid,host_user,viewer_user,host,viewer,host_name,viewer_name,web,
-                 temporary,requested) VALUES(?,?,?,?,?,?,?,?,?,?))",
+                 temporary,files_only,requested) VALUES(?,?,?,?,?,?,?,?,?,?,?))",
                 {c->sid, target.user, d.user, target.id, d.id, target.name, d.name, d.web ? "1" : "0",
-                 temporary ? "1" : "0", std::to_string(now())});
+                 temporary ? "1" : "0", files_only ? "1" : "0", std::to_string(now())});
         if (temporary) {
             host->assistance.clear();
             host->tell({{"op", "assist"}, {"code", ""}, {"expires", 0}});
@@ -251,6 +257,7 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
                     {"id", d.id},
                     {"user", d.user},
                     {"web", d.web},
+                    {"filesOnly", files_only},
                     {"temporary", temporary},
                     {"publicKey", d.public_key},
                     {"nonce", c->viewer_nonce}});
@@ -260,6 +267,7 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
                 {"name", target.name},
                 {"user", target.user},
                 {"publicKey", target.public_key},
+                {"filesOnly", files_only},
                 {"temporary", temporary}});
         refresh(target.user);
         if (d.user != target.user)
@@ -288,15 +296,16 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         end(c, media ? reason : "closed");
     } else if (op == "answer") {
         require(c->host == d.id && !c->live, "forbidden");
-        if (!flag(j, "accept") || !p.allow || c->deadline <= now())
+        if (!flag(j, "accept") || !p.allow || c->deadline <= now() ||
+            c->files_only != flag(j, "filesOnly") || (c->files_only && p.locked))
             end(c, "denied");
         else {
-            c->control = flag(j, "control");
+            c->control = !c->files_only && flag(j, "control");
             c->host_nonce = str(j, "nonce");
             start(*c);
         }
     } else if (op == "permission") {
-        require(c->live && c->host == d.id, "forbidden");
+        require(c->live && !c->files_only && c->host == d.id, "forbidden");
         update_control();
     } else if (op == "resume") {
         if (!c->live || !c->suspended)

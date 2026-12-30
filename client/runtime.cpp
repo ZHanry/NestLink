@@ -12,8 +12,16 @@ void Runtime::init(HWND owner, std::shared_ptr<ClipboardPort> port, wstring down
         });
     window = owner;
     profile = Profile::load();
+    record(administrator ? L"启动 · 管理员模式" : L"启动 · 普通模式");
     if (signed_in())
         connect();
+}
+
+// Called with queue_lock held. A nested Win32 message loop must be able
+// to drain the remaining work even while the current callback is still open.
+void Runtime::signal_mailbox() {
+    if (window && !dispatch_posted && !mailbox.empty())
+        dispatch_posted = PostMessageW(window, dispatch_message, 0, 0) != FALSE;
 }
 
 bool Runtime::post(std::function<void()> fn, size_t weight) {
@@ -22,27 +30,32 @@ bool Runtime::post(std::function<void()> fn, size_t weight) {
         return false;
     if (weight && (mailbox.size() >= link_queue_count || pending_bytes + weight > 16 * 1024 * 1024))
         return false;
-    bool wake = mailbox.empty();
+    mailbox.emplace_back(std::move(fn), weight);
     pending_bytes += weight;
-    mailbox.push_back(std::move(fn));
-    if (wake && window)
-        PostMessageW(window, dispatch_message, 0, 0);
+    signal_mailbox();
     return true;
 }
 
 void Runtime::dispatch() {
-    std::deque<std::function<void()>> work;
-    {
-        std::lock_guard lock(queue_lock);
-        work.swap(mailbox);
-        pending_bytes = 0;
-    }
-    for (auto& fn : work)
+    // A callback can enter a modal Win32 loop. Keep the unprocessed tail
+    // in the same FIFO so a nested dispatch cannot overtake a revoke.
+    std::unique_lock lock(queue_lock);
+    dispatch_posted = false;
+    for (auto left = mailbox.size(); left && !mailbox.empty(); --left) {
+        auto [fn, weight] = std::move(mailbox.front());
+        mailbox.pop_front();
+        pending_bytes -= weight;
+        signal_mailbox();
+        lock.unlock();
         if (!quitting)
             fn();
+        fn = {};
+        lock.lock();
+    }
 }
 
 void Runtime::error(const string& code) {
+    record_error(code);
     notify({{"op", "error"}, {"code", code}});
 }
 
@@ -51,14 +64,14 @@ void Runtime::persist() {
         error("save");
 }
 
-void Runtime::sign_in(string url, string user, string password, bool remember) {
+void Runtime::sign_in(string url, string user, string password) {
     if (status != Status::signed_out)
         return;
     auto ticket = ++generation;
     status = Status::signing_in;
     problem.clear();
-    tasks.start([this, ticket, url = std::move(url), user = std::move(user), password = std::move(password),
-                 remember]() mutable {
+    tasks.start([this, ticket, url = std::move(url), user = std::move(user),
+                 password = std::move(password)]() mutable {
         Profile next;
         string failure;
         try {
@@ -67,7 +80,6 @@ void Runtime::sign_in(string url, string user, string password, bool remember) {
             auto r = login(ep, next, password, machine_name());
             next.bind(str(r, "id"));
             next.token = str(r, "token");
-            next.remember = remember;
         } catch (const std::exception& e) {
             failure = e.what();
         }
@@ -130,18 +142,21 @@ void Runtime::connect() {
                         return;
                     }
                     if (m.binary && signal_packet(m.data) && m.data.starts_with('R')) {
-                        auto weight = m.data.size();
-                        if (auto channel = remote.load())
-                            channel->receive(string_view(m.data).substr(1 + sid_size));
-                        else
-                            check(post(
-                                      [this, ticket, data = std::move(m.data)] {
-                                          if (generation == ticket && data.compare(1, sid_size, sid) == 0)
-                                              if (auto channel = remote.load())
-                                                  channel->receive(string_view(data).substr(1 + sid_size));
-                                      },
-                                      weight),
-                                  "disconnect");
+                        // Keep proof and later ICE messages ordered with start, end and
+                        // resume. Switching queues while start is pending can reorder them.
+                        const auto weight = m.data.size();
+                        check(post(
+                                  [this, ticket, data = std::move(m.data)] {
+                                      if (generation != ticket || data.compare(1, sid_size, sid) != 0)
+                                          return;
+                                      if (auto channel = remote.load()) {
+                                          channel->receive(string_view(data).substr(1 + sid_size));
+                                          if (wake)
+                                              wake();
+                                      }
+                                  },
+                                  weight),
+                              "disconnect");
                     } else if (!m.binary) {
                         auto j = parse(m.data, max_snapshot);
                         check(!j.empty(), "server");
@@ -167,6 +182,8 @@ void Runtime::connect() {
 }
 
 void Runtime::disconnected(const string& code) {
+    record(L"信令连接中断");
+    record_error(code);
     ++generation;
     problem = code;
     if (code == "unauthorized" || code == "version" || code == "identity") {
@@ -207,8 +224,20 @@ void Runtime::reconnect() {
 }
 
 unsigned Runtime::tick() {
+    // Retry a post rejected by a full Win32 queue. Run callbacks on their
+    // own dispatch message, outside the one-shot timer's Turn.
+    {
+        std::lock_guard guard(queue_lock);
+        signal_mailbox();
+    }
     tasks.collect();
     auto now = Clock::now();
+    if (remote.load() && last_tick != Clock::time_point{} && now - last_tick > 1200ms)
+        record(L"主线程调度间隔 " +
+               std::to_wstring(
+                   std::chrono::duration_cast<std::chrono::milliseconds>(now - last_tick).count()) +
+               L" ms");
+    last_tick = now;
     if (recovery_due != Clock::time_point{} && now >= recovery_due) {
         recovery_due = {};
         if (!settings_guard && !pending_settings().is_null()) {
@@ -250,6 +279,8 @@ unsigned Runtime::tick() {
     }
     if (auto channel = remote.load(); channel && verified)
         interval = std::min(interval, channel->poll_ms());
+    if (settings_retry != Clock::time_point{})
+        interval = std::min(interval, 250u);
     return interval;
 }
 
@@ -287,7 +318,7 @@ void Runtime::shutdown() {
     if (quitting.exchange(true))
         return;
     if (link)
-        link->stop(!profile.remember);
+        link->stop();
     release();
     tasks.finish();
 }

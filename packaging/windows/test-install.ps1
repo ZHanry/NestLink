@@ -8,9 +8,8 @@ $root = "$env:ProgramFiles\NestLink"
 if (Test-Path -LiteralPath $root) { throw 'Existing installation' }
 $version = (Get-Content -LiteralPath "$PSScriptRoot\..\..\VERSION" -Raw).Trim()
 $hosted = $env:NESTLINK_RUNNER -eq 'github-hosted' -and $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
-function Invoke-NestLinkInstaller([string]$Path, [switch]$ExpectRejection, [switch]$WithDisplay) {
+function Invoke-NestLinkInstaller([string]$Path, [switch]$ExpectRejection) {
     $options = @('/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES','/SP-')
-    if ($WithDisplay -and $hosted) { $options += '/TASKS="desktopicon,superscreen"' }
     $job = Start-Process -FilePath $Path -ArgumentList $options -PassThru -WindowStyle Hidden -Wait
     # Inno Setup returns 7 when PrepareToInstall stops an unattended installation.
     $expected = if ($ExpectRejection) { 7 } else { 0 }
@@ -55,10 +54,11 @@ $tests = Join-Path $Build 'client\Release'
 try {
     Invoke-NestLinkInstaller $Installer
     $first = Test-NestLinkService
-    if ((Test-Path -LiteralPath "$root\display") -or (Test-Path -LiteralPath 'HKLM:\SOFTWARE\NestLink\SuperScreen')) {
-        throw 'Default installation enabled the optional display driver'
+    if (!(Test-Path -LiteralPath "$root\display\usbmmIdd.inf") -or
+        !(Test-Path -LiteralPath 'HKLM:\SOFTWARE\NestLink\SuperScreen')) {
+        throw 'Default installation did not configure Super Screen on this clean runner'
     }
-    Invoke-NestLinkInstaller $Installer -WithDisplay:$hosted
+    Invoke-NestLinkInstaller $Installer
     $second = Test-NestLinkService
     if ($first -eq $second) { throw 'Old console service was not stopped' }
     foreach ($attempt in 1..3) {
@@ -80,11 +80,9 @@ try {
     Write-Output 'PASS: installed local service, reinstall, restart, session 0 isolation, unrelated client denied'
     if ((Get-Item "$root\NestLink.exe").VersionInfo.ProductVersion -ne $version) { throw 'Installed version mismatch' }
     $files = @('NestLink.exe','wintun.dll','datachannel.dll',
+        'display\usbmmIdd.inf','display\usbmmidd.cat','display\x64\usbmmIdd.dll',
         'licenses\Amyuni.txt','licenses\Wintun.txt','licenses\json.txt','licenses\NestLink.txt','licenses\libdatachannel.txt',
         'licenses\libjuice.txt','licenses\plog.txt','licenses\usrsctp.txt','licenses\MbedTLS.txt','licenses\Sources.txt')
-    if ($hosted) {
-        $files += @('display\usbmmIdd.inf','display\usbmmidd.cat','display\x64\usbmmIdd.dll')
-    }
     foreach ($name in $files) {
         if ((Get-FileHash -LiteralPath "$root\$name").Hash -ne (Get-FileHash -LiteralPath "$Build\payload\$name").Hash) { throw "Installed file mismatch: $name" }
     }
@@ -149,8 +147,8 @@ public static class NestLinkWindowCheck {
     if (Test-Path -LiteralPath "$root\unins000.exe") { Invoke-NestLinkInstaller "$root\unins000.exe" }
 }
 if (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue) { throw 'Service left after uninstall' }
-if ($hosted -and ((Test-Path -LiteralPath 'HKLM:\SOFTWARE\NestLink\SuperScreen') -or
-        (Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display'" | Where-Object DeviceID -EQ 'ROOT\NESTLINKSUPER\0000'))) {
+if ((Test-Path -LiteralPath 'HKLM:\SOFTWARE\NestLink\SuperScreen') -or
+        (Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display'" | Where-Object DeviceID -EQ 'ROOT\NESTLINKSUPER\0000')) {
     throw 'NestLink virtual display was not uninstalled'
 }
 foreach ($name in $files) {

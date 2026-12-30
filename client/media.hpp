@@ -1,6 +1,7 @@
 #pragma once
 #include "connection.hpp"
 #include "display.hpp"
+#include "inventory.hpp"
 #include "pointer.hpp"
 #include "channel.hpp"
 #include "video.hpp"
@@ -51,7 +52,7 @@ class Host {
     const bool pointer_shapes_enabled;
     std::mutex mutex;
     std::condition_variable changed;
-    bool stopped{}, refresh{}, repair_pending{};
+    bool stopped{}, refresh{}, repair_pending{}, announcing{};
     int serial{}, acknowledged{};
     Clock::time_point request_after{}, received_at{};
     std::atomic<bool> input_pending{};
@@ -59,6 +60,8 @@ class Host {
     std::vector<Output> catalog;
     int revision{}, display_first{};
     bool display_dirty{true}, configuring{}, shaded{};
+    int desktop_choice{}; // Monitor to return to after sign-in.
+    bool catalog_known{}; // Settings need a freshly identified monitor.
 
     std::shared_ptr<ConsoleView> source;
     std::atomic<int> selected{};
@@ -100,6 +103,13 @@ public:
 
     void keyframe();
     int switch_source(bool pause, const std::shared_ptr<ConsoleView>& view, bool local_pointer);
+
+    // Publish the grant on the ordered channel before its first keyframe.
+    void announced() {
+        std::lock_guard lock(mutex);
+        announcing = false;
+        changed.notify_one();
+    }
     bool select(int index, int generation);
 
     bool unavailable() const { return capture_lost; }
@@ -108,7 +118,7 @@ public:
 
     std::optional<Output> selected_output(int index, int generation) {
         std::lock_guard lock(mutex);
-        if (configuring || display_dirty || selected != index || revision != generation ||
+        if (configuring || display_dirty || !catalog_known || selected != index || revision != generation ||
             index < 0 || index >= int(catalog.size()) || IsRectEmpty(&active))
             return {};
         return catalog[index];

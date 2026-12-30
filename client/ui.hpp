@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime.hpp"
+#include "pulse.hpp"
 #include "viewer.hpp"
 #include "file_window.hpp"
 #include <commctrl.h>
@@ -12,6 +13,7 @@ inline wstring build_label() {
 constexpr wchar_t window_class[] = L"NestLink.Desktop";
 constexpr UINT bring_message = WM_APP + 21;
 constexpr UINT tray_message = WM_APP + 22;
+constexpr UINT tick_message = WM_APP + 24;
 enum class Page { remote, tunnels, networks };
 enum class Modal {
     none,
@@ -41,6 +43,7 @@ struct Hit {
 class Window {
     friend struct ScreenTest;
     HWND window{}, strip{}, visitor{};
+    Pulse pulse;
     unsigned timer_ms{500};
     bool show_diagnostics{};
     int visitor_down{}, history_offset{};
@@ -91,7 +94,7 @@ class Window {
     std::vector<Hit> hits;
     std::vector<string> tab_order;
     float width{}, height{}, scale = 1, sidebar = 204, scroll{}, max_scroll{}, clip_start{}, clip_end{};
-    bool clipped{}, remember{}, show_password{}, testing{}, exiting{}, tracking{}, tray_present{};
+    bool clipped{}, show_password{}, testing{}, exiting{}, tracking{}, tray_present{};
     string share_protocol = "https";
     std::vector<Interface> cards;
     string ice_policy;
@@ -147,6 +150,9 @@ class Window {
     void tray_menu();
     void event(const Json& j);
     void command(const string& key);
+    void export_log(HWND owner = nullptr);
+    bool exporting{};
+    void share(HWND owner);
     void primary();
     void cancel();
     void notice(wstring msg, bool error = false);

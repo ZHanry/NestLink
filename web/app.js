@@ -2,6 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const icons = {
+  file: "M6 2H14L20 8V22H6ZM14 2V8H20M13 18V12M10 15L13 12L16 15",
   monitor: "M4 3H20Q22 3 22 5V15Q22 17 20 17H4Q2 17 2 15V5Q2 3 4 3ZM12 17V21M7 21H17",
   shield: "M12 2L21 6V12C21 16 16 20 12 22C8 20 3 16 3 12V6ZM8 12L11 15L16 9",
   chevron: "M6 9L12 15L18 9",
@@ -72,6 +73,17 @@ const message = (code) => errors[code] || "操作未完成，请检查网络后�
 let token = "", version = "", state, socket, ready = false, retry = 0, retryTimer, heartbeat, last;
 let page = "devices", session = "", waiting = false, toastTimer, modalCancel;
 $("origin").textContent = location.host;
+const fileEndings = {
+  closed: "文件传输已结束。",
+  locked: "被控电脑已锁屏或离开桌面，文件传输已结束。解锁后可重新发起。"
+};
+function endedMessage(reason) {
+  if (filesOnly && reason === "closed" && (!channel?.direct || exchange || downloadUrl))
+    return "文件连接已中断或未建立。未完成的文件需重新发送，可导出上次日志。";
+  if (filesOnly && Object.hasOwn(fileEndings, reason)) return fileEndings[reason];
+  return reason === "closed" ? "远控已结束" : message(reason);
+}
+
 function toast(text) {
   clearTimeout(toastTimer);
   $("toast").textContent = text;
@@ -124,6 +136,7 @@ function signOut(reason = "") {
   clearTimeout(retryTimer);
   clearInterval(heartbeat);
   closeViewer();
+  dropReport();
   hideModal();
   send("logout");
   const old = socket;
@@ -162,6 +175,7 @@ function connect() {
         stun = typeof j.stunServer === "string" && /^[a-z0-9.-]{1,253}:[1-9]\d{0,4}$/.test(j.stunServer)
           && Number(j.stunServer.split(":")[1]) <= 65535 ? "stun:" + j.stunServer : "";
         stunHint = stunAddress(j.stunAddress, stun);
+        stun6 = stunAddress6(j.stunAddress6, stun);
         if (session && recovering && session !== j.resume) {
           closeViewer();
           toast("上一次远控已经结束。如需继续，请重新连接。");
@@ -175,9 +189,12 @@ function connect() {
         break;
       case "stun":
         stunHint = stunAddress(j.stunAddress, stun);
+        stun6 = stunAddress6(j.stunAddress6, stun);
         if (channel && !channel.unsupported) {
+          const gained = (stunHint && channel.stunHint !== stunHint) || (stun6 && channel.stun6 !== stun6);
           channel.stunHint = stunHint;
-          if (stunHint && ["retry", "failed"].includes(channel.stage)) channel.retry();
+          channel.stun6 = stun6;
+          if (gained && ["retry", "failed"].includes(channel.stage)) channel.retry();
         }
         break;
       case "state":
@@ -192,15 +209,17 @@ function connect() {
       case "history": showHistory(j.entries); break;
       case "ended":
         if (session === j.sid) {
-          closeViewer();
-          toast(j.reason === "closed" ? "远控已结束" : message(j.reason));
+          const text = endedMessage(j.reason);
+          closeViewer(j.reason);
+          toast(text);
         }
         break;
       case "error":
         if (j.action === "auth") signOut(j.code === "version" ? message("version") : "登录已失效，请重新登录。");
         else {
-          if (["ask","resume"].includes(j.action)) closeViewer();
-          toast(message(j.code));
+          const text = endedMessage(j.code);
+          if (["ask","resume"].includes(j.action)) closeViewer(j.code);
+          toast(text);
         }
         break;
     }
@@ -283,6 +302,7 @@ function render() {
   const list = page === "devices" ? [...state.devices].sort((a, b) => Number(b.online) - Number(a.online)) : state[page];
   $("remote-actions").hidden = page !== "devices";
   $("remote-actions").querySelectorAll("button").forEach(b => { b.disabled = !ready; });
+  $("failure-export").disabled = false;
   $("username").textContent = state.user;
   $("online").textContent = ready ? "已连接" : "正在重连";
   $("online").classList.toggle("off", !ready);
@@ -307,9 +327,12 @@ function render() {
           d.lockState === "service" ? "锁屏服务准备中" : d.lockState === "system" ? "等待本机确认" :
           d.lockState === "authorization" ? "当前 Windows 会话未授权" : "已锁屏，等待本机解锁";
       const { item, actions } = row(icon, d.name, status, online);
+      item.classList.add("device");
+      const files = button("文件传输", () => ask(d, true));
+      files.disabled = !online || !d.allow || d.busy || d.locked;
       const start = button("连接", () => ask(d), "primary");
       start.disabled = !online || !d.allow || d.busy || (d.locked && (d.desktop !== "locked" || d.lockState !== "ready"));
-      actions.append(start, remove("移除设备", d.name + " 将退出登录，远控授权、分享配置和虚拟地址也会移除。", "revoke", { id: d.id }));
+      actions.append(files, start, remove("移除设备", d.name + " 将退出登录，远控授权、分享配置和虚拟地址也会移除。", "revoke", { id: d.id }));
       result.append(item);
     } else if (page === "tunnels") {
       result.append(renderShare(d));

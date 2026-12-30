@@ -38,8 +38,9 @@ struct Server {
     size_t connections{}, in_auth{};
     explicit Server(const Json& config);
     awaitable<void> listen();
-    awaitable<void> binding();
-    awaitable<void> resolve_stun();
+    bool stun6_ready{};
+    awaitable<void> binding(bool v6);
+    awaitable<void> resolve_stun(bool v6);
     awaitable<void> maintenance();
     awaitable<void> accept(Stream client);
     awaitable<Json> account_api(string path, Json body, string token);

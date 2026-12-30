@@ -18,11 +18,14 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                          bool copy, bool as_host);
 
 class Runtime {
+    friend struct MailboxTest;
     HWND window{};
     Tasks tasks;
     std::mutex queue_lock;
-    std::deque<std::function<void()>> mailbox;
+    std::deque<std::pair<std::function<void()>, size_t>> mailbox;
     size_t pending_bytes{};
+    bool dispatch_posted{};
+    void signal_mailbox();
     std::atomic<bool> quitting{};
     std::shared_ptr<Link> link;
     std::shared_ptr<Host> host;
@@ -31,6 +34,9 @@ class Runtime {
     int settings_sequence{}, confirm_after{-1};
     Clock::time_point next_change{}, settings_timeout{}, recovery_due{Clock::now() + 30s};
     bool setting_hold{};
+    std::future<bool> driver_probe;
+    std::optional<bool> driver_present;
+    Clock::time_point settings_retry{};
     void stop_settings(bool revoke);
     void publish_settings();
     void confirm_display();
@@ -45,6 +51,14 @@ class Runtime {
     string manual_file;
     uint64_t file_epoch{};
     bool file_ready{}, peer_folders{}, peer_admin{};
+    string folder_grant;
+
+    const string& file_grant() const { return files_only ? folder_grant : input_grant; }
+
+    void file_command(const Json& j);
+    void send_hello();
+    Clock::time_point hello_retry{};
+    unsigned hello_count{};
     Clock::time_point files_opened{};
     bool host_folders() const;
     void stop_files(bool reset = true);
@@ -92,7 +106,7 @@ class Runtime {
     void play_video(const std::shared_ptr<Playback>& video, uint64_t epoch);
     std::atomic<uint64_t> media_epoch{}, path_epoch{};
     bool as_host{}, verified{}, resumed{};
-    int direct_round{};
+    int direct_round{}, rights_first{};
     string local_desktop, last_phase;
 
     bool blocked() const { return !local_desktop.empty(); }
@@ -151,6 +165,14 @@ class Runtime {
     void published(const Json& result);
     void check_share(const Json& request);
 
+    // UI thread only. No raw server events, untrusted strings or identifiers.
+    std::deque<wstring> timeline;
+    size_t log_size{};
+    Clock::time_point log_start{Clock::now()}, last_tick{};
+    bool saw_frame{};
+    void record(wstring text);
+    void record_path();
+    void record_error(const string& code);
     bool post(std::function<void()> fn, size_t weight = 0);
     void persist();
     void connect();
@@ -172,7 +194,7 @@ public:
     CallState call = CallState::idle;
     Json state;
     string sid, peer, problem, lock_reason;
-    bool web_peer{}, temporary{}, controlling{}, locked{};
+    bool web_peer{}, temporary{}, controlling{}, locked{}, files_only{};
     string peer_id, peer_key, peer_user, assist_code, desktop;
     int screen{}, screen_count{1};
     DisplayList displays;
@@ -185,6 +207,7 @@ public:
     bool direct() const { return direct_round != 0; }
 
     QualityRows quality(bool copy = false) const;
+    string diagnostics_log() const;
     wstring route_label() const;
     string route_phase() const;
 
@@ -210,7 +233,6 @@ public:
 
     bool fake_stun() const { return ice.dns == "fake"; }
 
-    void set_downloads(bool enabled);
     string file_ticket() const;
     std::shared_ptr<FileSession> open_files();
     wstring file_hint() const;
@@ -224,8 +246,13 @@ public:
     void set_clipboard(bool enabled);
     bool sharing_clipboard() const { return sync && sync->alive(); }
     void clipboard_changed();
-    void share_menu(HWND owner);
+    void share_menu(HWND owner, wstring* queue = nullptr);
+    bool sends_directly() const;
     wstring transfer_label() const;
+
+    wstring incoming_file_label() const {
+        return files_only && transfer && transfer->incoming ? transfer_label() : L"";
+    }
 
     void suspend();
     void select_screen(int index);
@@ -235,6 +262,7 @@ public:
     int joining{}, network{};
     string address;
     bool publishing{};
+    std::function<void()> wake;
     std::function<void(const Json&)> notify;
     std::function<void(Picture&&)> frame;
 
@@ -246,10 +274,10 @@ public:
     void shutdown();
     void dispatch();
     unsigned tick();
-    void sign_in(string url, string user, string password, bool remember);
+    void sign_in(string url, string user, string password);
     void sign_out();
     void reconnect();
-    void ask(const string& id, const string& code = {});
+    void ask(const string& id, const string& code = {}, bool only = false);
     void answer(bool allow, bool operate = true);
     void end(const string& reason = {});
     void allow(bool enabled);

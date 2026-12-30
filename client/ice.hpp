@@ -56,6 +56,7 @@ struct IceOptions {
     bool smart{};
     std::vector<IcePath> paths(unsigned rotation = 0, int peer_family = 0) const;
     AlternatePair alternate_ipv4() const;
+    bool spare_system() const;
     bool on_lan(const string& local, const string& remote) const;
     string interface_kind(const string& address) const;
     unsigned route_index() const;

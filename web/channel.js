@@ -44,6 +44,25 @@ function stunAddress(value, endpoint) {
   return "stun:" + value + endpoint.slice(endpoint.lastIndexOf(":"));
 }
 
+// An optional AAAA hint is only an additional STUN target. All media
+// and file traffic still uses the selected peer-to-peer connection.
+function stunAddress6(value, endpoint) {
+  if (typeof value !== "string" || value.length > 39 || !/^[0-9a-f:]+$/i.test(value) ||
+      !/^stun:[a-z0-9.-]+:[1-9]\d{0,4}$/.test(endpoint) || /^stun:[0-9.]+:/.test(endpoint)) return "";
+  let ip;
+  try { ip = new URL("https://[" + value + "]/").hostname.slice(1, -1); } catch { return ""; }
+  if (!/^[23][0-9a-f]{3}:/.test(ip) || /^(2001:(db8|0)?:|2002:|3fff:[0-9a-f]{0,3}:)/.test(ip)) return "";
+  return "stun:[" + ip + "]" + endpoint.slice(endpoint.lastIndexOf(":"));
+}
+
+function directPeer(primary, extra) {
+  if (primary && extra) {
+    try { return new RTCPeerConnection({iceServers: [{urls: [primary, extra]}]}); }
+    catch { /* Some browsers reject bracketed STUN addresses. Keep the primary. */ }
+  }
+  return new RTCPeerConnection({iceServers: primary ? [{urls: primary}] : []});
+}
+
 // Only literal, selected unicast addresses may appear in the live panel.
 // Drop masked mDNS names, ports and proxy-generated addresses. Never use
 // these strings to connect, resolve DNS or build a diagnostic report.
@@ -86,21 +105,23 @@ class SecureChannel {
     this.direct = this.closed = false;
   }
 
-  async start(identity, me, j, stun, hint = "") {
+  async start(identity, me, j, stun, hint = "", hint6 = "") {
     if (!/^04[a-f0-9]{128}$/.test(j.publicKey) || !/^[a-f0-9]{32}$/.test(j.hostNonce))
       throw new Error("identity");
     const raw = Uint8Array.from(j.publicKey.match(/../g), value => parseInt(value, 16));
     const peer = await crypto.subtle.importKey("raw", raw, {name: "ECDH", namedCurve: "P-256"}, false, []);
     const secret = await crypto.subtle.deriveBits({name: "ECDH", public: peer}, identity.privateKey, 256);
     const material = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
-    const salt = utf.encode("call/" + j.sid + "/" + j.viewerNonce + "/" + j.hostNonce);
+    const salt = utf.encode((j.filesOnly ? "call/files/" : "call/") + j.sid + "/" + j.viewerNonce + "/" + j.hostNonce);
     const key = (from, to, operation) => crypto.subtle.deriveKey({
       name: "HKDF", hash: "SHA-256", salt, info: utf.encode("NestLink/1/" + from + "/" + to)
     }, material, {name: "AES-GCM", length: 256}, false, [operation]);
     [this.tx, this.rx] = await Promise.all([key(me, j.id, "encrypt"), key(j.id, me, "decrypt")]);
     if (this.closed) return;
+    this.filesOnly = j.filesOnly === true;
     this.stun = stun;
     this.stunHint = hint;
+    this.stun6 = hint6;
     this.retired = 0;
     this.signal({op: "ready"});
     this.unsupported = !window.RTCPeerConnection;
@@ -287,8 +308,16 @@ class SecureChannel {
     this.reason = "";
     this.lastStage = "";
     this.update("direct");
-    this.tell({kind: "hello", pointerShapes: true, fps: this.targetFps, mbps: this.mbps, peerIp: route.remoteIp || ""});
+    this.helloAttempts = 0;
+    this.sendHello();
     route.stats();
+  }
+
+  sendHello() {
+    this.tell(this.filesOnly ? {kind: "hello", filesOnly: true}
+      : {kind: "hello", pointerShapes: true, fps: this.targetFps, mbps: this.mbps, peerIp: this.active.remoteIp || ""});
+    this.helloAttempts++;
+    this.helloDue = performance.now() + (this.helloAttempts === 1 ? 1000 : 3000);
   }
 
   retry() {
@@ -320,7 +349,13 @@ class SecureChannel {
     if (this.direct) {
       // The native offerer can wait 6 s for an echo before the next tick.
       if (now - this.active.last > 7500) this.interrupt("heartbeat");
-      else this.active.stats();
+      else {
+        this.active.stats();
+        if (this.helloAttempts && now >= this.helloDue) {
+          if (this.helloAttempts < 4) this.sendHello();
+          else this.interrupt("heartbeat");
+        }
+      }
     } else if (this.routes.size && now - this.started > Math.max(15000,
         Math.min(25000, 15000 + (Number(this.info.rtt) || 0) * 4)) &&
         (now - this.lastCandidate > 5000 || now - this.started > 26000)) {
@@ -395,8 +430,8 @@ class DirectRoute {
     this.lastReport = this.receipts = this.reported = this.unreported = 0;
     this.local4 = this.local6 = this.remote4 = this.remote6 = this.global6 = 0;
     const urls = owner.stunHint || owner.stun;
-    const iceServers = urls ? [{urls}] : [];
-    const pc = this.pc = new RTCPeerConnection({iceServers});
+    this.masked = 0;
+    const pc = this.pc = directPeer(urls, owner.stun6);
     const dc = this.dc = pc.createDataChannel("nestlink", {negotiated: true, id: 0});
     dc.binaryType = "arraybuffer";
     dc.onmessage = event => {
@@ -497,12 +532,15 @@ class DirectRoute {
     } else if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) {
       if (local) this.local4++;
       else this.remote4++;
+    } else if (local && /\.local\.?$/i.test(address)) {
+      this.masked++;
     }
   }
 
   counters() {
     const paired = !!this.pairLocal && !!this.pairRemote;
     return {slot: this.k, family: 0, mapped: this.local.has("srflx"), generated: this.generated, received: this.received, added: this.added,
+      masked: this.masked, toMapped: this.toMapped, checks6: this.checks6,
       aligned: this.aligned, local4: this.local4, local6: this.local6, global6: this.global6, remote4: this.remote4,
       remote6: this.remote6, skipped: 0, checks: this.checks, requests: this.requests,
       responses: this.responses, succeeded: this.succeeded, paired, nominated: paired,
@@ -514,6 +552,7 @@ class DirectRoute {
   }
 
   async answer(sdp) {
+    const began = performance.now();
     // Ignore unusable candidates without losing the other paths in this offer.
     sdp = sdp.split(/\r?\n/).filter(line => !/^a=candidate:/i.test(line) ||
       (/ typ (host|srflx|prflx)\b/.test(line) && !/^198\.(18|19)\./.test(line.split(/\s+/)[4]))).join("\r\n");
@@ -525,7 +564,8 @@ class DirectRoute {
     if (!this.current()) return;
     await this.pc.setLocalDescription(answer);
     if (!this.current()) return;
-    this.owner.signal({op: "answer", k: this.k, sdp: answer.sdp});
+    this.owner.signal({op: "answer", k: this.k, sdp: answer.sdp,
+      processingMs: Math.min(5000, Math.round(performance.now() - began))});
     this.sent = true;
     for (const event of this.outgoing.splice(0)) this.owner.signal(event);
     if (!this.owner.direct) this.owner.update("checking");
@@ -607,6 +647,12 @@ class DirectRoute {
       if (pairs.length && pairs.every(s => Number.isSafeInteger(s.requestsSent) &&
                                           Number.isSafeInteger(s.responsesReceived))) {
         this.checks = pairs.reduce((sum, s) => sum + s.requestsSent, 0);
+        // Stay unknown when the browser hides the corresponding address.
+        const sent = test => pairs.reduce((sum, s) =>
+          sum + (test(report.get(s.remoteCandidateId)) ? s.requestsSent : 0), 0);
+        const visible = key => pairs.every(s => !s.requestsSent || report.get(s.remoteCandidateId)?.[key]);
+        this.toMapped = visible("candidateType") ? sent(r => r?.candidateType === "srflx") : undefined;
+        this.checks6 = visible("address") ? sent(r => r?.address?.includes(":")) : undefined;
         this.responses = pairs.reduce((sum, s) => sum + s.responsesReceived, 0);
         if (pairs.every(s => Number.isSafeInteger(s.requestsReceived)))
           this.requests = pairs.reduce((sum, s) => sum + s.requestsReceived, 0);

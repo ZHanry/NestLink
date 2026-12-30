@@ -9,6 +9,8 @@ enum class CaptureMethod { gdi, tracked, duplication };
 // Fault injection for synthetic video only. The production build has no hook.
 inline std::function<bool(string_view&)> synthetic_wire;
 inline std::function<bool()> synthetic_video_busy;
+inline std::function<bool(string_view)> synthetic_metadata_busy;
+inline std::function<void(string_view)> synthetic_sealed;
 #endif
 
 // Signaling and the direct data channel share one cipher and replay window.
@@ -98,7 +100,7 @@ private:
     bool smart_peer{}, smart_tried{}, preferred_udp{}, restoring_ordinary{};
     int pairing_id{}, last_pairing_id{};
     Clock::time_point next_survey{};
-    bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{};
+    bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{}, peer_system{};
     int generation{}, tries{}, peer_count{1}, peer_family{}, peer_alternate{};
     string stage{"waiting"}, reason, last_stage, interruption;
     Json previous, peer_report, probed;

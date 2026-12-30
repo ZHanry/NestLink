@@ -492,6 +492,18 @@ AlternatePair IceOptions::alternate_ipv4() const {
     return {std::move(selected), slot, int(v4.size()) - 1};
 }
 
+// The system socket can still use the configured host when Fake-IP DNS
+// prevents a pinned socket from probing without a public address hint.
+bool IceOptions::spare_system() const {
+    if (policy != "auto")
+        return false;
+    const auto first = paths();
+    if (first.size() != 3 || first[0].family() != 4 || first[1].family() != 6 || first.back().stun.empty())
+        return false;
+    const auto last = paths(4);
+    return last[0].family() == 4 && last[1].bind == first[1].bind && paths(0, 4).size() == 2;
+}
+
 string IceOptions::interface_kind(const string& address) const {
     for (auto& card : interfaces)
         if (!address.empty() && (same_address(card.address, address) || same_address(card.ipv6, address)))

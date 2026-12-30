@@ -34,6 +34,8 @@ Viewer::Tool Viewer::Toolbar::at(float x, float y) const {
         return Tool::quality;
     if (monitor.contains(x, y))
         return Tool::monitor;
+    if (logs.contains(x, y))
+        return Tool::logs;
     if (retry.contains(x, y))
         return Tool::retry;
     return Tool::none;
@@ -357,6 +359,11 @@ void Viewer::activate(Tool tool) {
             control_center();
         else if (tool == Tool::transfer)
             menu_choice(menu_share);
+        else if (tool == Tool::logs && phase == "failed" && input) {
+            // Save As can dispatch a disconnect and destroy this viewer.
+            const auto request = input;
+            request({{"kind", "export_log"}});
+        }
         if (owner == window) {
             // The clipboard command can open a second TPM_NONOTIFY menu.
             // Stamp after the last popup, including the direct transfer button.

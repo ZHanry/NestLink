@@ -180,7 +180,7 @@ struct Channel::Route {
     Clock::time_point partial_since{}, last_report{};
     Clock::time_point created = Clock::now();
     int mapped_ms{-1}, mapped_at_peer_check{-1};
-    bool binding_seen{}, nominated{}, opened{}, nearby{}, physical_pair{};
+    bool binding_seen{}, nominated{}, opened{}, nearby{}, physical_pair{}, system_pair{};
     unsigned local_port{};
     bool ipv4_pair{};
     std::deque<std::pair<string, string>> outgoing, incoming;
@@ -462,7 +462,8 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
         restart =
             !offer && (options.single_family() != settings.single_family() ||
                        options.paths().size() != settings.paths().size() ||
-                       options.alternate_ipv4().advertised() != settings.alternate_ipv4().advertised());
+                       options.alternate_ipv4().advertised() != settings.alternate_ipv4().advertised() ||
+                       options.spare_system() != settings.spare_system());
         // Keep the original sources until we need a new round. A network
         // that appeared and disappeared in the meantime earns no attempts.
         if (!same && original_interfaces.empty()) {
@@ -484,6 +485,7 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
                 {"count", count},
                 {"family", options.single_family()},
                 {"alternate4", offer ? 0 : options.alternate_ipv4().advertised()},
+                {"systemPair", !offer && options.spare_system()},
                 {"reason", count ? "" : why}});
     if (keep_socket)
         return;
@@ -664,17 +666,25 @@ void Channel::start_round() {
     int count = std::max(int(paths.size()), peer_count);
     // Only trade a duplicate IPv6 pair for an additional physical IPv4
     // pair, or to restore an otherwise missing coordinated IPv4 check.
-    int alternate = -1;
-    if (tries == attempt_limit && peer_alternate && paths.size() == 3) {
+    int alternate = -1, system = -1;
+    if (tries == attempt_limit && (peer_alternate || peer_system) && paths.size() == 3) {
         auto extra = options.alternate_ipv4();
         if (extra.use_with(peer_alternate)) {
             alternate = extra.slot;
             paths[alternate] = std::move(extra.path);
+        } else if (peer_system && options.spare_system()) {
+            // Both sides have one dual-stack physical card. The normal
+            // rotation would repeat the same IPv6 pair while matching the
+            // system socket only with IPv6. Preserve all other combinations
+            // and coordinate both system mappings on the spare slot.
+            system = 1;
+            paths[system] = paths.back();
         }
     }
     for (int slot = 0; slot < count; ++slot) {
         create(slot, paths[slot % paths.size()]);
         routes[slot]->physical_pair = slot == alternate;
+        routes[slot]->system_pair = slot == system;
     }
     // With two IPv4 choices the second round normally tries only the two
     // crossed pairs. Keep both. Use the spare slot for hardware-to-hardware
@@ -963,6 +973,7 @@ void Channel::accept(const Json& event) {
         peer_family = offered_family;
         int choices = number(event, "alternate4");
         peer_alternate = count == 3 && !peer_family && (choices == 1 || choices == 2) ? choices : 0;
+        peer_system = count == 3 && !peer_family && flag(event, "systemPair");
         if (!count) {
             peer_disabled = true;
             const bool was_direct = healthy != Clock::time_point{};
@@ -1110,6 +1121,9 @@ void Channel::accept(const Json& event) {
             if (paths.empty())
                 return;
             auto path = answer_path(paths, slot, tries - 1, number(event, "family", 0));
+            if (slot == 1 && tries == attempt_limit && flag(event, "systemPair") && !offered_family &&
+                options.spare_system())
+                path = paths.back();
             if (slot == 2 && tries == 2 && offered_family == 4 && flag(event, "physical") &&
                 options.policy == "auto" && paths.front().family() == 4 && paths.front().index)
                 path = paths.front();
@@ -1188,8 +1202,12 @@ void Channel::accept(const Json& event) {
             ++r->received;
             ++r->remote4;
         }
-        if (offer)
-            r->one_way = std::min<Clock::duration>((now - r->sdp_sent) / 2, lead_limit);
+        if (offer) {
+            // A busy browser's SDP work is not part of the one-way network delay.
+            const auto processing =
+                std::chrono::milliseconds(std::clamp(number(event, "processingMs", 0), 0, 5000));
+            r->one_way = std::clamp<Clock::duration>((now - r->sdp_sent - processing) / 2, 0ms, lead_limit);
+        }
     }
     add_candidates(*r, now);
 }
@@ -1347,6 +1365,8 @@ void Channel::poll_routes(Clock::time_point now) {
                              {"sdp", sdp}};
             if (r->physical_pair)
                 description["physical"] = true;
+            if (r->system_pair)
+                description["systemPair"] = true;
             if (!reporting && paired)
                 description["smart"] = paired_udp::wire_version;
             if (r->held_socket)
@@ -1739,7 +1759,8 @@ Channel::Delivery Channel::write(string_view data, bool required, int round) {
 #ifdef NL_DIRECT_LOOPBACK
     if (GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))
         backlog = -1;
-    if (video && synthetic_video_busy && synthetic_video_busy())
+    if ((video && synthetic_video_busy && synthetic_video_busy()) ||
+        (data.starts_with('J') && synthetic_metadata_busy && synthetic_metadata_busy(data.substr(1))))
         backlog = int(link_queue_bytes);
 #endif
     if (size_t(std::max(backlog, 0)) + data.size() + 24 > limit) {
@@ -1752,12 +1773,18 @@ Channel::Delivery Channel::write(string_view data, bool required, int round) {
         if (synthetic_wire && !synthetic_wire(data))
             return Delivery::sent;
 #endif
-        if (transmit(dc, inbox->cipher.seal(data)))
+        auto envelope = inbox->cipher.seal(data);
+#ifdef NL_DIRECT_LOOPBACK
+        if (synthetic_sealed)
+            synthetic_sealed(data);
+#endif
+        if (transmit(dc, envelope))
             return Delivery::sent;
     } catch (const std::exception&) {
     }
-    if (required)
-        stalled = "send";
+    // The cipher or the ordered stream may have advanced. Only the
+    // capacity check above is allowed to defer a message on this path.
+    stalled = "send";
     return Delivery::lost;
 }
 

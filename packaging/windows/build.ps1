@@ -87,7 +87,7 @@ if ((Get-FileHash "$payload\wintun.dll").Hash -ine 'e5da8447dc2c320edc0fc52fa018
     $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'WireGuard LLC') {
     throw 'Invalid Wintun image or provider signature'
 }
-# Optional Amyuni USB Mobile Monitor, using unmodified driver files only.
+# Bundle the unmodified Amyuni USB Mobile Monitor driver for standard installations.
 # Do not ship its batch file or device-management programs.
 $display = "$Build\usbmmidd_v2.zip"
 Get-NestLinkDependency 'https://www.amyuni.com/downloads/usbmmidd_v2.zip' $display '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51'

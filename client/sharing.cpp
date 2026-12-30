@@ -189,7 +189,7 @@ void Window::strip_button(StripAction hit, UINT message, bool local, bool contro
     else if (hit == StripAction::fold) {
         strip_toggled = true;
         fold_strip(!strip_folded);
-    } else if (hit == StripAction::permission) {
+    } else if (hit == StripAction::permission && !runtime.files_only) {
         strip_toggled = true;
         runtime.permission(!strip_control);
         if (strip && strip_control != runtime.controlling)
@@ -244,24 +244,32 @@ void Window::paint_strip(HDC dc, RECT bounds, UINT dpi) {
         c.circle(61.5f, 42.5f, 3.5f, recovering ? amber : runtime.controlling ? red : green);
         const auto activity = runtime.file_activity();
         c.text(layout.status,
-               recovering                            ? L"等待重连"
-               : Clock::now() < strip_notice         ? L"请在本机操作"
-               : activity == FileActivity::listing   ? L"受控中 · 正在浏览下载"
-               : activity == FileActivity::sending   ? L"受控中 · 正在发送文件"
-               : activity == FileActivity::receiving ? L"受控中 · 正在接收文件"
-               : runtime.session_settings.super      ? L"受控中 · 超级屏"
-               : !runtime.controlling                ? L"仅查看 · 显示屏 " + std::to_wstring(runtime.screen + 1)
-               : runtime.administrator               ? L"受控中 · 管理员"
-                                                     : L"受控中 · 显示屏 " + std::to_wstring(runtime.screen + 1),
+               recovering                                                  ? L"等待重连"
+               : Clock::now() < strip_notice                               ? L"请在本机操作"
+               : runtime.files_only && activity == FileActivity::listing   ? L"文件传输 · 浏览下载"
+               : runtime.files_only && activity == FileActivity::sending   ? L"文件传输 · 发送中"
+               : runtime.files_only && activity == FileActivity::receiving ? L"文件传输 · 接收中"
+               : runtime.files_only                                        ? L"仅文件传输"
+               : activity == FileActivity::listing                         ? L"受控中 · 正在浏览下载"
+               : activity == FileActivity::sending                         ? L"受控中 · 正在发送文件"
+               : activity == FileActivity::receiving                       ? L"受控中 · 正在接收文件"
+               : runtime.session_settings.super                            ? L"受控中 · 超级屏"
+               : !runtime.controlling  ? L"仅查看 · 显示屏 " + std::to_wstring(runtime.screen + 1)
+               : runtime.administrator ? L"受控中 · 管理员"
+                                       : L"受控中 · 显示屏 " + std::to_wstring(runtime.screen + 1),
                12, mid);
     }
 
     const auto fill = [&](StripAction tool) -> Color { return strip_hover == tool ? 0xe4defa : 0xf1f2f7; };
     c.rect(layout.quality, fill(StripAction::quality), 7);
     c.text(layout.quality, runtime.route_label(), 12, mid, false, Align::center);
-    c.rect(layout.permission, fill(StripAction::permission), 7);
-    c.text(layout.permission, runtime.controlling ? L"收回键鼠" : L"允许操作", 13, ink, true,
-           Align::center);
+    if (!runtime.files_only)
+        c.rect(layout.permission, fill(StripAction::permission), 7);
+    c.text(layout.permission,
+           runtime.files_only    ? L"无键鼠权限"
+           : runtime.controlling ? L"收回键鼠"
+                                 : L"允许操作",
+           13, runtime.files_only ? mid : ink, true, Align::center);
 
     const auto transfer = runtime.transfer_label();
     const bool offer = transfer == L"待接收";
@@ -273,7 +281,7 @@ void Window::paint_strip(HDC dc, RECT bounds, UINT dpi) {
            13, offer ? white : ink, true, Align::center);
 
     c.rect(layout.finish, strip_hover == StripAction::finish ? 0xb02c46 : red, 7);
-    c.text(layout.finish, L"结束远控", 13, white, true, Align::center);
+    c.text(layout.finish, runtime.files_only ? L"结束传输" : L"结束远控", 13, white, true, Align::center);
     c.end();
 }
 

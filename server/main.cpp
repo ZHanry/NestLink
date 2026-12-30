@@ -118,10 +118,15 @@ int main(int argc, char** argv) {
             if (error)
                 std::rethrow_exception(error);
         };
-        if (server.hub.stun_port)
-            asio::co_spawn(server.io, server.binding(), fatal);
-        if (!server.hub.stun_endpoint_name().empty())
-            asio::co_spawn(server.io, server.resolve_stun(), fatal);
+        if (server.hub.stun_port) {
+            asio::co_spawn(server.io, server.binding(false), fatal);
+            asio::co_spawn(server.io, server.binding(true), fatal);
+        }
+        // An unavailable AAAA resolver must never hold up the IPv4 hint.
+        if (!server.hub.stun_endpoint_name().empty()) {
+            asio::co_spawn(server.io, server.resolve_stun(false), fatal);
+            asio::co_spawn(server.io, server.resolve_stun(true), fatal);
+        }
         asio::co_spawn(server.io, server.listen(), fatal);
         asio::co_spawn(server.io, server.maintenance(), fatal);
         server.io.run();

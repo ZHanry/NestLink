@@ -101,7 +101,7 @@ struct SessionSettings {
 };
 
 std::vector<Output> scan_outputs(bool choices, std::span<const Output> previous = {});
-std::vector<Output> screens(std::span<const Output> previous);
+std::vector<Output> screens();
 int follow_output(const std::vector<Output>& before, int previous, const std::vector<Output>& after);
 Json display_list(const std::vector<Output>& outputs, int selected, int revision, int first);
 std::optional<ScaleRange> scale_range(const Output& output);

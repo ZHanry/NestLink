@@ -87,6 +87,7 @@ void Runtime::finish_transfer(const string& reason, bool cancel) {
     if (!transfer)
         return;
     auto t = std::exchange(transfer, {});
+    record(reason == "done" ? L"手动传输完成" : reason == "cancel" ? L"手动传输取消" : L"手动传输失败");
     if (t->id == manual_file) {
         if (files)
             files->manual_update(t->id, reason == "done"     ? FileStatus::done
@@ -110,10 +111,11 @@ void Runtime::offer(std::shared_ptr<Transfer> pending) {
     notify({{"op", "transfer"}, {"status", "sent"}});
 }
 
-void Runtime::share_menu(HWND owner) {
-    if (choosing || !exchange_allowed())
+void Runtime::share_menu(HWND owner, wstring* queue) {
+    if (choosing || !exchange_allowed() || (files_only && !file_ready))
         return;
     auto current = transfer;
+    const auto ticket = file_ticket();
     auto channel = remote.load();
     if (!channel)
         return;
@@ -156,7 +158,8 @@ void Runtime::share_menu(HWND owner) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     if (!current) {
-        AppendMenuW(menu, MF_STRING, 1, L"发送剪贴板文字");
+        if (!files_only)
+            AppendMenuW(menu, MF_STRING, 1, L"发送剪贴板文字");
         AppendMenuW(menu, MF_STRING, 2, L"发送文件…");
     } else if (current->incoming && current->waiting()) {
         auto caption = current->clipboard ? L"写入剪贴板" : L"另存为…";
@@ -181,7 +184,7 @@ void Runtime::share_menu(HWND owner) {
     }
     if (!choice || !valid())
         return;
-    if (choice == 1) {
+    if (choice == 1 && !files_only) {
         auto content = clipboard_text(owner);
         if (!content.empty() && content.size() <= text_limit &&
             MessageBoxW(
@@ -194,7 +197,11 @@ void Runtime::share_menu(HWND owner) {
             error("clipboard");
     } else if (choice == 2) {
         auto path = choose(dialog);
-        if (!path.empty() && valid())
+        if (path.empty() || !valid() || file_ticket() != ticket)
+            return;
+        if (queue && sends_directly())
+            *queue = std::move(path);
+        else
             offer(Transfer::send_file(path));
     } else if (choice == 3 && current) {
         auto path = current->clipboard ? wstring{} : choose(dialog, wide(current->name));
@@ -223,7 +230,8 @@ void Runtime::exchange_event(const Json& j) {
         return;
     }
     if (kind == "offer") {
-        if (transfer || choosing || !(transfer = Transfer::offer(j))) {
+        if ((files_only && str(j, "type") != "file") || transfer || choosing ||
+            !(transfer = Transfer::offer(j))) {
             channel->tell({{"kind", "cancel"}, {"id", id}});
             return;
         }

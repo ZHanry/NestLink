@@ -60,6 +60,9 @@ void Runtime::update_ice(IceChange change) {
             if (id != dns_ticket)
                 return;
             ice.dns = dns;
+            record(dns == "fake"     ? L"STUN 域名疑似 Fake-IP"
+                   : dns == "failed" ? L"STUN 域名解析失败"
+                                     : L"STUN 域名已解析");
             apply(IceChange::discovery);
             notify({{"op", "ice"}});
         });
@@ -75,6 +78,7 @@ void Runtime::receive(Json j) {
             return;
         }
         status = Status::online;
+        record(L"服务端已连接");
         if (call == CallState::recovering && str(j, "resume") != sid) {
             clear_call();
             error("expired_call");

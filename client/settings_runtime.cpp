@@ -53,7 +53,7 @@ void Runtime::stop_settings(bool revoke) {
     setting_hold = false;
     session_settings = {};
     confirm_after = -1;
-    next_change = settings_timeout = {};
+    next_change = settings_timeout = settings_retry = {};
 }
 
 void Runtime::publish_settings() {
@@ -61,18 +61,45 @@ void Runtime::publish_settings() {
     if (!host || !channel || !channel->direct() || !verified || !direct_round)
         return;
     session_settings.allowed = allow_settings();
-    if (!settings_guard)
-        session_settings.driver = session_settings.allowed && virtual_driver_present();
+    if (!settings_guard) {
+        session_settings.driver = session_settings.allowed && driver_present.value_or(false);
+        if (session_settings.allowed && !driver_present && !driver_probe.valid()) {
+            // One outstanding read, independent of this Runtime's lifetime.
+            // A hung SetupAPI call must not delay shutdown or reconnect.
+            try {
+                std::packaged_task<bool()> probe(virtual_driver_present);
+                driver_probe = probe.get_future();
+                std::thread(std::move(probe)).detach();
+            } catch (const std::system_error&) {
+                driver_present = false;
+            }
+        }
+    }
     auto outgoing = session_settings;
     outgoing.busy |= confirm_after >= 0;
-    if (!channel->tell(outgoing.message(), direct_round))
-        channel->interrupt(direct_round);
+    const bool sent = channel->send_stats("J" + outgoing.message().dump(), direct_round);
+    if (!sent && settings_retry == Clock::time_point{})
+        record(L"会话设置暂缓发送");
+    if (sent && settings_retry != Clock::time_point{})
+        record(L"已补发会话设置");
+    settings_retry = sent ? Clock::time_point{} : Clock::now() + 250ms;
     notify({{"op", "topology"}});
 }
 
 // Enqueue the confirmation ahead of any subsequent setting. Until the
 // viewer has decoded a post-change picture, keep the previous lease pending.
 void Runtime::confirm_display() {
+    if (driver_probe.valid() && driver_probe.wait_for(0ms) == std::future_status::ready) {
+        try {
+            driver_present = driver_probe.get();
+        } catch (const std::exception&) {
+            driver_present = false; // Retry on the next call.
+        }
+        if (!settings_guard && allow_settings())
+            publish_settings();
+    }
+    if (settings_retry != Clock::time_point{} && Clock::now() >= settings_retry)
+        publish_settings();
     if (settings_guard && host && confirm_after >= 0 && host->decoded_after(confirm_after) &&
         settings_guard->request({{"option", "decoded"}})) {
         confirm_after = -1;
