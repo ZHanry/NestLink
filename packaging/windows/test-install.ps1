@@ -58,6 +58,17 @@ try {
         !(Test-Path -LiteralPath 'HKLM:\SOFTWARE\NestLink\SuperScreen')) {
         throw 'Default installation did not configure Super Screen on this clean runner'
     }
+    # Verify the device is present on first install, before a repair can mask a failure.
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+        $adapter = Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display'" |
+            Where-Object DeviceID -EQ 'ROOT\NESTLINKSUPER\0000'
+        if ($adapter -and $adapter.ConfigManagerErrorCode -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (!$adapter -or $adapter.ConfigManagerErrorCode -ne 0) {
+        throw 'Virtual display did not start on default installation'
+    }
+    Write-Host 'PASS: default installation started the virtual display adapter before repair'
     Invoke-NestLinkInstaller $Installer
     $second = Test-NestLinkService
     if ($first -eq $second) { throw 'Old console service was not stopped' }

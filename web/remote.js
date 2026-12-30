@@ -388,7 +388,12 @@ async function remoteData(current, data) {
         // On unlock the media thread can publish the display before rights.
         // Retain its coordinates without overwriting a live clock prompt.
         if (!locked && !desktopState && changed) {
-          current.video?.reset();
+          // A deferred list can arrive after decode() but before its output
+          // callback. Keep the new monitor's pending frame, even on a still
+          // desktop. The serial floor below still rejects previous pictures.
+          const video = current.video;
+          if (!first || video?.screen !== j.screen || video.serial < first || !video.pending.size)
+            video?.reset();
           shownFrame = 0;
           if (!switchingDesktop) cover("正在切换屏幕…");
         }

@@ -983,12 +983,12 @@ void Runtime::begin_host(const Json& hello) {
     if (!profile.allow || !as_host || !verified || host || !direct_round || call != CallState::hosting)
         return;
     auto channel = remote.load();
-    if (!channel || !channel->direct())
+    if (!channel || !channel->direct() || channel->active_round() != direct_round)
         return;
     local_desktop = desktop_status();
     driver_present.reset();
     record(L"已收到画面请求");
-    host = std::make_shared<Host>(sid, channel->active_round(), flag(hello, "pointerShapes"));
+    host = std::make_shared<Host>(sid, direct_round, flag(hello, "pointerShapes"));
     observed_ip = display_ip(str(hello, "peerIp"));
     peer_admin = flag(hello, "admin");
     host->request_video(number(hello, "fps"), number(hello, "mbps"));

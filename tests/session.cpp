@@ -628,7 +628,7 @@ void run(const string& url, const string& password, bool measure_idle) {
         static std::atomic<bool> hold_after_key{}, retired{}, stale{};
         static std::atomic<bool> withhold_receipts{};
         static std::atomic<unsigned> metadata{}, settings{}, grants{};
-        static std::atomic<bool> fail_description{};
+        static std::atomic<bool> fail_description{}, hold_list{true};
         if (motion::multi) {
             // A full SCTP queue before the first display list and settings.
             // These descriptions can be retried without restarting the call.
@@ -641,8 +641,10 @@ void run(const string& url, const string& password, bool measure_idle) {
                 auto kind = str(parse(data), "kind");
                 if (kind == "rights")
                     ++grants;
-                if (kind == "display")
-                    return ++metadata == 1;
+                if (kind == "display") {
+                    ++metadata;
+                    return hold_list.load();
+                }
                 if (kind == "settingsState")
                     return ++settings == 1;
                 return false;
@@ -773,12 +775,14 @@ void run(const string& url, const string& password, bool measure_idle) {
             if (motion::multi) {
                 std::cout << "Direct to first picture " << motion::ms(Clock::now() - direct_start) << " ms"
                           << std::endl;
-                check(motion::reading_inventory && v.displays.modes.empty(),
-                      "desktop waited for the display driver");
+                check(motion::reading_inventory && metadata > 0 && !v.displays.revision,
+                      "desktop waited for the display driver or deferred list");
+                hold_list = false;
                 wait("deferred descriptions", [&] {
                     return v.displays.revision && metadata >= 2 && settings >= 2 &&
                            v.session_settings.allowed;
                 });
+                check(!v.waiting_display, "a late display list hid the decoded picture");
                 // Hold the driver longer than the complete hello-retry window.
                 wait("slow catalog with working media", [&] { return Clock::now() - direct_start >= 12s; });
                 check(grants == 1 && motion::reading_inventory && h.direct() && v.direct(),

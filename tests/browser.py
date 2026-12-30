@@ -697,13 +697,33 @@ def browser(ws):
         tab.locator("#monitor").click()
         tab.locator("#outputs").select_option("1")
         assert channel.event("select") == {"kind": "select", "screen": 1, "revision": 2}
+        # The host can send its IDR before the deferred display list.
+        # Delay only the decoder callback. A static desktop has no second picture.
+        tab.evaluate("""() => {
+          window.realDecoder = window.VideoDecoder;
+          window.VideoDecoder = class extends window.realDecoder {
+            constructor(init) {
+              super({...init, output: frame => { window.finishFrame = () => init.output(frame); }});
+            }
+          };
+        }""")
+        channel.send(video(3, 1))
+        tab.wait_for_function("() => typeof window.finishFrame === 'function'")
         channel.send(displays(1, 3))
+        tab.wait_for_function("() => displayInfo?.screen === 1")
         expect(tab.locator("#outputs")).to_have_value("1")
         expect(tab.locator("#cover")).to_be_visible()
         tab.locator("#display-panel .panel-close").click()
         channel.send(displays(0, 3, 1))  # delayed, obsolete topology
-        channel.send(video(3, 1))
+        assert tab.evaluate("channel.video.pending.has(3) && !shownFrame && lastFrame === 2"), "in-flight IDR discarded"
+        tab.evaluate("""() => {
+          window.VideoDecoder = window.realDecoder;
+          window.finishFrame();
+          delete window.finishFrame;
+        }""")
         assert channel.event("seen")["frame"] == 3
+        expect(tab.locator("#cover")).to_be_hidden()
+        print("PASS: deferred monitor metadata preserves an in-flight IDR on a static desktop", flush=True)
         tab.locator("#screen").click(position=dict(x=130, y=70))
         event = channel.event()
         for _ in range(5):
