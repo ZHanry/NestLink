@@ -1123,6 +1123,48 @@ void run(const string& url, const string& password, bool measure_idle) {
             std::cout << "PASS browser to Windows over relay" << std::endl;
             return;
         }
+        if (scenario == "guest-lan") {
+            check(!h.relay_allowed(), "use an isolated server with relay off");
+            h.tell({{"op", "revoke"}, {"id", b.id}});
+            wait("sign out viewer", [&] { return !v.signed_in(); });
+            h.tell({{"op", "revoke"}, {"id", a.id}});
+            wait("sign out host", [&] { return !h.signed_in(); });
+            check(h.guest_listen(true, url), "anonymous host");
+            wait("receive device code", [&] {
+                return h.assist.link == guest::Link::online && assistance_code(h.assist.code);
+            });
+            const auto code = h.assist.code;
+            for (int i = 1; i <= 2; ++i) {
+                const auto before = viewer.frames;
+                send_video = true;
+                check(v.guest_connect({url, code, "", "auto"}), "manual help");
+                wait("local approval", [&] { return h.call == CallState::invited; });
+                check(!h.signed_in() && !v.signed_in() && !h.controlling && !v.connected() &&
+                          viewer.frames == before && host.invites == i, "consent required each time");
+                h.answer(true, i == 2);
+                wait("direct guest desktop", [&] {
+                    return h.direct() && v.direct() && v.controlling == (i == 2) && viewer.frames > before;
+                });
+                check(h.temporary && v.temporary && !h.same_account() && !v.same_account() &&
+                          !v.sends_directly() && !v.session_settings.allowed && !v.sharing_clipboard(),
+                      "manual guest profile");
+                if (i == 1) {
+                    h.permission(true);
+                    wait("local grant", [&] { return v.controlling; });
+                }
+                const auto inputs = applied;
+                v.input({{"kind", "key"}, {"key", 70}, {"down", true}});
+                wait("approved input", [&] { return applied > inputs; });
+                h.permission(false);
+                wait("local revoke", [&] { return !v.controlling; });
+                v.end();
+                wait("end direct help", idle);
+                check(h.assist.code == code && !h.signed_in() && !v.signed_in(), "guest identity changed");
+            }
+            check(h.guest_listen(false, {}), "disable anonymous host");
+            std::cout << "PASS native guest-lan, repeated consent, view only, grant and revoke\n";
+            return;
+        }
         if (scenario == "guest-access") {
             // Both servers are isolated lookalikes of the HTTPS gateway,
             // each with a separate SQLite store and administrator.
@@ -1146,6 +1188,8 @@ void run(const string& url, const string& password, bool measure_idle) {
             };
             const string pass = "TestGuest90A";
             set_password(pass, 1);
+            set_password("", 3);
+            set_password("", 7);
             auto attempt = [&](const string& password) {
                 viewer.error.clear();
                 check(v.guest_connect({url, code, password, "relay"}), "guest connect");
@@ -1157,7 +1201,7 @@ void run(const string& url, const string& password, bool measure_idle) {
                 check(viewer.error == "control_password" && host.invites == prompts && !h.controlling,
                       "bad password opened an invitation");
             };
-            auto accept = [&](const string& password) {
+            auto accept = [&](const string& password, bool expires = false) {
                 const int prompts = host.invites, frames = viewer.frames;
                 const auto before = applied;
                 seen_video = 0;
@@ -1177,6 +1221,13 @@ void run(const string& url, const string& password, bool measure_idle) {
                           h.diagnostics_log().find(code) == string::npos, "credentials in log");
                 v.input({{"kind", "key"}, {"key", 77}, {"down", true}});
                 wait("guest key", [&] { return applied > before; });
+                if (expires) {
+                    wait("password lifetime ended", idle);
+                    check(!v.controlling && !h.controlling && host.invites == prompts &&
+                              guest::expired(h.assist, std::time(nullptr)) && ready() && h.assist.code == code,
+                          "expired session or changed station");
+                    return;
+                }
                 h.permission(false);
                 wait("guest revoke", [&] { return !v.controlling; });
                 v.end();
@@ -1230,7 +1281,20 @@ void run(const string& url, const string& password, bool measure_idle) {
             h.answer(false);
             wait("manual declined", idle);
             denied("WrongPass01");
-            accept(pass);
+            // Simulate the last seconds of a one-day password in the
+            // isolated DPAPI store. Use real time, without changing the OS
+            // clock or replacing the runtime's host and viewer checks.
+            check(h.guest_listen(false, {}), "stop anonymous listener");
+            AssistanceStation saved;
+            check(saved.load(url, false) && saved.code == code && saved.days == 7, "station persisted");
+            saved.days = 1;
+            saved.issued = std::time(nullptr) - 86400 + 20;
+            saved.expires = guest::expiry(saved.issued, saved.days);
+            check(saved.save() && h.guest_listen(true, url), "reload expiring password");
+            wait("reopened station", ready);
+            accept(pass, true);
+            denied(pass);
+            std::cout << "PASS: active password call expires, code persists and expired password is rejected\n";
             const string rotated = "NewControl01";
             set_password(rotated, 0);
             denied(pass);

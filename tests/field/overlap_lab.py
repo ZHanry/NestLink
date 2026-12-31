@@ -242,7 +242,7 @@ def main():
     # their default configuration and stay within the login rate limit.
     batch = []
     for case in args.cases:
-        if case in {"guest-access", "relay-quality"}:
+        if case in {"guest-access", "guest-lan", "relay-quality"}:
             if batch:
                 exercise(root, args, batch)
                 batch = []

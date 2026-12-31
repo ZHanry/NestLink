@@ -19,7 +19,8 @@ from sequence_pair import SequenceLab, SEED, FIRST_LIVE, SENDER, LOCAL, COOKIE
 RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage", "new-binding"}
 DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion-delay",
            "motion-frozen", "motion-broken", "motion-catalog"}
-MOTION = {"motion-5ms-quality", "motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
+THROTTLED = {"motion-5ms-quality", "motion-5ms-quality-hd", "motion-5ms-quality-4k"}
+MOTION = THROTTLED | {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
           "motion-switch", "motion-5ms-rates", "motion-5ms-levels-4k", "motion-5ms-repair",
           "motion-5ms-repair-p", "motion-5ms-busy", "motion-5ms-slow", "motion-5ms-cut",
           "motion-5ms-files", "motion-long-4k", "motion-15ms-detail",
@@ -41,7 +42,7 @@ SUCCESS = {"unit", "reverse-host", "auth-source", "loss", "churn", "quiet", "aut
            "mesh-wait", "mesh-wait-recheck", "mesh-preempt"} | RECOVERY | WAN | AUTH_SEED
 SINGLE = set()
 RELAY = {"relay-only", "relay-auto", "relay-lan", "guest-access", "relay-quality"}
-NO_EXTRA = RELAY | {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied", "files-blocked"} | DAMAGED
+NO_EXTRA = RELAY | {"guest-lan", "standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied", "files-blocked"} | DAMAGED
 ORDINARY_WINS = {"late-ordinary", "mid-decline"}
 PAIRED = SUCCESS | NO_EXTRA | {"mismatch", "silent", "cancel", "both-vary", "both-vary-repeat"} | ORDINARY_WINS
 
@@ -337,13 +338,13 @@ class NativeLab(SequenceLab):
         super().peer(sock, packet, src)
 
     def delay_peer(self, mapping, packet, dest):
-        if self.case not in {"motion-5ms-slow", "motion-5ms-cut", "motion-5ms-files", "motion-5ms-quality"}:
+        if self.case not in THROTTLED | {"motion-5ms-slow", "motion-5ms-cut", "motion-5ms-files"}:
             return super().delay_peer(mapping, packet, dest)
         # Shape each direction independently. Keep the small SCTP packets
         # behind earlier packets on their path while letting reverse ACKs pass.
         assert mapping.getsockname()[0] == LOCAL and dest[0] in {LOCAL, "127.0.0.2"}
         rate = 135000
-        if self.case == "motion-5ms-quality":
+        if self.case in THROTTLED:
             rate = 220000 if getattr(self, "constrained", False) else 12500000
         when = max(time.monotonic(), self.paced.get(mapping, 0)) + len(packet) / rate
         self.paced[mapping] = when
@@ -453,7 +454,7 @@ class NativeLab(SequenceLab):
             # an independent comparison. Both peers must start at the seed.
             env["NESTLINK_FIXTURE_SECONDARY"] = env["NESTLINK_FIXTURE_PRIMARY"]
             self.sockets["B"].extend([None] * SEED)
-        if self.case in {"ordinary", "standard", "motion-switch", "relay-lan"} | DAMAGED:
+        if self.case in {"ordinary", "standard", "motion-switch", "relay-lan", "guest-lan"} | DAMAGED:
             env["NESTLINK_FIXTURE_LAN"] = "1"
         if self.case == "wan-stall":
             env["NESTLINK_FIXTURE_STALL"] = "1"
@@ -502,7 +503,9 @@ class NativeLab(SequenceLab):
             assert detail_size == expected, "missing detail measurement: rebuild native_motion_test"
         if self.case in {"relay-only", "guest-access", "relay-quality"}:
             assert not self.normal, "forced relay gathered UDP candidates"
-        if self.case not in {"ordinary", "standard", "assist-denied", "relay-only", "relay-lan", "guest-access", "relay-quality"} | DAMAGED:
+        no_mapping = {"ordinary", "standard", "assist-denied", "relay-only", "relay-lan",
+                      "guest-access", "guest-lan", "relay-quality"}
+        if self.case not in no_mapping | DAMAGED:
             assert self.normal == {LOCAL, "127.0.0.2"}
         if self.case in NO_EXTRA:
             assert not self.tx and not self.auxiliary and not self.anchor_probes and not self.transactions

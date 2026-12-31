@@ -351,6 +351,28 @@ def browser(ws):
                 close() { this.state = "closed"; }
               };
             }""")
+        # Check the browser's request after the last ICE pause and after
+        # a failed relay. The native peer must receive a new route search,
+        # with the controller's original preference, not another stale offer.
+        assert tab.evaluate("""() => {
+          const retry = (mode, allowed, stage) => {
+            const sent = [];
+            const session = new SecureChannel("test", null, null, null, () => {});
+            Object.assign(session, {authenticated:true, stage, mode, allowed});
+            session.signal = event => sent.push(event);
+            session.retry();
+            session.retry(); // double-click must not start a second attempt
+            return sent.length === 1 && sent[0];
+          };
+          const auto = retry("auto", true, "failed");
+          const forced = retry("relay", true, "relay_failed");
+          const direct = retry("direct", true, "failed");
+          const disabled = retry("auto", false, "failed");
+          return auto.op === "route" && auto.restart && auto.route === "auto" &&
+            forced.op === "route" && forced.restart && forced.route === "relay" &&
+            direct.op === "retry" && disabled.op === "retry";
+        }""")
+        print("PASS: browser retries start a fresh route search with the saved policy", flush=True)
         # A hanging optional stats API must not stall an authenticated RTC heartbeat.
         assert tab.evaluate("""() => {
           window.readStats = RTCPeerConnection.prototype.getStats;
