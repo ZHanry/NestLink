@@ -92,6 +92,7 @@ public:
             auto d = server.db.authenticate(str(auth, "token"));
             auto key = str(auth, "publicKey");
             require(hex_id(key, 130) && key.starts_with("04") && d.public_key == key, "identity");
+            relay_capable = flag(auth, "callRelay");
             server.hub.attach(shared_from_this(), std::move(d));
         } catch (const Rejected& e) {
             error = e.what();

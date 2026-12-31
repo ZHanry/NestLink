@@ -8,11 +8,11 @@
 
 | Task | How to start | Where traffic goes |
 | --- | --- | --- |
-| Control a PC | Sign in to the same account and select a device. For temporary assistance, use a one-time code and ask the host to allow viewing or control. | Desktop video, input, text and files travel directly between the two endpoints, encrypted. |
+| Control a PC | Sign in to the same account and select a device. For temporary assistance, use a one-time code and ask the host to allow viewing or control. | Video, input, text and files are encrypted at the endpoints. Direct connections take priority. |
 | Connect devices privately | Create a network in the Windows client and use the assigned virtual IPv4 addresses. Invite another account to a specific service if needed. | Two Windows devices exchange encrypted packets directly. |
 | Publish a service | Create an HTTPS website or a TCP or UDP mapping. Visitors can use an existing browser or client. | The public endpoint forwards traffic through your server to the publishing PC. |
 
-Remote desktop and virtual networking require **direct P2P connectivity**. Some combinations of NAT and firewall policy can prevent a connection. There is no server relay for these features. Publish a tunnel separately when you want to expose an application to visitors.
+This local build supports encrypted WSS fallback for desktop and file sessions after three failed direct attempts when both endpoints support it and the server enables `callRelay`. Private networking stays direct. Stock 1.7.0 downloads do not include the fallback. Publish a tunnel separately when you want to expose an application to visitors.
 
 ## Downloads
 
@@ -80,7 +80,7 @@ flowchart LR
     S <-->|"Configured tunnel"| B
 ~~~
 
-The server uses Boost.Asio and Beast. `Store` persists accounts, device public keys, service permissions and address assignments in SQLite. `Hub` coordinates sessions using current identity, permissions and device state. Windows protects local device credentials with DPAPI. The web console uses Web Crypto. The endpoints derive session keys, verify the peer and exchange encrypted messages over WebRTC data channels. The server still sees metadata such as the participants, session times and permission level.
+The server uses Boost.Asio and Beast. `Store` persists accounts, device public keys, service permissions and address assignments in SQLite. `Hub` coordinates sessions using current identity, permissions and device state. Windows protects local device credentials with DPAPI. The web console uses Web Crypto. The endpoints derive session keys, verify the peer and exchange encrypted messages over WebRTC data channels or the dedicated WSS relay. The server still sees metadata such as the participants, session times and permission level.
 
 **Smart Direct is the Windows default.** LAN, IPv6 and regular ICE paths can connect immediately. When both Windows peers authorize and support enhanced checks, public mapping verification can start during the first negotiation. The client prefers a verified source. At most one inferred port on the same public egress is checked after the mapping pattern has been measured and confirmed for the pair. Mutual verification precedes ICE on that socket. Redundant probes stop when a path is ready.
 

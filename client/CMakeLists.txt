@@ -1,7 +1,7 @@
 enable_language(RC)
 add_subdirectory(rtc EXCLUDE_FROM_ALL)
 add_library(desktop_core STATIC drop_folder.cpp channel.cpp ice.cpp secure.cpp console.cpp service.cpp transfer.cpp file_folder.cpp files.cpp file_runtime.cpp exchange.cpp clipboard.cpp system_clipboard.cpp clipboard_image.cpp clipboard_runtime.cpp clipboard_cache.cpp connection.cpp account.cpp network.cpp mesh.cpp policy.cpp tunnel.cpp tls.cpp shares.cpp media.cpp video.cpp input.cpp runtime.cpp events.cpp remote.cpp quality.cpp)
-target_sources(desktop_core PRIVATE direct/retry.cpp direct/burst.cpp texture.cpp host.cpp pointer.cpp display.cpp settings_runtime.cpp settings_link.cpp
+target_sources(desktop_core PRIVATE direct/retry.cpp direct/burst.cpp call_relay.cpp texture.cpp host.cpp pointer.cpp display.cpp settings_runtime.cpp settings_link.cpp
     display_driver.cpp virtual_display.cpp session_changes.cpp settings_guard.cpp shade.cpp)
 target_link_libraries(desktop_core PUBLIC d2d1)
 target_link_libraries(desktop_core PUBLIC setupapi newdev cfgmgr32 dwmapi protocol secur32 comdlg32 LibDataChannel::LibDataChannel winhttp crypt32 bcrypt ws2_32 iphlpapi ole32

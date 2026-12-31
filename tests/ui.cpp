@@ -191,6 +191,12 @@ struct ScreenTest {
         v.sync(false, false, false, L"新的路径诊断", 0, 1, L"传递", "negotiating", "failed");
         check(!GetUpdateRect(v.window, nullptr, FALSE), "redundant connection refresh");
         draw("viewer-waiting");
+        v.sync(false, false, false, L"正在切换中继", 0, 1, L"", "negotiating", "relaying");
+        draw("viewer-relay-wait");
+        v.sync(true, false, false, L"加密中继", 0, 1, L"", "", "direct");
+        check(v.media_available() && v.status_text() == L"加密中继", "relay toolbar");
+        draw("viewer-relay");
+        v.sync(false, false, false, L"直连失败", 0, 1, L"传递", "negotiating", "failed");
         v.hovered = Viewer::Tool::stop;
         v.handle(WM_MOUSELEAVE, 0, 0);
         check(v.hovered == Viewer::Tool::stop, "late client leave");

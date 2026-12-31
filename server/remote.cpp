@@ -12,7 +12,8 @@ void report_path(Call& call, const Device& device, const Json& message) {
     auto stage = str(message, "stage");
     int round = number(message, "round");
     if (!call.live || call.suspended || previous.count >= 12 || round < 0 || round > 9999 ||
-        (stage != "direct" && stage != "retry" && stage != "failed" && stage != "disabled") ||
+        (stage != "direct" && stage != "retry" && stage != "failed" && stage != "disabled" &&
+         stage != "relaying" && stage != "relay") ||
         (previous.stage == stage && previous.round == round))
         return;
     previous = {previous.count + 1, stage, round};
@@ -20,7 +21,7 @@ void report_path(Call& call, const Device& device, const Json& message) {
     const char* failure = "none";
     for (auto name : {"ice", "sdp", "candidate", "channel", "heartbeat", "stalled", "queue", "send", "ack",
                       "network", "unsupported", "pair", "interface", "family", "timeout", "signaling"})
-        if (stage != "direct" && reason == name)
+        if (stage != "direct" && stage != "relay" && reason == name)
             failure = name;
     auto count = [&](const char* key) { return std::clamp(number(message, key, 0), 0, 144); };
     std::clog << "NestLink path call=" << call.serial << " side="
@@ -83,6 +84,7 @@ std::shared_ptr<Call> Hub::pending(const string& device) const {
 void Hub::end(std::shared_ptr<Call> c, const string& reason) {
     if (!c || !calls.erase(c->sid))
         return;
+    c->reset_relay();
     db.rows("UPDATE access_log SET ended=?,reason=? WHERE sid=? AND ended IS NULL",
             {std::to_string(now()), reason, c->sid});
     for (auto& id : {c->viewer, c->host}) {
@@ -106,6 +108,7 @@ void Hub::suspend(Peer& p) {
     }
     p.call.reset();
     if (!c->suspended) {
+        c->reset_relay();
         c->suspended = true;
         c->deadline = now() + 90;
         c->host_nonce.clear();
@@ -129,6 +132,9 @@ void Hub::start(Call& c) {
                 {std::to_string(now()), c.control ? "1" : "0", c.sid});
     c.live = true;
     c.suspended = false;
+    c.reset_relay();
+    if (start_relay && host->relay_capable && viewer->relay_capable)
+        c.relay_epoch = random_hex();
     Json msg = {{"op", "start"},
                 {"sid", c.sid},
                 {"hostNonce", c.host_nonce},
@@ -136,6 +142,8 @@ void Hub::start(Call& c) {
                 {"control", c.control},
                 {"filesOnly", c.files_only},
                 {"temporary", c.temporary}};
+    if (!c.relay_epoch.empty())
+        msg["relayEpoch"] = c.relay_epoch;
     // The host installs its keys first. The viewer initiates the encrypted proof of possession.
     for (auto p : {host, viewer}) {
         const auto& other = p == host ? viewer->device : host->device;
@@ -285,6 +293,20 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         db.rows("UPDATE access_log SET control=? WHERE sid=?", {enabled ? "1" : "0", c->sid});
         c->control = enabled;
     };
+    if (op == "request_relay") {
+        const int round = number(j, "round");
+        if (!start_relay || !c->live || c->suspended || c->relay_epoch.empty() ||
+            c->relay_epoch != str(j, "epoch") || round < direct_attempts || c->close_relay)
+            return;
+        auto& side = d.id == c->host ? c->host_relay : c->viewer_relay;
+        if (round <= side)
+            return;
+        side = round;
+        // 同一轮的两端均确认直连失败，才分配一次性中继凭证。
+        if (c->host_relay == c->viewer_relay && !start_relay(c, round))
+            end(c, "relay_busy");
+        return;
+    }
     if (op == "path")
         report_path(*c, d, j);
     else if (op == "end") {

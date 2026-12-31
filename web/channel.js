@@ -103,7 +103,10 @@ class SecureChannel {
     this.reason = this.lastStage = this.interruption = "";
     this.info = {};
     this.direct = this.closed = false;
+    this.relayLive = false;
   }
+
+  get connected() { return this.direct || this.relayLive; }
 
   async start(identity, me, j, stun, hint = "", hint6 = "") {
     if (!/^04[a-f0-9]{128}$/.test(j.publicKey) || !/^[a-f0-9]{32}$/.test(j.hostNonce))
@@ -123,7 +126,8 @@ class SecureChannel {
     this.stunHint = hint;
     this.stun6 = hint6;
     this.retired = 0;
-    this.signal({op: "ready"});
+    this.relayEpoch = /^[a-f0-9]{16}$/.test(j.relayEpoch || "") ? j.relayEpoch : "";
+    this.signal({op: "ready", relayEpoch: this.relayEpoch});
     this.unsupported = !window.RTCPeerConnection;
     if (this.unsupported) {
       this.reason = "unsupported";
@@ -154,6 +158,10 @@ class SecureChannel {
   }
 
   send(data) {
+    if (this.relayLive) {
+      if (data.byteLength && data.byteLength <= 2097100) this.sendRelay("d", data);
+      return;
+    }
     const dc = this.dc;
     if (!dc || this.closed || !this.direct || !data.byteLength || data.byteLength > 2097100) return;
     this.encrypt(data, packet => {
@@ -171,8 +179,9 @@ class SecureChannel {
     });
   }
 
-  receive(packet, direct = false) {
-    if (this.closed || packet.byteLength <= 24 || packet.byteLength > (direct ? 2097152 : 32792)) return;
+  receive(packet, direct = false, relay = null) {
+    if (this.closed || packet.byteLength <= 24 ||
+        packet.byteLength > (relay ? 2097174 : direct ? 2097152 : 32792)) return;
     const route = this.active;
     this.bytes += packet.byteLength;
     if (this.bytes > 8388608) { this.fail(); return; }
@@ -186,13 +195,15 @@ class SecureChannel {
       try {
         clear = new Uint8Array(await crypto.subtle.decrypt({name: "AES-GCM", iv}, this.rx, packet.subarray(8)));
       } catch { return; }
-      if (this.closed || (direct && (!route || route !== this.active))) return;
+      if (this.closed || (direct && (!route || route !== this.active)) || (relay && this.relay !== relay)) return;
       if (sequence > this.highest) {
         this.seen = age <= -2048n ? 0n : BigInt.asUintN(2048, this.seen << -age);
         this.highest = sequence;
       }
       this.seen |= 1n << (this.highest - sequence);
-      if (clear[0] === 83) {
+      if (relay) {
+        await this.relayMessage(clear);
+      } else if (clear[0] === 83) {
         if (clear.byteLength <= 32768) {
           let event;
           try { event = JSON.parse(decode.decode(clear.subarray(1))); } catch { return; }
@@ -204,6 +215,81 @@ class SecureChannel {
       }
     }).catch(() => { if (!this.closed) this.fail(); })
       .finally(() => { this.bytes -= packet.byteLength; });
+  }
+
+  // 专用 WSS 连接不接收普通信令。用途、会话标识及轮次也在原有端到端加密之内。
+  joinRelay(j) {
+    if (this.closed || this.stage !== "relaying" || !this.peerRelay || this.relay ||
+        j.sid !== this.sid || j.round !== this.generation || j.epoch !== this.relayEpoch ||
+        !/^[a-f0-9]{64}$/.test(j.ticket)) return;
+    const n = new Uint8Array(4);
+    new DataView(n.buffer).setUint32(0, this.generation);
+    this.relayHeader = concat(utf.encode("W" + this.relayEpoch), n);
+    this.relayCounter = this.relayPing = this.relayPong = 0;
+    this.relaySeen = false;
+    let ws;
+    try { ws = this.relay = new WebSocket("wss://" + location.host + "/api/v1/relay"); }
+    catch { this.relayFailed(); return; }
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => {
+      if (this.relay !== ws) return;
+      ws.send(JSON.stringify({op:"relay", ticket:j.ticket}));
+      this.pingRelay();
+    };
+    ws.onmessage = e => {
+      if (this.relay !== ws) return;
+      if (!(e.data instanceof ArrayBuffer) || e.data.byteLength <= 48 || e.data.byteLength > 2097176)
+        return this.relayFailed();
+      const frame = new Uint8Array(e.data);
+      if (frame[0] !== 87 || frame[1] !== 49) return this.relayFailed();
+      this.receive(frame.subarray(2), false, ws);
+    };
+    ws.onclose = ws.onerror = () => { if (this.relay === ws) this.relayFailed(); };
+  }
+
+  sendRelay(kind, body) {
+    const ws = this.relay;
+    if (!ws || this.closed) return;
+    this.encrypt(concat(this.relayHeader, utf.encode(kind), body), packet => {
+      if (this.relay !== ws) return;
+      if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount + packet.length > 4194304)
+        return this.relayFailed();
+      try { ws.send(concat(utf.encode("W1"), packet)); } catch { this.relayFailed(); }
+    });
+  }
+
+  pingRelay() {
+    this.relayPing = performance.now();
+    this.sendRelay("h", utf.encode(String(++this.relayCounter)));
+  }
+
+  async relayMessage(data) {
+    const head = this.relayHeader;
+    if (!head || data.length <= head.length + 1 || head.some((v, i) => data[i] !== v)) return;
+    const kind = data[head.length], body = data.subarray(head.length + 1);
+    if (kind === 104 && body.length <= 10) {
+      this.relaySeen = true;
+      this.sendRelay("a", body);
+    } else if (kind === 97 && body.length <= 10 && this.relayPong < this.relayPing &&
+               decode.decode(body) === String(this.relayCounter)) {
+      this.relayPong = performance.now();
+    } else if (kind === 100 && this.relayLive && body.length <= 2097128 && body[0] !== 83 && body[0] !== 87) {
+      this.traffic += data.length;
+      await this.consume(body);
+    }
+    if (!this.closed && this.relay && !this.relayLive && this.relaySeen && this.relayPong) {
+      this.relayLive = true;
+      this.helloAttempts = 0;
+      this.update("relay");
+      this.sendHello();
+    }
+  }
+
+  relayFailed() {
+    if (this.closed) return;
+    this.closeDirect();
+    this.reason = "relay";
+    this.update("failed");
   }
 
   signal(event) {
@@ -227,7 +313,8 @@ class SecureChannel {
   negotiate(event) {
     if (!event || !Number.isSafeInteger(event.g) || event.g < this.generation || event.g > 2147483647) return;
     const {op, k, g} = event;
-    if (op === "ready" && !g) {
+    if (op === "ready" && !g && !this.authenticated) {
+      this.peerRelay = this.relayEpoch && event.relayEpoch === this.relayEpoch;
       this.authenticated = true;
       this.onPath();
       return;
@@ -254,6 +341,8 @@ class SecureChannel {
       this.onPath();
       return;
     }
+    if ((this.relay || this.stage === "relaying") && g <= this.generation &&
+        !(op === "pause" && event.reason === "network")) return;
     if (this.unsupported || (g > 0 && g <= this.retired && !["paths", "pause"].includes(op))) return;
     if (op === "paths" && event.count === 0) {
       this.reason = event.reason === "interface" ? "interface" : "policy";
@@ -264,6 +353,14 @@ class SecureChannel {
     }
     if (op === "pause") {
       this.generation = g;
+      if (event.final === true && event.relay === true && this.peerRelay && g >= 3) {
+        this.retired = g;
+        this.closeDirect();
+        this.relaySince = performance.now();
+        this.update("relaying");
+        if (!send("request_relay", {sid: this.sid, epoch: this.relayEpoch, round:g})) this.relayFailed();
+        return;
+      }
       this.interrupt(event.reason, false, event.final === true);
       return;
     }
@@ -315,13 +412,14 @@ class SecureChannel {
 
   sendHello() {
     this.tell(this.filesOnly ? {kind: "hello", filesOnly: true}
-      : {kind: "hello", pointerShapes: true, fps: this.targetFps, mbps: this.mbps, peerIp: this.active.remoteIp || ""});
+      : {kind: "hello", pointerShapes: true, fps: this.targetFps, mbps: this.mbps, peerIp: this.active?.remoteIp || ""});
     this.helloAttempts++;
     this.helloDue = performance.now() + (this.helloAttempts === 1 ? 1000 : 3000);
   }
 
   retry() {
-    if (this.closed || this.unsupported || this.direct || performance.now() - this.lastRetry < 5000) return;
+    if (this.closed || this.unsupported || this.connected || this.stage === "relaying" ||
+        performance.now() - this.lastRetry < 5000) return;
     this.lastRetry = performance.now();
     this.lastStage = "";
     this.reason = "network";
@@ -346,7 +444,16 @@ class SecureChannel {
   tick() {
     if (this.closed) return;
     const now = performance.now();
-    if (this.direct) {
+    if (this.stage === "relaying" || this.relayLive) {
+      if (now - (this.relayLive ? this.relayPong : this.relaySince) > (this.relayLive ? 12000 : 22000))
+        return this.relayFailed();
+      if (this.relayLive && this.relayPong >= this.relayPing && now - this.relayPing >= 2000)
+        this.pingRelay();
+      if (this.relayLive && this.helloAttempts && now >= this.helloDue) {
+        if (this.helloAttempts < 4) this.sendHello();
+        else this.relayFailed();
+      }
+    } else if (this.direct) {
       // The native offerer can wait 6 s for an echo before the next tick.
       if (now - this.active.last > 7500) this.interrupt("heartbeat");
       else {
@@ -394,6 +501,10 @@ class SecureChannel {
 
   closeDirect() {
     this.direct = false;
+    this.relayLive = false;
+    const relay = this.relay;
+    this.relay = this.relayHeader = null;
+    relay?.close();
     this.observedIp = "";
     this.frames = this.traffic = 0;
     this.fps = this.kbps = undefined;

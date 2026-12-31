@@ -51,6 +51,7 @@ function button(label, action, cls = "", icon = "") {
 }
 
 const errors = {
+  relay_busy: "中继会话已满，请稍后重试。",
   identity: "无法建立端到端加密，请检查浏览器或更新客户端。",
   hevc_encoder: "被控电脑无法编码 H.265。请在被控电脑安装 HEVC 视频扩展或更新显卡驱动。",
   hevc_decoder: "此浏览器无法解码 H.265。请检查系统 HEVC 支持和浏览器硬件加速，或改用支持 H.265 的 Windows 客户端。",
@@ -78,7 +79,7 @@ const fileEndings = {
   locked: "被控电脑已锁屏或离开桌面，文件传输已结束。解锁后可重新发起。"
 };
 function endedMessage(reason) {
-  if (filesOnly && reason === "closed" && (!channel?.direct || exchange || downloadUrl))
+  if (filesOnly && reason === "closed" && (!channel?.connected || exchange || downloadUrl))
     return "文件连接已中断或未建立。未完成的文件需重新发送，可导出上次日志。";
   if (filesOnly && Object.hasOwn(fileEndings, reason)) return fileEndings[reason];
   return reason === "closed" ? "远控已结束" : message(reason);
@@ -161,7 +162,7 @@ function connect() {
   ws.binaryType = "arraybuffer";
   const opening = setTimeout(() => { if (!ready) ws.close(); }, 15000);
   ws.onopen = () => {
-    if (socket === ws) send("auth", { token, version, publicKey: identity.publicKey });
+    if (socket === ws) send("auth", { token, version, publicKey: identity.publicKey, callRelay: true });
   };
   ws.onmessage = (event) => {
     if (ws !== socket) return;
@@ -205,6 +206,7 @@ function connect() {
         break;
       case "waiting": waitingFor(j); break;
       case "start": startViewer(j); break;
+      case "relay_ticket": channel?.joinRelay(j); break;
       case "suspended": suspendViewer(j.sid); break;
       case "history": showHistory(j.entries); break;
       case "ended":
@@ -440,7 +442,7 @@ function settings() {
   const box = element("div");
   box.append(element("p", state.user + " · " + state.domain),
     button("修改密码", () => accountForm(false), "wide", "arrow"));
-  box.append(element("small", "网页远控仅使用直连，遵循浏览器的网络策略。"));
+  box.append(element("small", "远控优先直连。双方支持且服务器已开启时，直连失败后自动使用加密中继。"));
   if (state.admin) box.append(button("添加账号", () => accountForm(true), "wide", "arrow"));
   modal("账号设置", box, [button("关闭", hideModal)]);
 }

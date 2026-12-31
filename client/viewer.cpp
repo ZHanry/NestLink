@@ -58,7 +58,8 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     }
     const bool repaint = switched || new_grant || control != operate || locked != hidden ||
                          recovering != offline || monitor != selected || displays != count ||
-                         phase != stage;
+                         phase != stage || (state == "negotiating" && path != route &&
+                                            path.starts_with(L"正在尝试直连"));
     if (switched || new_grant || monitor != selected || offline || hidden) {
         close_metrics();
         offset = {};
@@ -437,7 +438,8 @@ void Viewer::paint(HDC dc) {
     if (!picture.width && phase == "failed" && !recovering) {
         const float cy = bounds.bottom / scale / 2;
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
-        canvas.text({0, cy - 44, width, 30}, L"暂时无法直连", 19, white, true, Align::center);
+        canvas.text({0, cy - 44, width, 30}, route == L"中继未接通" ? L"直连与中继均未接通" : L"暂时无法直连",
+                    19, white, true, Align::center);
         canvas.text({12, cy - 6, width - 24, 24}, L"请检查两台电脑的网络，或换一个网络后重试。", 14,
                     0xc4c6da, false, Align::center);
         tools.retry = {width / 2 - 146, cy + 35, 140, 40};
@@ -467,7 +469,10 @@ void Viewer::paint(HDC dc) {
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
         canvas.text({0, 0, width, bounds.bottom / scale},
                     recovering                  ? L"网络暂时中断，正在恢复会话…"
-                    : desktop == "negotiating"  ? (phase == "disabled" ? L"所选网卡不可用，请检查直连设置"
+                    : desktop == "negotiating" && (phase == "relaying" || phase == "relay_wait")
+                        ? L"直连未接通，正在切换加密中继…"
+                    : desktop == "negotiating" && route.starts_with(L"正在尝试直连") ? route.c_str()
+                       : desktop == "negotiating"  ? (phase == "disabled" ? L"所选网卡不可用，请检查直连设置"
                                                    : phase == "retry"  ? L"正在恢复连接…"
                                                                        : L"正在建立直连…")
                     : desktop == "offline"      ? L"等待对方的 Windows 用户会话恢复"

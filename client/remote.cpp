@@ -1,5 +1,6 @@
 
 #include "runtime.hpp"
+#include "call_relay.hpp"
 
 namespace nl::win {
 // Decode on a single MTA worker, never on the WebSocket reader, ICE callback,
@@ -473,8 +474,12 @@ void Runtime::tick_call() {
         if (verified && channel->phase() != last_phase) {
             last_phase = channel->phase();
             record_path();
+            if (last_phase == "relaying") {
+                tell({{"op", "request_relay"}, {"sid", sid}, {"epoch", channel->relay_epoch()},
+                      {"round", channel->relay_round()}});
+            }
             if (last_phase == "direct" || last_phase == "failed" || last_phase == "retry" ||
-                last_phase == "disabled") {
+                last_phase == "disabled" || last_phase == "relay" || last_phase == "relaying") {
                 auto info = channel->diagnostics();
                 int generated = 0, received = 0, added = 0;
                 bool mapped = false, paired = false, open = false;
@@ -521,7 +526,7 @@ void Runtime::tick_call() {
                       {"open", open}});
             }
         }
-        const int round = channel->direct() ? channel->active_round() : 0;
+        const int round = channel->connected() ? channel->active_round() : 0;
         if (direct_round != round) {
             // Retire the previous media workers and grants even if a fast
             // replacement happened between two UI ticks.
@@ -553,7 +558,7 @@ void Runtime::tick_call() {
         // A host ending first would replace that error with a generic close.
         if (files_only && !as_host && (last_phase == "failed" || last_phase == "disabled")) {
             end();
-            error("direct");
+            error(channel->fallback_failed() ? "relay" : "direct");
             return;
         }
         if (!as_host && direct_round && hello_count && now >= hello_retry) {
@@ -640,7 +645,7 @@ void Runtime::permission(bool enabled) {
     // and remains available while reconnecting or waiting for the desktop.
     if (enabled) {
         const auto channel = remote.load();
-        if (call != CallState::hosting || !verified || !host || !channel || !channel->direct() ||
+        if (call != CallState::hosting || !verified || !host || !channel || !channel->connected() ||
             !direct_round || channel->active_round() != direct_round || blocked())
             return;
     }
@@ -665,7 +670,7 @@ void Runtime::rights() {
         console->stop();
     console.reset();
     auto channel = remote.load();
-    if (!channel || !verified || !as_host || !host || !channel->direct())
+    if (!channel || !verified || !as_host || !host || !channel->connected())
         return;
     if (local_desktop == "locked" && console_retry == Clock::time_point{} &&
         can_open_console(same_account(), temporary, controlling, console_ready(), local_station()))
@@ -675,7 +680,7 @@ void Runtime::rights() {
 
 void Runtime::publish_rights(bool login) {
     auto channel = remote.load();
-    if (!channel || !verified || !as_host || !host || !channel->direct())
+    if (!channel || !verified || !as_host || !host || !channel->connected())
         return;
     if (login)
         curtain.arrived();
@@ -728,7 +733,7 @@ uint64_t Runtime::curtain_scope() const {
         !input_grant.empty() || choosing || !online())
         return 0;
     const auto channel = remote.load();
-    return channel && channel->direct() && channel->active_round() == direct_round &&
+    return channel && channel->connected() && channel->active_round() == direct_round &&
                    can_open_console(same_account(), temporary, controlling, console_ready(),
                                     local_station())
                ? rights_serial
@@ -754,7 +759,7 @@ void Runtime::tick_curtain() {
 
 void Runtime::show_login() {
     auto channel = remote.load();
-    if (curtain_ticket.empty() || !channel || !verified || !direct_round || !channel->direct() ||
+    if (curtain_ticket.empty() || !channel || !verified || !direct_round || !channel->connected() ||
         call != CallState::viewing || !controlling || !locked || desktop != "locked" ||
         lock_reason != "curtain" || !input_grant.empty() || !same_account())
         return;
@@ -790,7 +795,7 @@ void Runtime::set_video(int fps, int mbps) {
     if (files_only || !video_rate(fps) || !video_bitrate(mbps) || call != CallState::viewing || !verified ||
         !direct_round || locked || !desktop.empty())
         return;
-    if (auto channel = remote.load(); channel && channel->direct() &&
+    if (auto channel = remote.load(); channel && channel->connected() &&
                                       channel->tell({{"kind", "video"}, {"fps", fps}, {"mbps", mbps}})) {
         preferred_fps = fps;
         preferred_mbps = mbps;
@@ -809,6 +814,20 @@ void Runtime::remote_event(const Json& j) {
     }
     if (!hex_id(id))
         return;
+    if (op == "relay_ticket") {
+        auto channel = remote.load();
+        auto ticket = str(j, "ticket");
+        if (sid != id || !channel || !verified || !hex_id(ticket, 64) ||
+            (call != CallState::hosting && call != CallState::viewing))
+            return;
+        auto pipe = std::make_shared<CallRelay>();
+        if (channel->join_relay(str(j, "epoch"), number(j, "round"), pipe)) {
+            tasks.start([pipe, ep = Endpoint::from(profile.address), ticket = std::move(ticket)] {
+                pipe->run(ep, ticket);
+            });
+        }
+        return;
+    }
     if (op == "invite" || op == "waiting") {
         bool invitation = op == "invite";
         auto device = str(j, "id"), key = str(j, "publicKey"), user = str(j, "user");
@@ -922,6 +941,7 @@ void Runtime::start_call(const Json& j) {
     proof_deadline = Clock::now() + 12s;
     remote.store(channel);
     call = as_host ? CallState::hosting : CallState::viewing;
+    channel->allow_relay(str(j, "relayEpoch"));
     channel->begin(as_host, ice);
     if (wake)
         wake();
@@ -981,7 +1001,7 @@ void Runtime::begin_host(const Json& hello) {
     if (!profile.allow || !as_host || !verified || host || !direct_round || call != CallState::hosting)
         return;
     auto channel = remote.load();
-    if (!channel || !channel->direct() || channel->active_round() != direct_round)
+    if (!channel || !channel->connected() || channel->active_round() != direct_round)
         return;
     local_desktop = desktop_status();
     driver_present.reset();

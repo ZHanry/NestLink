@@ -85,7 +85,7 @@ function receiveOptions(j) {
 }
 
 function canAdjust() {
-  return channel?.direct && !recovering && !locked && !desktopState && firstFrame &&
+  return channel?.connected && !recovering && !locked && !desktopState && firstFrame &&
     displayInfo?.screen === monitor && control && inputGrant && host?.temporary === false &&
     host.user === state.user && protections.allowed;
 }
@@ -102,7 +102,7 @@ function requestSetting(option, args = {}) {
 
 function drawControls() {
   const s = protections;
-  const live = channel?.direct && !locked && !recovering && !desktopState;
+  const live = channel?.connected && !locked && !recovering && !desktopState;
   const selected = displayInfo?.monitors[monitor];
   const canSelect = live && firstFrame && selected && displayInfo.screen === monitor && !s.busy;
   const enabled = canAdjust() && !s.busy;

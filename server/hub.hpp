@@ -10,6 +10,16 @@ struct Call {
     string sid, host, viewer, host_user, viewer_user, host_key, viewer_key, host_nonce, viewer_nonce;
     int64_t deadline{};
     bool live{}, suspended{}, control{}, temporary{}, files_only{};
+    string relay_epoch;
+    int host_relay{}, viewer_relay{};
+    std::function<void()> close_relay;
+
+    void reset_relay() {
+        if (close_relay)
+            std::exchange(close_relay, {})();
+        host_relay = viewer_relay = 0;
+        relay_epoch.clear();
+    }
     // Ephemeral correlation for bounded, coarse path reports. Never log the SID.
     unsigned serial{};
 
@@ -28,6 +38,7 @@ struct Edge {
 struct Peer {
     Device device;
     bool allow{}, ready{}, locked{};
+    bool relay_capable{};
     string desktop, lock_state{"off"};
     string assistance;
     int64_t assist_until{}, lock_report{};
@@ -105,6 +116,7 @@ public:
         , domain(std::move(domain)) {}
 
     int stun_port{};
+    std::function<bool(const std::shared_ptr<Call>&, int)> start_relay;
     string stun_server, stun_address, stun_address6;
 
     void update_stun(string address, bool v6);

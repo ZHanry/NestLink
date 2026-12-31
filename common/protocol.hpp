@@ -21,11 +21,18 @@ inline constexpr bool supported_protocol(string_view requested) {
 
 inline constexpr size_t max_text = 64 * 1024;
 inline constexpr size_t max_snapshot = 512 * 1024;
-// Only small, explicitly marked, encrypted negotiation messages can cross
-// the control socket. Desktop and virtual network packets use WebRTC only.
+// 控制连接只接受带标记的加密协商消息。中继业务数据使用独立连接。
 inline constexpr size_t signal_limit = 1 + 16 + 2 + 24 + 32768;
 inline constexpr size_t max_frame = 2 * 1024 * 1024;
 inline constexpr size_t sid_size = 16;
+inline constexpr int direct_attempts = 3;
+// W1 标记 + 24 字节原信封 + 用途、会话代号、轮次和帧类型。
+inline constexpr size_t relay_overhead = 2 + 24 + 1 + sid_size + 4 + 1;
+inline constexpr size_t relay_limit = max_frame - 24 + relay_overhead;
+
+inline bool relay_packet(string_view data) {
+    return data.size() > relay_overhead && data.size() <= relay_limit && data.starts_with("W1");
+}
 
 inline bool signal_packet(string_view data) {
     return data.size() > 1 + sid_size + 2 + 24 && data.size() <= signal_limit &&

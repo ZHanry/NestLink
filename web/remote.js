@@ -7,7 +7,7 @@ const qualityNames = new Map([[8, "高清"], [14, "超清"], [30, "原画"]]);
 let preferredFps = 60, preferredMbps = 14;
 $("frame-rate").onchange = $("video-quality").onchange = () => {
   const fps = Number($("frame-rate").value), mbps = Number($("video-quality").value);
-  if (channel?.direct && !recovering && !locked && !desktopState &&
+  if (channel?.connected && !recovering && !locked && !desktopState &&
       [30, 60, 90, 120, 144].includes(fps) && qualityNames.has(mbps)) {
     channel.targetFps = preferredFps = fps;
     channel.mbps = preferredMbps = mbps;
@@ -128,7 +128,7 @@ function handoff(current, message) {
   cover("");
   const pending = switchingDesktop = {deadline};
   pending.timer = setTimeout(() => {
-    if (switchingDesktop === pending && current === channel && current.direct && !recovering && !firstFrame)
+    if (switchingDesktop === pending && current === channel && current.connected && !recovering && !firstFrame)
       $("cover").textContent = message;
   }, Math.max(0, deadline - performance.now()));
 }
@@ -165,16 +165,22 @@ function pathMessage() {
     path.checks > 0 && path.responses === 0 && !path.paired;
   const retry = filesOnly ? "可点「重试直连」。" : "可在「连接质量」中重试。";
   return !channel.authenticated ? "正在验证设备密钥…"
+    : channel.stage === "relaying" ? "直连未接通，正在切换加密中继…"
+    : channel.stage === "failed" && channel.reason === "relay" ? "加密中继未接通。" + retry
     : channel.stage === "disabled" ? (channel.unsupported ? "当前浏览器不支持直连" : "对方所选网卡不可用")
     : channel.stage === "failed" && noReply ? "直连失败。双方已获得映射，但浏览器未收到 UDP 回应。检查网络后" + retry
     : channel.stage === "failed" ? "直连失败。请检查双方网络是否允许 UDP。" + retry
+    : channel.peerRelay && channel.attempt > 0
+      ? "正在尝试直连（" + channel.attempt + "/3），失败后自动切换加密中继"
     : channel.stage === "retry" ? "直连中断，正在重试…"
     : "正在直连 · " + (iceStages[channel.stage] || "协商中");
 }
 
 function access() {
-  const state = channel?.direct ? (channel.info.lan === true ? "直连 · 局域网" : "直连 · UDP P2P")
-    : channel?.stage === "disabled" ? "无法直连" : channel?.stage === "failed" ? "直连失败" :
+  const state = channel?.relayLive ? "加密中继 · WSS"
+    : channel?.stage === "relaying" ? "正在切换中继"
+    : channel?.connected ? (channel.info.lan === true ? "直连 · 局域网" : "直连 · UDP P2P")
+    : channel?.stage === "disabled" ? "无法直连" : channel?.stage === "failed" ? "连接失败" :
       channel?.stage === "retry" ? "等待重试" : "正在直连";
   if (channel?.authenticated) {
     clearTimeout(proofDeadline);
@@ -182,7 +188,7 @@ function access() {
       channel.lastPhase = channel.stage;
       mark(Object.hasOwn(iceStages, channel.stage) ? iceStages[channel.stage] : "协商",
            channel.generation);
-      if (["direct", "failed", "retry", "disabled"].includes(channel.stage)) {
+      if (["direct", "failed", "retry", "disabled", "relay", "relaying"].includes(channel.stage)) {
         const paths = channel.pathStats();
         const sum = key => paths.reduce((total, p) => total + p[key], 0);
         send("path", {sid: session, stage: channel.stage, round: channel.generation,
@@ -194,7 +200,7 @@ function access() {
     }
   }
   if (filesOnly) {
-    if (channel && !channel.direct) {
+    if (channel && !channel.connected) {
       filesReady = false;
       pickedFor = null;
       if (exchange || downloadUrl) clearTransfer("连接中断，未完成");
@@ -202,7 +208,7 @@ function access() {
     drawFiles();
     return;
   }
-  if (channel && !channel.direct && !recovering) {
+  if (channel && !channel.connected && !recovering) {
     cancelAnimationFrame(moveHandle);
     moveHandle = inputSequence = lastFrame = shownFrame = monitor = 0;
     inputGrant = desktopState = "";
@@ -214,14 +220,14 @@ function access() {
     const text = pathMessage();
     if (firstFrame || $("cover").textContent !== text) cover(text);
   }
-  $("access").textContent = recovering ? "正在重连" : !channel?.direct ? state :
+  $("access").textContent = recovering ? "正在重连" : !channel?.connected ? state :
     desktopState === "console" ? "Windows 登录 · " + state :
     locked ? (desktopState === "secure" ? "等待系统确认" : desktopState === "display" ? "恢复显示" : "等待解锁") :
     (control ? "可操作" : "仅查看") + " · " + state;
-  $("access").classList.toggle("direct", Boolean(channel?.direct));
+  $("access").classList.toggle("direct", Boolean(channel?.connected));
   $("frame-rate").value = String(preferredFps);
   $("video-quality").value = String(preferredMbps);
-  $("video-quality").disabled = $("frame-rate").disabled = !channel?.direct || recovering || locked || Boolean(desktopState);
+  $("video-quality").disabled = $("frame-rate").disabled = !channel?.connected || recovering || locked || Boolean(desktopState);
   $("quality").disabled = !channel || recovering;
   if (!$("quality-panel").hidden) drawQuality();
   drawControls();
@@ -298,7 +304,7 @@ function receiveRemote(buffer) {
 }
 
 async function remoteData(current, data) {
-  if (current !== channel || !current.direct || recovering || $(filesOnly ? "file-session" : "viewer").hidden) return;
+  if (current !== channel || !current.connected || recovering || $(filesOnly ? "file-session" : "viewer").hidden) return;
   if (filesOnly) {
     if (data[0] === 66) { receiveBlock(data); return; }
     if (data[0] !== 74) return; // video is never decoded here
@@ -473,7 +479,7 @@ class RemoteVideo {
   }
 
   active() {
-    return this.owner === channel && this.owner.video === this && this.owner.direct && !locked && !recovering;
+    return this.owner === channel && this.owner.video === this && this.owner.connected && !locked && !recovering;
   }
 
   repair(failed = false) {
@@ -618,7 +624,7 @@ function closeViewer(reason = "") {
   moveHandle = 0;
 }
 function input(kind, args = {}, repeat = false) {
-  if (!channel?.direct || !control || locked || !session || waiting || !firstFrame || !inputGrant) return;
+  if (!channel?.connected || !control || locked || !session || waiting || !firstFrame || !inputGrant) return;
   if (desktopState !== "console" && displayInfo?.screen !== monitor) return;
   if (kind === "button") {
     if (!args.down && !heldButtons.delete(args.button)) return;
@@ -773,7 +779,7 @@ for (const type of ["keydown", "keyup"]) screenCanvas.addEventListener(type, (ev
   if (event.key === " " && clockRetry && locked) {
     if (event.isTrusted && !event.repeat && type === "keydown") clockRetry.down = true;
     if (type === "keyup" && event.isTrusted && clockRetry.down && clockRetry.current === channel &&
-        channel.direct && control && !recovering && desktopState === "locked" && !inputGrant &&
+        channel.connected && control && !recovering && desktopState === "locked" && !inputGrant &&
         host?.temporary === false && host.user === state.user && session) {
       channel.tell({kind:"showLogin", ticket:clockRetry.ticket});
       cover(waitingForLogin);
@@ -800,9 +806,11 @@ window.addEventListener("pagehide", () => { if (session) end(); });
 const iceStages = {
   waiting: "等待对端", signaling: "交换连接描述", gathering: "收集候选",
   checking: "ICE 连通性检查", channel: "建立数据通道", heartbeat: "验证双向心跳",
-  direct: "双向心跳正常", retry: "等待重试", failed: "直连失败，已停止重试", disabled: "直连不可用"
+  direct: "双向心跳正常", retry: "等待重试", failed: "连接失败，已停止重试", disabled: "直连不可用",
+  relaying: "正在切换加密中继", relay: "加密中继已建立"
 };
 const iceReasons = {
+  relay: "加密中继未接通",
   ice: "ICE 未找到可用路径", sdp: "连接描述无效", candidate: "候选不可用", channel: "数据通道中断",
   heartbeat: "心跳超时", quality: "持续高延时", stalled: "直连数据传输中断",
   queue: "直连发送队列已满", send: "直连数据发送失败", ack: "视频帧回执超时",
@@ -823,13 +831,15 @@ function connectionQuality(link) {
   const types = values => ["host", "srflx", "prflx"].filter(k =>
     Array.isArray(values) && values.includes(k)).join(" / ") || "—";
   const route = link.active || link.routes.values().next().value || link.lastPath;
-  const info = link.info, direct = link.direct;
-  const path = direct ? (info.lan === true ? "局域网直连" : "UDP P2P 直连") : link.stage === "failed" ? "直连失败" : "尚未直连";
+  const info = link.info, direct = link.connected;
+  const path = link.relayLive ? "加密中继 · WSS" : link.stage === "relaying" ? "正在切换中继"
+    : direct ? (info.lan === true ? "局域网直连" : "UDP P2P 直连")
+    : link.stage === "failed" ? (link.reason === "relay" ? "中继未接通" : "直连失败") : "尚未直连";
   const network = label(networkTypes, route?.network, "浏览器未提供");
   const hostNetwork = label(networkTypes, info.interface);
   const selectedFamily = route?.family || info.family;
   const family = [4, 6].includes(selectedFamily) ? " · IPv" + selectedFamily : "";
-  const pair = direct ? types([route?.pairLocal || info.pairRemote]) + " ↔ " +
+  const pair = link.relayLive ? "加密中继" : direct ? types([route?.pairLocal || info.pairRemote]) + " ↔ " +
     types([route?.pairRemote || info.pairLocal]) + family : "未选中";
   const local = route ? [...route.local] : Array.isArray(info.remote) ? info.remote : [];
   const host = info.local || (route ? [...route.remote] : []);
@@ -875,8 +885,9 @@ function connectionQuality(link) {
     ["控制端候选", types(local)], ["被控端候选", types(host)],
     ["选中候选对", pair], ["最近失败", failure],
     ["传输画面", (link.video?.width ? link.video.width + " × " + link.video.height + " · " : "") +
-      (qualityNames.has(link.mbps) ? qualityNames.get(link.mbps) + " " + link.mbps + "M · " : "") +
-      "上限 " + number(link.targetFps, " FPS", 144)],
+      (link.relayLive ? "中继上限 5M / 30 FPS" :
+        (qualityNames.has(link.mbps) ? qualityNames.get(link.mbps) + " " + link.mbps + "M · " : "") +
+        "上限 " + number(link.targetFps, " FPS", 144))],
     ["视频编码", link.video?.hardware === undefined ? "—" : (link.video.hardware ? "H.265 · 硬件" : "H.265 · 软件")],
     ["视频解码", link.video?.decoder ? "H.265 · WebCodecs" : "—"],
     ["屏幕采集", !direct ? "—" : info.capture === "duplication" ? "DXGI 桌面复制" :
@@ -936,7 +947,7 @@ function drawQuality() {
   });
   $("quality-addresses").replaceChildren(...rows([["控制端 IP", mine || "—"], ["被控端 IP", route?.remoteIp || "—"]]));
   $("quality-details").replaceChildren(...rows(data.details));
-  $("quality-retry").hidden = channel.direct || channel.unsupported || channel.stage === "disabled";
+  $("quality-retry").hidden = channel.connected || channel.unsupported || ["disabled", "relaying"].includes(channel.stage);
   $("quality-retry").disabled = performance.now() - channel.lastRetry < 5000;
 }
 

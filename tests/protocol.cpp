@@ -13,6 +13,11 @@ int main() {
     CHECK(supported_protocol(version));
     CHECK(!supported_protocol("") && !supported_protocol("unknown"));
     CHECK(!supported_protocol(string(version) + " ") && !supported_protocol(string(version) + ".0"));
+    CHECK(!relay_packet("W1" + string(relay_overhead - 2, 'x')));
+    CHECK(relay_packet("W1" + string(relay_overhead - 1, 'x')));
+    CHECK(relay_packet("W1" + string(relay_limit - 2, 'x')));
+    CHECK(!relay_packet("W1" + string(relay_limit - 1, 'x')));
+    CHECK(!relay_packet("S2" + string(128, 'x')) && !signal_packet("W1" + string(128, 'x')));
     CHECK(label("site-2") && !label("a.b") && !label("xn--hi") && !label("-bad"));
     CHECK(website("https") && !website("http") && !website("tcp") && !website("udp"));
     for (char tag : {'R', 'P'}) {

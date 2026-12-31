@@ -155,7 +155,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         };
         for (;;) {
             auto start = Clock::now();
-            if (!channel->direct() || channel->active_round() != round)
+            if (!channel->connected() || channel->active_round() != round)
                 return;
             bool key = false, local_pointer = false;
             {
@@ -189,8 +189,9 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     request_after = start + 500ms;
                 }
                 if (std::exchange(refresh, false)) {
-                    pacing.requested = requested_fps;
-                    pacing.mbps = requested_mbps;
+                    // 中继预留输入、心跳和文件流量。不要覆盖用户下次直连的偏好。
+                    pacing.requested = channel->relayed() ? std::min(30, requested_fps) : requested_fps;
+                    pacing.mbps = channel->relayed() ? 5 : requested_mbps;
                     previous_screen = -1;
                     key = true;
                 }

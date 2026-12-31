@@ -26,7 +26,7 @@ if ($PrivateHevcBundle) {
         $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike 'CN=Microsoft Corporation,*') {
         throw '请提供签名与摘要匹配的微软 HEVC 设备厂商版 2.4.171.0。'
     }
-    $outputBase = "NestLink-$version-notes-hevc-win-x64-setup"
+    $outputBase = "NestLink-$version-relay-hevc-win-x64-setup"
     $extraDefines = @("/DHevcBundle=$bundle", "/DHevcHash=$expected", "/DHevcProbe=$Build\client\Release\hevc_probe.exe")
 }
 New-Item -ItemType Directory -Force -Path "$payload\licenses",$Output | Out-Null

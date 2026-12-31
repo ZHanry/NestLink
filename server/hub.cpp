@@ -286,7 +286,8 @@ void Hub::action(Peer& p, const Json& j) {
             if (auto account = str(row, "user"); account != d.user)
                 refresh(account);
     } else if (op == "allow" || op == "ask" || op == "answer" || op == "end" || op == "resume" ||
-               op == "permission" || op == "assist" || op == "history" || op == "path") {
+               op == "permission" || op == "assist" || op == "history" || op == "path" ||
+               op == "request_relay") {
         remote(p, j, op);
         return;
     } else if (op == "publish" || op == "unpublish" || op == "pause_route" || op == "enable" ||

@@ -22,6 +22,7 @@ using Clock = std::chrono::steady_clock;
 
 struct Bridge;
 struct Mapping;
+struct CallRelay;
 
 struct Server {
     asio::io_context io{1};
@@ -33,6 +34,9 @@ struct Server {
     std::map<string, std::pair<string, string>> files;
     std::map<string, std::weak_ptr<Bridge>> streams;
     std::map<string, std::shared_ptr<Mapping>> mappings;
+    std::map<string, std::weak_ptr<CallRelay>> call_relays;
+    bool start_relay(const std::shared_ptr<Call>& call, int round);
+    awaitable<void> join_relay(Socket socket);
     bool start_mapping(const Route& route);
     std::map<string, std::deque<Clock::time_point>> limits;
     size_t connections{}, in_auth{};

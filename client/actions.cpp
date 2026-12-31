@@ -4,6 +4,8 @@
 namespace nl::win {
 wstring explain(const string& code) {
     static const std::map<string, wstring> messages = {
+        {"relay_busy", L"中继会话已满，请稍后重试。"},
+        {"relay", L"直连和加密中继均未接通，请稍后重试。"},
         {"address", L"请输入服务器域名，不需要填写页面路径。"},
         {"https", L"请使用 HTTPS 地址。"},
         {"credentials", L"账号或密码不正确，请检查后重试。"},

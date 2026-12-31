@@ -30,7 +30,7 @@ Windows 的远控、控制台服务和会话辅助进程共用一份受保护的
 
 脚本构建 Release、运行 CTest 并生成 `dist` 安装程序。构建目录为 `build/win`。不要在同一构建目录并发配置。已有构建可在开发者 PowerShell 中复验。
 
-个人离线构建请在上述构建命令后加 `-PrivateHevcBundle <本地授权的设备厂商版 2.4.171.0.appxbundle 路径>`。脚本核对 SHA-256 和微软签名，单独编译 `hevc_probe`，生成以 `-notes-hevc-win-x64-setup.exe` 结尾的安装包。直接使用 `-PackageOnly` 时需提前构建该目标。不要把扩展或个人安装包提交到仓库、上传到服务器或作为公开发行附件。无此参数的标准构建不打包扩展。检测器使用客户端的 VideoDecoder 读取固定测试帧，独立于编码器。
+个人离线构建请在上述构建命令后加 `-PrivateHevcBundle <本地授权的设备厂商版 2.4.171.0.appxbundle 路径>`。脚本核对 SHA-256 和微软签名，单独编译 `hevc_probe`，生成以 `-relay-hevc-win-x64-setup.exe` 结尾的安装包。直接使用 `-PackageOnly` 时需提前构建该目标。不要把扩展或个人安装包提交到仓库、上传到服务器或作为公开发行附件。无此参数的标准构建不打包扩展。检测器使用客户端的 VideoDecoder 读取固定测试帧，独立于编码器。
 
 ~~~powershell
 cmake --build build/win --config Release --parallel 3
@@ -107,6 +107,10 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch mot
 `motion-first` 在应用层丢弃整张首帧，`motion-ack` 仅丢弃首次画面回执。两者使用静止合成桌面，后者再模拟一次鼠标移动。`motion-delay` 保持心跳并暂扣 6 秒画面回执，验证原路径能继续使用。`motion-frozen` 一直丢弃回执直到重连，验证重试有上限、局域网恢复无需额外测量。`motion-switch` 在同样的重连期间撤掉模拟局域网路径，检查能否自动恢复增强直连。这些故障由测试程序主动注入，不能用来估计实际发生率。
 
 ## Ubuntu 24.04
+
+中继回归使用 `python3 -B tests/call_relay.py build/linux/server/nestlink-server`。测试使用独立数据库和回环网关，覆盖开关默认关闭、双端能力协商、单次票据、限速、文件会话锁屏和组网帧拒绝。生产的 `/api/v1/relay` 必须通过原 HTTPS 入口接入。不要将测试账号、临时证书或回环代理放进安装包。
+
+在独立测试环境的临时服务配置里开启 `callRelay` 后，可用 `native_pair_test` 运行 `direct-capable`、`relay`、`relay-files`、`relay-browser`、`relay-browser-files` 五个场景。使用测试网关的 `NESTLINK_TEST_URL` 和 `NESTLINK_TEST_PASSWORD`，以 `NESTLINK_FIXTURE_MODE` 选择场景，`NESTLINK_FIXTURE_PRIMARY` 指向隔离的回环 UDP 测试端口。直连对照使用 `NESTLINK_FIXTURE_LAN=1`，其余场景仅设 `NESTLINK_FIXTURE_WAN=1` 并保持两个回环 UDP 探测端口无服务。后两项需要网页测试端发起同账号连接和文件请求，禁用测试浏览器的直接候选地址。所有采集、输入和锁屏操作均由测试替身处理。
 
 在隔离的测试系统安装依赖。网关测试需要空闲的本地 TCP 8080、8081、8443、28747，集成测试还会绑定 UDP 28748 和部分端口映射范围。请勿把这些测试入口暴露到公网。
 

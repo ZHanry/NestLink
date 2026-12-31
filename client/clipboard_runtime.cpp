@@ -3,7 +3,7 @@
 namespace nl::win {
 bool Runtime::exchange_allowed() const {
     auto channel = remote.load();
-    return verified && direct() && channel && channel->direct() && !locked && !blocked() &&
+    return verified && direct() && channel && channel->connected() && !locked && !blocked() &&
            desktop.empty() && desktop_status().empty();
 }
 
@@ -50,7 +50,7 @@ void Runtime::update_clipboard() {
     auto channel = remote.load();
     // Each input grant is a distinct authorization. Each side can opt out
     // independently, and a fresh opt-in invalidates packets from before it.
-    if (!clipboard || !verified || !direct() || !channel || !channel->direct() || !same_account() ||
+    if (!clipboard || !verified || !direct() || !channel || !channel->connected() || !same_account() ||
         web_peer || !controlling || !hex_id(input_grant) || locked || !desktop.empty() ||
         (call != CallState::hosting && call != CallState::viewing)) {
         stop_clipboard();
@@ -90,7 +90,7 @@ void Runtime::update_clipboard() {
     sync = std::make_shared<ClipboardSync>(
         clipboard, clip_local, clip_peer, call == CallState::viewing,
         [channel](string_view data) { return channel->try_send(data); },
-        [channel] { return channel->direct() && accessible_desktop(); });
+        [channel] { return channel->connected() && accessible_desktop(); });
     tasks.start([active = sync] { active->run(); });
 }
 

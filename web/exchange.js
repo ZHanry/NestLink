@@ -7,7 +7,7 @@ let exchange, transferTimeout, activeDialog, downloadUrl;
 let fileResult = "", pickedFor, retryDraw;
 
 function transferAllowed() {
-  return channel?.direct && !locked && !desktopState && !recovering && (!filesOnly || filesReady);
+  return channel?.connected && !locked && !desktopState && !recovering && (!filesOnly || filesReady);
 }
 
 function safeFileName(name) {
@@ -258,8 +258,8 @@ function drawFiles() {
   const t = exchange, live = Boolean(transferAllowed());
   const failed = !recovering && ["failed", "disabled"].includes(channel?.stage);
   $("file-state").textContent = recovering || !channel ? "网络中断，正在恢复加密会话…"
-    : !channel.direct ? pathMessage()
-    : !filesReady ? "正在等待对方电脑准备…" : "已直连。对方在电脑上确认后才会接收文件。";
+    : !channel.connected ? pathMessage()
+    : !filesReady ? "正在等待对方电脑准备…" : (channel.relayLive ? "已通过加密中继连接。" : "已直连。") + "对方在电脑上确认后才会接收文件。";
   $("file-state").classList.toggle("on", live);
   $("file-item").hidden = !t;
   if (t) {

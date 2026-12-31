@@ -35,6 +35,8 @@ Server::Server(const Json& cfg)
     files["/style.css"] = {read(web + "/style.css"), "text/css; charset=utf-8"};
     files["/icon.svg"] = {read(web + "/icon.svg"), "image/svg+xml"};
     hub.start_mapping = [this](const Route& r) { return start_mapping(r); };
+    if (flag(cfg, "callRelay"))
+        hub.start_relay = [this](const auto& call, int round) { return start_relay(call, round); };
     hub.stop_streams = [this](const string& route) { cancel_routes(route); };
 }
 

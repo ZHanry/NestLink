@@ -4,6 +4,7 @@
 #include "direct/retry.hpp"
 
 namespace nl::win {
+class CallRelay;
 enum class CaptureMethod { gdi, tracked, duplication };
 #ifdef NL_DIRECT_LOOPBACK
 // Fault injection for synthetic video only. The production build has no hook.
@@ -28,6 +29,15 @@ public:
     Channel(const Channel&) = delete;
     Channel& operator=(const Channel&) = delete;
     void begin(bool offerer, const IceOptions& options);
+    void allow_relay(const string& epoch);
+    bool join_relay(const string& epoch, int round, std::shared_ptr<CallRelay> link);
+    const string& relay_epoch() const { return fallback_epoch; }
+    int relay_round() const { return generation; }
+    int attempt() const { return tries; }
+    bool supports_relay() const { return peer_relay; }
+    bool fallback_failed() const { return stage == "failed" && reason == "relay"; }
+    bool relayed() const { return relay_live && !stopped && !stalled; }
+    bool connected() const { return direct() || relayed(); }
     void paired_retry(std::unique_ptr<paired_udp::Retry> retry);
 
     bool pairing() const { return pairing_udp; }
@@ -87,6 +97,16 @@ private:
     std::atomic<int> selected{-1}, live_round{};
     std::atomic<bool> stopped{};
     std::atomic<const char*> stalled{};
+    std::shared_ptr<CallRelay> relay;
+    std::atomic<bool> relay_live{};
+    string fallback_epoch;
+    bool peer_relay{}, relay_ping_seen{};
+    int ping_id{};
+    Clock::time_point relay_since{}, last_pong{}, last_ping{};
+    void await_relay();
+    void poll_relay();
+    bool relay_write(char kind, string_view bytes);
+    void relay_failed();
     std::atomic<int> frame_ms{-1}, measured_rtt{-1};
     std::atomic<CaptureMethod> capture_method{};
     IceOptions options;

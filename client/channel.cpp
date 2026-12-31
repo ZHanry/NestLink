@@ -1,4 +1,5 @@
 #include "channel.hpp"
+#include "call_relay.hpp"
 #include <rtc/rtc.h>
 #include <map>
 #include <set>
@@ -24,7 +25,7 @@ constexpr auto round_limit = 14s;
 constexpr auto echo_timeout = 6s;
 constexpr auto ping_silence = echo_timeout + 1500ms;
 constexpr auto stable_period = 20s;
-constexpr int attempt_limit = 3;
+constexpr int attempt_limit = direct_attempts;
 constexpr auto max_round = 24s;
 // Leave the library's whole 7.5 s check schedule within round_limit.
 // Slow STUN discovery must not consume the wait for the coordination message.
@@ -160,8 +161,7 @@ struct Channel::Inbox {
                 signals.push_back(plain->substr(1));
             }
         } else if (direct) {
-            // Even an authenticated envelope injected over WSS cannot deliver
-            // a frame, grant, keystroke, file block or IP packet.
+            // 信令连接即使收到有效密文也不派发业务数据。
             consume(std::move(*plain));
         }
     }
@@ -309,6 +309,9 @@ void Channel::retire(int keep) {
         if (smart_status == "selected")
             smart_status = "previous";
         std::lock_guard lock(writer);
+        relay_live = false;
+        if (relay)
+            std::exchange(relay, {})->stop();
         selected = -1;
         live_round = 0;
         stalled = nullptr;
@@ -385,8 +388,118 @@ void Channel::paired_retry(std::unique_ptr<paired_udp::Retry> retry) {
     smart_status = paired ? "waiting" : "off";
 }
 
+void Channel::allow_relay(const string& epoch) {
+    if (!started && reporting && hex_id(epoch))
+        fallback_epoch = epoch;
+}
+
+void Channel::await_relay() {
+    // 最后一轮已结束，保留该轮编号来绑定票据。双方均需通过加密的 ready 协商。
+    stage = "relaying";
+    next = Clock::time_point::max();
+    relay_since = Clock::now();
+    relay_ping_seen = false;
+    last_ping = last_pong = {};
+    ping_id = 0;
+    measured_rtt = -1;
+}
+
+bool Channel::join_relay(const string& epoch, int round, std::shared_ptr<CallRelay> link) {
+    if (stopped || stage != "relaying" || relay || !link || !peer_relay ||
+        generation != round || epoch != fallback_epoch)
+        return false;
+    std::lock_guard lock(writer);
+    relay = std::move(link);
+    return true;
+}
+
+// 与直连和协商共用既有端到端加密与防重放检查，密文内部再校验用途、会话和轮次。
+static string relay_header(const string& epoch, int round) {
+    string header = "W" + epoch;
+    for (int shift : {24, 16, 8, 0})
+        header += char((unsigned(round) >> shift) & 255);
+    return header;
+}
+
+bool Channel::relay_write(char kind, string_view bytes) {
+    if (stopped || !relay)
+        return false;
+    auto packet = relay_header(fallback_epoch, generation);
+    packet += kind;
+    packet.append(bytes);
+    return relay->enqueue("W1" + inbox->cipher.seal(packet));
+}
+
+void Channel::relay_failed() {
+    retire();
+    stage = "failed";
+    reason = "relay";
+    next = Clock::time_point::max();
+    announce = {};
+}
+
+void Channel::poll_relay() {
+    const auto now = Clock::now();
+    if (stalled || now - (last_pong == Clock::time_point{} ? relay_since : last_pong) >
+                       (relay_live ? 12s : 22s)) {
+        relay_failed();
+        return;
+    }
+    if (!relay)
+        return;
+    std::deque<string> batch;
+    if (!relay->read(batch)) {
+        relay_failed();
+        return;
+    }
+    try {
+        auto send_control = [&](char kind, string_view bytes) {
+            std::lock_guard lock(writer);
+            check(relay_write(kind, bytes), "relay");
+        };
+        const auto header = relay_header(fallback_epoch, generation);
+        for (const auto& packet : batch) {
+            auto plain = inbox->cipher.open(string_view(packet).substr(2));
+            if (!plain || !plain->starts_with(header) || plain->size() <= header.size() + 1)
+                continue;
+            auto kind = (*plain)[header.size()];
+            auto body = string_view(*plain).substr(header.size() + 1);
+            if (kind == 'h' && body.size() <= 10) {
+                send_control('a', body);
+                relay_ping_seen = true;
+            } else if (kind == 'a' && ping_id && body == std::to_string(ping_id) &&
+                       last_pong < last_ping) {
+                last_pong = now;
+                measured_rtt = std::max(1, int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   now - last_ping).count()));
+                inbox->answered = last_ping;
+            } else if (kind == 'd' && relayed() && body.size() <= max_frame - 24 &&
+                       body.front() != 'S' && body.front() != 'W') {
+                std::lock_guard guard(inbox->lock);
+                if (inbox->consume)
+                    inbox->consume(string(body));
+            }
+            if (!relay_live && relay_ping_seen && last_pong != Clock::time_point{}) {
+                std::lock_guard lock(writer);
+                live_round = generation;
+                relay_live = true;
+                stage = "relay";
+                announce = {};
+            }
+        }
+        if (!ping_id || (last_pong >= last_ping && now - last_ping >= 2s)) {
+            last_ping = now;
+            send_control('h', std::to_string(++ping_id));
+        }
+    } catch (const std::exception&) {
+        relay_failed();
+    }
+}
+
 void Channel::send_ready(const IceOptions& settings) {
     Json ready{{"op", "ready"}, {"family", settings.single_family()}};
+    if (!fallback_epoch.empty())
+        ready["relayEpoch"] = fallback_epoch;
     if (paired) {
         ready["pairedUdp"] = int(paired->mode(settings));
         ready["smart"] = paired_udp::wire_version;
@@ -408,6 +521,10 @@ void Channel::begin(bool initiator, const IceOptions& settings) {
 }
 
 void Channel::configure(const IceOptions& updated, IceChange change) {
+    if ((stage == "relaying" || stage == "relay") && change != IceChange::restart) {
+        options = updated;
+        return;
+    }
     auto settings = updated;
     preferred_udp = false;
     if (settings.recent) {
@@ -912,8 +1029,19 @@ void Channel::retry(string why, bool immediate) {
                 }
             }
         }
-        if (!signal(std::move(pause)) && pairing_udp)
+        const bool fallback = stage == "failed" && peer_relay && generation >= attempt_limit;
+        if (fallback)
+            pause["relay"] = true;
+        const bool sent = signal(std::move(pause));
+        if (!sent && pairing_udp)
             cancel_pairing(false);
+        if (sent && fallback)
+            await_relay();
+    }
+    // 控制端需要等被控端对最后一轮作出决定，文件会话也不能提前关闭。
+    if (!offer && peer_relay && stage == "failed") {
+        stage = "relay_wait";
+        relay_since = now;
     }
 }
 
@@ -926,6 +1054,7 @@ void Channel::accept(const Json& event) {
         offered_family = 0;
     if (op == "ready" && reporting && !peer_ready && id == 0) {
         peer_ready = true;
+        peer_relay = !fallback_epoch.empty() && str(event, "relayEpoch") == fallback_epoch;
         peer_family = offered_family;
         const int mode = number(event, "pairedUdp");
         smart_peer = paired && number(event, "smart") == paired_udp::wire_version;
@@ -943,6 +1072,9 @@ void Channel::accept(const Json& event) {
         }
         return;
     }
+    if ((stage == "relaying" || stage == "relay") && op != "status" && op != "retry" &&
+        !(op == "pause" && str(event, "reason") == "network") && !(op == "offer" && id > generation))
+        return;
     if (op == "pairedUdp") {
         if (id != generation)
             return;
@@ -1084,6 +1216,10 @@ void Channel::accept(const Json& event) {
         generation = id;
         stage = flag(event, "final") ? "failed" : "retry";
         reason = cause;
+        if (stage == "failed" && peer_relay && flag(event, "relay") && id >= attempt_limit) {
+            await_relay();
+            return;
+        }
         const auto mode = number(event, "pairedUdp");
         if (mode == paired_udp::Retry::measure || mode == paired_udp::Retry::reuse) {
             pairing_udp = paired && smart_peer && stage == "retry" &&
@@ -1505,6 +1641,16 @@ void Channel::tick() {
     auto now = Clock::now();
     if (!peer_ready)
         return;
+    if (stage == "relay_wait" && now - relay_since > 28s)
+        relay_failed();
+    if (stage == "relaying" || stage == "relay") {
+        poll_relay();
+        if (relayed() && now >= announce) {
+            announce = now + 2s;
+            signal({{"op", "status"}, {"info", diagnostics()}});
+        }
+        return;
+    }
     if (!pairing_udp && offer && now >= next && !peer_disabled)
         start_round();
     if (began != Clock::time_point{} && stage != "disabled")
@@ -1520,6 +1666,8 @@ void Channel::tick() {
 }
 
 unsigned Channel::poll_ms() const {
+    if (stage == "relaying" || stage == "relay")
+        return 15;
     if (pairing_udp)
         return 15;
     if (stopped || !peer_ready || direct() || stage == "retry" || stage == "failed" || stage == "disabled")
@@ -1538,7 +1686,7 @@ bool Channel::direct() const {
 
 void Channel::interrupt(int round) {
     std::lock_guard lock(writer);
-    if (direct() && (!round || round == live_round))
+    if (connected() && (!round || round == live_round))
         stalled = round ? "ack" : "stalled";
 }
 
@@ -1590,6 +1738,7 @@ Json Channel::diagnostics() const {
                {"round", generation},
                {"attempt", tries},
                {"direct", direct()},
+               {"relay", relayed()},
                {"enhanced", held_round()},
                {"smart", smart_status},
                {"comparison", paired ? paired->comparison() : ""},
@@ -1611,7 +1760,8 @@ Json Channel::diagnostics() const {
                       {"height", video_height},
                       {"targetFps", target_fps},
                       {"mbps", target_mbps}});
-    if ((stage == "retry" || stage == "failed") && previous.is_object()) {
+    if ((stage == "retry" || stage == "failed" || stage == "relaying" || stage == "relay") &&
+        previous.is_object()) {
         if (flag(previous, "enhanced") && str(previous, "stage") == "direct")
             stats["wasEnhanced"] = true;
         for (auto key : {"local", "remote", "interface", "stun", "paths"})
@@ -1735,6 +1885,8 @@ Json Channel::diagnostics() const {
         std::lock_guard lock(inbox->lock);
         stats["loss"] = inbox->samples ? int(inbox->timeouts.count()) * 1000 / inbox->samples : -1;
     }
+    if (relayed())
+        stats["rtt"] = measured_rtt.load();
     return stats;
 }
 
@@ -1753,10 +1905,10 @@ bool Channel::transmit(int channel, string_view envelope) {
 }
 
 Channel::Delivery Channel::write(string_view data, bool required, int round) {
-    if (!direct() || data.empty())
+    if (!connected() || data.empty())
         return Delivery::lost;
     std::lock_guard lock(writer);
-    if (!direct() || (round && round != live_round))
+    if (!connected() || (round && round != live_round))
         return Delivery::lost;
     const auto dc = selected.load();
     const bool video = data.front() == 'V' && round;
@@ -1772,7 +1924,7 @@ Channel::Delivery Channel::write(string_view data, bool required, int round) {
     const auto limit = !required && (data.front() == 'C' || data.front() == 'F') ? link_queue_bytes / 8
                        : video || !required                                      ? media_limit
                                                                                  : link_queue_bytes;
-    auto backlog = rtcGetBufferedAmount(dc);
+    auto backlog = relay ? int(relay->buffered()) : rtcGetBufferedAmount(dc);
 #ifdef NL_DIRECT_LOOPBACK
     if (GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))
         backlog = -1;
@@ -1780,7 +1932,7 @@ Channel::Delivery Channel::write(string_view data, bool required, int round) {
         (data.starts_with('J') && synthetic_metadata_busy && synthetic_metadata_busy(data.substr(1))))
         backlog = int(link_queue_bytes);
 #endif
-    if (size_t(std::max(backlog, 0)) + data.size() + 24 > limit) {
+    if (size_t(std::max(backlog, 0)) + data.size() + (relay ? relay_overhead : 24) > limit) {
         if (required && !video)
             stalled = "queue";
         return Delivery::busy;
@@ -1790,6 +1942,12 @@ Channel::Delivery Channel::write(string_view data, bool required, int round) {
         if (synthetic_wire && !synthetic_wire(data))
             return Delivery::sent;
 #endif
+        if (relay) {
+            if (relay_write('d', data))
+                return Delivery::sent;
+            stalled = "send";
+            return Delivery::lost;
+        }
         auto envelope = inbox->cipher.seal(data);
 #ifdef NL_DIRECT_LOOPBACK
         if (synthetic_sealed)

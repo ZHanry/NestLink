@@ -252,8 +252,9 @@ struct Wire::Impl {
     Internet socket;
     std::atomic<bool> closing{};
 
-    Impl(const Endpoint& ep, bool stream)
-        : upgrade(ep, L"GET", stream ? L"/api/v1/stream" : L"/api/v1/link") {
+    Impl(const Endpoint& ep, Route route)
+        : upgrade(ep, L"GET", route == Route::relay ? L"/api/v1/relay"
+                             : route == Route::tunnel ? L"/api/v1/stream" : L"/api/v1/link") {
         auto req = upgrade.request.value;
         http_check(WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) != FALSE);
         check(upgrade.send() == 101, "websocket");
@@ -266,7 +267,10 @@ struct Wire::Impl {
 };
 
 Wire::Wire(const Endpoint& ep, bool stream)
-    : impl(std::make_unique<Impl>(ep, stream)) {}
+    : Wire(ep, stream ? Route::tunnel : Route::control) {}
+
+Wire::Wire(const Endpoint& ep, Route route)
+    : impl(std::make_unique<Impl>(ep, route)) {}
 
 Wire::~Wire() {
     close();
@@ -376,7 +380,8 @@ void Link::connect(const Endpoint& ep, const string& token, const std::function<
                    const string& public_key) {
     Wire wire(ep, false);
     wire.send(
-        Json{{"op", "auth"}, {"version", version}, {"token", token}, {"publicKey", public_key}}.dump());
+        Json{{"op", "auth"}, {"version", version}, {"token", token}, {"publicKey", public_key},
+             {"callRelay", true}}.dump());
     // Start the watchdog before receiving the welcome message. A lost route
     // after the HTTP upgrade must not hold the client in "connecting".
     std::jthread sender([&] { writer(wire); });

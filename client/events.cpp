@@ -120,7 +120,7 @@ void Runtime::receive(Json j) {
         restoring = false;
         notify({{"op", "state"}});
     } else if (op == "invite" || op == "waiting" || op == "start" || op == "ended" || op == "suspended" ||
-               op == "assist") {
+               op == "assist" || op == "relay_ticket") {
         remote_event(j);
     } else if (op == "history") {
         notify(j);

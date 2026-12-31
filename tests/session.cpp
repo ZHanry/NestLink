@@ -531,7 +531,7 @@ void run(const string& url, const string& password, bool measure_idle) {
         a.paired_udp = false;
     if (scenario == "host-only")
         b.paired_udp = false;
-    if (scenario == "files-blocked")
+    if (scenario == "files-blocked" || scenario.starts_with("relay") || scenario == "direct-capable")
         a.paired_udp = b.paired_udp = false;
     auto rebound = a;
     rebound.bind(b.id);
@@ -544,7 +544,8 @@ void run(const string& url, const string& password, bool measure_idle) {
     broker_ok = false;
 #endif
 #ifdef NL_DIRECT_LOOPBACK
-    const bool clipboard = scenario == "standard" || scenario == "motion-5ms-files";
+    const bool clipboard = scenario == "standard" || scenario == "motion-5ms-files" ||
+                           scenario == "relay-files";
 #else
     const bool clipboard = true;
 #endif
@@ -597,6 +598,86 @@ void run(const string& url, const string& password, bool measure_idle) {
     if (measure_idle)
         idle_sample(host, viewer);
 #ifdef NL_DIRECT_LOOPBACK
+#ifndef NL_NATIVE_MOTION
+    if (scenario == "relay-browser" || scenario == "relay-browser-files") {
+        const bool files = scenario == "relay-browser-files";
+        send_video = !files;
+        std::cout << "READY synthetic Windows host" << std::endl;
+        wait("browser invite", [&] { return h.hosting() && h.web_peer; });
+        wait("browser relay", [&] { return h.route_label() == L"加密中继"; });
+        if (files) {
+            wait("browser offer", [&] { return host.file_offers == 1; });
+            check(h.files_only && !h.controlling && !applied && !seen_video, "file consent");
+        } else {
+            wait("browser video", [&] { return seen_video == 6; });
+            check(h.controlling && !h.files_only, "browser control");
+        }
+        std::cout << "PASS web relay " << (files ? "file offer" : "HEVC") << std::endl;
+        h.allow(false);
+        wait("browser end", idle);
+        return;
+    }
+    if (scenario == "direct-capable") {
+        send_video = true;
+        v.ask(a.id);
+        wait("direct desktop", [&] { return viewer.frames == 4 && seen_video == 6; });
+        check(h.route_label().starts_with(L"直连") && v.route_label().starts_with(L"直连") &&
+                  h.diagnostics_log().find("中继") == string::npos, "relay before direct");
+        v.end();
+        wait("end direct", idle);
+        std::cout << "PASS: relay capable peers keep direct path" << std::endl;
+        return;
+    }
+    if (scenario == "relay" || scenario == "relay-files") {
+        const bool files = scenario == "relay-files";
+        send_video = !files;
+        v.ask(a.id, {}, files);
+        wait("relay", [&] {
+            return files ? !v.file_ticket().empty() : viewer.starts && viewer.frames == 4 && seen_video == 6;
+        });
+        for (auto* app : {&h, &v}) {
+            auto log = app->diagnostics_log();
+            check(log.find("加密中继已建立") != string::npos && log.find("直连已建立") == string::npos &&
+                      log.find("协商轮次 3") != string::npos && log.find(app->profile.token) == string::npos &&
+                      app->route_label() == L"加密中继", "relay path");
+        }
+        if (files) {
+            check(!v.controlling && !h.controlling && !viewer.frames && !applied && !v.sharing_clipboard(),
+                  "file relay is not a desktop grant");
+            auto folder = v.open_files();
+            check(folder && folder->automatic(), "relay file grant");
+            const string data(8 * chunk + 19, 'B');
+            std::ofstream(viewer.port->dir / L"relay.bin", std::ios::binary).write(data.data(), data.size());
+            folder->enqueue({{{}, false, viewer.port->dir.wstring(), L"", L"relay.bin"},
+                             {{}, true, L"", viewer.port->dir.wstring(), L"relay.bin", {}, data.size()}});
+            wait("relay files", [&] {
+                FileState state;
+                folder->snapshot(state);
+                return state.jobs.size() == 2 && state.jobs.back().status == FileStatus::done;
+            });
+            check(test::bytes(viewer.port->dir / L"relay (2).bin") == data, "relayed bytes");
+            unlocked = false;
+            h.desktop_changed();
+            wait("lock ends file relay", [&] { return idle() && !folder->alive(); });
+        } else {
+            check(v.controlling && !host.invites, "relay permissions");
+            const Json key{{"kind", "key"}, {"key", 65}, {"down", true}};
+            v.input(key);
+            wait("relayed test key", [&] { return applied == 1; });
+            h.permission(false);
+            wait("revoke input", [&] { return !v.controlling; });
+            v.input(key);
+            const auto since = Clock::now();
+            wait("relay heartbeats", [&] { return Clock::now() - since > 14s; });
+            check(applied == 1 && v.direct() && h.direct(), "revoked or stalled relay");
+            h.allow(false);
+            wait("stop relay", idle);
+        }
+        std::cout << "PASS native " << scenario << " frames=" << viewer.frames << " input=" << applied
+                  << " closed on revoke or lock" << std::endl;
+        return;
+    }
+#endif
     if (scenario != "standard") {
         check(h.profile.paired_udp == a.paired_udp && v.profile.paired_udp == b.paired_udp,
               "opt-in not restored");

@@ -4,14 +4,14 @@ namespace nl::win {
 bool Runtime::allow_settings() const {
     auto channel = remote.load();
     return can_configure(as_host && host && call == CallState::hosting && profile.allow && online() &&
-                             verified && direct_round && channel && channel->direct() &&
+                             verified && direct_round && channel && channel->connected() &&
                              channel->active_round() == direct_round,
                          same_account(), controlling, !blocked() && !console, choosing, input_grant);
 }
 
 void Runtime::change_settings(const Json& msg) {
     const auto channel = remote.load();
-    if (call != CallState::viewing || !verified || !direct_round || !channel || !channel->direct() ||
+    if (call != CallState::viewing || !verified || !direct_round || !channel || !channel->connected() ||
         !session_settings.allowed || session_settings.busy || !same_account() || !controlling || locked ||
         !desktop.empty() || !hex_id(input_grant) || !displays.revision || settings_sequence >= INT_MAX)
         return;
@@ -58,7 +58,7 @@ void Runtime::stop_settings(bool revoke) {
 
 void Runtime::publish_settings() {
     auto channel = remote.load();
-    if (!host || !channel || !channel->direct() || !verified || !direct_round)
+    if (!host || !channel || !channel->connected() || !verified || !direct_round)
         return;
     session_settings.allowed = allow_settings();
     if (!settings_guard) {

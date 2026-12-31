@@ -456,7 +456,7 @@ void Window::draw_modal() {
                 rows[1].first = L"画面往返";
                 rows[2].first = L"画面更新";
                 rows[6].first = L"连接状态";
-                rows[6].second = runtime.direct() ? L"已连接 · 点对点直连" : runtime.route_label();
+                rows[6].second = runtime.route_label();
             }
             canvas.rect({x + 30, y + 68, w - 60, 108}, backdrop, 10);
             for (size_t i = 0; i < rows.size() && (show_diagnostics || i < 10); ++i) {

@@ -185,7 +185,7 @@ std::shared_ptr<FileSession> Runtime::start_files(bool automatic) {
         as_host, automatic ? file_grant() : "", download_path,
         [channel, round](string_view packet) { return channel->try_send(packet, round); },
         [channel, round] {
-            return channel->direct() && channel->active_round() == round && accessible_desktop();
+            return channel->connected() && channel->active_round() == round && accessible_desktop();
         },
         [this, epoch = file_epoch](string id, std::shared_ptr<Transfer> item) {
             post([this, epoch, id = std::move(id), item = std::move(item)]() mutable {

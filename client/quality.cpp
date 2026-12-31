@@ -44,8 +44,11 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                                {"signaling", L"交换连接描述"}, {"checking", L"ICE 连通性检查"},
                                {"channel", L"建立数据通道"},   {"heartbeat", L"验证双向心跳"},
                                {"direct", L"双向心跳正常"},    {"retry", L"等待重试"},
+                               {"relay", L"双向心跳正常"},      {"relaying", L"正在切换中继"},
+                               {"relay_wait", L"等待对端确认"},
                                {"disabled", L"直连不可用"},    {"failed", L"自动重试已停止"}};
-    static const Labels reasons{{"ice", L"ICE 未找到可用路径"},     {"sdp", L"连接描述无效"},
+    static const Labels reasons{{"relay", L"中继未接通"},
+                                {"ice", L"ICE 未找到可用路径"},     {"sdp", L"连接描述无效"},
                                 {"candidate", L"候选不可用"},       {"channel", L"数据通道中断"},
                                 {"heartbeat", L"心跳超时"},         {"quality", L"持续高延时"},
                                 {"stalled", L"直连数据传输中断"},   {"queue", L"直连发送队列已满"},
@@ -67,9 +70,12 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
         {"dxgi", L"GDI · DXGI 变化检测"}, {"gdi", L"GDI"}, {"duplication", L"DXGI 桌面复制"}};
     const bool enhanced = direct && (flag(host, "enhanced") || flag(viewer, "enhanced"));
     const bool was_enhanced = !direct && flag(state, "wasEnhanced");
-    auto route = enhanced            ? L"智能直连 · 增强路径"
+    const bool relay = phase == "relay";
+    direct = direct || relay;
+    auto route = relay               ? L"加密中继 · WSS"
+                 : enhanced          ? L"智能直连 · 增强路径"
                  : direct            ? flag(host, "lan") ? L"局域网直连" : L"UDP P2P 直连"
-                 : phase == "failed" ? L"直连失败"
+                 : phase == "failed" ? (str(state, "reason") == "relay" ? L"中继未接通" : L"直连失败")
                                      : L"尚未直连";
     auto transport = wstring(route) + L"  ·  " + label(stages, phase);
     if (auto round = number(state, "attempt", number(state, "round")); round > 0 && round <= 1000000)
@@ -82,9 +88,11 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                          ? std::to_wstring(width) + L" × " + std::to_wstring(height)
                          : L"—";
     const auto mbps = number(viewer, "mbps");
-    if (video_bitrate(mbps))
+    if (relay)
+        format += L" · 中继上限 5M / 30 FPS";
+    else if (video_bitrate(mbps))
         format += L" · " + video_tier(mbps) + L" " + std::to_wstring(mbps) + L"M";
-    if (video_rate(limit))
+    if (!relay && video_rate(limit))
         format += L" · 上限 " + std::to_wstring(limit) + L" FPS";
     wstring codec = L"—";
     if (direct && viewer.contains("hardware") && viewer["hardware"].is_boolean()) {
@@ -97,7 +105,9 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     };
     auto pair =
         direct ? candidates(host, "pairRemote") + L" ↔ " + candidates(host, "pairLocal") : L"未选中";
-    if (auto family = number(host, "family"); direct && (family == 4 || family == 6))
+    if (relay)
+        pair = L"加密中继";
+    if (auto family = number(host, "family"); direct && !relay && (family == 4 || family == 6))
         pair += family == 4 ? L" · IPv4" : L" · IPv6";
     static const Labels dns{{"fake", L"疑似 Fake-IP"},   {"resolved", L"未发现常见 Fake-IP"},
                             {"failed", L"域名解析失败"}, {"literal", L"指定 IPv4"},
@@ -154,7 +164,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
         }
         return sent;
     };
-    if (phase == "failed" && !direct && !web && number(host, "round") > 0 &&
+    if (phase == "failed" && str(state, "reason") != "relay" && !direct && !web && number(host, "round") > 0 &&
         number(host, "round") == number(viewer, "round") && no_reply(host) && no_reply(viewer))
         failure = L"双方已获映射，均未收到对端 UDP 数据";
     auto has_v6 = [](const Json& side) {
@@ -392,14 +402,16 @@ void Runtime::record_path() {
     static const Labels phases{
         {"waiting", L"等待对端"},     {"gathering", L"收集候选"}, {"checking", L"检查连通性"},
         {"channel", L"建立数据通道"}, {"heartbeat", L"验证心跳"}, {"direct", L"直连已建立"},
-        {"retry", L"准备重试"},       {"failed", L"直连失败"},    {"disabled", L"网卡不可用"}};
+        {"retry", L"准备重试"},       {"failed", L"直连失败"},    {"disabled", L"网卡不可用"},
+        {"relay_wait", L"等待中继协商"}, {"relaying", L"正在切换加密中继"}, {"relay", L"加密中继已建立"}};
     const auto channel = remote.load();
     if (!channel)
         return;
     auto info = channel->diagnostics();
     auto line =
-        L"协商轮次 " + std::to_wstring(number(info, "round", 0)) + L"  " + label(phases, channel->phase());
-    if (channel->phase() == "direct" || channel->phase() == "retry" || channel->phase() == "failed")
+        L"协商轮次 " + std::to_wstring(number(info, "round", 0)) + L"  " +
+        (channel->fallback_failed() ? L"中继未接通" : label(phases, channel->phase()));
+    if (channel->connected() || channel->phase() == "retry" || channel->phase() == "failed")
         for (const auto& [key, value] : quality(true))
             line += L"\r\n    " + key + L"  " + value;
     record(std::move(line));
@@ -439,15 +451,24 @@ wstring Runtime::route_label() const {
     const auto phase = route_phase();
     if (phase == "direct") {
         auto channel = remote.load();
+        if (channel && channel->relayed())
+            return L"加密中继";
         const int rtt = !channel  ? -1
                         : as_host ? channel->transport_rtt()
                                   : number(channel->peer_info(), "rtt");
         return rtt < 0 || rtt > 9999 ? L"已连接" : L"直连 · " + std::to_wstring(rtt) + L" ms";
     }
+    if (phase == "relaying" || phase == "relay_wait")
+        return L"正在切换中继";
     if (phase == "disabled")
         return L"网卡不可用";
-    if (phase == "failed")
-        return L"直连失败";
+    if (auto active = remote.load()) {
+        if (phase == "failed")
+            return active->fallback_failed() ? L"中继未接通" : L"直连失败";
+        if (active->supports_relay() && active->attempt() > 0)
+            return L"正在尝试直连（" + std::to_wstring(active->attempt()) +
+                   L"/3），失败后自动切换加密中继";
+    }
     if (phase == "recovering" || phase == "retry")
         return L"正在重连";
     return L"正在连接";
@@ -455,7 +476,8 @@ wstring Runtime::route_label() const {
 
 bool Runtime::can_retry_direct() const {
     auto channel = remote.load();
-    return channel && verified && !channel->direct() && channel->phase() != "disabled";
+    return channel && verified && !channel->connected() && channel->phase() != "disabled" &&
+           channel->phase() != "relaying" && channel->phase() != "relay_wait";
 }
 
 void Runtime::retry_direct() {

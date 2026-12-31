@@ -26,7 +26,9 @@ class Wire {
     std::unique_ptr<Impl> impl;
 
 public:
+    enum class Route { control, tunnel, relay };
     Wire(const Endpoint&, bool stream);
+    Wire(const Endpoint&, Route);
     ~Wire();
     Wire(const Wire&) = delete;
     Wire& operator=(const Wire&) = delete;

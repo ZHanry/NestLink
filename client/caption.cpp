@@ -58,7 +58,9 @@ wstring Viewer::status_text() const {
         return L"Windows 登录";
     if (locked)
         return L"已暂停";
-    return control ? L"" : L"仅查看";
+    if (!control)
+        return L"仅查看";
+    return route == L"加密中继" ? route : L"";
 }
 
 Viewer::Toolbar Viewer::layout(float width) const {
