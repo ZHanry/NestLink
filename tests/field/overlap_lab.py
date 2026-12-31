@@ -28,6 +28,8 @@ def serve():
     pw = subprocess.check_output(["/nestlink", "--init", "/lab/test.db"], text=True).strip()
     cfg = dict(port=SIGNALING[1], domain=sys.argv[2], web="/lab/web",
                database="/lab/test.db", gateway=secrets.token_hex(32))
+    if len(sys.argv) > 3:
+        cfg["relayMbps"] = int(sys.argv[3])
     Path("settings.json").write_text(json.dumps(cfg))
     with subprocess.Popen(["/nestlink", "--config", "/lab/settings.json"],
                           stdout=subprocess.DEVNULL) as child:
@@ -140,7 +142,7 @@ class Link(socketserver.BaseRequestHandler):
 
 
 @contextlib.contextmanager
-def gateway(root, args, domain="console.localhost"):
+def gateway(root, args, domain="console.localhost", relay_mbps=None):
     assert domain in ("console.localhost", "help.localhost")
     name = "nl-lab-" + secrets.token_hex(8)
     user = "65534:65534"
@@ -156,7 +158,8 @@ def gateway(root, args, domain="console.localhost"):
         run += ["--mount", f"type=bind,source={src},target=/{dst},readonly"]
     command = ["python", "-I", "-B", "-u", "/runner.py"]
     console = ["docker", "exec", "-i", "--user", user, name, *command]
-    with subprocess.Popen([*run, "python:3.13-slim", *command, "serve", domain],
+    rate = [] if relay_mbps is None else [str(relay_mbps)]
+    with subprocess.Popen([*run, "python:3.13-slim", *command, "serve", domain, *rate],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
         try:
             pwd = server.stdout.readline().decode().strip()
@@ -188,7 +191,9 @@ def gateway(root, args, domain="console.localhost"):
 
 def exercise(root, args, cases):
     with contextlib.ExitStack() as stack:
-        env, console = stack.enter_context(gateway(root, args))
+        # Exercise the real server's shared bandwidth budget, not a mock ACK.
+        rate = 2 if "relay-quality" in cases else None
+        env, console = stack.enter_context(gateway(root, args, relay_mbps=rate))
         checks = [console]
         if "guest-access" in cases:
             second, origin = stack.enter_context(gateway(root, args))
@@ -237,7 +242,7 @@ def main():
     # their default configuration and stay within the login rate limit.
     batch = []
     for case in args.cases:
-        if case == "guest-access":
+        if case in {"guest-access", "relay-quality"}:
             if batch:
                 exercise(root, args, batch)
                 batch = []

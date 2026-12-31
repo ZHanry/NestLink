@@ -80,8 +80,11 @@ inline bool record(string_view& packet) {
         if (const auto frame = VideoFrame::parse(packet))
             std::cout << " frame " << frame->serial << " w=" << frame->width << " key=" << frame->key
                       << " gpu=" << frame->hardware << " bytes=" << packet.size();
-        else
-            std::cout << (packet.find("\"seen\"") != string_view::npos ? " ack" : " repair");
+        else if (packet.find("\"seen\"") != string_view::npos) {
+            const auto ack = parse(packet.substr(1));
+            std::cout << " ack " << number(ack, "frame") << " held=" << number(ack, "heldMs");
+        } else
+            std::cout << " repair";
         std::cout << std::endl;
     }
     if (packet.starts_with('V') && packet.size() > 11) {
@@ -248,14 +251,15 @@ struct ScreenTest {
     Clock::time_point previous{};
     bool pending{}, pause{}, rates{}, levels{}, extended{}, caret{}, continuous{}, constrained{};
     unsigned latest_frame{};
+    bool relay{};
 
     ScreenTest(Runtime& runtime, const string& mode) {
-        continuous = mode == "motion-15ms-caret";
-        const bool uhd = mode == "motion-15ms-detail-4k";
-        caret = continuous || mode == "motion-15ms-detail" || uhd;
-        constrained = mode == "motion-5ms-quality";
-        if (caret || mode == "motion-15ms-still" || constrained)
-            motion::prepare_detail(uhd);
+        continuous = mode.starts_with("motion-15ms-caret");
+        caret = continuous || mode.starts_with("motion-15ms-detail");
+        relay = mode == "relay-quality";
+        constrained = relay || mode == "motion-5ms-quality";
+        if (caret || mode.starts_with("motion-15ms-still") || constrained)
+            motion::prepare_detail(mode.ends_with("-4k"));
         else if (mode.ends_with("-4k")) {
             motion::width = 3840;
             motion::height = 2160;
@@ -355,6 +359,10 @@ struct ScreenTest {
         const auto stopped = Clock::now();
         while (latest_frame + 1 < motion::sent.size() && Clock::now() - stopped < 3s)
             serve();
+        std::cout << "detail motion moves=" << moves << " submitted=" << visual_ms.size()
+                  << " presented=" << latest_frame << "/" << motion::sent.size() - 1
+                  << " selected=" << remote.video_fps() << " fps " << remote.video_mbps()
+                  << " Mbps" << std::endl;
         check(latest_frame + 1 == motion::sent.size() && visual_ms.size() > 10 &&
                   remote.video_fps() == 60 && remote.video_mbps() == 30,
               "detail motion");
@@ -413,9 +421,12 @@ struct ScreenTest {
         std::cout << "detail " << viewer.picture.width << "x" << viewer.picture.height
                   << " keys=" << motion::keys << " hw=" << motion::hardware << " hevc=" << motion::hevc
                   << " nv12=" << motion::nv12.load() << " bytes=" << motion::compressed_bytes
-                  << " submitted=" << visual_ms.size() << std::endl;
+                  << " submitted=" << visual_ms.size()
+                  << " readback_p50_ms=" << motion::percentile(motion::readback_ms, 50)
+                  << " encode_p50_ms=" << motion::percentile(motion::encode_ms, 50) << std::endl;
         check(rest.psnr() >= initial.psnr() - .5, "detail regression");
         if (predictive_detail(motion::width, motion::height)) {
+            check(rest.psnr() >= 32 && rest.edge() >= .85, "4K detail after three seconds");
             check(final.psnr() >= 32 && final.edge() >= .85, "4K detail convergence");
             check(motion::keys == keys, "4K detail should preserve the reference");
         } else {
@@ -432,16 +443,19 @@ struct ScreenTest {
     template <class Pump> void weak_path(Runtime& host, Runtime& remote, Pump pump) {
         auto start = Clock::now(), next = start;
         int moves{};
-        bool poor{}, recovered{}, throttled{}, released{};
+        bool poor{}, recovered{}, throttled{}, released{}, red{}, received_red{};
+        auto logged = start;
         size_t before{}, after{};
         while (Clock::now() < start + 26s) {
             auto now = Clock::now();
+            if (relay)
+                throttled = true;
             if (!throttled && now >= start + 3s) {
                 std::cout << "THROTTLE" << std::endl;
                 before = visual_ms.size();
                 throttled = true;
             }
-            if (!released && now >= start + 15s) {
+            if (!relay && !released && now >= start + 15s) {
                 std::cout << "DRAIN" << std::endl;
                 after = visual_ms.size();
                 released = true;
@@ -453,15 +467,32 @@ struct ScreenTest {
             }
             pump();
             paint();
-            check(host.direct() && remote.direct() && remote.controlling, "quality test disconnected");
+            const bool path = relay ? host.relayed() && remote.relayed() : host.direct() && remote.direct();
+            check(path && remote.controlling, "quality test disconnected");
             if (viewer.picture.width)
                 check(viewer.picture.width == 2560 && viewer.picture.height == 1440 &&
                           remote.video_mbps() == 14 && remote.video_fps() == 60, "network lowered quality");
-            if (remote.weak_link() && throttled && !released)
+            if (host.weak_link() != red || remote.weak_link() != received_red || now >= logged) {
+                red = host.weak_link();
+                received_red = remote.weak_link();
+                const auto host_panel = host.quality(true);
+                std::cout << "health t=" << motion::ms(now - start) << " host=" << red << " viewer=" << received_red
+                          << " RTT=" << utf8(host_panel.at(0).second) << " ACK=" << utf8(host_panel.at(1).second)
+                          << " pictures=" << visual_ms.size() << std::endl;
+                logged = now + 2s;
+            }
+            if (received_red && throttled && !released)
                 poor = true;
-            if (!remote.weak_link() && now > start + 22s)
+            if (!received_red && now > start + 22s)
                 recovered = true;
             video_wait_until(now + 1ms);
+        }
+        if (relay) {
+            std::cout << "2 Mbps relay, fixed 2560x1440 14M: pictures=" << visual_ms.size()
+                      << " red=" << poor << std::endl;
+            check(poor && visual_ms.size() > 12 && latest_frame + 1 == motion::sent.size(),
+                  "slow relay signal and ordered delivery");
+            return;
         }
         std::cout << "fixed 2560x1440 14M: start=" << before << " shaped=" << after - before
                   << " recovered=" << visual_ms.size() - after << " red=" << poor << " green=" << recovered

@@ -1,10 +1,11 @@
 #include "media.hpp"
 
 namespace nl::win {
-void Host::ack(int frame) {
+void Host::ack(int frame, int held) {
     std::lock_guard lock(mutex);
     if (frame > acknowledged && frame <= serial) {
         acknowledged = frame;
+        viewer_ms = held;
         received_at = Clock::now();
         changed.notify_one();
     }
@@ -215,7 +216,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                                             item.method);
                         if (clean)
                             pacing.observe(channel->transport_rtt(), group_sent, received_at, group,
-                                           viewer_bound);
+                                           viewer_bound, viewer_ms);
                         else
                             pacing.passed(received_at);
                     }
@@ -228,12 +229,18 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     auto& first = pending.front();
                     const auto age = start - first.transmitted;
                     channel->delivery_progress(first.transmitted, first.progress, first.arrived);
+                    if (!first.arrived && delivered_serial >= first.serial) {
+                        first.arrived = true;
+                        first.arrived_at = delivered_at;
+                        first.progress = std::max(first.progress, delivered_at);
+                    }
                     if (first.arrived && first.arrived_at == Clock::time_point{})
                         first.arrived_at = start;
                     const auto ahead = carried_bytes + first.bytes;
                     if (acknowledged) {
                         trouble = trouble || (!first.arrived && pacing.stalled(first.transmitted, start));
-                        if (pacing.overdue(first.transmitted, ahead, start))
+                        if (first.arrived ? pacing.stalled(first.arrived_at, start)
+                                          : pacing.overdue(first.transmitted, ahead, start))
                             pacing.slow(start, !first.arrived);
                     }
                     // Full-quality pictures need longer on a slow link. Don't
@@ -270,10 +277,13 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     bytes += sent_frame.bytes;
                 // Reserve room for a maximum-size IDR and control traffic on
                 // the existing link. Acknowledgements release both budgets.
-                if (!key && !pending.empty() &&
-                    (pending.size() >= pacing.window() || bytes >= pacing.byte_window())) {
+                const bool delivered = acknowledged && !carried_bytes && !pending.empty() &&
+                                       pending.front().arrived;
+                if (!key && !pacing.admits(pending.size(), bytes, delivered)) {
                     changed.wait_for(lock, 33ms, [&] {
-                        return stopped || refresh || acknowledged >= pending.front().serial;
+                        const auto& first = pending.front();
+                        return stopped || refresh || acknowledged >= first.serial ||
+                               (!first.arrived && delivered_serial >= first.serial);
                     });
                     lock.unlock();
                     send_pointer(previous_screen, false);
@@ -463,11 +473,13 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 check(serial < INT_MAX, "frame");
                 string payload;
                 try {
-                    const bool force_key =
-                        key || (sharpen && !predictive);
+                    const bool force_key = key || (sharpen && !predictive);
+                    // Keep the selected frame duration. A lower nominal
+                    // rate can make each 4K frame fill the entire queue.
                     payload = encoder->encode(previous, serial + 1, monitor, force_key,
                                               view ? 3500000u : pacing.quality(),
-                                              view ? 10 : pacing.requested, detail, view ? 0 : video_ceiling(pacing.mbps));
+                                              view ? 10 : pacing.requested, detail,
+                                              view ? 0 : video_ceiling(pacing.mbps));
                 } catch (const Failure& e) {
                     // A device reset can temporarily remove a working MFT.
                     // Recheck the desktop and permissions before trying again.

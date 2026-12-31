@@ -47,7 +47,8 @@ Result run(const Picture& text, bool enabled, bool compare) {
         ++serial;
         const auto start = Clock::now();
         const auto packet =
-            encoder.encode(p, serial, 0, key, pacing.budget(), 60, enabled && key && pacing.detailed_key());
+            encoder.encode(p, serial, 0, key, pacing.quality(), 60, enabled && key && pacing.detailed_key(),
+                           video_ceiling(pacing.mbps));
         const auto frame = VideoFrame::parse(packet);
         check(frame.has_value(), "packet");
         intra = frame->key;
@@ -76,7 +77,7 @@ Result run(const Picture& text, bool enabled, bool compare) {
         const bool fresh = tick % 15 == 0;
         if (fresh)
             current = page(text, offset, tick % 30 == 0);
-        settle.refill(pacing.budget(), now);
+        settle.refill(pacing.quality(), now);
         const bool sharp = !fresh && enabled && encoder.sharpens() && settle.sharpen(now, false);
         const bool refine = !fresh && enabled && (sharp || settle.ready(now, false));
         if (!fresh && !refine)

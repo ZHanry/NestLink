@@ -57,8 +57,7 @@ struct SimulatedPath {
             for (const auto& f : flying)
                 bytes += f.bytes;
             const bool ready = now >= paced && (now >= due || (p.limited() && flying.empty()));
-            const bool room =
-                flying.empty() || (flying.size() < p.window() && bytes < p.byte_window());
+            const bool room = p.admits(flying.size(), bytes, false);
             if (motion && ready && room) {
                 free = std::max(free, now) +
                        std::chrono::microseconds(uint64_t(frame) * 8000000 / capacity);
@@ -133,6 +132,39 @@ void viewer_not_network() {
     check(!link.poor && link.p.limited(), "a slow decoder is not a weak network");
 }
 
+void receiver_delay() {
+    // One 290 kB 4K picture every ~270 ms on a 30 Mbps path. Charging
+    // 80 ms of local decode/UI time to the wire halves its apparent rate.
+    auto series = [](size_t bytes, int wire_ms, int decode_ms, int reported) {
+        FramePacing p;
+        p.requested = 60;
+        p.mbps = 30;
+        auto now = Clock::now();
+        p.start(16, now);
+        for (int i = 0; i < 12; ++i) {
+            const auto ack = now + 16ms + std::chrono::milliseconds(wire_ms + decode_ms);
+            p.observe(16, now, ack, bytes, false, reported);
+            now = ack + 77ms;
+        }
+        return p;
+    };
+    const auto before = series(290000, 77, 80, 0);
+    check(before.constrained && before.rate < 15000000, "viewer regression not reproduced");
+    const auto measured = series(290000, 77, 80, 80);
+    check(!measured.limited() && !measured.starved(290000), "viewer time mistaken for congestion");
+    check(!measured.admits(1, 290000, false) && measured.admits(1, 290000, true) &&
+              !measured.admits(2, 300000, true) && !measured.admits(1, max_frame, true) &&
+              !measured.admits(measured.window(), 4000, true),
+          "only one delivered picture can overlap");
+    const auto slow = series(120000, 545, 80, 80);
+    check(!slow.admits(1, 120000, false) && slow.admits(1, 120000, true),
+          "no second large picture before delivery");
+    check(slow.constrained && slow.rate < 2000000 && slow.starved(120000) &&
+              slow.quality() == 30000000, "real congestion still turns red");
+    check(series(120000, 545, 80, INT_MAX).starved(120000) &&
+              series(290000, 77, 80, -50).rate == before.rate, "bounded timing feedback");
+}
+
 void switching() {
     SimulatedPath link(30);
     link.capacity = 9000000;
@@ -188,6 +220,7 @@ int main() {
         slow_links();
         interruptions();
         viewer_not_network();
+        receiver_delay();
         switching();
         idle_and_relay();
         hold();

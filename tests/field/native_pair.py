@@ -23,7 +23,8 @@ MOTION = {"motion-5ms-quality", "motion", "motion-4k", "motion-pause", "motion-5
           "motion-switch", "motion-5ms-rates", "motion-5ms-levels-4k", "motion-5ms-repair",
           "motion-5ms-repair-p", "motion-5ms-busy", "motion-5ms-slow", "motion-5ms-cut",
           "motion-5ms-files", "motion-long-4k", "motion-15ms-detail",
-          "motion-15ms-still", "motion-15ms-caret", "motion-15ms-detail-4k"}
+          "motion-15ms-still", "motion-15ms-caret", "motion-15ms-detail-4k",
+          "motion-15ms-still-4k", "motion-15ms-caret-4k"}
 WAN_LOSS = {"wan-loss", "wan-stall"}
 SWAP = {"swap", "swap-busy"}
 WLAN_DNS = {"dns-zero": 0, "dns-three": 3000, "dns-six": 6000, "dns-wlan": 8300, "dns-full": 10800}
@@ -39,7 +40,7 @@ SUCCESS = {"unit", "reverse-host", "auth-source", "loss", "churn", "quiet", "aut
            "assist", "mesh", "remember", "remember-change", "remember-live", "competition", "disturbed",
            "mesh-wait", "mesh-wait-recheck", "mesh-preempt"} | RECOVERY | WAN | AUTH_SEED
 SINGLE = set()
-RELAY = {"relay-only", "relay-auto", "relay-lan", "guest-access"}
+RELAY = {"relay-only", "relay-auto", "relay-lan", "guest-access", "relay-quality"}
 NO_EXTRA = RELAY | {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied", "files-blocked"} | DAMAGED
 ORDINARY_WINS = {"late-ordinary", "mid-decline"}
 PAIRED = SUCCESS | NO_EXTRA | {"mismatch", "silent", "cancel", "both-vary", "both-vary-repeat"} | ORDINARY_WINS
@@ -435,7 +436,7 @@ class NativeLab(SequenceLab):
 
     def exercise(self, exe):
         env = os.environ.copy()
-        if self.case in MOTION | DAMAGED:
+        if self.case in MOTION | DAMAGED | {"relay-quality"}:
             exe = exe.with_name("native_motion_test.exe").resolve(strict=True)
         if self.case.startswith("mesh"):
             exe = exe.with_name("native_mesh_test.exe").resolve(strict=True)
@@ -499,9 +500,9 @@ class NativeLab(SequenceLab):
         if self.case.startswith("motion-15ms"):
             expected = "3840x2160" if self.case.endswith("-4k") else "2560x1440"
             assert detail_size == expected, "missing detail measurement: rebuild native_motion_test"
-        if self.case in {"relay-only", "guest-access"}:
+        if self.case in {"relay-only", "guest-access", "relay-quality"}:
             assert not self.normal, "forced relay gathered UDP candidates"
-        if self.case not in {"ordinary", "standard", "assist-denied", "relay-only", "relay-lan", "guest-access"} | DAMAGED:
+        if self.case not in {"ordinary", "standard", "assist-denied", "relay-only", "relay-lan", "guest-access", "relay-quality"} | DAMAGED:
             assert self.normal == {LOCAL, "127.0.0.2"}
         if self.case in NO_EXTRA:
             assert not self.tx and not self.auxiliary and not self.anchor_probes and not self.transactions

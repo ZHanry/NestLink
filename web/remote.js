@@ -588,8 +588,8 @@ class RemoteVideo {
               context.drawImage(frame, 0, 0, w, h);
               this.failures = 0;
               this.repeat = 500;
-              if (!(shown & 1) && ++this.goodDeltas >= 30) this.decodeFailures = 0;
-              this.hardware = Boolean(shown & 2);
+              if (!(shown.flags & 1) && ++this.goodDeltas >= 30) this.decodeFailures = 0;
+              this.hardware = Boolean(shown.flags & 2);
               this.owner.frames++;
               const first = !firstFrame;
               if (first) {
@@ -601,9 +601,9 @@ class RemoteVideo {
               monitor = screen;
               lastFrame = shownFrame = id;
               $("cover").hidden = true;
-              showFrameCursor(Boolean(shown & 8), first || resized);
+              showFrameCursor(Boolean(shown.flags & 8), first || resized);
               $("frame-status").textContent = w + " × " + h;
-              this.owner.tell({kind: "seen", frame: id});
+              this.owner.tell({kind: "seen", frame: id, heldMs: Math.floor(performance.now() - shown.at)});
               if (first || switched) {
                 drawControls();
                 revealBall();
@@ -620,7 +620,8 @@ class RemoteVideo {
       }
       this.serial = serial;
       if (!this.pending.size) this.waitForOutput(this.decoder);
-      this.pending.set(serial, flags);
+      this.pending.set(serial, {flags, at: performance.now()});
+      if (packet.length >= 96 * 1024) this.owner.tell({kind: "delivered", frame: serial});
       this.decoder.decode(new EncodedVideoChunk({
         type: key ? "key" : "delta", timestamp: serial * 33333, data: bytes
       }));

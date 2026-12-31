@@ -8,7 +8,11 @@ namespace nl::win {
 struct Runtime::Playback {
     std::mutex mutex;
     std::condition_variable ready;
-    std::deque<string> packets;
+    struct Packet {
+        Clock::time_point arrived;
+        string data;
+    };
+    std::deque<Packet> packets;
     Picture spare;
     size_t queued{};
     bool stopped{};
@@ -24,7 +28,7 @@ struct Runtime::Playback {
             queued = 0;
         }
         queued += data.size();
-        packets.push_back(std::move(data));
+        packets.push_back({Clock::now(), std::move(data)});
         ready.notify_one();
     }
 
@@ -73,7 +77,7 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
         });
     };
     for (;;) {
-        string packet;
+        Playback::Packet received;
         Picture spare;
         {
             std::unique_lock lock(video->mutex);
@@ -89,11 +93,12 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
             }
             if (video->stopped)
                 return;
-            packet = std::move(video->packets.front());
+            received = std::move(video->packets.front());
             video->packets.pop_front();
-            video->queued -= packet.size();
+            video->queued -= received.data.size();
             spare = std::move(video->spare);
         }
+        const auto& packet = received.data;
         auto view = VideoFrame::parse(packet);
         if (view && view->serial <= accepted)
             continue;
@@ -105,6 +110,16 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
         }
         try {
             check(view.has_value(), "frame");
+            // A large picture may occupy the entire transport window.
+            // Report complete delivery before a slow codec starts. The
+            // separate 'seen' below still requires a displayed picture.
+            if (packet.size() >= 96 * 1024)
+                post([this, epoch, video, serial = view->serial] {
+                    if (epoch == media_epoch && playback.load() == video && verified &&
+                        call == CallState::viewing && !locked)
+                        if (auto channel = remote.load())
+                            channel->tell({{"kind", "delivered"}, {"frame", serial}}, path_round);
+                });
             if (!decoder)
                 decoder.emplace();
             auto decoded = std::make_shared<Picture>(decoder->decode(*view, std::move(spare)));
@@ -119,7 +134,7 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
             // messages, without occupying the UI mailbox with stale pixels.
             // A cumulative "seen" for the newest frame frees all older ones.
             if (post(
-                    [this, epoch, video, serial = accepted, monitor = view->monitor,
+                    [this, epoch, video, arrived = received.arrived, serial = accepted, monitor = view->monitor,
                      hardware = view->hardware, bytes = packet.size(), pending = std::weak_ptr(decoded)] {
                         if (epoch != media_epoch || playback.load() != video ||
                             call != CallState::viewing || !verified)
@@ -151,8 +166,12 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
                                 std::lock_guard lock(video->mutex);
                                 video->spare = std::move(*picture);
                             }
-                            if (auto channel = remote.load())
-                                channel->tell({{"kind", "seen"}, {"frame", serial}}, path_round);
+                            if (auto channel = remote.load()) {
+                                const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    Clock::now() - arrived);
+                                channel->tell({{"kind", "seen"}, {"frame", serial}, {"heldMs", held.count()}},
+                                              path_round);
+                            }
                         }
                     },
                     sizeof(std::weak_ptr<Picture>)))
@@ -1213,8 +1232,10 @@ void Runtime::remote_command(const Json& j) {
     } else if (host && call == CallState::hosting) {
         if (kind == "showLogin") {
             curtain.use(str(j, "ticket"), curtain_scope(), Clock::now());
+        } else if (kind == "delivered") {
+            host->delivered(number(j, "frame"));
         } else if (kind == "seen") {
-            host->ack(number(j, "frame"));
+            host->ack(number(j, "frame"), number(j, "heldMs", 0));
             confirm_display();
         } else if (kind == "peerIp" && web_peer)
             observed_ip = display_ip(str(j, "peerIp"));

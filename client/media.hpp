@@ -53,7 +53,8 @@ class Host {
     std::mutex mutex;
     std::condition_variable changed;
     bool stopped{}, refresh{}, repair_pending{}, announcing{};
-    int serial{}, acknowledged{};
+    int serial{}, acknowledged{}, viewer_ms{}, delivered_serial{};
+    Clock::time_point delivered_at{};
     Clock::time_point request_after{}, received_at{};
     std::atomic<bool> input_pending{};
     RECT active{};
@@ -77,7 +78,18 @@ public:
         , pointer_shapes_enabled(shapes)
         , sid(std::move(sid)) {}
 
-    void ack(int frame);
+    // Flow control only. Never acknowledge presentation or authorize
+    // input/display transitions from a compressed-frame receipt.
+    void delivered(int frame) {
+        std::lock_guard lock(mutex);
+        if (frame > delivered_serial && frame > acknowledged && frame <= serial) {
+            delivered_serial = frame;
+            delivered_at = Clock::now();
+            changed.notify_one();
+        }
+    }
+
+    void ack(int frame, int held);
 
     void request_video(int fps, int mbps) {
         if (!video_rate(fps) || !video_bitrate(mbps))

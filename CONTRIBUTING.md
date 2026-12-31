@@ -113,14 +113,15 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch mot
 按前文在 Windows 上准备专用二进制、Docker Desktop 和本地 Linux 服务器。以下命令在隔离的网关上验证弱网画质、WebCrypto 互操作及跨账号组网。网页测试额外需要 Edge、Playwright 和 cryptography。网关将两台测试服务器映射到回环地址，临时证书只在浏览器的隔离测试上下文使用。
 
 ~~~powershell
-python @lab relay-only relay-auto relay-lan guest-access
+python @lab relay-only relay-auto relay-lan guest-access relay-quality
 python @lab motion-5ms-quality motion-5ms-levels-4k motion-15ms-detail motion-15ms-detail-4k
+python @lab motion-15ms-still-4k motion-15ms-caret-4k
 python -B tests/field/browser_assist.py --server $gateway --bin $bin --out build/browser-preview
 python -B tests/field/mesh_relay.py --server $gateway --bin $bin
 node --test tests/signal.test.mjs
 ~~~
 
-`guest-access` 使用两套独立服务端，覆盖免登录接入、跨网、设备重新登记、密码修改、停止接入和空密码的本机确认。`motion-5ms-quality` 在真实 HEVC 通道上把传输限到 1.76 Mbps，再恢复带宽，核对固定分辨率及红色、绿色信号。浏览器测试还核对设备备注、管理员中转开关、跨服务器标签页隔离和文件会话。组网用合成网卡分别验证直连、中转、服务授权变化和故障恢复。
+`guest-access` 使用两套独立服务端，覆盖免登录接入、跨网、设备重新登记、密码修改、停止接入和空密码的本机确认。`motion-5ms-quality` 在真实 HEVC 通道上把传输限到 1.76 Mbps，再恢复带宽，核对固定分辨率及红色、绿色信号。`relay-quality` 在独立网关上将服务端中转带宽限制为 2 Mbps，核对真实 HEVC 解码、最终画面和弱网信号。4K 测试用文字滚动、静止和光标闪烁比较解码后的亮度和边缘质量。浏览器测试还核对设备备注、管理员中转开关、跨服务器标签页隔离和文件会话。组网用合成网卡分别验证直连、中转、服务授权变化和故障恢复。包含首次协商中途更改选路、两次中转失败和直连重试耗尽后单端重新检测、网卡恢复。
 
 在隔离的测试系统安装依赖。网关测试需要空闲的本地 TCP 8080、8081、8443、28747，集成测试还会绑定 UDP 28748 和部分端口映射范围。请勿把这些测试入口暴露到公网。
 

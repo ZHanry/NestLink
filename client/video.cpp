@@ -363,9 +363,17 @@ void FramePacing::passed(Clock::time_point acked) {
 }
 
 void FramePacing::observe(int network_ms, Clock::time_point sent, Clock::time_point acked,
-                          size_t bytes, bool viewer_bound) {
+                          size_t bytes, bool viewer_bound, int viewer_ms) {
     if (network_ms <= 0 || acked <= sent || !bytes)
         return;
+    // Decode, presentation and UI queue time run on the viewer's clock.
+    // Subtract only its bounded duration from bandwidth samples. Keep at
+    // least the propagation time, and use real ACKs for stalls and grants.
+    if (viewer_ms > 0) {
+        const auto floor = std::chrono::milliseconds(baseline ? std::min(network_ms, baseline) : network_ms);
+        const auto held = std::chrono::milliseconds(std::min(150, viewer_ms));
+        acked -= std::clamp<Clock::duration>(acked - sent - floor, Clock::duration::zero(), held);
+    }
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(acked - sent).count();
     const int sample = int(std::clamp<int64_t>(std::min<int64_t>(network_ms, took), 1, 2500));
     if (!baseline || acked - measured >= 5s) {
@@ -570,11 +578,11 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
     // The next ordinary sample restores the motion rate. Never enlarge
     // the packet or traffic limit for high refresh rates.
     const auto normal = std::clamp(std::min(cap, w * h * 20u), 400000u, 30000000u);
-    // Leave headroom for driver-specific headers under the 1.5 MB bound.
+    // Target about 1–1.4 MB for detail. Impl::encode enforces the same
+    // hard encoded size as on every frame, including driver headers.
     const auto allowance = w * h > 2560u * 1440u ? 1400000u : 1000000u;
     const auto peak = std::min(unsigned(fps) * allowance, (w * h / 3u) * unsigned(std::max(60, fps)));
     boosted = detail && boost_available && !software_only && normal == 30000000u && peak > normal;
-    constexpr size_t detail_limit = 1500000;
     if (!ceiling_available)
         ceiling = 0;
     if (impl && (impl->width != w || impl->height != h || impl->fps != fps || impl->ceiling != ceiling))
@@ -593,7 +601,6 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
     if (impl) {
         try {
             auto packet = impl->encode(picture, serial, monitor, force);
-            check(!boosted || packet.size() <= detail_limit, "large detail frame");
             if (++impl->delivered >= 30)
                 faults[impl->hardware][impl->index] = 0;
             return packet;
@@ -634,7 +641,6 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
                     auto candidate = std::make_unique<Impl>(w, h, encoders.list[i], hardware,
                                                             boosted ? peak : normal, fps, bound);
                     auto packet = candidate->encode(picture, serial, monitor, true);
-                    check(!boosted || packet.size() <= detail_limit, "large detail frame");
                     candidate->index = i;
                     impl = std::move(candidate);
                     if (bound != ceiling)

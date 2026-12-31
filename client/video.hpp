@@ -237,7 +237,7 @@ struct FramePacing {
     void reroute(int network_ms, Clock::time_point now);
     // `sent` belongs to the first and `acked` to the last frame of a group.
     void observe(int network_ms, Clock::time_point sent, Clock::time_point acked, size_t bytes,
-                 bool viewer_bound = false);
+                 bool viewer_bound = false, int viewer_ms = 0);
     void passed(Clock::time_point acked);
     void slow(Clock::time_point now, bool network);
 
@@ -252,6 +252,14 @@ struct FramePacing {
     size_t byte_window() const {
         const auto ms = std::clamp(baseline + 50, 70, 1000);
         return std::clamp<size_t>(size_t(budget()) * ms / 8000, 32 * 1024, link_queue_bytes / 4);
+    }
+
+    // A large picture can fill the byte window on its own. Only after
+    // end-to-end delivery may one more overlap the viewer's decode time.
+    bool admits(size_t count, size_t bytes, bool delivered) const {
+        return !count || (count < window() &&
+                          (bytes < byte_window() ||
+                           (count == 1 && delivered && baseline && bytes <= link_queue_bytes / 4)));
     }
 
     std::chrono::microseconds interval() const { return 1000000us / fps(); }

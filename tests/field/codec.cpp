@@ -153,9 +153,10 @@ void detail(unsigned width, unsigned height, int fps, int mbps, bool software) {
         const int offset = frame <= 16 ? 0 : frame <= 64 ? frame * 7 : 913;
         memcpy(image.bgra.data(), &sheet.bgra[size_t(offset % height) * width * 4], image.bgra.size());
         const bool force = frame == 1 || (!large && frame == 97);
-        const bool detail = force || (large && (frame == 2 || frame == 66 || frame == 97));
+        const bool detail = large ? frame == 2 || frame == 66 || frame == 97 : force;
         const auto data =
-            encoder.encode(image, frame, 0, force, mbps * 1000000u, fps, detail && mbps == 30);
+            encoder.encode(image, frame, 0, force, mbps * 1000000u, fps, detail && mbps == 30,
+                           video_ceiling(mbps));
         auto view = VideoFrame::parse(data);
         check(view.has_value(), "detail frame");
         decoded = decoder.decode(*view, std::move(decoded));

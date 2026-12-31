@@ -251,7 +251,7 @@ void Host::stop() {
     changed.notify_one();
 }
 
-void Host::ack(int frame) {
+void Host::ack(int frame, int) {
     std::lock_guard lock(mutex);
     acknowledged = frame;
     seen_video = frame;
@@ -533,7 +533,7 @@ void run(const string& url, const string& password, bool measure_idle) {
         b.paired_udp = false;
     if (scenario == "files-blocked" || scenario.starts_with("relay-"))
         a.paired_udp = b.paired_udp = false;
-    if (scenario == "relay-only")
+    if (scenario == "relay-only" || scenario == "relay-quality")
         b.route = "relay";
     auto rebound = a;
     rebound.bind(b.id);
@@ -739,6 +739,11 @@ void run(const string& url, const string& password, bool measure_idle) {
                 return true;
             };
         }
+        const bool relayed = scenario == "relay-quality";
+        if (relayed) {
+            h.tell({{"op", "relay_policy"}, {"enabled", true}});
+            wait("administrator enabled relay", [&] { return h.relay_allowed() && v.relay_allowed(); });
+        }
         v.ask(a.id);
         Clock::time_point cut_at{}, direct_start{};
         wait("motion desktop", [&] {
@@ -757,7 +762,8 @@ void run(const string& url, const string& password, bool measure_idle) {
             }
             if (slow && frames_sent && (!h.direct() || !v.direct()))
                 throw Failure("retired while the first IDR was still in transit");
-            return viewer.starts && viewer.frames && h.direct() && v.direct();
+            return viewer.starts && viewer.frames &&
+                   (relayed ? h.relayed() && v.relayed() : h.direct() && v.direct());
         });
         check((broken || h.same_account()) && !host.invites, "motion call permission");
         if (broken) {
@@ -776,7 +782,8 @@ void run(const string& url, const string& password, bool measure_idle) {
                 for (const auto& name : {L"控制端 IP", L"被控端 IP"}) {
                     const auto it = std::find_if(panel.begin(), panel.end(),
                                                  [&](const auto& row) { return row.first == name; });
-                    check(it != panel.end() && it->second.starts_with(L"127."), "live direct IP missing");
+                    if (!relayed)
+                        check(it != panel.end() && it->second.starts_with(L"127."), "live direct IP missing");
                 }
                 for (const auto& [name, value] : side->quality(true))
                     check(name != L"控制端 IP" && name != L"被控端 IP" &&
