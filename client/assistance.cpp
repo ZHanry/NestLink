@@ -47,8 +47,10 @@ bool Runtime::guest_listen(bool on, const string& server) {
             if (link)
                 link->stop();
             release();
-            profile.forget();
+            const bool saved = profile.forget();
             load_station();
+            if (!saved)
+                return false;
         } else if (signed_in()) {
             profile.listening = false;
             if (online())

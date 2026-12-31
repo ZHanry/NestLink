@@ -121,6 +121,18 @@ async def signed(password, secret):
         async with visit() as v:
             await request(v, code)
             assert (await base.get(v, "error"))["code"] == "assist"
+    # A new socket can register while the old one is still half open.
+    # Its first response must be this same code, never a "replaced" event.
+    async with base.link() as old, base.link() as reconnected:
+        for active in (old, reconnected):
+            await base.attach(active, admin)
+            await base.send(active, "allow", enabled=True)
+            await base.send(active, "assist", enabled=True, station=secret)
+            reply = await base.get(active, "assist")
+            assert reply["code"] == code and not reply.get("reason")
+        await base.send(reconnected, "assist", enabled=False)
+        assert (await base.get(reconnected, "assist"))["code"] == ""
+    print("PASS same signed-in device reconnects without replacing its own code")
     return code, admin
 
 

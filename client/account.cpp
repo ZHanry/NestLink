@@ -289,9 +289,13 @@ Profile Profile::load() {
     if (flag(j, "anonymous") && !profile.address.empty()) {
         try {
             profile.address = Endpoint::from(profile.address).url;
-            profile.identity = Identity::create();
-            profile.anonymous = profile.listening = true;
             profile.user.clear();
+            profile.load_routes(j);
+            profile.allow = !j.contains("allow") || flag(j, "allow");
+            if (profile.allow && flag(j, "listening")) {
+                profile.identity = Identity::create();
+                profile.anonymous = profile.listening = true;
+            }
         } catch (const Failure&) {
             return {};
         }
@@ -314,7 +318,11 @@ Profile Profile::load() {
 bool Profile::save() const {
     Json session = {{"address", address}, {"user", user}};
     if (anonymous) {
-        session["anonymous"] = true;
+        // A saved pause must never be interpreted as a fresh opt-in.
+        // Keep the local network choices but no token or account identity.
+        session = {{"address", address}, {"anonymous", true}, {"allow", allow}, {"listening", listening},
+                   {"icePolicy", ice_policy}, {"route", route}, {"stunServer", stun_server},
+                   {"smartDirect", paired_udp}};
         return protected_write(value, session);
     }
     if (!id.empty()) {
@@ -345,15 +353,16 @@ void Profile::save_routes() const {
                         {{"id", id}, {"entries", recent->entries}});
 }
 
-void Profile::forget() {
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, key, value);
+bool Profile::forget() {
+    const auto erased = RegDeleteKeyValueW(HKEY_CURRENT_USER, key, value);
     if (!token.empty())
         SecureZeroMemory(token.data(), token.size());
     auto url = address, account = user;
     *this = Profile{};
     address = url;
     user = account;
-    save();
+    return save() || erased == ERROR_SUCCESS || erased == ERROR_FILE_NOT_FOUND ||
+           erased == ERROR_PATH_NOT_FOUND;
 }
 
 Json Profile::target(const string& route_id) const {

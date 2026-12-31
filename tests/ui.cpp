@@ -812,35 +812,101 @@ struct ScreenTest {
         const auto shown = IsWindowVisible(wnd);
         auto& runtime = app.runtime;
         auto start = [&] {
+            runtime.as_host = true;
             runtime.call = CallState::hosting;
+            app.testing = false; // allow the real sharing card on this private desktop
             app.event({{"op", "start"}});
+            app.testing = true;
+            check(app.strip && IsWindowVisible(app.strip), "sharing card missing");
         };
         auto end = [&] {
-            runtime.call = CallState::idle;
-            app.event({{"op", "call_closed"}});
+            runtime.end();
+            check(!app.strip, "sharing card left open");
+        };
+        const auto hidden = [&] {
+            for (WPARAM cmd : {SC_RESTORE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE | 2}) {
+                SendMessageW(wnd, WM_SYSCOMMAND, cmd, 0);
+                check(!IsWindowVisible(wnd), "system command exposed the desktop host");
+            }
+            for (UINT extra : {0, SWP_NOSENDCHANGING}) {
+                check(SetWindowPos(wnd, nullptr, 0, 0, 0, 0,
+                                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                                       SWP_SHOWWINDOW | extra),
+                      "show request failed");
+                check(!IsWindowVisible(wnd), "position request exposed the desktop host");
+            }
+            for (int command : {SW_SHOWNOACTIVATE, SW_RESTORE}) {
+                ShowWindow(wnd, command);
+                check(!IsWindowVisible(wnd), "show request exposed the desktop host");
+            }
         };
         ShowWindow(wnd, SW_SHOWNOACTIVATE);
+        runtime.controlling = true;
         start();
         check(!IsWindowVisible(wnd) && app.desktop_shared, "the desktop host stayed visible");
+        app.fold_strip(true);
         SendMessageW(wnd, bring_message, 0, 0);
+        check(!app.strip_folded && !IsWindowVisible(wnd), "relaunch must show the sharing card only");
+        app.fold_strip(true);
+        SendMessageW(wnd, tray_message, 1, WM_LBUTTONUP);
+        check(!app.strip_folded && !IsWindowVisible(wnd), "tray must show the sharing card only");
         SendMessageW(wnd, WM_CLOSE, 0, 0);
         check(IsWindow(wnd) && !IsWindowVisible(wnd), "tray activation or close disturbed host");
+        hidden();
         runtime.call = CallState::recovering;
         app.event({{"op", "recovering"}});
-        check(!IsWindowVisible(wnd), "main window shown during recovery");
+        hidden();
+        using Action = Window::StripAction;
+        const auto click = [&](Action button) {
+            app.strip_button(button, WM_LBUTTONDOWN, true);
+            app.strip_button(button, WM_LBUTTONUP, true);
+        };
+        click(Action::permission);
+        check(!runtime.controlling && !app.strip_control && app.desktop_shared,
+              "local revoke unavailable during recovery");
         start();
-        check(!IsWindowVisible(wnd), "main window shown on resume");
-        end();
-        check(IsWindowVisible(wnd), "previously visible host was not restored");
+        check(!IsWindowVisible(wnd) && !runtime.controlling, "resume lost view-only state");
+        click(Action::finish);
+        check(!app.strip && runtime.call == CallState::idle && IsWindowVisible(wnd),
+              "End did not restore the previously visible host");
         ShowWindow(wnd, SW_HIDE);
         start();
+        hidden();
         end();
         check(!IsWindowVisible(wnd), "tray-only host popped up");
         ShowWindow(wnd, SW_SHOWMINNOACTIVE);
         start();
+        hidden();
         end();
         check(IsWindowVisible(wnd) && IsIconic(wnd), "minimized host was raised");
+        ShowWindow(wnd, SW_SHOWMAXIMIZED);
+        start();
+        hidden();
+        end();
+        check(IsWindowVisible(wnd) && IsZoomed(wnd), "maximized host lost its placement");
         ShowWindow(wnd, SW_RESTORE);
+        {
+            // An anonymous station has no account token, but can still be
+            // tray-only and must keep the login screen out of the capture.
+            auto token = std::exchange(runtime.profile.token, {});
+            runtime.profile.anonymous = runtime.profile.listening = runtime.temporary = true;
+            app.set_modal(Modal::none);
+            app.set_edit(2, L"Example9");
+            app.command("eye");
+            ShowWindow(wnd, SW_HIDE);
+            start();
+            check(app.edit(2).empty() && !app.show_password, "anonymous host retained the login password");
+            app.fold_strip(true);
+            SendMessageW(wnd, tray_message, 1, WM_LBUTTONUP);
+            check(!app.strip_folded && !IsWindowVisible(wnd), "tray opened the anonymous login page");
+            hidden();
+            end();
+            check(!IsWindowVisible(wnd), "anonymous station left the tray after sharing");
+            runtime.profile.anonymous = runtime.profile.listening = false;
+            runtime.profile.token = std::move(token);
+            app.set_modal(Modal::none);
+        }
+        ShowWindow(wnd, SW_SHOWNOACTIVATE);
         runtime.files_only = true;
         start();
         check(IsWindowVisible(wnd) && !app.desktop_shared, "file-only transfer hid the host");
@@ -1963,6 +2029,18 @@ struct ScreenTest {
         app.primary();
         check(!app.validation.empty() && run.assist.link == guest::Link::online,
               "an empty sign-in form must not stop hosting");
+        app.command("assist_view");
+        app.set_edit(1, L"482 615 930");
+        app.primary();
+        check(app.modal == Modal::waiting && app.assist_ui.pending, "station request pending");
+        run.call = CallState::waiting;
+        run.temporary = true;
+        run.sid = string(16, 'a');
+        run.remote_event({{"op", "ended"}, {"sid", run.sid}, {"reason", "denied"}});
+        check(run.call == CallState::idle && run.assist.link == guest::Link::online &&
+                  run.profile.anonymous && run.profile.listening && app.modal == Modal::assist &&
+                  app.edit(1) == L"482 615 930" && !app.assist_ui.pending && !app.validation.empty(),
+              "denial lost the listening station or request form");
         app.command("assist_host");
         assist_frame("guest-confirmation-only");
         app.command("assist_random");

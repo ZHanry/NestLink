@@ -62,7 +62,7 @@ struct Profile {
     Json tunnels = Json::array();
     static Profile load();
     bool save() const;
-    void forget();
+    bool forget();
     Json target(const string& route) const;
 };
 } // namespace nl::win

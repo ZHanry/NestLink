@@ -149,14 +149,19 @@ void Window::share_desktop(bool on) {
         return;
     desktop_shared = on;
     if (on) {
-        restore_main = IsWindowVisible(window) != FALSE;
+        // A restore request can change a hidden window's iconic state even
+        // when its request to become visible is suppressed.
+        restore_main = !IsWindowVisible(window) ? SW_HIDE
+                       : IsIconic(window)       ? SW_SHOWMINNOACTIVE
+                       : IsZoomed(window)       ? SW_SHOWMAXIMIZED
+                                                : SW_SHOWNOACTIVATE;
         pressed.clear();
         if (GetCapture() == window)
             ReleaseCapture();
         ShowWindow(window, SW_HIDE);
         assist_shared();
-    } else if (std::exchange(restore_main, false) && !exiting)
-        ShowWindow(window, IsIconic(window) ? SW_SHOWMINNOACTIVE : SW_SHOWNA);
+    } else if (const int state = std::exchange(restore_main, SW_HIDE); state != SW_HIDE && !exiting)
+        ShowWindow(window, state == SW_SHOWMAXIMIZED && IsZoomed(window) ? SW_SHOWNA : state);
 }
 
 void Window::show() {
@@ -276,6 +281,32 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CREATE:
             setup();
             return 0;
+        case WM_SYSCOMMAND:
+            // A caption or taskbar request may already be queued when sharing starts.
+            // DefWindowProc would make the hidden host visible, even for Minimize.
+            if (desktop_shared) {
+                switch (wp & 0xfff0) {
+                    case SC_RESTORE:
+                    case SC_MAXIMIZE:
+                        show(); // reveal the sharing card only
+                        return 0;
+                    case SC_MINIMIZE:
+                        return 0;
+                }
+            }
+            break;
+        case WM_WINDOWPOSCHANGING: {
+            auto& flags = reinterpret_cast<WINDOWPOS*>(lp)->flags;
+            if (desktop_shared && (flags & SWP_SHOWWINDOW))
+                flags = (flags & ~SWP_SHOWWINDOW) | SWP_NOACTIVATE;
+            break;
+        }
+        case WM_WINDOWPOSCHANGED:
+            // SWP_NOSENDCHANGING skips the earlier notification.
+            if (desktop_shared && (reinterpret_cast<WINDOWPOS*>(lp)->flags & SWP_SHOWWINDOW) &&
+                IsWindowVisible(window))
+                ShowWindow(window, SW_HIDE);
+            break;
         case WM_GETMINMAXINFO: {
             int dpi = static_cast<int>(GetDpiForWindow(window));
             auto info = reinterpret_cast<MINMAXINFO*>(lp);

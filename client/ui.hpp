@@ -134,7 +134,8 @@ class Window {
     void mask_secret(bool masked);
 
     bool show_diagnostics{};
-    bool desktop_shared{}, restore_main{};
+    bool desktop_shared{};
+    int restore_main{SW_HIDE};
     void share_desktop(bool on);
     int visitor_down{}, history_offset{};
     enum class StripAction { none, fold, finish, permission, share, quality };

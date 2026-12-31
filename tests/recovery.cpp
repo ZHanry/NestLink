@@ -86,6 +86,27 @@ struct App {
 
 void station_profile() {
     const string address = "https://assist.example";
+    Profile guest;
+    guest.address = address;
+    guest.anonymous = guest.listening = true;
+    guest.ice_policy = "system";
+    guest.paired_udp = false;
+    guest.stun_server = "stun.example.com:3478";
+    guest.route = "direct";
+    check(guest.save(), "guest availability");
+    auto resume = Profile::load();
+    check(resume.anonymous && resume.listening && resume.allow && resume.token.empty() &&
+              resume.user.empty() && resume.ice_policy == "system" && !resume.paired_udp &&
+              resume.stun_server == guest.stun_server && resume.route == "direct",
+          "guest preferences after restart");
+    guest.allow = false;
+    check(guest.save(), "pause guest access");
+    auto paused = Profile::load();
+    check(!paused.allow && !paused.anonymous && !paused.listening, "paused guest re-enabled on restart");
+    guest.allow = true;
+    guest.listening = false;
+    check(guest.save() && !Profile::load().anonymous, "disabled station restarted");
+    check(guest.forget() && !Profile::load().anonymous, "stop anonymous station");
     AssistanceStation host, another;
     check(!host.load(address, false) && host.load(address, true), "new station");
     host.code = "012345678";
@@ -247,8 +268,7 @@ void user_profile() {
     }
     loaded.tunnels.front().erase("public");
     check(loaded.target(p.id).empty(), "website missing an explicit publication");
-    loaded.forget();
-    check(Profile::load().token.empty(), "DPAPI forget");
+    check(loaded.forget() && Profile::load().token.empty(), "DPAPI forget");
     auto restored = Profile::device(" HTTPS://TEST.EXAMPLE:443/ ", p.user);
     check(restored.address == p.address, "same origin with explicit default port");
     check(restored.identity.public_key == p.identity.public_key && restored.device_key == p.device_key &&
