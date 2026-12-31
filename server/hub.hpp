@@ -118,10 +118,10 @@ class Hub {
     bool relay_allowed{};
 
 public:
-    Hub(Store& db, string domain)
+    Hub(Store& db, string domain, bool initial_relay = false)
         : db(db)
         , domain(std::move(domain))
-        , relay_allowed(number(db.one("SELECT enabled FROM relay_policy WHERE id=1"), "enabled") == 1) {}
+        , relay_allowed(number(db.one("SELECT enabled FROM relay_policy WHERE id=1"), "enabled", initial_relay ? 1 : 0) == 1) {}
 
     Relays relays;
     int stun_port{};

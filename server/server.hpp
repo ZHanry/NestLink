@@ -29,7 +29,7 @@ struct Server {
     asio::thread_pool passwords{1};
     Store db;
     string domain, gateway;
-    int port_number;
+    int port_number, relay_mbps{48};
     Hub hub;
     std::map<string, std::pair<string, string>> files;
     std::map<string, std::weak_ptr<Bridge>> streams;

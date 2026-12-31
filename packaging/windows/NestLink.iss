@@ -78,8 +78,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Filename: "{app}\NestLink.exe"; Description: "{cm:LaunchProgram,NestLink}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Messages]
-chinesesimp.WelcomeLabel2=默认允许同账号远控，Windows 客户端可直接访问本机磁盘，管理员模式也适用。可在「远程控制」关闭。登录后会保持登录。剪贴板共享可在账号设置关闭。%n%n远控和组网仅走直连。智能直连可能绕过代理或 VPN。对端和探测服务可见公网 IP。增强探测默认开启，可能使用 Stuntman STUN 和 Cloudflare DNS，可在「直连设置 → 高级设置」关闭。%n%n将安装控制台服务和超级屏虚拟显示驱动（Amyuni，可能显示广告）。同账号可连接锁屏，仍需 Windows 身份验证。
-english.WelcomeLabel2=Same-account devices can control this PC. Authorized Windows PCs can access local drives even in admin mode. Disable access in Remote Control. You stay signed in. Turn off clipboard sharing in Account settings.%n%nDirect connections may bypass proxies or VPNs and expose your IP to peers and services. Extra probes may use Stuntman STUN and Cloudflare DNS. Disable them in Connection settings > Advanced.%n%nIncludes the console service and Amyuni virtual display driver (may show ads). Lock screen access still requires Windows authentication.
+chinesesimp.WelcomeLabel2=默认允许同账号远控，Windows 客户端可直接访问本机磁盘，管理员模式也适用。可在「远程控制」关闭。登录后会保持登录。剪贴板共享可在账号设置关闭。%n%n远控、文件和组网可经服务器加密中转，消耗流量。智能直连可能绕过代理或 VPN。对端和探测服务可见公网 IP。增强探测默认开启，可能使用 Stuntman STUN 和 Cloudflare DNS，可在「连接设置 → 高级设置」关闭。%n%n将安装控制台服务和超级屏虚拟显示驱动（Amyuni，可能显示广告）。同账号可连接锁屏，仍需 Windows 身份验证。
+english.WelcomeLabel2=Same-account devices can control this PC. Authorized Windows PCs can access local drives even in admin mode. Disable access in Remote Control. You stay signed in. Turn off clipboard sharing in Account settings.%n%nRemote control, files and networks can use encrypted server relay. Direct links may bypass VPNs or proxies and expose your IP. Extra probes may use Stuntman STUN and Cloudflare DNS. Disable them in Connection settings > Advanced.%n%nIncludes the console service and Amyuni virtual display driver (may show ads). Lock screen access still requires Windows authentication.
 chinesesimp.SetupAppRunningError=%1 正在运行。%n%n请右键点击托盘图标，选择「退出 NestLink」，再点「确定」继续安装。
 english.SetupAppRunningError=%1 is running.%n%nRight-click its system tray icon, choose Exit NestLink, then click OK to continue.
 

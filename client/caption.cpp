@@ -60,6 +60,8 @@ wstring Viewer::status_text() const {
         return L"已暂停";
     if (control && weak && streaming(phase))
         return L"网络较弱";
+    if (phase == "relay" && control)
+        return L"中转";
     return control ? L"" : L"仅查看";
 }
 

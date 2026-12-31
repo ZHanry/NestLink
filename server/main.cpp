@@ -17,7 +17,7 @@ Server::Server(const Json& cfg)
     , domain(str(cfg, "domain"))
     , gateway(str(cfg, "gateway"))
     , port_number(number(cfg, "port", 28747))
-    , hub(db, domain) {
+    , hub(db, domain, flag(cfg, "callRelay")) {
     if (!port(port_number) || !hex_id(gateway, 64) || domain.empty() || domain.size() > 210)
         throw std::runtime_error("Invalid port, domain or gateway key");
     db.rows("UPDATE access_log SET ended=?, reason='restart' WHERE ended IS NULL", {std::to_string(now())});
@@ -35,6 +35,9 @@ Server::Server(const Json& cfg)
     files["/style.css"] = {read(web + "/style.css"), "text/css; charset=utf-8"};
     files["/icon.svg"] = {read(web + "/icon.svg"), "image/svg+xml"};
     hub.start_mapping = [this](const Route& r) { return start_mapping(r); };
+    relay_mbps = number(cfg, "relayMbps", 48);
+    if (relay_mbps < 1 || relay_mbps > 1000)
+        throw std::runtime_error("Invalid relayMbps");
     hub.stop_streams = [this](const string& route) { cancel_routes(route); };
     hub.relays.stopped = [this](const string& id) { stop_pipe(id); };
 }

@@ -17,12 +17,15 @@ struct Pipe {
     const string id;
     std::array<std::optional<Socket>, 2> links;
     asio::steady_timer ready;
+    std::array<asio::steady_timer, 2> pacing;
+    Clock::time_point credit = Clock::now();
     bool closed{};
 
     Pipe(Server& server, string id)
         : server(server)
         , id(std::move(id))
-        , ready(server.io, idle) {}
+        , ready(server.io, idle)
+        , pacing{asio::steady_timer(server.io), asio::steady_timer(server.io)} {}
 
     void attach(Socket&& socket, const Relays::Seat& seat) {
         beast::error_code ignored;
@@ -53,6 +56,17 @@ struct Pipe {
             if (!from.got_binary())
                 co_return;
             const bool last = from.is_message_done();
+            // One token budget per pair, shared by uploads and downloads.
+            // Retain the 100 ms burst credit, but never lower the codec tier.
+            const auto t = Clock::now();
+            credit = std::max(credit, t - 100ms) +
+                     std::chrono::microseconds(std::max<size_t>(size, 256) * 8 / server.relay_mbps);
+            if (credit > t) {
+                pacing[side].expires_at(credit);
+                co_await pacing[side].async_wait(use_awaitable);
+            }
+            if (closed)
+                co_return;
             co_await to.async_write_some(last, asio::buffer(data.data(), size), use_awaitable);
         }
     }
@@ -63,6 +77,8 @@ struct Pipe {
             return;
         closed = true;
         ready.cancel();
+        for (auto& timer : pacing)
+            timer.cancel();
         for (auto& link : links)
             if (link)
                 nl::close(beast::get_lowest_layer(*link));

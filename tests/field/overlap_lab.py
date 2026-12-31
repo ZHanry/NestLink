@@ -63,7 +63,8 @@ def connect():
         head.extend(piece)
     head, body = head.split(b"\r\n\r\n", 1)
     lines = head.split(b"\r\n")
-    if lines[0] not in (b"POST /api/v1/login HTTP/1.1", b"GET /api/v1/link HTTP/1.1",
+    if lines[0] not in (b"POST /api/v1/login HTTP/1.1", b"POST /api/v1/users HTTP/1.1",
+                        b"GET /api/v1/link HTTP/1.1",
                         b"GET /api/v1/stream HTTP/1.1", b"GET /api/v1/assist HTTP/1.1"):
         return
     key = json.loads(Path("/lab/settings.json").read_bytes())["gateway"].encode("ascii")
