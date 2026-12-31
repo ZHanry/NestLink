@@ -23,6 +23,7 @@ enum class Modal {
     quality,
     publish,
     create,
+    device_note,
     services,
     diagnose,
     decline,
@@ -112,6 +113,8 @@ class Window {
     Page page = Page::remote;
     Modal modal = Modal::none;
     string hover, pressed, focused, selection;
+    string note_before;
+    const Json* selected_device() const;
     wstring toast, validation;
     bool failed{};
     Clock::time_point toast_until{};

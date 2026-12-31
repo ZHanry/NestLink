@@ -80,6 +80,14 @@ void Window::copy(const wstring& text) {
     notice(ok ? L"已复制到剪贴板" : L"剪贴板暂不可用", !ok);
 }
 
+const Json* Window::selected_device() const {
+    if (auto devices = runtime.state.find("devices"); devices != runtime.state.end())
+        for (const auto& row : *devices)
+            if (str(row, "id") == selection)
+                return &row;
+    return nullptr;
+}
+
 void Window::set_modal(Modal which, string id) {
     SetFocus(window);
     selection = std::move(id);
@@ -90,6 +98,18 @@ void Window::set_modal(Modal which, string id) {
     validation.clear();
     toast.clear();
     reset_edits();
+    note_before.clear();
+    if (which == Modal::device_note) {
+        auto row = selected_device();
+        if (runtime.online() && row && row->contains("note")) {
+            note_before = str(*row, "note");
+            set_edit(0, wide(note_before));
+        } else {
+            modal = Modal::none;
+            notice(L"设备已移除或服务器不支持备注。", true);
+            return;
+        }
+    }
     if (which == Modal::quality)
         show_diagnostics = false;
     if (which == Modal::connection) {
@@ -143,7 +163,8 @@ void Window::set_modal(Modal which, string id) {
     }
     invalidate();
     UpdateWindow(window);
-    if (which == Modal::publish || which == Modal::create || which == Modal::assist ||
+    if (which == Modal::publish || which == Modal::create || which == Modal::device_note ||
+        which == Modal::assist ||
         ((which == Modal::services || which == Modal::diagnose) && visible[0]))
         SetFocus(edits[0]);
 }
@@ -523,6 +544,30 @@ void Window::primary() {
             invalidate();
             return;
         }
+        case Modal::device_note: {
+            const auto* row = selected_device();
+            auto value = edit(0);
+            constexpr auto spaces = L" \t\r\n\u3000";
+            const auto start = value.find_first_not_of(spaces);
+            value = start == wstring::npos
+                        ? L""
+                        : value.substr(start, value.find_last_not_of(spaces) - start + 1);
+            auto note = utf8(value);
+            if (!row || !row->contains("note"))
+                validation = L"设备已移除，无法保存备注。";
+            else if (str(*row, "note") != note_before)
+                validation = L"备注已在其他设备修改，请重新打开。";
+            else if ((!value.empty() && note.empty()) || !device_note(note))
+                validation = L"请填写不超过 32 个字符的单行备注。";
+            else if (note != note_before &&
+                     !runtime.tell({{"op", "device_note"}, {"id", selection}, {"note", note}}))
+                validation = L"服务器连接已断开，请稍后重试。";
+            if (!validation.empty()) {
+                invalidate();
+                return;
+            }
+            break;
+        }
         case Modal::remove_device:
             runtime.tell({{"op", "revoke"}, {"id", selection}});
             break;
@@ -707,6 +752,8 @@ void Window::command(const string& key) {
             notice(L"文件传输暂不可用，请等待连接完成。");
     } else if (action == "ask")
         runtime.ask(id);
+    else if (action == "note")
+        set_modal(Modal::device_note, id);
     else if (action == "forget")
         set_modal(Modal::remove_device, id);
     else if (action == "new_route" || action == "edit_route")

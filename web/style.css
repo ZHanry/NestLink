@@ -94,6 +94,8 @@ header { display: flex; justify-content: space-between; align-items: end; gap: 1
 .row .detail { flex: 1; min-width: 0 }
 .detail b { display: block; overflow-wrap: anywhere; font-size: 16px }
 .detail small { margin-top: 5px }
+#modal-body label { overflow-wrap: anywhere }
+#modal-body label + small { margin-top: 10px }
 .status::before { content: ""; background: #b6bacc; display: inline-block; height: 7px; width: 7px; border-radius: 50%; margin-right: 7px; vertical-align: 1px }
 .status.on { color: var(--green) }
 .status.on::before { background: #19b684 }
@@ -353,7 +355,7 @@ html:has(#file-session:not([hidden])) { overflow: hidden }
   .file-card .actions button { flex: 1 1 40%; min-height: 46px }
 }
 @media (max-width: 440px) {
-  .device .actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr 44px }
+  .device .actions { width: 100%; display: grid; grid-template-columns: 1fr 1.45fr 1fr 44px }
   .device .actions button { min-height: 44px; padding: 8px 4px }
 }
 .quality-actions { flex-wrap: wrap }

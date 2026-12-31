@@ -176,7 +176,9 @@ void Hub::expire() {
 
 Json Hub::state(const Peer& peer) {
     const auto& d = peer.device;
-    auto list = db.rows("SELECT id,name FROM devices WHERE user=? AND web=0 ORDER BY rowid", {d.user});
+    auto list = db.rows("SELECT d.id,d.name,COALESCE(n.note,'') AS note FROM devices d "
+                        "LEFT JOIN device_notes n ON n.device=d.id "
+                        "WHERE d.user=? AND d.web=0 ORDER BY d.rowid", {d.user});
     for (auto& device : list) {
         auto p = online(str(device, "id"));
         device["online"] = p != nullptr;
@@ -262,7 +264,18 @@ void Hub::action(Peer& p, const Json& j) {
         revoke(d.id);
         return;
     }
-    if (op == "revoke") {
+    if (op == "device_note") {
+        require(hex_id(id) && j.contains("note") && j["note"].is_string());
+        auto note = str(j, "note");
+        require(device_note(note));
+        require(!db.one("SELECT id FROM devices WHERE user=? AND id=? AND web=0", {d.user, id}).empty(),
+                "missing");
+        if (note.empty())
+            db.rows("DELETE FROM device_notes WHERE device=?", {id});
+        else
+            db.rows("INSERT INTO device_notes(device,note) VALUES(?,?) "
+                    "ON CONFLICT(device) DO UPDATE SET note=excluded.note", {id, note});
+    } else if (op == "revoke") {
         require(!db.one("SELECT id FROM devices WHERE user=? AND id=? AND web=0", {d.user, id}).empty(),
                 "missing");
         auto watchers = observers(id);

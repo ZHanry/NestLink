@@ -93,6 +93,50 @@ int main() {
     };
     auto a = connect("one"), b = connect("one"), other = connect("two"), browser = connect("one", true);
     auto act = [&](auto& p, Json j) { hub.message(*p, j.dump(), false); };
+    {
+        auto note = [&](auto& peer, const string& id, Json text) {
+            act(peer, {{"op", "device_note"}, {"id", id}, {"note", text}});
+        };
+        auto read = [&](auto& peer, const string& id) {
+            auto snapshot = peer->last("state");
+            for (const auto& row : snapshot.at("devices"))
+                if (str(row, "id") == id)
+                    return row;
+            return Json{};
+        };
+        auto id = a->device.id;
+        CHECK(read(browser, id).at("note") == "");
+        note(browser, id, "书房电脑");
+        CHECK(read(a, id).at("note") == "书房电脑" && read(b, id).at("name") == "Windows" &&
+              read(b, id).at("note") == "书房电脑" && read(b, b->device.id).at("note") == "");
+        hub.refresh("two");
+        CHECK(read(other, id).is_null() && other->last("state").dump().find("书房电脑") == string::npos);
+        note(other, id, "跨账号");
+        CHECK(str(other->last("error"), "code") == "missing");
+        note(a, browser->device.id, "浏览器");
+        CHECK(str(a->last("error"), "code") == "missing");
+        for (const auto& bad : Json::array({nullptr, 3, "x\ny", "x\u202ey", string(33, 'a')})) {
+            note(b, id, bad);
+            CHECK(str(b->last("error"), "code") == "invalid");
+        }
+        act(b, {{"op", "device_note"}, {"id", id}});
+        CHECK(str(b->last("error"), "code") == "invalid");
+        hub.refresh("one");
+        CHECK(read(b, id).at("note") == "书房电脑");
+        note(b, id, string(31, 'x') + "电");
+        CHECK(read(browser, id).at("note") == string(31, 'x') + "电");
+        note(a, id, "");
+        CHECK(read(browser, id).at("note") == "" && db.rows("SELECT * FROM device_notes").empty());
+        auto offline = connect("one");
+        auto target = offline->device.id;
+        hub.detach(*offline);
+        note(browser, target, "已离线");
+        CHECK(!flag(read(b, target), "online") && read(b, target).at("note") == "已离线");
+        act(b, {{"op", "revoke"}, {"id", target}});
+        CHECK(db.rows("SELECT * FROM device_notes").empty());
+        note(browser, target, "已移除");
+        CHECK(str(browser->last("error"), "code") == "missing");
+    }
     act(a, {{"op", string(39, 'x') + "查"}, {"id", string(31, 'a') + "看"}});
     auto rejected = a->last("error");
     CHECK(str(rejected, "code") == "invalid" && str(rejected, "action").empty() &&

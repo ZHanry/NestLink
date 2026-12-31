@@ -1508,6 +1508,33 @@ struct ScreenTest {
         check(std::any_of(app.hits.begin(), app.hits.end(),
                           [](auto& hit) { return hit.key == "forget:pc2"; }),
               "remove device action");
+        check(!has_action("note:pc2"), "old servers keep the original actions");
+        auto& devices = runtime.state["devices"];
+        for (auto& row : devices)
+            row["note"] = "";
+        devices[0]["note"] = "主力机";
+        devices[1]["note"] = "办公室电脑";
+        devices[2]["online"] = false;
+        render("device-notes-small", 772, 536);
+        check(has_action("note:pc1") && has_action("note:pc2") && has_action("note:pc3") &&
+                  !has_action("ask:pc3"), "notes for self, online and offline devices");
+        app.command("note:pc2");
+        render("device-note-editor", 772, 536);
+        check(app.modal == Modal::device_note && app.edit(0) == L"办公室电脑", "load note by ID");
+        app.set_edit(0, wstring(33, L'字'));
+        app.primary();
+        check(!app.validation.empty() && app.modal == Modal::device_note, "note length");
+        devices[1]["note"] = "另一台电脑修改";
+        app.set_edit(0, L"");
+        app.primary();
+        check(app.validation.find(L"重新打开") != wstring::npos, "reject stale edit");
+        app.cancel();
+        app.command("note:pc3");
+        check(app.edit(0).empty(), "do not carry a note across devices");
+        app.primary();
+        check(app.modal == Modal::none, "unchanged note needs no connection");
+        devices[1]["note"] = "办公室电脑";
+        devices[2]["online"] = true;
         render("remote", 1060, 664);
         check(has_action("export_log"), "log export on full main page");
         check(app.max_scroll == 0, "three rows should fit");

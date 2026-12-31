@@ -126,6 +126,28 @@ inline bool display_name(string_view s) {
            s.find("\xe2\x80") == string_view::npos && s.find("\xe2\x81") == string_view::npos;
 }
 
+// JSON 解析器已验证 UTF-8。备注最多 32 个码点，空串表示清除。
+inline bool device_note(string_view s) {
+    if (s.size() > 128 || s.starts_with(' ') || s.ends_with(' '))
+        return false;
+    unsigned length = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c < 32 || c == 127 || ((c & 0xc0) != 0x80 && ++length > 32))
+            return false;
+        if (c == 0xc2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) < 0xa0)
+            return false;
+        // 禁止换行与双向文本控制，保留普通标点。
+        if (c == 0xe2 && i + 2 < s.size()) {
+            const auto b = static_cast<unsigned char>(s[i + 2]);
+            if ((s[i + 1] == '\x80' && b >= 0xa8 && b <= 0xae) ||
+                (s[i + 1] == '\x81' && b >= 0xa6 && b <= 0xa9))
+                return false;
+        }
+    }
+    return true;
+}
+
 inline bool hex_id(string_view s, size_t len = sid_size) {
     return s.size() == len && std::all_of(s.begin(), s.end(), [](char c) {
                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');

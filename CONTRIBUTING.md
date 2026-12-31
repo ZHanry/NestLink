@@ -30,6 +30,8 @@ Windows 的远控、控制台服务和会话辅助进程共用一份受保护的
 
 脚本构建 Release、运行 CTest 并生成 `dist` 安装程序。构建目录为 `build/win`。不要在同一构建目录并发配置。已有构建可在开发者 PowerShell 中复验。
 
+个人离线构建请在上述构建命令后加 `-PrivateHevcBundle <本地授权的设备厂商版 2.4.171.0.appxbundle 路径>`。脚本核对 SHA-256 和微软签名，单独编译 `hevc_probe`，生成以 `-notes-hevc-win-x64-setup.exe` 结尾的安装包。直接使用 `-PackageOnly` 时需提前构建该目标。不要把扩展或个人安装包提交到仓库、上传到服务器或作为公开发行附件。无此参数的标准构建不打包扩展。检测器使用客户端的 VideoDecoder 读取固定测试帧，独立于编码器。
+
 ~~~powershell
 cmake --build build/win --config Release --parallel 3
 ctest --test-dir build/win -C Release --output-on-failure

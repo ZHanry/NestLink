@@ -114,6 +114,10 @@ Store::Store(const string& path, bool initialize) {
     )sql",
                                        nullptr, nullptr, nullptr) != SQLITE_OK)
             throw std::runtime_error("Database setup failed");
+        // 兼容已部署的 v7 数据库。旧版仍能读取原表，移除设备会同时清除备注。
+        rows("CREATE TABLE IF NOT EXISTS device_notes("
+             "device TEXT PRIMARY KEY NOT NULL REFERENCES devices(id) ON DELETE CASCADE,"
+             "note TEXT NOT NULL CHECK(length(note) BETWEEN 1 AND 32))");
     } catch (...) {
         sqlite3_close(db);
         throw;
