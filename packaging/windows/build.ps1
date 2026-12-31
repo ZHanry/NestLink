@@ -11,8 +11,10 @@ $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $version = (Get-Content -Raw -LiteralPath "$root\VERSION").Trim()
 if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
-$Build = [IO.Path]::GetFullPath($Build)
-$Output = [IO.Path]::GetFullPath($Output)
+# Resolve relative paths against the PowerShell location, even after
+# Set-Location when the process-wide working directory has not changed.
+$Build = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Build)
+$Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $payload = "$Build\payload"
 $outputBase = "NestLink-$version-win-x64-setup"
 $extraDefines = @()

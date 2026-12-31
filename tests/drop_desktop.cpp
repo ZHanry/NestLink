@@ -108,6 +108,35 @@ const char* point_kind(POINT at, HWND view, HWND list) {
     return "other";
 }
 
+// A terminal on the hosted runner can cover the entire first column
+// of desktop icons. Only minimize a terminal that covers our own sample,
+// then restore its placement. Never guess that a covered point is a hit.
+struct TerminalCover {
+    HWND window{};
+    WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
+
+    void uncover(HWND hit) {
+        if (window || !hit)
+            return;
+        const auto root = GetAncestor(hit, GA_ROOT);
+        wchar_t name[64]{};
+        if (!GetClassNameW(root, name, 64) ||
+            (wstring_view(name) != L"CASCADIA_HOSTING_WINDOW_CLASS" &&
+             wstring_view(name) != L"ConsoleWindowClass") ||
+            !GetWindowPlacement(root, &placement) || IsIconic(root))
+            return;
+        if (ShowWindowAsync(root, SW_SHOWMINNOACTIVE)) {
+            window = root;
+            std::cout << "Temporarily minimized the runner terminal covering the fixture\n";
+        }
+    }
+
+    ~TerminalCover() {
+        if (window && IsWindow(window))
+            SetWindowPlacement(window, &placement);
+    }
+};
+
 // Real Explorer on a disposable Windows runner. Do not send input, change
 // Explorer preferences or rely on a particular wallpaper, locale or DPI.
 void hosted_desktop() {
@@ -181,6 +210,7 @@ void hosted_desktop() {
     sample.reset();
     SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path.c_str(), nullptr);
     std::optional<POINT> icon;
+    TerminalCover cover;
     bool children{}, labels{}, named{}, positioned{}, exposed{};
     RECT box{};
     ComPtr<IAccessible> accessible;
@@ -212,8 +242,10 @@ void hosted_desktop() {
             // Require a hit on this child, not a neighbouring item.
             for (int band : {2, 4, 6, 1, 3, 5, 7}) {
                 POINT at{x + w / 2, y + h * band / 8};
-                if (WindowFromPhysicalPoint(at) != list)
+                if (const auto hit = WindowFromPhysicalPoint(at); hit != list) {
+                    cover.uncover(hit);
                     continue;
+                }
                 exposed = true;
                 if (hits_sample(accessible.Get(), at, name)) {
                     icon = at;
