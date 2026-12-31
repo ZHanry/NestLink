@@ -775,6 +775,14 @@ bool Channel::poll_relay(Clock::time_point now) {
         relay_grace = {};
         return stage == "relaying";
     }
+    // If the last adapter disappears after two failed relay attempts,
+    // keep an explicit retry available on both sides.
+    if (mode == "auto" && stage == "disabled" && relay_failures >= 2) {
+        stage = "relay_failed";
+        reason = "relay";
+        signal({{"op", "relay_failed"}});
+        return true;
+    }
     if ((mode == "relay" || stage == "relaying") && now < relay_due)
         return true;
     if (mode == "auto" && !direct() && relay_due == Clock::time_point{})

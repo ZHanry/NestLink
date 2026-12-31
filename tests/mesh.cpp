@@ -75,7 +75,7 @@ struct EndpointPeer {
     Queue inbox, packets;
     std::atomic<bool> closed{};
     IP address{};
-    int network{}, tickets{}, signals{};
+    int network{}, tickets{}, signals{}, ticket_signals{};
     string sid, left, tcp, udp;
     bool online{}, offline_stream{}, change_before_ready{};
 
@@ -175,6 +175,7 @@ struct EndpointPeer {
                 check(ice.relay_allowed && sid == str(event, "sid") && hex_id(str(event, "ticket"), 32),
                       "unexpected relay ticket");
                 ++tickets;
+                ticket_signals = signals;
                 auto stream_endpoint = profile.address;
                 if (offline_stream) {
                     auto port = decimal(fixture("NESTLINK_FIXTURE_OFFLINE"));
@@ -200,8 +201,9 @@ void check_relay() {
     const auto mode = fixture("NESTLINK_FIXTURE_MODE");
     const bool manual = mode == "relay-only", direct = mode == "direct-only", lan = mode == "relay-lan";
     const bool smart = mode == "relay-smart", ready_change = mode == "ready-change";
-    const bool adapter = mode == "auto-adapter", restore_udp = mode == "auto-udp" || adapter;
-    const bool recover = restore_udp || mode == "auto-retry";
+    const bool peer_lost = mode == "auto-peer-lost", local_back = mode == "auto-local-back";
+    const bool adapter = mode == "auto-adapter", restore_udp = mode == "auto-udp" || adapter || local_back;
+    const bool recover = restore_udp || mode == "auto-retry" || peer_lost;
     check(manual || direct || lan || smart || mode == "relay-auto" || ready_change || recover,
           "unknown test case");
     EndpointPeer a(endpoint, "admin", fixture("NESTLINK_TEST_PASSWORD"), direct ? "direct" : "auto");
@@ -293,12 +295,27 @@ void check_relay() {
         answerer.route("auto");
     }
     if (recover) {
+        const bool late_loss = peer_lost || local_back;
+        if (late_loss) {
+            // Wait for direct, paths and an offer after both failed streams,
+            // plus the answerer's return signals, before withdrawing a card.
+            wait(
+                [&] {
+                    return a.tickets == 2 && b.tickets == 2 &&
+                           offerer.signals >= offerer.ticket_signals + 3 &&
+                           answerer.signals >= answerer.ticket_signals + 2;
+                },
+                "no fresh ICE negotiation after second relay failure", 45s);
+            auto& missing = peer_lost ? answerer : offerer;
+            missing.ice.interfaces.clear();
+            missing.mesh->configure(missing.ice, IceChange::network);
+        }
         // Keep signaling online through two failed streams and the remaining
         // ordinary ICE attempts. Let the answerer's relay grace expire too.
         const auto outage = Clock::now();
         wait(
             [&] {
-                return a.tickets == 2 && b.tickets == 2 &&
+                return (!late_loss || Clock::now() - outage >= 17s) && a.tickets == 2 && b.tickets == 2 &&
                        both([](Connectivity state) { return state.checked && !state.reachable; }) &&
                        answerer.mesh->status(offerer.profile.id).relay_failed;
             },
@@ -313,9 +330,10 @@ void check_relay() {
             check(SetEnvironmentVariableA("NESTLINK_FIXTURE_LAN", "1"), "restore loopback path");
         else
             a.offline_stream = b.offline_stream = false;
-        if (adapter) {
-            answerer.ice.interfaces = network_interfaces();
-            answerer.mesh->configure(answerer.ice, IceChange::network);
+        if (adapter || local_back) {
+            auto& restored = local_back ? offerer : answerer;
+            restored.ice.interfaces = network_interfaces();
+            restored.mesh->configure(restored.ice, IceChange::network);
         } else
             offerer.mesh->probe(answerer.profile.id);
     }

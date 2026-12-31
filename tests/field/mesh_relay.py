@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import integration as base
 
 CASES = ("relay-only", "relay-auto", "relay-smart", "relay-lan", "direct-only",
-         "ready-change", "auto-retry", "auto-udp", "auto-adapter")
+         "ready-change", "auto-retry", "auto-udp", "auto-adapter", "auto-peer-lost", "auto-local-back")
 
 
 async def create_guest(env):
@@ -69,7 +69,8 @@ def exercise(exe, env, case):
         raise lab.events.get()[1]
     if case in {"relay-only", "ready-change"}:
         assert not lab.blocked and not lab.normal, "forced relay contacted a UDP endpoint"
-    elif case in {"relay-auto", "relay-smart", "direct-only", "auto-retry", "auto-udp"}:
+    elif case in {"relay-auto", "relay-smart", "direct-only", "auto-retry", "auto-udp",
+                  "auto-peer-lost", "auto-local-back"}:
         assert lab.normal == {"127.0.0.1", "127.0.0.2"}, "missing blocked peer traffic"
     if case == "relay-smart":
         assert lab.anchor_auxiliary and lab.auxiliary, "missing enhanced UDP discovery"
