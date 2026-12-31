@@ -28,6 +28,17 @@ bool Runtime::station_ready() {
     return hex_id(station.secret, 64);
 }
 
+// Availability belongs to the authenticated signaling connection, not
+// to a particular call. Re-announce it on every reconnect, even when the
+// call is still recovering or the viewer is connected to a second server.
+bool Runtime::register_station() {
+    if (!signed_in() || !profile.allow || !online() || !station_ready() ||
+        !tell({{"op", "assist"}, {"enabled", true}, {"station", station.secret}}))
+        return false;
+    assist.link = guest::Link::connecting;
+    return true;
+}
+
 bool Runtime::guest_listen(bool on, const string& server) {
     if (visit || call != CallState::idle || status == Status::signing_in || assist.saving)
         return false;
@@ -50,12 +61,9 @@ bool Runtime::guest_listen(bool on, const string& server) {
         return true;
     }
     if (signed_in()) {
-        if (!profile.allow || !online() || !station_ready())
-            return false;
-        if (!tell({{"op", "assist"}, {"enabled", true}, {"station", station.secret}}))
+        if (!register_station())
             return false;
         profile.listening = true;
-        assist.link = guest::Link::connecting;
         persist();
         return true;
     }

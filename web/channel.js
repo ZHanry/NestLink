@@ -238,7 +238,7 @@ class SecureChannel {
     const scope = (j.filesOnly ? "call/files/" : "call/") + j.sid + "/" + j.viewerNonce + "/" + j.hostNonce;
     this.mode = mode;
     this.allowed = allowed;
-    this.relayKeys = tag => sessionKeys(identity, me, j.id, j.publicKey, scope + "/relay/" + tag);
+    this.relayKeys = tag => sessionKeys(identity, me, j.id, j.publicKey, scope + "/relay/" + tag + "/" + this.generation);
     [this.tx, this.rx] = await sessionKeys(identity, me, j.id, j.publicKey, scope);
     if (this.closed) return;
     this.filesOnly = j.filesOnly === true;

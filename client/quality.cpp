@@ -477,7 +477,10 @@ bool Runtime::can_switch_path() const {
 
 void Runtime::switch_path(bool relay) {
     if (auto channel = remote.load(); channel && can_switch_path()) {
-        channel->set_route(relay ? "relay" : "auto", true);
+        admission.mode = relay ? "relay" : "auto";
+        if (visit)
+            visit->route = admission.mode;
+        channel->set_route(admission.mode, true);
         if (!relay && channel->relayed())
             channel->retry_route();
         if (wake)

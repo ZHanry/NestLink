@@ -184,5 +184,6 @@ Write-Output 'PASS: unmanaged directory with an identical file version was left 
 # profile. Run only on a fresh manually requested GitHub-hosted VM.
 if ($hosted) {
     & "$tests\shortcut_tests.exe" --hosted-shortcuts
+    & "$tests\drop_desktop_tests.exe" --hosted-drop
     & "$PSScriptRoot\test-console.ps1" -Tests $tests
 }

@@ -44,26 +44,42 @@ void Window::show_visitor(bool on) {
 
 void Window::paint_visitor(Canvas& c) {
     using namespace palette;
+    const bool anonymous = runtime.temporary && runtime.peer_user == "@guest";
+    const auto seconds = std::max<int64_t>(
+        0, std::chrono::duration_cast<std::chrono::seconds>(visitor_deadline - Clock::now()).count());
+    const auto print = runtime.fingerprint();
+
     c.rect({0, 0, 384, 244}, white);
     c.stroke({0.6f, 0.6f, 382.8f, 242.8f}, 0xccc4ed, 0, 1.2f);
-    c.brand(21, 18, 25);
-    const auto guest = runtime.temporary && runtime.peer_user == "@guest";
-    c.text({55, 12, 210, 38}, guest ? L"访客协助请求" : runtime.temporary ? L"临时协助请求" : L"远程控制请求", 16, ink, true);
-    auto seconds = std::max<int64_t>(
-        0, std::chrono::duration_cast<std::chrono::seconds>(visitor_deadline - Clock::now()).count());
-    c.text({242, 12, 119, 38}, std::to_wstring(seconds) + L" 秒后拒绝", 12, muted, false, Align::right);
-    c.text({22, 53, 340, 26},
-           (guest ? wstring(L"跨网或免登录访客 · 身份未验证") : wide(runtime.peer) + L"  ·  " + wide(runtime.peer_user)) +
-               (runtime.web_peer ? L"（网页）" : L""),
-           15, ink, true);
-    c.text({22, 80, 341, 24},
+
+    c.brand(21, 17, 25);
+    wstring title = anonymous ? L"访客协助请求" : runtime.temporary ? L"临时协助请求" : L"远程控制请求";
+    if (runtime.web_peer)
+        title += L"（网页）";
+    c.text({55, 11, 190, 38}, title, 16, ink, true);
+    c.text({248, 11, 114, 38}, std::to_wstring(seconds) + L" 秒后拒绝", 12, seconds <= 10 ? amber : mid,
+           false, Align::right);
+
+    c.text({22, 50, 340, 26},
+           anonymous ? wstring(L"跨服务器或免登录访客 · 身份未验证")
+                     : wide(runtime.peer_user) + L"  ·  " + wide(runtime.peer),
+           15, anonymous ? amber : ink, true);
+
+    const Box code{22, 80, 340, 40};
+    c.rect(code, backdrop, 10);
+    c.stroke(code, palette::line, 10);
+    c.text({36, 80, 48, 40}, L"安全码", 13, mid);
+    c.text({88, 80, 262, 40}, print.empty() ? wstring(L"正在获取…") : wide(print), 15,
+           print.empty() ? mid : purple, true);
+
+    c.text({22, 126, 340, 22},
            runtime.administrator ? L"管理员模式下，允许操作也能控制已提权的应用。"
-                                 : L"允许操作后，对方可以看到屏幕并使用键盘和鼠标。",
+                                 : L"对方可查看屏幕。允许操作后，还能使用键盘和鼠标。",
            12.5f, runtime.administrator ? amber : mid);
-    c.text({22, 105, 341, 24}, L"请与对方核对安全码   " + wide(runtime.fingerprint()), 12.5f, purple, true);
-    c.text({22, 136, 342, 31}, L"本次授权仅适用于当前会话", 13, amber);
-    for (auto& box : {reject_box, view_box})
-        c.stroke(box, line, 8, 1.2f);
+    c.text({22, 148, 340, 22}, L"请先与对方核对安全码，授权仅限本次会话。", 12.5f, mid);
+
+    for (const auto& box : {reject_box, view_box})
+        c.stroke(box, palette::line, 8, 1.2f);
     c.text(reject_box, L"拒绝", 14, red, true, Align::center);
     c.text(view_box, L"仅查看", 14, ink, true, Align::center);
     c.rect(allow_box, purple, 8);

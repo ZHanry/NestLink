@@ -22,7 +22,7 @@ public:
 enum class UdpCheck { idle, waiting, sent, received, no_request, no_reply };
 
 struct Connectivity {
-    bool checked{}, reachable{}, direct{}, relayed{}, conflict{};
+    bool checked{}, reachable{}, direct{}, relayed{}, conflict{}, relay_off{}, relay_failed{};
     int latency{}, udp_port{};
     UdpCheck udp = UdpCheck::idle;
     bool operator==(const Connectivity&) const = default;
@@ -47,7 +47,9 @@ public:
     Mesh(const Identity& identity, string id, string user, IceOptions ice, IP local, int network,
          Channel::Signaler forward, Channel::Receiver deliver, Tasks* tasks = nullptr);
     ~Mesh();
+
     void set_gateway(std::shared_ptr<Link> link) { gateway = std::move(link); }
+
     void relay_ticket(const Json& event, const string& address);
     Json invitation(const Json& event);
     bool begin(const Json& event);

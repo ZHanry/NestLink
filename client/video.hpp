@@ -132,11 +132,10 @@ public:
         return passes && credit > 0 && now >= due && (!interaction || now >= due + 400ms);
     }
 
-    bool sharpen(Clock::time_point now, bool interaction) const {
-        // Refine large pictures before the encoder begins skipping static
-        // blocks. Smaller pictures wait for the slower keyframe path.
-        const auto pause = predictive_detail(width, height) ? 120ms : 600ms;
-        return sharp && !interaction && credit >= 1200000 && now >= moved + pause && now >= next_detail;
+    bool sharpen(Clock::time_point now, bool interaction, Clock::duration rest = {}) const {
+        const Clock::duration pause = predictive_detail(width, height) ? 120ms : 600ms;
+        return sharp && !interaction && credit >= 1200000 && now >= moved + std::max(pause, rest) &&
+               now >= next_detail;
     }
 
     void refined(size_t bytes, bool detail, Clock::time_point now) {
@@ -189,8 +188,15 @@ struct FramePacing {
                wire(bytes) * 2 > 3 * std::max<std::chrono::microseconds>(interval(), 16667us);
     }
 
-    // A bonus above the tier. Without it ordinary passes still converge.
+    // Urgent keyframes keep the tier even on a narrow path. Allow an extra
+    // detailed picture when the desktop has settled and the queue is empty:
+    // small repeated frames alone cannot repair a low bandwidth estimate.
     bool detailed_key() const { return mbps == 30 && baseline > 0 && budget() >= 15000000; }
+    bool refines() const { return mbps == 30 && baseline > 0 && budget() >= 1000000; }
+
+    Clock::duration refine_after() const {
+        return detailed_key() ? Clock::duration{} : Clock::duration(wire(1000000));
+    }
 
     // Small frames earn some credit for a later large one.
     Clock::time_point charge(size_t bytes, Clock::time_point now) {

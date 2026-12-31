@@ -18,7 +18,7 @@ void Window::add(Box area, const string& key) {
 
 void Window::focus(Box b, const string& key, float radius) {
     if (focused == key)
-        canvas.stroke(b.inset(-3), 0x9880f3, radius + 2, 2);
+        canvas.stroke(b.inset(-3), purple, radius + 2, 2);
 }
 
 void Window::button(Box b, const string& key, wstring_view text, Style style, std::optional<Icon> icon,
@@ -40,7 +40,7 @@ void Window::button(Box b, const string& key, wstring_view text, Style style, st
     }
     if (!enabled) {
         back = 0xf0f1f6;
-        color = 0x979cae;
+        color = 0x7d8296;
     }
     canvas.rect(b, back, 8);
     if (style == Style::normal && enabled)
@@ -110,19 +110,69 @@ void Window::end_list(Box b) {
     }
 }
 
+void Window::tip(Box area, wstring text) {
+    if (dialog_backdrop || text.empty())
+        return;
+    if (clipped) {
+        const float end = std::min(area.bottom(), clip_end);
+        area.y = std::max(area.y, clip_start);
+        area.h = end - area.y;
+        if (area.h < 2)
+            return;
+    }
+    tips.push_back({{std::lround(area.x * scale), std::lround(area.y * scale),
+                     std::lround(area.right() * scale), std::lround(area.bottom() * scale)},
+                    std::move(text)});
+}
+
+// Native tooltips expose the full value of names that may be shortened.
+void Window::sync_tips() {
+    const auto same = [](const Tip& a, const Tip& b) {
+        return EqualRect(&a.area, &b.area) && a.text == b.text;
+    };
+    if (std::equal(tips.begin(), tips.end(), shown_tips.begin(), shown_tips.end(), same))
+        return;
+    if (!tooltip)
+        tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+                                  WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, window, nullptr, nullptr, nullptr);
+    if (!tooltip)
+        return;
+    TTTOOLINFOW tool{};
+    tool.cbSize = TTTOOLINFOW_V2_SIZE;
+    tool.hwnd = window;
+    for (size_t i = 0; i < shown_tips.size(); ++i) {
+        tool.uId = i + 1;
+        SendMessageW(tooltip, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    }
+    SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, std::lround(360 * scale));
+    shown_tips = tips;
+    tool.uFlags = TTF_SUBCLASS;
+    for (size_t i = 0; i < shown_tips.size(); ++i) {
+        tool.uId = i + 1;
+        tool.rect = shown_tips[i].area;
+        tool.lpszText = shown_tips[i].text.data();
+        SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    }
+}
+
 void Window::field(int index, Box b, wstring_view caption, wstring_view hint, bool eye) {
     auto e = edits[index];
-    bool selected = GetFocus() == e;
+    const bool selected = GetFocus() == e;
+    const bool frozen =
+        runtime.status == Status::signing_in || (modal == Modal::assist && assist_locked()) ||
+        (modal == Modal::publish && runtime.publishing) || (modal == Modal::create && runtime.joining);
+    const bool bad = modal == Modal::assist && assist_ui.invalid == index && !validation.empty();
     canvas.text({b.x, b.y - 26, b.w, 21}, caption, 13, ink, true);
-    canvas.rect(b, white, 9);
+    canvas.rect(b, frozen ? backdrop : white, 9);
     if (dialog_backdrop) {
         canvas.stroke(b, 0xd9dbe7, 9, 1.f);
         return;
     }
     visible[index] = true;
-    if (selected)
-        canvas.stroke(b.inset(-2), 0xeae4ff, 11, 3);
-    canvas.stroke(b, selected ? purple : 0xd9dbe7, 9, selected ? 1.6f : 1.f);
+    if (selected && !frozen)
+        canvas.stroke(b.inset(-2), bad ? 0xffdfe5 : 0xeae4ff, 11, 3);
+    canvas.stroke(b, bad ? red : selected && !frozen ? purple : 0xbfc3d2, 9, bad || selected ? 1.6f : 1.f);
     auto text = Box{b.x + 13, b.y + (b.h - 24) / 2, b.w - (eye ? 58 : 26), 24};
     RECT before{};
     GetWindowRect(e, &before);
@@ -136,16 +186,20 @@ void Window::field(int index, Box b, wstring_view caption, wstring_view hint, bo
         hints[index] = hint;
         SendMessageW(e, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(hints[index].c_str()));
     }
-    const bool frozen = runtime.status == Status::signing_in ||
-                        (modal == Modal::assist && runtime.assist.saving) ||
-                        (modal == Modal::publish && runtime.publishing) ||
-                        (modal == Modal::create && runtime.joining);
-    if (bool(GetWindowLongPtrW(e, GWL_STYLE) & ES_READONLY) != frozen)
+    if (bool(GetWindowLongPtrW(e, GWL_STYLE) & ES_READONLY) != frozen) {
         SendMessageW(e, EM_SETREADONLY, frozen, 0);
-    tab_order.push_back("edit" + std::to_string(index));
-    if (eye)
-        action_icon({b.right() - 39, b.y + (b.h - 32) / 2, 32, 32}, "eye",
-                    show_password ? Icon::eye_off : Icon::eye);
+        InvalidateRect(e, nullptr, TRUE);
+    }
+    if (!frozen)
+        tab_order.push_back("edit" + std::to_string(index));
+    if (!eye)
+        return;
+    const Box reveal{b.right() - 39, b.y + (b.h - 32) / 2, 32, 32};
+    const auto glyph = show_password ? Icon::eye_off : Icon::eye;
+    if (frozen)
+        canvas.icon(glyph, reveal.x + 7, reveal.y + 7, 18, 0xa4a9bb);
+    else
+        action_icon(reveal, "eye", glyph);
 }
 
 void Window::draw_login() {
@@ -163,22 +217,46 @@ void Window::draw_login() {
     float w = std::min(354.f, width - left - 72);
     float x = left + (width - left - w) / 2;
     float y = (height - 476) / 2;
-    canvas.text({x, y, w, 36}, L"登录 NestLink", 26, ink, true);
-    canvas.text({x, y + 37, w, 22}, L"使用你的服务端账号连接设备", 14, muted);
-    field(0, {x, y + 96, w, 42}, L"服务器地址", L"例如  console.example.com");
-    field(1, {x, y + 170, w, 42}, L"账号", L"输入账号");
-    field(2, {x, y + 244, w, 42}, L"密码", L"输入密码", true);
-    canvas.text({x, y + 291, w - 96, 38}, L"登录后自动保持登录。\n公用电脑用完后请退出登录。", 12.5f, mid,
-                false, Align::left, true);
-    button({x + w - 90, y + 292, 90, 32}, "export_log", L"导出日志", Style::quiet);
-    auto busy = runtime.status == Status::signing_in || runtime.call != CallState::idle;
-    button({x, y + 334, w, 42}, "login", runtime.status == Status::signing_in ? L"正在登录…" : runtime.profile.anonymous ? L"停止免登录接入并登录" : L"登录", Style::primary, {}, !busy);
-    if (!validation.empty())
-        canvas.text({x, y + 379, w, 36}, validation, 12.5f, red, false, Align::left, true);
-    canvas.text({x, y + 416, w, 20}, runtime.profile.anonymous ? L"免登录协助已开启" : L"不登录，直接使用远程协助", 12.5f, muted, false, Align::center);
-    const float half = (w - 10) / 2;
-    button({x, y + 438, half, 38}, "assist_host", L"让别人控制本机", Style::normal, {}, !busy);
-    button({x + half + 10, y + 438, half, 38}, "assist_view", L"控制别人的电脑", Style::normal, {}, !busy);
+    canvas.text({x, y, w - 92, 36}, L"登录 NestLink", 26, ink, true);
+    canvas.text({x, y + 37, w, 22}, L"使用你的服务端账号连接设备", 14, mid);
+    field(0, {x, y + 90, w, 42}, L"服务器地址", L"例如  console.example.com");
+    field(1, {x, y + 162, w, 42}, L"账号", L"输入账号");
+    field(2, {x, y + 234, w, 42}, L"密码", L"输入密码", true);
+    // A dialog shows its own error; never repeat it on the dimmed page.
+    if (validation.empty() || dialog_backdrop) {
+        canvas.text({x, y + 284, w, 24}, L"登录状态会保留，公用电脑用完请退出登录。", 12.5f, mid);
+    } else {
+        canvas.icon(Icon::alert, x, y + 289, 17, red);
+        canvas.text({x + 24, y + 279, w - 24, 38}, validation, 12.5f, red, false, Align::left, true);
+    }
+    const bool anonymous = runtime.profile.anonymous;
+    const bool busy = assist_locked();
+    button({x, y + 322, w, 42}, "login",
+           runtime.status == Status::signing_in ? L"正在登录…"
+           : anonymous                          ? L"停止免登录接入并登录"
+                                                : L"登录",
+           Style::primary, {}, !busy);
+
+    const Box guest_area{x, y + 380, w, 96};
+    canvas.rect(guest_area, 0xf6f5ff, 12);
+    canvas.stroke(guest_area, 0xdedaf9, 12);
+    const auto link = runtime.assist.link;
+    const auto color = link == guest::Link::online ? green : link == guest::Link::failed ? red : amber;
+    if (anonymous)
+        canvas.circle(x + 19, y + 400, 4, color);
+    canvas.text({x + (anonymous ? 30.f : 14.f), y + 389, w - 44, 22},
+                !anonymous                        ? L"免登录远程协助"
+                : link == guest::Link::online     ? L"免登录协助已开启"
+                : link == guest::Link::connecting ? L"免登录协助正在连接…"
+                : link == guest::Link::failed     ? L"免登录协助未连接，点下方查看"
+                                                  : L"免登录协助已暂停",
+                13.5f, anonymous ? color : ink, true);
+    const float half = (w - 32) / 2;
+    button({x + 12, y + 420, half, 44}, "assist_host", L"让别人控制本机", Style::normal, Icon::monitor,
+           !busy);
+    button({x + 20 + half, y + 420, half, 44}, "assist_view", L"控制别人的电脑", Style::normal, Icon::link,
+           !busy);
+    button({x + w - 84, y + 3, 84, 30}, "export_log", L"导出日志", Style::quiet); // last in tab order
 }
 
 void Window::draw_sidebar() {
@@ -237,7 +315,7 @@ void Window::draw_page() {
     float x = sidebar + margin, w = width - x - margin, y = height < 610 ? 21.f : 32.f;
     float action_width = page == Page::remote ? 0.f : 136.f;
     auto name = page == Page::remote ? L"远程控制" : page == Page::tunnels ? L"内网穿透" : L"虚拟组网";
-    auto description = page == Page::remote    ? L"同账号直接连接，临时协助需对方确认。"
+    auto description = page == Page::remote    ? L"同账号直接连接，临时协助可用密码或由对方确认。"
                        : page == Page::tunnels ? L"分享内网服务，随时调整访问范围或暂停转发。"
                                                : L"加入同一网络的电脑可以通过虚拟 IP 互访。";
     canvas.text({x, y, w - action_width, 40}, name, 26, ink, true);
@@ -271,19 +349,20 @@ void Window::draw_page() {
         draw_networks(space);
 }
 
-void Window::paint(HDC dc) {
+void Window::paint(HDC dc, UINT dpi) {
     RECT area{};
     GetClientRect(window, &area);
     if (area.right <= 0 || area.bottom <= 0)
         return;
-    float dpi = static_cast<float>(GetDpiForWindow(window));
-    scale = std::max(0.5f, std::min({dpi / 96, area.right / 760.f, area.bottom / 530.f}));
+    scale = std::max(0.5f, std::min({dpi / 96.f, area.right / 760.f, area.bottom / 530.f}));
     width = area.right / scale;
     height = area.bottom / scale;
     layout_edits();
     visible.fill(false);
     hits.clear();
     tab_order.clear();
+    groups.clear();
+    tips.clear();
     canvas.begin(dc, area, 96 * scale);
     dialog_backdrop = modal != Modal::none;
     if (!runtime.signed_in())
@@ -294,6 +373,8 @@ void Window::paint(HDC dc) {
     if (modal != Modal::none) {
         hits.clear();
         tab_order.clear();
+        groups.clear();
+        tips.clear();
         canvas.rect({0, 0, width, height}, 0x1e1d36, 0, 0.32f);
         draw_modal();
     }
@@ -305,6 +386,7 @@ void Window::paint(HDC dc) {
         canvas.text({b.x + 43, b.y, w - 53, b.h}, toast, 13, white, true);
     }
     canvas.end();
+    sync_tips();
     for (int i = 0; i < 3; i++) {
         if (bool(GetWindowLongPtrW(edits[i], GWL_STYLE) & WS_VISIBLE) != visible[i])
             ShowWindow(edits[i], visible[i] ? SW_SHOWNA : SW_HIDE);

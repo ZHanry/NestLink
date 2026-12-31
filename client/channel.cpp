@@ -664,7 +664,7 @@ void Channel::relay_ticket(const Json& event, const Identity& local, const strin
         check(hex_id(ticket, 32), "relay");
         const auto endpoint = Endpoint::from(address);
         auto stream = std::make_shared<RelayStream>(
-            local, peer_key, relay_context + relay_tag, local_id, remote_id, !reporting,
+            local, peer_key, relay_context + relay_tag + "/" + std::to_string(generation), local_id, remote_id, !reporting,
             [box = inbox](const RelayStream& source, string plain) {
                 std::lock_guard guard(box->lock);
                 if (box->current_relay == &source && box->consume && !source.closed())

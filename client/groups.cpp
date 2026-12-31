@@ -41,6 +41,10 @@ bool authorized(const Json& group, const string& local, const Json& other) {
 wstring link_label(Connectivity status) {
     if (status.conflict)
         return L"连接方式冲突";
+    if (status.relay_off)
+        return L"中转未开启";
+    if (status.relay_failed)
+        return L"中转连接失败";
     if (!status.checked)
         return L"正在检查…";
     if (!status.reachable)
@@ -187,6 +191,9 @@ void Window::draw_diagnostics(float x, float y, float w) {
                   : !allowed                ? L"服务授权已撤销。"
                   : !flag(remote, "online") ? L"对方设备已离线。"
                   : !live                   ? L"对方未连接此网络。"
+                  : health.conflict         ? L"连接方式冲突，请将一端改为自动。"
+                  : health.relay_off        ? L"管理员未开启中转，请改用自动或仅直连。"
+                  : health.relay_failed     ? L"中转连接失败，请重新检查。"
                   : !health.checked         ? L"正在验证加密连接…"
                   : health.reachable        ? L"两端互通  ·  " + link_label(health)
                                             : L"两端暂不通，请检查网络。";

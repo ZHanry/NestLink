@@ -1,7 +1,7 @@
 "use strict";
 
 const assistErrors = new Map([
-  ["control_password", "控制密码不正确或已过期。清空密码可改为请求对方确认。"],
+  ["control_password", "控制密码错误、未设置或已过期。请重新输入，或请求对方确认。"],
   ["throttled", "尝试次数过多，请稍后再试。"],
   ["assist", "找不到这台设备，请核对编码，并确认对方已开启协助。"],
   ["relay_off", "该服务器未开启中转，改选自动或仅直连后再试。"],
@@ -23,10 +23,11 @@ function controlPassword(text) {
 // Only the origin survives, so a pasted link cannot carry credentials along.
 function assistUrl(text) {
   const raw = String(text).trim();
+  if (/[?#@\\\s]/.test(raw)) return "";
   if (!raw) return "";
   try {
     const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw);
-    if (url.protocol !== "https:" || url.username || url.password) return "";
+    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || !url.hostname) return "";
     return url.origin + "/#assist";
   } catch { return ""; }
 }
@@ -64,7 +65,7 @@ function assistPanel(code = "") {
   };
   const row = element("div", undefined, "secret");
   const secret = assistInput(row, "控制密码（可不填）", {name: "secret", type: "password",
-    maxLength: 64, placeholder: "不填则由对方确认"});
+    maxLength: 64, placeholder: "8–32 位数字和字母"});
   const eye = element("button", "显示");
   eye.type = "button";
   const reveal = on => {
@@ -75,7 +76,7 @@ function assistPanel(code = "") {
   reveal(false);
   eye.onclick = () => reveal(secret.type === "password");
   row.append(eye);
-  form.append(row, element("small", "密码正确时可直接操作。留空则由对方在电脑前确认。"));
+  form.append(row, element("small", "留空则由对方在电脑前确认。"));
   const route = element("select");
   route.name = "route";
   for (const [value, [label]] of Object.entries(routes)) {
@@ -84,11 +85,13 @@ function assistPanel(code = "") {
     route.append(item);
   }
   route.value = token ? routePreference() : "auto";
-  const choice = element("label", "连接方式");
+  const choice = element("label", "连接方式", "assist-route");
   choice.append(route);
   form.append(choice);
-  const report = assistError(form, codeInput, secret);
-  const submit = element("button", "连接", "primary wide");
+  const report = assistError(form, codeInput, secret, route);
+  const submit = element("button", "请求对方确认", "primary wide");
+  const updateButton = () => { submit.textContent = secret.value ? "使用密码连接" : "请求对方确认"; };
+  secret.addEventListener("input", updateButton);
   form.append(submit);
   form.onsubmit = async event => {
     event.preventDefault();
@@ -106,11 +109,12 @@ function assistPanel(code = "") {
       await startAssist(target, password, route.value);
     } catch (e) {
       const text = assistErrors.get(e.message) || message(e.message);
-      if (root.isConnected) report(text, codeInput);
+      const field = e.message === "control_password" ? secret : e.message === "relay_off" ? route : codeInput;
+      if (root.isConnected) report(text, field);
       else toast(text);
     } finally {
       submit.disabled = false;
-      submit.textContent = "连接";
+      updateButton();
     }
   };
 
@@ -126,13 +130,17 @@ function assistPanel(code = "") {
     const url = assistUrl(server.value);
     if (!url) return refuse("请输入有效的 HTTPS 服务器地址。", server);
     if (url === location.origin + "/#assist")
-      return refuse("这就是当前服务器，请直接在上方填写编码。", server);
+      return refuse("这就是当前服务器，请直接在下方填写设备编码。", server);
     refuse("");
     window.open(url, "_blank", "noopener,noreferrer");
-    toast("请在目标服务器页面输入设备码和控制密码。");
+    toast("请在新页面核对服务器地址后填写设备编码。");
   };
-  elsewhere.append(element("summary", "跨网协助 · 对方在其他服务器"), jump);
-  root.append(form, elsewhere);
+  const summary = element("summary"), where = element("span", "当前服务器 ", "assist-host");
+  where.append(element("b", location.host));
+  summary.append(glyph("globe"), where, element("span", "跨网协助", "assist-change"));
+  elsewhere.append(summary, jump);
+  // Before the form in the DOM, so focus order matches what is shown.
+  root.append(elsewhere, form);
   root.report = (text, atSecret) => report(text, atSecret ? secret : codeInput);
   return root;
 }
@@ -255,12 +263,12 @@ async function answerChallenge(j) {
     const binding = ["NestLink/assist/1", session, a.code, j.salt, me, peer, challenge, j.nonce,
       identity.publicKey, host.publicKey].join("\n");
     a.nonce = j.nonce;
-    const keyPair = sessionKeys(identity, me, peer, host.publicKey, scope);
+    const [tx, rx] = await sessionKeys(identity, me, peer, host.publicKey, scope);
+    if (a !== assistAttempt || !waiting || j.sid !== session) return;
     const raw = utf.encode(a.password);
     a.password = "";
     const secret = await crypto.subtle.importKey("raw", raw, "PBKDF2", false, ["deriveKey"]);
     raw.fill(0);
-    const [tx, rx] = await keyPair;
     const key = await crypto.subtle.deriveKey({name: "PBKDF2", hash: "SHA-256", iterations: 600000,
       salt: utf.encode("NestLink/assist/1/" + a.code + "/" + j.salt)}, secret,
       {name: "HMAC", hash: "SHA-256", length: 256}, false, ["sign", "verify"]);
@@ -279,6 +287,7 @@ async function answerChallenge(j) {
 function assistForm(code = "") {
   const panel = assistPanel(code);
   modal("临时协助", panel, [button("关闭", hideModal)]);
+  panel.querySelector("[name=code]").focus();
   return panel;
 }
 function mountGuest(code = "") {

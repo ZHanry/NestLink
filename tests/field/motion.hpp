@@ -246,14 +246,15 @@ struct ScreenTest {
     Viewer viewer;
     std::vector<int> visual_ms, gaps;
     Clock::time_point previous{};
-    bool pending{}, pause{}, rates{}, levels{}, extended{}, caret{}, continuous{};
+    bool pending{}, pause{}, rates{}, levels{}, extended{}, caret{}, continuous{}, constrained{};
     unsigned latest_frame{};
 
     ScreenTest(Runtime& runtime, const string& mode) {
         continuous = mode == "motion-15ms-caret";
         const bool uhd = mode == "motion-15ms-detail-4k";
         caret = continuous || mode == "motion-15ms-detail" || uhd;
-        if (caret || mode == "motion-15ms-still")
+        constrained = mode == "motion-5ms-quality";
+        if (caret || mode == "motion-15ms-still" || constrained)
             motion::prepare_detail(uhd);
         else if (mode.ends_with("-4k")) {
             motion::width = 3840;
@@ -425,7 +426,52 @@ struct ScreenTest {
               "detail lost on static refresh");
     }
 
+    // The Python fixture limits the actual ordered HEVC transport to
+    // 1.76 Mbps and then restores its full rate. No simulated ACKs or
+    // substitutions for the real encoder, decoder, signal or path checks.
+    template <class Pump> void weak_path(Runtime& host, Runtime& remote, Pump pump) {
+        auto start = Clock::now(), next = start;
+        int moves{};
+        bool poor{}, recovered{}, throttled{}, released{};
+        size_t before{}, after{};
+        while (Clock::now() < start + 26s) {
+            auto now = Clock::now();
+            if (!throttled && now >= start + 3s) {
+                std::cout << "THROTTLE" << std::endl;
+                before = visual_ms.size();
+                throttled = true;
+            }
+            if (!released && now >= start + 15s) {
+                std::cout << "DRAIN" << std::endl;
+                after = visual_ms.size();
+                released = true;
+            }
+            if (now >= next && now < start + 23s) {
+                viewer.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(260 + (++moves * 7) % 1024, 435));
+                viewer.flush_move(now);
+                next = now + 32ms;
+            }
+            pump();
+            paint();
+            check(host.direct() && remote.direct() && remote.controlling, "quality test disconnected");
+            if (viewer.picture.width)
+                check(viewer.picture.width == 2560 && viewer.picture.height == 1440 &&
+                          remote.video_mbps() == 14 && remote.video_fps() == 60, "network lowered quality");
+            if (remote.weak_link() && throttled && !released)
+                poor = true;
+            if (!remote.weak_link() && now > start + 22s)
+                recovered = true;
+            video_wait_until(now + 1ms);
+        }
+        std::cout << "fixed 2560x1440 14M: start=" << before << " shaped=" << after - before
+                  << " recovered=" << visual_ms.size() - after << " red=" << poor << " green=" << recovered
+                  << std::endl;
+        check(poor && recovered && after > before && visual_ms.size() > after + 3, "weak link indication");
+    }
+
     template <class Pump> void run(Runtime& host, Runtime& remote, Pump pump) {
+        if (constrained)
+            return weak_path(host, remote, pump);
         if (motion::sheet.width)
             return detail(host, remote, pump);
         paint();

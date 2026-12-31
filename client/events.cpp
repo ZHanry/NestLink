@@ -25,6 +25,8 @@ bool Runtime::set_ice(const string& policy, const string& server, std::optional<
         ice.route = profile.route;
         if (visit)
             visit->route = ice.route;
+        if (!admission.mode.empty())
+            admission.mode = ice.route;
         if (auto channel = remote.load(); channel && !files_only && !as_host)
             channel->set_route(ice.route, call_relay_allowed());
     }
@@ -86,7 +88,7 @@ void Runtime::update_ice(IceChange change) {
 
 void Runtime::receive(Json j) {
     auto op = str(j, "op");
-    if (profile.anonymous && op != "welcome" && op != "invite" && op != "start" && op != "ended" &&
+    if (profile.anonymous && op != "welcome" && op != "stun" && op != "invite" && op != "start" && op != "ended" &&
         op != "prove" && op != "relay" && op != "relay_policy" && op != "error")
         return;
     if (op == "welcome") {
@@ -116,14 +118,14 @@ void Runtime::receive(Json j) {
         if (profile.anonymous)
             assist_info(j);
         else if (profile.listening && profile.allow)
-            guest_listen(true, {});
+            register_station();
         notify(j);
     } else if (op == "relay_policy") {
         ice.relay_allowed = flag(j, "enabled");
         if (state.is_object())
             state["relayAllowed"] = ice.relay_allowed;
         if (auto channel = remote.load(); channel && !visit)
-            channel->set_route(ice.route, ice.relay_allowed);
+            channel->set_route(call_options().route, ice.relay_allowed);
         if (auto active = mesh.load())
             active->configure(ice, IceChange::discovery);
         notify(j);

@@ -94,6 +94,13 @@ const Json* Window::selected_device() const {
     return nullptr;
 }
 
+wstring Window::note_value() const {
+    const auto value = edit(0);
+    constexpr auto spaces = L" \t\r\n\u3000";
+    const auto start = value.find_first_not_of(spaces);
+    return start == wstring::npos ? L"" : value.substr(start, value.find_last_not_of(spaces) - start + 1);
+}
+
 void Window::set_modal(Modal which, string id) {
     const bool login = !runtime.signed_in();
     if (login && modal == Modal::none && which != Modal::none)
@@ -192,14 +199,23 @@ void Window::set_modal(Modal which, string id) {
 void Window::event(const Json& j) {
     auto op = str(j, "op");
     if (op == "password_saved") {
-        if (flag(j, "ok")) {
-            notice(L"已保存控制密码。关闭窗口后不再显示，请妥善保管。");
-            if (modal == Modal::assist && assist_ui.tab == guest::Tab::host && !show_password)
-                set_edit(2, L"");
-        } else
-            notice(L"未能保存控制密码，请在连接结束后重试。", true);
+        const bool ok = flag(j, "ok");
+        const bool here = modal == Modal::assist && assist_ui.tab == guest::Tab::host;
+        const bool readable = here && show_password;
+        if (ok && here && !readable)
+            set_edit(2, L"");
+        const wstring text = !ok        ? L"未能保存控制密码，请在连接结束后重试。"
+                             : readable ? L"控制密码已保存。请现在记下，关闭窗口后不再显示。"
+                                        : L"控制密码已保存，本机不保留密码原文。";
+        if (!here) {
+            notice(text, !ok);
+        } else {
+            validation = ok ? wstring{} : text;
+            assist_ui.invalid = ok ? -1 : 2;
+            assist_ui.done = ok ? text : wstring{};
+        }
     } else if (op == "error") {
-        if (assist_ui.pending && runtime.call == CallState::idle) {
+        if ((assist_ui.pending || assist_ui.closed) && runtime.call == CallState::idle) {
             assist_failed(str(j, "code"));
             return;
         }
@@ -336,16 +352,18 @@ void Window::event(const Json& j) {
             set_modal(Modal::none);
         update_viewer(op == "rights");
     } else if (op == "call_closed") {
-        const bool pending = assist_ui.pending;
         show_visitor(false);
         show_strip(false);
         file_window.close();
         copy_progress.detach();
         viewer.close();
-        if (modal == Modal::waiting || modal == Modal::quality)
+        // A reason may immediately follow. A clean close has no error event,
+        // so restore the form now and don't leave an invisible pending request.
+        if (assist_ui.pending)
+            assist_failed("closed");
+        else if (modal == Modal::waiting || modal == Modal::quality)
             set_modal(Modal::none);
         share_desktop(false);
-        assist_ui.pending = pending;
     } else if (op == "published") {
         set_modal(Modal::none);
         notice(L"已保存隧道，服务就绪后自动转发");
@@ -354,7 +372,8 @@ void Window::event(const Json& j) {
     } else if (op == "joined") {
         notice(L"已加入网络  ·  " + wide(runtime.address));
     } else if (op == "offline") {
-        if (modal != Modal::none && modal != Modal::settings && modal != Modal::logout)
+        if (modal != Modal::none && modal != Modal::settings && modal != Modal::logout &&
+            modal != Modal::assist && !(modal == Modal::waiting && runtime.guest_call()))
             set_modal(Modal::none);
     }
     invalidate();
@@ -472,21 +491,40 @@ void Window::cancel() {
 }
 
 void Window::primary() {
+    if (modal == Modal::waiting || (modal == Modal::assist && assist_locked()))
+        return;
     validation.clear();
     if (modal == Modal::none) {
-        if (runtime.profile.anonymous && runtime.call == CallState::idle)
-            runtime.guest_listen(false, {});
-        if (!runtime.signed_in() && runtime.status == Status::signed_out && runtime.call == CallState::idle) {
-            auto user = utf8(edit(1));
-            std::transform(user.begin(), user.end(), user.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            runtime.sign_in(utf8(edit(0)), user, utf8(edit(2)));
-            invalidate();
+        if (runtime.signed_in() || assist_locked())
+            return;
+        auto user = utf8(edit(1));
+        std::transform(user.begin(), user.end(), user.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        // Incomplete login details must not shut down an active guest station.
+        if (runtime.profile.anonymous) {
+            try {
+                Endpoint::from(utf8(edit(0)));
+                if (!username(user) || !GetWindowTextLengthW(edits[2]))
+                    validation = L"请填写有效的账号和密码，免登录协助仍在运行。";
+                else if (!guest_port.listen || !guest_port.listen(false, {}))
+                    validation = L"暂时无法停止免登录协助，请稍后再试。";
+            } catch (const std::exception& e) {
+                validation = explain(e.what());
+            }
         }
+        if (validation.empty() && runtime.status == Status::signed_out)
+            runtime.sign_in(utf8(edit(0)), user, utf8(edit(2)));
+        invalidate();
         return;
     }
     switch (modal) {
         case Modal::connection: {
+            if (route_draft == "relay" && !runtime.relay_allowed() && runtime.profile.route != "relay") {
+                advanced_routes = false;
+                validation = L"管理员已关闭中转，请选择自动或仅直连。";
+                invalidate();
+                return;
+            }
             auto server = utf8(edit(0));
             std::transform(server.begin(), server.end(), server.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -590,12 +628,7 @@ void Window::primary() {
         }
         case Modal::device_note: {
             const auto* row = selected_device();
-            auto value = edit(0);
-            constexpr auto spaces = L" \t\r\n\u3000";
-            const auto start = value.find_first_not_of(spaces);
-            value = start == wstring::npos
-                        ? L""
-                        : value.substr(start, value.find_last_not_of(spaces) - start + 1);
+            auto value = note_value();
             auto note = utf8(value);
             if (!row || !row->contains("note"))
                 validation = L"设备已移除，无法保存备注。";
@@ -702,12 +735,10 @@ void Window::command(const string& key) {
         update_viewer();
     } else if (action == "login" || action == "confirm")
         primary();
-    else if (action == "cancel")
+    else if (action == "cancel" || action == "dismiss")
         cancel();
     else if (action == "eye") {
-        show_password = !show_password;
-        SendMessageW(edits[2], EM_SETPASSWORDCHAR, show_password ? 0 : L'\x25cf', 0);
-        InvalidateRect(edits[2], nullptr, TRUE);
+        mask_secret(show_password);
     } else if (action == "retry")
         runtime.reconnect();
     else if (action == "toggle")
@@ -743,9 +774,10 @@ void Window::command(const string& key) {
     } else if (action == "ice")
         ice_policy = id;
     else if (action == "route" && modal == Modal::connection && route_choice(id) &&
-             (id != "relay" || runtime.relay_allowed()))
+             (id != "relay" || runtime.relay_allowed())) {
         route_draft = id;
-    else if (action == "switch_path" && modal == Modal::quality)
+        validation.clear();
+    } else if (action == "switch_path" && modal == Modal::quality)
         runtime.switch_path(!runtime.relayed());
     else if (action == "paired_udp" && modal == Modal::connection && can_enhance())
         paired_connection = !paired_connection;
@@ -905,6 +937,25 @@ void Window::key(WPARAM code) {
         cancel();
         return;
     }
+    if (code == VK_TAB && modal == Modal::assist && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        command(assist_ui.tab == guest::Tab::host ? "assist_view" : "assist_host");
+        return;
+    }
+    if (code == VK_LEFT || code == VK_RIGHT || code == VK_UP || code == VK_DOWN) {
+        for (const auto& keys : groups) {
+            const auto at = std::find(keys.begin(), keys.end(), focused);
+            if (at == keys.end())
+                continue;
+            const size_t step = code == VK_LEFT || code == VK_UP ? keys.size() - 1 : 1;
+            const string next = keys[(static_cast<size_t>(at - keys.begin()) + step) % keys.size()];
+            command(next); // may repaint and rebuild groups
+            focused = next;
+            SetFocus(window);
+            invalidate();
+            return;
+        }
+        return;
+    }
     if (code == VK_TAB && !tab_order.empty()) {
         auto current = focused;
         for (int i = 0; i < 3; i++)
@@ -926,11 +977,14 @@ void Window::key(WPARAM code) {
         }
         invalidate();
     } else if (code == VK_RETURN || code == VK_SPACE) {
-        if (!focused.empty())
-            command(string(focused));
-        else if (code == VK_RETURN && modal != Modal::logout && modal != Modal::remove_network &&
-                 modal != Modal::remove_device && modal != Modal::remove_route)
+        if (!focused.empty()) {
+            // A control that vanished or was disabled must not act, nor fall through to primary().
+            if (std::find(tab_order.begin(), tab_order.end(), focused) != tab_order.end())
+                command(string(focused));
+        } else if (code == VK_RETURN && modal != Modal::logout && modal != Modal::remove_network &&
+                   modal != Modal::remove_device && modal != Modal::remove_route) {
             primary();
+        }
     }
 }
 } // namespace nl::win

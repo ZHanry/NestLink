@@ -437,8 +437,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             settle.refill(pacing.quality(), start);
             // Stop-and-wait: at most one repeated picture is ever in flight.
             const bool quiet = !view && !key && !captured && previous.width && pending.empty();
-            const bool sharpen = quiet && encoder && encoder->sharpens() && pacing.detailed_key() &&
-                                 settle.sharpen(start, start < last_input + 400ms);
+            const bool sharpen = quiet && encoder && encoder->sharpens() && pacing.refines() &&
+                                 settle.sharpen(start, start < last_input + 400ms, pacing.refine_after());
             const bool pass = sharpen || (quiet && settle.ready(start, interaction));
             const bool detail = !view && (sharpen || (key && pacing.detailed_key() && pending.empty()));
             if (captured)

@@ -105,7 +105,10 @@ struct Mesh::Member {
                 next = now;
             }
             bool connected = channel->connected() && !stalled;
-            progress.conflict = channel->phase() == "conflict";
+            const auto& phase = channel->phase();
+            progress.conflict = phase == "conflict";
+            progress.relay_off = phase == "relay_off";
+            progress.relay_failed = phase == "relay_failed";
             if (progress.direct != (connected && channel->direct()) ||
                 progress.relayed != (connected && channel->relayed())) {
                 progress.direct = connected && channel->direct();
@@ -115,12 +118,11 @@ struct Mesh::Member {
                 next = now;
             }
             if (!connected)
-                progress.checked = channel->phase() == "failed" || channel->phase() == "disabled" ||
-                                   channel->phase() == "relay_failed" || channel->phase() == "relay_off" ||
-                                   progress.conflict;
+                progress.checked = phase == "failed" || phase == "disabled" || progress.relay_failed ||
+                                   progress.relay_off || progress.conflict;
             if (connected)
                 answer.swap(pending_answer);
-            else if (channel->phase() != "heartbeat")
+            else if (phase != "heartbeat")
                 pending_answer.clear();
             if (connected && now >= next && challenge.empty()) {
                 challenge = utf8(random_name()).substr(0, 16);

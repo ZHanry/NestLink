@@ -45,6 +45,8 @@ void Window::draw_remote(Box b) {
                 19, ink, true);
     if (!local_note.empty())
         canvas.text({x + 100, mid_y + 24, w - 348, 21}, wide(device_name), 12, mid);
+    tip({x + 100, mid_y - 5, w - 348, 50},
+        wide(local_note.empty() ? device_name : local_note + "\n" + device_name));
     float tx = x + w - 219;
     auto allow = runtime.profile.allow;
     canvas.rect({tx - 18, mid_y - 26, 1, 52}, 0xd2ceef);
@@ -117,34 +119,42 @@ void Window::draw_remote(Box b) {
                             : !online ? muted
                             : !flag(row, "allow") || flag(row, "busy") || (locked && !unlock) ? amber
                                                                                               : green;
-        const auto note = str(row, "note");
+        const auto name = wide(str(row, "name")), note = wide(str(row, "note"));
         const bool editable = runtime.online() && row.contains("note");
-        const auto space = editable ? 316.f : 252.f;
+        const bool only = active && runtime.files_only, narrow = w < 620;
+        const float right = b.right(), text_x = x + 64, files_w = narrow ? 60.f : 84.f;
+        const float text_w = right - files_w - (editable ? 204.f : 146.f) - text_x;
         card({x, y, w, 76}, 12);
-        canvas.rect({x + 18, y + 17, 42, 42}, online ? 0xf0edff : backdrop, 11);
-        canvas.icon(Icon::monitor, x + 28, y + 27, 22, online ? purple : muted);
-        canvas.text({x + 76, y + (note.empty() ? 13 : 5), w - space - 76, 24},
-                    wide(note.empty() ? str(row, "name") : note), 15, ink, true);
-        if (!note.empty())
-            canvas.text({x + 76, y + 28, w - space - 76, 19}, wide(str(row, "name")), 12, muted);
-        float status_y = y + (note.empty() ? 39 : 46);
-        canvas.circle(x + 80, status_y + 12, 3.3f, state);
-        canvas.text({x + 91, status_y, w - space - 91, 23}, label, 12.5f, state);
+        canvas.rect({x + 14, y + 19, 38, 38}, online ? 0xf0edff : backdrop, 10);
+        canvas.icon(Icon::monitor, x + 23, y + 28, 20, online ? purple : muted);
+        canvas.text({text_x, y + 13, text_w, 24}, note.empty() ? name : note, 15, ink, true);
+        const float status_w = std::min(label_width(label, 12.5f) + 6, text_w - 14);
+        canvas.circle(text_x + 4, y + 51, 3.5f, state);
+        canvas.text({text_x + 14, y + 40, status_w, 23}, label, 12.5f, state);
+        const float rest = text_w - status_w - 22;
+        if (!note.empty() && rest >= 48)
+            canvas.text({text_x + status_w + 22, y + 40, rest, 23}, name, 12.5f, muted);
+        tip({text_x, y + 10, text_w, 56},
+            (note.empty() ? name : note + L"\n原名：" + name) + L"\n" + label);
+        if (active)
+            canvas.stroke({x, y, w, 76}, 0xbdb1f8, 12);
         if (editable)
-            button({b.right() - 306, y + 20, 56, 36}, "note:" + id, L"备注");
-        const bool only = active && runtime.files_only;
-        button({b.right() - (only ? 148.f : 242.f), y + 20, 86, 36}, "files:" + id,
-               only ? L"返回文件" : L"文件传输", only ? Style::primary : Style::quiet, {},
+            button({right - files_w - 196, y + 20, 50, 36}, "note:" + id, L"备注");
+        const Box main{right - 130, y + 20, 76, 36};
+        button(only ? main : Box{right - 138 - files_w, y + 20, files_w, 36}, "files:" + id,
+               only     ? L"返回文件"
+               : narrow ? L"文件"
+                        : L"文件传输",
+               only ? Style::primary : Style::quiet, {},
                active ? !runtime.file_ticket().empty() : enabled && !locked);
         if (active) {
-            canvas.stroke({x, y, w, 76}, 0xbdb1f8, 12);
             if (!only)
-                button({b.right() - 148, y + 20, 86, 36}, "return_viewer", L"返回画面", Style::primary);
-            action_icon({b.right() - 48, y + 21, 34, 34}, "end_session:" + id, Icon::close, red);
+                button(main, "return_viewer", L"返回画面", Style::primary);
+            action_icon({right - 46, y + 21, 34, 34}, "end_session:" + id, Icon::close, red);
         } else {
-            button({b.right() - 148, y + 20, 86, 36}, "ask:" + id, L"连接", Style::primary, {}, enabled);
+            button(main, "ask:" + id, L"连接", Style::primary, {}, enabled);
             if (runtime.online())
-                action_icon({b.right() - 48, y + 21, 34, 34}, "forget:" + id, Icon::trash, muted);
+                action_icon({right - 46, y + 21, 34, 34}, "forget:" + id, Icon::trash, muted);
         }
         y += step;
     }
@@ -355,16 +365,11 @@ void Window::draw_connection(float x, float y, float w) {
     const float left = x + 30, span = w - 60;
     // Keep all three route choices visible. Extra probes are an independent
     // preference and never cause a pinned adapter or the system to be replaced.
-    auto choice = [&](int index, float top, const string& key, wstring_view label, bool selected,
-                      bool enabled) {
-        Box item{left + index * 154.f, y + top, 142, 46};
-        button(item, key, label, selected ? Style::quiet : Style::normal, {}, enabled);
-        if (selected)
-            canvas.stroke(item, purple, 8, 1.5f);
-    };
-    choice(0, 73, "ice:auto", L"智能直连（推荐）", smart, true);
-    choice(1, 73, "ice:system", L"跟随系统路由", system, true);
-    choice(2, 73, "interface", L"指定网卡…", pinned, !cards.empty());
+    const auto slot = [&](int index, float top) { return Box{left + index * 154.f, y + top, 142, 46}; };
+    // 指定网卡 opens a menu, so this row stays three separate tab stops.
+    choice(slot(0, 73), "ice:auto", L"智能直连（推荐）", smart);
+    choice(slot(1, 73), "ice:system", L"跟随系统路由", system);
+    choice(slot(2, 73), "interface", L"指定网卡…", pinned, !cards.empty());
     if (pinned) {
         auto selected = std::find_if(cards.begin(), cards.end(),
                                      [&](const Interface& c) { return c.id == ice_policy; });
@@ -389,9 +394,10 @@ void Window::draw_connection(float x, float y, float w) {
         canvas.text({left + 140, y + 188, span - 140, 22},
                     L"本机发起的远控、文件传输与组网", 12.5f,
                     muted, false, Align::right);
-        choice(0, 214, "route:direct", L"仅直连", route_draft == "direct", true);
-        choice(1, 214, "route:auto", L"自动（推荐）", route_draft == "auto", true);
-        choice(2, 214, "route:relay", L"始终中转", route_draft == "relay", runtime.relay_allowed());
+        choices(
+            {{slot(0, 214), "route:auto", L"自动（推荐）", route_draft == "auto"},
+             {slot(1, 214), "route:direct", L"仅直连", route_draft == "direct"},
+             {slot(2, 214), "route:relay", L"始终中转", route_draft == "relay", runtime.relay_allowed()}});
         const auto note = relay_note();
         canvas.text({left, y + 268, span, 40}, note.first, 13, note.second ? amber : mid, false,
                     Align::left, true);
@@ -489,7 +495,7 @@ void Window::draw_modal() {
     bool busy =
         (runtime.publishing && modal == Modal::publish) || (runtime.joining && modal == Modal::create);
     if (!busy)
-        action_icon({x + w - 48, y + 15, 32, 32}, "cancel", Icon::close);
+        action_icon({x + w - 48, y + 15, 32, 32}, "dismiss", Icon::close);
     wstring title, body, accept = L"确认";
     Box controls{x + 30, y + mh - 68, w - 60, 40};
     switch (modal) {
@@ -599,12 +605,18 @@ void Window::draw_modal() {
         case Modal::device_note: {
             title = L"设备备注";
             const auto* row = selected_device();
-            canvas.text({x + 30, y + 62, w - 60, 24},
-                        row ? L"设备原名 · " + wide(str(*row, "name")) : L"设备已移除", 13, mid);
+            const auto original = row ? L"设备原名 · " + wide(str(*row, "name")) : wstring(L"设备已移除");
+            canvas.text({x + 30, y + 62, w - 60, 24}, original, 13, mid);
+            tip({x + 30, y + 62, w - 60, 24}, original);
             field(0, {x + 30, y + 125, w - 60, 42}, L"备注", L"例如  书房电脑");
-            canvas.text({x + 30, y + 175, w - 60, 22},
-                        L"同账号同步，最多 32 个字符。留空保存可清除备注。", 12, muted);
-            accept = L"保存";
+            const auto typed = note_value();
+            const auto count = std::count_if(typed.begin(), typed.end(),
+                                             [](wchar_t c) { return c < 0xdc00 || c > 0xdfff; });
+            canvas.text({x + 130, y + 99, w - 160, 21}, std::to_wstring(count) + L" / 32", 12.5f,
+                        count > 32 ? red : muted, count > 32, Align::right);
+            canvas.text({x + 30, y + 175, w - 60, 22}, L"同账号的设备都会看到。留空保存可清除备注。", 12.5f,
+                        mid);
+            accept = typed.empty() && !note_before.empty() ? L"清除备注" : L"保存";
             break;
         }
         case Modal::create:
@@ -644,10 +656,10 @@ void Window::draw_modal() {
             canvas.text({logs.x + 145, logs.y, logs.w - 175, logs.h}, L"本次运行", 13, purple, true,
                         Align::right);
             canvas.icon(Icon::chevron, logs.right() - 22, logs.y + 14, 16, purple);
-            canvas.text(
-                {x + 30, y + 356, w - 60, 43},
-                L"同账号已授权的 Windows 设备可直接访问本地磁盘。\n临时协助需确认。退出登录后停止自动登录。",
-                12.5f, muted, false, Align::left, true);
+            canvas.text({x + 30, y + 356, w - 60, 43},
+                        L"同账号已授权的 Windows "
+                        L"设备可直接访问本地磁盘。\n临时协助可用密码或由你确认。退出后不再自动登录。",
+                        12.5f, muted, false, Align::left, true);
             canvas.rect({x + 30, y + 401, w - 60, 1}, palette::line);
             canvas.text({x + 30, y + 418, 252, 40}, build_label(), 12.5f, muted);
             button({x + w - 148, y + 420, 118, 38}, "logout", L"退出登录", Style::normal, Icon::logout);
@@ -691,9 +703,7 @@ void Window::draw_modal() {
         case Modal::waiting:
             if (assist_ui.pending) {
                 title = assist_ui.secret ? L"正在验证控制密码" : L"正在等待对方确认";
-                body = assist_ui.secret ? L"密码正确后会直接连接。" : L"请对方核对安全码并确认本次连接。";
-                if (!runtime.fingerprint().empty())
-                    body += L"\n\n安全码  " + wide(runtime.fingerprint());
+                draw_assist_waiting(x, y, w);
                 break;
             }
             title = runtime.files_only  ? L"正在连接文件传输"

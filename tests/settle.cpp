@@ -134,6 +134,32 @@ void recovery() {
     }
 }
 
+void low_estimate() {
+    FramePacing p;
+    const auto t = Clock::now();
+    p.mbps = 30;
+    p.start(15, t);
+    p.slow(t, false);
+    p.slow(t + 1s, false); // 7.5 Mbps
+    Settle s;
+    s.refill(p.quality(), t);
+    s.changed(page(60), false, false, t);
+    for (int i = 0; i < 48; ++i) {
+        const auto sent = t + 2s + i * 250ms;
+        p.observe(15, sent, sent + 30ms, 2000);
+    }
+    check(p.budget() == 7500000 && !p.detailed_key(), "idle frames prove nothing");
+    const auto rest = p.refine_after();
+    check(p.refines() && !s.sharpen(t + 1000ms, false, rest) &&
+              s.sharpen(t + 1100ms, false, rest), "delayed, not cancelled");
+    s.refined(1000000, true, t + 1100ms);
+    s.refill(p.quality(), t + 1h);
+    check(!s.sharpen(t + 1h, false, rest), "one detail picture");
+    const auto sent = t + 15s;
+    p.observe(15, sent, sent + 215ms, 1000000); // 40 Mbps
+    check(!p.limited(), "one large frame repairs the estimate");
+}
+
 void large_desktop() {
     Settle s;
     const auto t = Clock::now();
@@ -174,6 +200,7 @@ int main() {
         geometry();
         large_desktop();
         recovery();
+        low_estimate();
         std::cout << "PASS settle" << std::endl;
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << std::endl;

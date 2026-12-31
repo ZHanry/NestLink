@@ -23,12 +23,19 @@ struct Queue {
         packets.pop_front();
         return result;
     }
+
+    bool received(const string& expected) {
+        auto data = get();
+        if (data.empty())
+            return false;
+        check(data == expected, "unexpected IP packet");
+        return true;
+    }
 };
 
 string datagram(IP source, IP dest, int type, int from, int to, int flags = 2) {
-    string payload(1300, 'z');
     string bytes(type == 6 ? 40 : 28, 0);
-    bytes += payload;
+    bytes.resize(mtu, 'z');
     auto word = [&](int pos, size_t n) {
         bytes[pos] = static_cast<char>(n >> 8);
         bytes[pos + 1] = static_cast<char>(n & 255);
@@ -48,6 +55,307 @@ string datagram(IP source, IP dest, int type, int from, int to, int flags = 2) {
         word(24, bytes.size() - 20);
     return bytes;
 }
+
+#ifdef NL_DIRECT_LOOPBACK
+// The disposable gateway supplies both accounts, grants, pair nonces and tickets.
+// Only the adapters are synthetic. All control and stream sockets are real.
+string fixture(const char* key) {
+    char value[512]{};
+    auto size = GetEnvironmentVariableA(key, value, sizeof(value));
+    check(size && size < sizeof(value), "missing mesh fixture");
+    return value;
+}
+
+struct EndpointPeer {
+    Profile profile;
+    IceOptions ice;
+    std::shared_ptr<Link> link = std::make_shared<Link>();
+    std::unique_ptr<Mesh> mesh;
+    Tasks tasks;
+    Queue inbox, packets;
+    std::atomic<bool> closed{};
+    IP address{};
+    int network{}, tickets{}, signals{};
+    string sid, left, tcp, udp;
+    bool online{}, offline_stream{};
+
+    EndpointPeer(const Endpoint& endpoint, const string& user, const string& password,
+                 const string& route) {
+        profile.user = user;
+        profile.address = endpoint.url;
+        profile.device_key = utf8(random_name() + random_name());
+        profile.identity = Identity::create();
+        auto auth = login(endpoint, profile, password, "Synthetic mesh");
+        profile.id = str(auth, "id");
+        ice.policy = user == "admin" ? "b" : "a";
+        ice.interfaces = network_interfaces();
+        ice.route = route;
+        auto port = fixture("NESTLINK_FIXTURE_PRIMARY");
+        check(nl::port(decimal(port)), "fixture STUN port");
+        ice.server = "127.0.0.1:" + port;
+        tasks.start([this, endpoint, token = str(auth, "token")] {
+            try {
+                link->connect(
+                    endpoint, token,
+                    [this](Message message) {
+                        check(message.binary == signal_packet(message.data), "unexpected signaling frame");
+                        inbox.put(std::move(message.data));
+                    },
+                    profile.identity.public_key);
+            } catch (const std::exception&) {
+            }
+            closed = true;
+        });
+    }
+
+    ~EndpointPeer() {
+        mesh.reset();
+        link->stop();
+        tasks.finish();
+    }
+
+    void tell(const Json& event) { check(link->tell(event), "send command"); }
+
+    void route(const string& mode) {
+        ice.route = mode;
+        mesh->configure(ice, IceChange::discovery);
+    }
+
+    void poll() {
+        check(!closed, "signaling disconnected");
+        for (auto data = inbox.get(); !data.empty(); data = inbox.get()) {
+            if (signal_packet(data)) {
+                check(mesh && data.front() == 'P', "unexpected signal");
+                mesh->receive(data);
+                continue;
+            }
+            auto event = parse(data, max_snapshot);
+            auto op = str(event, "op");
+            if (op == "error")
+                throw Failure(str(event, "action") + " " + str(event, "code"));
+            if (op == "welcome") {
+                check(str(event, "id") == profile.id, "wrong device");
+                online = true;
+                ice.relay_allowed = flag(event, "relayAllowed");
+            } else if (op == "relay_policy") {
+                ice.relay_allowed = flag(event, "enabled");
+                if (mesh)
+                    mesh->configure(ice, IceChange::discovery);
+            } else if (op == "assigned") {
+                network = number(event, "network");
+                address = parse_ip(str(event, "ip")).value();
+                mesh = std::make_unique<Mesh>(
+                    profile.identity, profile.id, profile.user, ice, address, network,
+                    [this](string data) {
+                        check(signal_packet(data), "unexpected IP data on signaling link");
+                        ++signals;
+                        return link->send(std::move(data), true);
+                    },
+                    [this](string data) { packets.put(std::move(data)); }, &tasks);
+                mesh->set_gateway(link);
+                tell({{"op", "ready"}, {"network", network}, {"ip", format_ip(address)}});
+            } else if (op == "state") {
+                for (auto& group : event.at("networks"))
+                    if (number(group, "id") == network)
+                        for (auto& service : group.at("services"))
+                            (str(service, "protocol") == "tcp" ? tcp : udp) = str(service, "id");
+            } else if (op == "pair") {
+                check(sid.empty(), "old pair still active");
+                sid = str(event, "sid");
+                tell(mesh->invitation(event));
+            } else if (op == "pair_start") {
+                check(mesh->begin(event), "pair authentication");
+            } else if (op == "relay") {
+                check(ice.relay_allowed && sid == str(event, "sid") && hex_id(str(event, "ticket"), 32),
+                      "unexpected relay ticket");
+                ++tickets;
+                auto stream_endpoint = profile.address;
+                if (offline_stream) {
+                    auto port = decimal(fixture("NESTLINK_FIXTURE_OFFLINE"));
+                    check(nl::port(port), "fixture offline port");
+                    stream_endpoint = "http://127.0.0.1:" + std::to_string(port);
+                }
+                mesh->relay_ticket(event, stream_endpoint);
+            } else if (op == "unpair") {
+                check(sid == str(event, "sid"), "wrong pair revoked");
+                mesh->remove(sid);
+                sid.clear();
+            } else if (op == "left")
+                left = str(event, "reason");
+        }
+        if (mesh)
+            mesh->tick();
+    }
+};
+
+void check_relay() {
+    auto endpoint = Endpoint::from(fixture("NESTLINK_TEST_URL"));
+    check(!endpoint.tls && endpoint.host == L"127.0.0.1", "use the disposable loopback gateway");
+    const auto mode = fixture("NESTLINK_FIXTURE_MODE");
+    const bool manual = mode == "relay-only", direct = mode == "direct-only", lan = mode == "relay-lan";
+    const bool smart = mode == "relay-smart";
+    check(manual || direct || lan || smart || mode == "relay-auto", "unknown test case");
+    EndpointPeer a(endpoint, "admin", fixture("NESTLINK_TEST_PASSWORD"), direct ? "direct" : "auto");
+    EndpointPeer b(endpoint, fixture("NESTLINK_GUEST"), fixture("NESTLINK_GUEST_PASSWORD"),
+                   manual ? "relay" : "auto");
+    if (smart)
+        for (auto peer : {&a, &b}) {
+            peer->ice.smart = true;
+            peer->ice.recent = peer->profile.recent;
+        }
+    auto& provider = a.profile.id;
+    auto& guest = b.profile.id;
+    auto wait = [&](auto ready, const char* error, std::chrono::seconds limit = 12s) {
+        auto end = Clock::now() + limit;
+        do {
+            a.poll();
+            b.poll();
+            if (ready())
+                return;
+            std::this_thread::sleep_for(15ms);
+        } while (Clock::now() < end);
+        throw Failure(error);
+    };
+    wait([&] { return a.online && b.online; }, "login");
+    auto allow = [&](bool enabled) {
+        a.tell({{"op", "relay_policy"}, {"enabled", enabled}});
+        wait([&] { return a.ice.relay_allowed == enabled && b.ice.relay_allowed == enabled; },
+             "missing policy update");
+    };
+    check(!a.ice.relay_allowed && !b.ice.relay_allowed, "unexpected initial policy");
+    if (!manual)
+        allow(true);
+    a.tell({{"op", "create"}, {"name", "Mesh fixture"}});
+    wait([&] { return a.network > 0; }, "create network");
+    for (auto protocol : {"tcp", "udp"})
+        a.tell({{"op", "grant_service"},
+                {"network", a.network},
+                {"guest", b.profile.user},
+                {"protocol", protocol},
+                {"port", string_view(protocol) == "tcp" ? 8080 : 7070}});
+    wait([&] { return hex_id(a.tcp) && hex_id(a.udp); }, "grant services");
+    b.tell({{"op", "join"}, {"network", a.network}});
+    wait([&] { return !a.sid.empty() && a.sid == b.sid; }, "join network");
+    auto& host = *a.mesh;
+    auto& visitor = *b.mesh;
+    auto request = datagram(b.address, a.address, 6, 45000, 8080);
+    auto reply = datagram(a.address, b.address, 6, 8080, 45000, 18);
+    auto udp = datagram(b.address, a.address, 17, 5555, 7070);
+    auto response = datagram(a.address, b.address, 17, 7070, 5555);
+    auto both = [&](auto test) { return test(host.status(guest)) && test(visitor.status(provider)); };
+    auto blocked = [&](bool conflict) {
+        return both([&](Connectivity state) {
+            return state.checked && !state.reachable && !state.direct && !state.relayed &&
+                   !state.relay_failed && state.conflict == conflict && state.relay_off == manual;
+        });
+    };
+    auto connected = [&](bool relay) {
+        return both([&](Connectivity state) {
+            return state.checked && state.reachable && state.latency > 0 && !state.conflict &&
+                   !state.relay_off && !state.relay_failed && state.relayed == relay &&
+                   state.direct != relay;
+        });
+    };
+    check(!visitor.send(request) && !host.send(response), "data before authentication");
+    if (manual || direct) {
+        wait([&] { return blocked(false); }, "restricted route did not stop", direct ? 85s : 12s);
+        check(!a.tickets && !b.tickets && !visitor.send(request), "forbidden fallback");
+        if (manual)
+            allow(true);
+        else {
+            b.route("relay");
+            wait([&] { return blocked(true); }, "route conflict");
+            check(!a.tickets && !b.tickets && !visitor.send(udp), "conflicting modes opened a path");
+            a.route("auto");
+        }
+    }
+    if (lan) {
+        wait([&] { return connected(false); }, "LAN preferred");
+        check(!a.tickets && !b.tickets && visitor.send(request), "unexpected relay on LAN");
+        wait([&] { return a.packets.received(request); }, "LAN packet");
+        a.route("relay");
+    }
+    wait([&] { return connected(true); }, "encrypted mesh relay", 30s);
+    check(a.tickets == 1 && b.tickets == 1, "expected one stream per endpoint");
+    // Turning off extra discovery must not tear down the established stream.
+    if (smart)
+        for (auto peer : {&a, &b}) {
+            peer->ice.smart = false;
+            peer->mesh->configure(peer->ice, IceChange::discovery);
+        }
+    check(visitor.destination(provider, 8080) == a.address && !visitor.destination(provider, 7070) &&
+              !visitor.send(datagram(b.address, a.address, 17, 5555, 8080)) &&
+              !visitor.send(datagram(b.address, a.address, 6, 45000, 80)) && !host.send(response),
+          "relay bypassed service rules");
+    auto signals = a.signals + b.signals;
+    check(visitor.send(request), "relayed TCP request");
+    wait([&] { return a.packets.received(request); }, "relayed TCP payload");
+    check(host.send(reply), "relayed TCP response");
+    wait([&] { return b.packets.received(reply); }, "relayed TCP return");
+    check(signals && a.signals + b.signals == signals, "TCP data on signaling link");
+    if (manual) {
+        allow(false);
+        wait([&] { return blocked(false); }, "active relay survived shutdown");
+        check(!visitor.send(udp) && !host.send(reply), "data after relay shutdown");
+        // Leave signaling healthy while the dedicated stream endpoint is down.
+        a.offline_stream = b.offline_stream = true;
+        allow(true);
+        wait(
+            [&] {
+                return both([](Connectivity state) {
+                    return state.checked && !state.reachable && state.relay_failed && !state.relay_off;
+                });
+            },
+            "relay outage not reported", 55s);
+        check(!visitor.send(udp) && a.tickets == 4 && b.tickets == 4, "relay retry limit");
+        a.offline_stream = b.offline_stream = false;
+        host.probe(guest);
+        wait([&] { return connected(true); }, "relay did not recover");
+        check(a.tickets == 5 && b.tickets == 5, "missing fresh relay tickets");
+    }
+    if (lan) {
+        a.route("direct");
+        wait([&] { return connected(false); }, "direct route not restored");
+        check(a.tickets == 1 && b.tickets == 1, "relay in direct-only mode");
+        a.route("relay");
+        wait([&] { return connected(true); }, "manual relay after direct");
+    }
+    auto revoke = [&](const string& service) {
+        a.tell({{"op", "revoke_service"}, {"network", a.network}, {"id", service}});
+    };
+    const auto sid = a.sid;
+    const auto before = a.tickets;
+    revoke(a.tcp);
+    wait([&] { return a.sid != sid && !a.sid.empty() && a.sid == b.sid && connected(true); },
+         "new pair after partial revocation", 30s);
+    check(a.tickets == before + 1 && b.tickets == a.tickets && !visitor.destination(provider, 8080) &&
+              !visitor.send(request) && !host.send(reply),
+          "revoked TCP flow survived");
+    signals = a.signals + b.signals;
+    check(visitor.observe_udp(provider, 7070) && visitor.send(udp), "remaining UDP grant");
+    wait([&] { return a.packets.received(udp); }, "relayed UDP payload");
+    check(!host.send(datagram(a.address, b.address, 17, 7070, 5556)) && host.send(response),
+          "UDP reply must match request");
+    wait([&] { return b.packets.received(response); }, "relayed UDP return");
+    check(a.signals + b.signals == signals, "UDP data on signaling link");
+    check(visitor.status(provider).udp == UdpCheck::received, "UDP observation");
+    revoke(a.udp);
+    wait([&] { return a.sid.empty() && b.sid.empty() && b.left == "revoked"; }, "final revocation");
+    check(!visitor.send(udp) && !host.send(response) && !visitor.observe_udp(provider, 7070) &&
+              a.packets.get().empty() && b.packets.get().empty(),
+          "data after revocation");
+    a.tell({{"op", "delete_network"}, {"network", a.network}});
+    wait([&] { return a.left == "deleted"; }, "network cleanup");
+    allow(false);
+    a.tell({{"op", "revoke"}, {"id", provider}});
+    b.tell({{"op", "revoke"}, {"id", guest}});
+    for (auto peer : {&a, &b}) {
+        peer->tasks.finish();
+        check(peer->closed, "device cleanup");
+    }
+    std::cout << "PASS: " << mode << " mesh, service grants, MTU-sized TCP/UDP and live revocation\n";
+}
+#endif
 
 void check_mesh(bool observe_timeouts) {
     IP a = network_address(5, 2), b = network_address(5, 3);
@@ -267,15 +575,26 @@ void check_mesh(bool observe_timeouts) {
 
 int main(int argc, char** argv) {
     bool timed = argc == 2 && string_view(argv[1]) == "--timeouts";
-    if (argc != 1 && !timed)
+    bool relay = false;
+#ifdef NL_DIRECT_LOOPBACK
+    relay = argc == 2 && string_view(argv[1]) == "--relay";
+#endif
+    if (argc != 1 && !timed && !relay)
         return 2;
     WSADATA w{};
     if (WSAStartup(MAKEWORD(2, 2), &w))
         return 1;
     try {
-        check_mesh(timed);
-        std::cout << "PASS: signal-only setup, direct IP packets, diagnostics, per-service flows and "
-                     "revocation\n";
+#ifdef NL_DIRECT_LOOPBACK
+        if (relay)
+            check_relay();
+        else
+#endif
+        {
+            check_mesh(timed);
+            std::cout << "PASS: signal-only setup, direct IP packets, diagnostics, per-service flows and "
+                         "revocation\n";
+        }
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
         return 1;

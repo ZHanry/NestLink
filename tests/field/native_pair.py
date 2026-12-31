@@ -19,7 +19,7 @@ from sequence_pair import SequenceLab, SEED, FIRST_LIVE, SENDER, LOCAL, COOKIE
 RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage", "new-binding"}
 DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion-delay",
            "motion-frozen", "motion-broken", "motion-catalog"}
-MOTION = {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
+MOTION = {"motion-5ms-quality", "motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
           "motion-switch", "motion-5ms-rates", "motion-5ms-levels-4k", "motion-5ms-repair",
           "motion-5ms-repair-p", "motion-5ms-busy", "motion-5ms-slow", "motion-5ms-cut",
           "motion-5ms-files", "motion-long-4k", "motion-15ms-detail",
@@ -336,12 +336,15 @@ class NativeLab(SequenceLab):
         super().peer(sock, packet, src)
 
     def delay_peer(self, mapping, packet, dest):
-        if self.case not in {"motion-5ms-slow", "motion-5ms-cut", "motion-5ms-files"}:
+        if self.case not in {"motion-5ms-slow", "motion-5ms-cut", "motion-5ms-files", "motion-5ms-quality"}:
             return super().delay_peer(mapping, packet, dest)
         # Shape each direction independently. Keep the small SCTP packets
         # behind earlier packets on their path while letting reverse ACKs pass.
         assert mapping.getsockname()[0] == LOCAL and dest[0] in {LOCAL, "127.0.0.2"}
-        when = max(time.monotonic(), self.paced.get(mapping, 0)) + len(packet) / 135000
+        rate = 135000
+        if self.case == "motion-5ms-quality":
+            rate = 220000 if getattr(self, "constrained", False) else 12500000
+        when = max(time.monotonic(), self.paced.get(mapping, 0)) + len(packet) / rate
         self.paced[mapping] = when
         self.responses += 1
         heapq.heappush(self.pending, (when + self.peer_delay, self.responses, mapping, packet, dest))
@@ -469,6 +472,8 @@ class NativeLab(SequenceLab):
                 for line in child.stdout:
                     if line.startswith("detail ") and " keys=" in line:
                         detail_size = line.split()[1]
+                    if line.strip() in {"THROTTLE", "DRAIN"}:
+                        self.constrained = line.strip() == "THROTTLE"
                     if line.strip() in {"CUT", "RESUME", "OUTAGE"}:
                         before = self.tx.copy()
                         self.cut = line.strip() != "RESUME"

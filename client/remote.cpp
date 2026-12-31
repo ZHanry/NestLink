@@ -588,7 +588,7 @@ void Runtime::allow(bool enabled) {
     refresh_console();
     announce();
     if (enabled && profile.listening && !profile.anonymous)
-        guest_listen(true, {});
+        register_station();
     if (!saved)
         error("save_access");
 }

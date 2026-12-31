@@ -1085,6 +1085,37 @@ void run(const string& url, const string& password, bool measure_idle) {
                     check(value == L"—", "stale IP after session");
 #else
         send_video = true;
+        if (scenario == "browser-station") {
+            wchar_t test_secret[64]{};
+            check(GetEnvironmentVariableW(L"NESTLINK_TEST_CONTROL", test_secret, 64), "browser test password");
+            check(h.guest_listen(true, {}), "enable test station");
+            wait("station", [&] { return h.assist.link == guest::Link::online; });
+            // Browser opens only after we are listening. The ephemeral test
+            // code is piped to the runner and never added to its report.
+            check(h.guest_password(utf8(test_secret), 1), "set password");
+            wait("password saved", [&] { return !h.assist.saving && h.assist.password; });
+            std::cout << "STATION " << h.assist.code << std::endl;
+            wait("authenticated browser", [&] { return h.connected() && applied; });
+            check(h.password_call() && h.relayed() && !host.invites && h.web_peer &&
+                      h.controlling && !h.same_account(), "browser role");
+            h.permission(false);
+            wait("browser end", idle);
+            check(!host.invites, "wrong password prompted the receiver");
+            wait("manual web request", [&] { return h.call == CallState::invited; });
+            check(!h.controlling && !h.connected(), "visitor needs consent");
+            h.answer(false);
+            wait("manual web denial", idle);
+            std::cout << "PASS guest browser password and manual" << std::endl;
+            wait("file-only browser", [&] { return h.files_only && h.relayed(); });
+            check(!h.controlling && host.invites == 1, "browser file permission");
+            wait("file-only end", idle);
+            h.tell({{"op", "revoke"}, {"id", b.id}});
+            wait("removed", [&] { return !v.signed_in(); });
+            h.tell({{"op", "revoke"}, {"id", a.id}});
+            wait("cleanup", [&] { return !h.signed_in(); });
+            std::cout << "PASS browser to Windows over relay" << std::endl;
+            return;
+        }
         if (scenario == "guest-access") {
             // Both servers are isolated lookalikes of the HTTPS gateway,
             // each with a separate SQLite store and administrator.
@@ -1146,14 +1177,38 @@ void run(const string& url, const string& password, bool measure_idle) {
             };
             denied("WrongPass01");
             accept(pass);
+            // A recovered signed-in host must re-advertise its device code
+            // while the account call still owns the original SID.
+            check(v.set_ice(b.ice_policy, b.stun_server, false, "relay"), "set forced route");
+            send_video = true;
+            v.ask(a.id);
+            wait("account call", [&] { return v.relayed() && h.relayed() && v.controlling; });
+            const auto current = h.sid;
+            h.suspend();
+            wait("re-register while recovering", [&] {
+                return h.online() && ready() && h.relayed() && v.relayed() && v.controlling;
+            });
+            check(current == h.sid && h.assist.code == code, "changed code or session after reconnect");
+            h.end();
+            wait("account call ended", idle);
+            accept(pass);
             // Re-enrollment and sign-out must not change the number.
             h.tell({{"op", "revoke"}, {"id", b.id}});
             wait("remove former viewer", [&] { return !v.signed_in(); });
+            h.tell({{"op", "relay_policy"}, {"enabled", false}});
+            wait("disable before station reconnect", [&] { return !h.relay_allowed(); });
             h.tell({{"op", "revoke"}, {"id", a.id}});
             wait("remove former host", [&] { return !h.signed_in(); });
             check(h.guest_listen(true, url), "anonymous listener");
             wait("signed-out host", ready);
             check(!h.signed_in() && h.assist.code == code && h.assist.password, "host continuity");
+            check(!h.relay_allowed(), "host started with stale policy");
+            v.sign_in(url, "admin", password);
+            wait("manager on B", [&] { return v.online(); });
+            v.tell({{"op", "relay_policy"}, {"enabled", true}});
+            wait("idle station policy", [&] { return h.relay_allowed() && v.relay_allowed(); });
+            v.tell({{"op", "revoke"}, {"id", v.profile.id}});
+            wait("remove manager", [&] { return !v.signed_in(); });
             v.sign_in(utf8(from), "admin", utf8(credentials));
             wait("viewer signed in to A", [&] { return v.online() && v.signed_in(); });
             check(!v.relay_allowed(), "relay should be off on A");

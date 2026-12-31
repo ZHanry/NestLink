@@ -82,7 +82,7 @@ const routes = {
   direct: ["仅直连", "只尝试直连，部分网络下可能无法连接。"],
   relay: ["始终中转", "始终经服务器转发，不尝试直连，延迟可能更高。"],
 };
-$("origin").textContent = location.host;
+$("origin").textContent = "当前服务器  " + location.host;
 const fileEndings = {
   closed: "文件传输已结束。",
   locked: "被控电脑已锁屏或离开桌面，文件传输已结束。解锁后可重新发起。"
@@ -265,7 +265,7 @@ function connect() {
 }
 
 const headings = {
-  devices: ["远程控制", "同账号设备可直接连接。临时协助需要对方确认。", "monitor", "还没有其他设备", "请在 Windows 上安装 NestLink，并用同一账号登录。"],
+  devices: ["远程控制", "同账号设备可直接连接。临时协助可用控制密码，也可请对方确认。", "monitor", "还没有其他设备", "请在 Windows 上安装 NestLink，并用同一账号登录。"],
   tunnels: ["内网穿透", "网站通过 HTTPS 公开访问。请在原 Windows 设备上编辑内网地址。", "globe", "还没有隧道", "在 Windows 客户端选择“新建隧道”，填写服务地址和网址前缀。"],
   networks: ["虚拟组网", "查看网卡状态与授权。请在 Windows 客户端加入网络、检查互通和邀请成员。", "network", "还没有网络", "在 Windows 客户端创建网络，然后让另一台电脑加入。"],
 };
@@ -356,7 +356,7 @@ function render() {
       item.classList.add("device");
       if (d.note) item.querySelector(".detail b").after(element("small", d.name));
       if (typeof d.note === "string") {
-        const edit = button("备注", () => editDeviceNote(d));
+        const edit = button("备注", () => editDeviceNote(d), "quiet");
         edit.disabled = !ready;
         edit.title = "编辑设备备注 · " + d.name;
         actions.append(edit);

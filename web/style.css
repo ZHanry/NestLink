@@ -9,7 +9,10 @@
   --danger: #bd344d;
   --bg: #f6f7fb;
   --shadow: 0 2px 3px #36235905;
+  --ring: var(--accent);
 }
+#viewer { --ring: #ded7ff }
+.viewer-panel { --ring: var(--accent) }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 body, h1, h2, h3, p { margin: 0 }
@@ -23,7 +26,8 @@ button {
   cursor: pointer; color: #535770; min-height: 40px; transition: background .15s, color .15s;
 }
 button:hover { background: #f3efff; color: var(--accent); border-color: #cbbcfc }
-button:focus-visible, input:focus { outline: 3px solid #ded7ff; outline-offset: 2px }
+:is(button, select, summary):focus-visible { outline: 3px solid var(--ring); outline-offset: 2px }
+input:focus { outline: 3px solid #ded7ff }
 button.primary { border-color: transparent; background: var(--accent); color: white }
 button.primary:hover { background: #5532c1 }
 button.danger { border-color: transparent; background: var(--danger); color: white }
@@ -33,6 +37,7 @@ button:disabled:hover { background: #eef0f6; color: #989bb0 }
 button.icon, .account button { padding: 9px; background: transparent; border-color: transparent }
 button.icon:hover, .account button:hover { background: var(--lavender) }
 button.remove:hover { color: var(--danger); background: #ffedf1 }
+button.quiet:not(:disabled, :hover) { background: transparent; border-color: transparent }
 [data-icon] { justify-content: center; flex: none }
 [data-icon] svg { width: 1.35em; height: 1.35em }
 strong,b,h1,h2,h3 { font-weight: 650 }
@@ -44,7 +49,7 @@ p { margin-top: 7px; font-size: 14px }
 small { display: block; font-size: 13px; overflow-wrap: anywhere }
 .brand { gap: 12px; font-size: 23px; font-weight: 700; letter-spacing: -.6px }
 .brand img { width: 35px; height: 35px }
-#login { min-height: 100dvh; background: linear-gradient(120deg,#f9f8ff,#e6e2fa 65%,#e2eafa); display: grid; align-items: center; padding: 94px 5% 44px }
+#login { min-height: 100dvh; background: linear-gradient(120deg,#f9f8ff,#eeebfa 65%,#e9eef9); display: grid; align-items: center; padding: 84px 5% 36px }
 #login .brand { position: absolute; top: 34px; left: 4% }
 .welcome { display: grid; margin: 0 auto; max-width: 1024px; width: 100%; grid-template-columns: 1fr minmax(355px,420px); align-items: center; gap: 8% }
 .intro { text-align: center }
@@ -62,16 +67,20 @@ small { display: block; font-size: 13px; overflow-wrap: anywhere }
 .t1 { left: 0; top: 18%; color: var(--accent) }
 .t2 { right: 2%; top: 12%; color: #337fc8 }
 .t3 { right: 9%; bottom: 10%; color: var(--green) }
-.panel { padding: clamp(26px, 4vw, 42px); background: white; border-radius: 22px; box-shadow: 0 20px 80px #3d2d6c10 }
-.panel h2 { font-size: 28px }
-.panel small { margin-top: 16px }
-form label { display: block; margin-top: 19px; color: #363950; font-size: 14px; font-weight: 600 }
+.entry { padding: 8px; background: white; border-radius: 22px; box-shadow: 0 20px 80px #3d2d6c14 }
+.panel { padding: clamp(20px, 3vw, 28px) clamp(14px, 3vw, 30px) 24px }
+.panel h2 { font-size: 25px }
+.panel small { margin-top: 14px }
+#origin { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--stroke); border-radius: 10px;
+  background: var(--bg); color: #535770; font-size: 13px; overflow-wrap: anywhere }
+#origin:empty { display: none }
+form label { display: block; margin-top: 16px; color: #363950; font-size: 14px; font-weight: 600 }
 input { width: 100%; margin-top: 8px; display: block; background: white; border: 1px solid #dadce8; border-radius: 9px; font-weight: 400; padding: 12px 14px; min-height: 46px }
 input:focus { border-color: var(--accent); outline-offset: 0 }
 input::placeholder { color: #9498ab }
 .error { font-size: 13px; color: var(--danger); margin-top: 15px }
 .error:empty { display: none }
-.wide { width: 100%; margin-top: 25px; min-height: 46px }
+.wide { width: 100%; margin-top: 20px; min-height: 46px }
 #workspace { display: grid; min-height: 100dvh; grid-template-columns: 230px minmax(0,1fr) }
 aside { display: flex; flex-direction: column; padding: 34px 16px 20px; height: 100dvh; position: sticky; top: 0; background: white; border-right: 1px solid var(--stroke) }
 aside .brand { margin-left: 12px; margin-bottom: 56px }
@@ -146,12 +155,16 @@ dialog button.wide { justify-content: space-between; margin-top: 12px }
 #viewer.immersive #peer { flex: 0 1 auto; max-width: 38% }
 #viewer.immersive #monitor { flex: 1 1 130px }
 #viewer.immersive .viewer-bar > :is(button, select) { flex: 1 1 42% }
-#viewer.immersive #access { flex: auto }
+#viewer.immersive #access { flex: 0 1 auto; margin-right: auto }
 #viewer.immersive #frame-status { display: inline }
 #viewer.immersive .stage { width: 100%; height: 100% }
 canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; outline: none; cursor: default }
 #toast { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); z-index: 10; padding: 13px 20px; color: white; background: #25263b; box-shadow: 0 12px 40px #25263b24; border-radius: 12px; max-width: 92vw; width: max-content }
 @media (max-width: 800px) {
+  #login { align-items: start; padding: clamp(68px, 10vh, 120px) 16px 28px }
+  #login .brand { top: 20px; left: 20px; font-size: 20px }
+  #login .brand img { width: 30px; height: 30px }
+  .panel h2 { font-size: 22px }
   .intro { display: none }
   .welcome { display: block; max-width: 425px }
   #workspace { display: block }
@@ -197,6 +210,7 @@ canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; out
 #cover button { display: block; margin: 18px auto 0; min-height: 44px; padding-inline: 22px; pointer-events: auto }
 #cover button:focus-visible { outline: 2px solid white; outline-offset: 4px }
 #access { color: #e4defc; font-size: 13px }
+#access:not(:empty) { padding: 3px 10px; border-radius: 99px; background: #ffffff14; white-space: nowrap }
 #access.direct { color: #a7ecd4 }
 #quality { border-color: #605c7f; color: #f4f3ff; background: #403e58 }
 #quality[aria-expanded="true"], #quality:hover { background: #5e528d }
@@ -209,8 +223,9 @@ canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; out
 #quality-panel button { min-height: 32px; padding: 5px 12px; font-size: 13px; border-color: transparent; color: white; background: #44435d }
 #quality-panel button:hover { background: #5e528d }
 #quality-panel #quality-close { font-size: 22px; width: 30px; line-height: 1; background: transparent; color: #cdcce5 }
-#quality-panel #quality-copy { background: #7152dd; flex: 1 }
-#quality-panel #quality-copy:hover { background: #815dee }
+#quality-panel #quality-copy { flex: 1 }
+#quality-panel #quality-route { flex: 1 1 100%; background: #7152dd }
+#quality-panel #quality-route:hover { background: #815dee }
 #quality-path { margin: 1px 0 14px; font-size: 13px; color: #b9f0dc }
 #quality-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 6px; padding: 12px 6px; background: #191a2d; border-radius: 10px; text-align: center }
 #quality-metrics small { display: block; font-size: 12px; color: #c1bfd7 }
@@ -354,9 +369,14 @@ html:has(#file-session:not([hidden])) { overflow: hidden }
   .file-card .actions { width: 100%; margin-top: auto; padding-top: 24px }
   .file-card .actions button { flex: 1 1 40%; min-height: 46px }
 }
+.device { flex-wrap: wrap; row-gap: 12px }
+.device .detail { flex: 1 1 180px }
+.device .actions { margin-left: auto }
+.device .actions button { white-space: nowrap }
 @media (max-width: 440px) {
-  .device .actions { width: 100%; display: grid; grid-template-columns: 1fr 1.45fr 1fr 44px }
-  .device .actions button { min-height: 44px; padding: 8px 4px }
+  .device .actions { width: 100%; flex-wrap: nowrap }
+  .device .actions button { flex: 1 1 auto; min-height: 44px; padding: 8px 4px }
+  .device .actions .remove { flex: 0 0 44px }
 }
 .quality-actions { flex-wrap: wrap }
 .file-head h2 { font-size: 20px }
@@ -389,16 +409,49 @@ dialog button[aria-disabled=true] { opacity: .55; cursor: default }
   .switch::before { border: 1px solid ButtonText }
   .switch::after { background: ButtonText }
 }
-.entry-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 5px; margin-bottom: 14px; background: #ffffffa6; border-radius: 13px }
+.entry-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: #f1f0f8; border-radius: 15px }
 .entry-tabs button { border-color: transparent; background: transparent }
+.entry-tabs button:focus-visible { outline-offset: -3px }
 .entry-tabs [aria-selected=true] { background: white; color: var(--accent); box-shadow: 0 2px 10px #3d2d6c14 }
 .secret { position: relative }
 .secret input { padding-right: 76px }
 .secret button { position: absolute; right: 5px; bottom: 5px; min-height: 36px; padding: 6px 12px; border-color: transparent }
 .assist [aria-invalid=true] { border-color: var(--danger) }
-.assist details { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--stroke) }
-.assist summary { cursor: pointer; padding: 6px 0; font-size: 14px; font-weight: 600; color: var(--accent) }
-.assist summary:focus-visible { outline: 3px solid #ded7ff; outline-offset: 2px; border-radius: 6px }
+.assist { margin-top: 14px }
+.assist details { border: 1px solid var(--stroke); border-radius: 10px; background: var(--bg) }
+.assist summary { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px;
+  border-radius: 10px; list-style: none; cursor: pointer; font-size: 13px; color: #535770 }
+.assist summary::-webkit-details-marker { display: none }
+/* Wrap, never truncate: the end of a host name is the part that identifies it. */
+.assist-host { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.assist-host b { color: #202136 }
+.assist-change { flex: none; font-weight: 600; color: var(--accent) }
+.assist details form { padding: 0 12px 12px }
+.assist details label { margin-top: 4px }
+.assist details small, .assist .secret + small { margin-top: 8px }
+.assist input[name=code] { min-height: 50px; font-size: 20px; letter-spacing: .05em; font-variant-numeric: tabular-nums }
+.assist input[name=code]::placeholder { font-size: 15px; letter-spacing: 0 }
+.assist .assist-route { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 16px }
+.assist select { width: 100%; min-height: 46px; padding: 8px 10px; font: inherit; font-weight: 400; color: inherit;
+  background: white; border: 1px solid #dadce8; border-radius: 9px; cursor: pointer }
+/* dialog button.wide spreads its content, which left-aligns a lone label. */
+.assist button.wide { justify-content: center; margin-top: 18px }
+@media (min-width: 801px) and (min-height: 760px) {
+  .welcome { min-height: 640px; align-items: start }
+  .intro { align-self: center }
+}
+@media (min-width: 801px) and (max-height: 600px) {
+  #login { padding-top: 72px }
+  .welcome { align-items: start }
+  .art { max-width: 220px; margin-bottom: 20px }
+}
+@media (pointer: coarse) {
+  /* Below 16px, iOS zooms the page when a field gets focus. */
+  :is(#login, dialog) :is(input:not([name=code]), select, textarea) { font-size: 16px }
+}
+@media (forced-colors: active) {
+  .entry-tabs [aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText }
+}
 .signal { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; margin-right: 6px; color: #9a9ab0 }
 .signal i { width: 3px; height: 5px; border-radius: 1px; background: currentColor }
 .signal i:nth-child(2) { height: 8px }
@@ -406,7 +459,8 @@ dialog button[aria-disabled=true] { opacity: .55; cursor: default }
 #quality[data-signal=good] .signal { color: #73e7c6 }
 #quality[data-signal=waiting] .signal { color: #ffcb7c }
 #quality[data-signal=poor] .signal { color: #ff5c72 }
+#quality[data-signal=poor] { border-color: #ff5c72 }
 #quality[data-signal=poor] .signal i:not(:first-child) { opacity: .3 }
 #weak-badge { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); pointer-events: none }
 #viewer.immersive #weak-badge:not(:empty) { top: 12px; left: 50%; transform: translateX(-50%); width: auto; height: auto;
-  clip-path: none; z-index: 3; padding: 5px 12px; border-radius: 8px; background: #25263be6; color: #ff93a8; font-size: 13px }
+  clip-path: none; z-index: 3; padding: 5px 12px; border: 1px solid #ff5c72; border-radius: 8px; background: #25263be6; color: #ff93a8; font-size: 13px }

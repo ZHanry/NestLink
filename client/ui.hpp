@@ -38,6 +38,16 @@ enum class Modal {
 };
 enum class Style { primary, normal, danger, quiet };
 
+enum class Tone { info, good, warn, bad };
+
+// Layout estimate only: full-width glyphs are one em, Latin about 0.56.
+inline float label_width(wstring_view text, float size) {
+    float em = 0;
+    for (const wchar_t c : text)
+        em += c < 0x2010 ? 0.56f : 1.f;
+    return em * size;
+}
+
 struct Hit {
     Box box;
     string key;
@@ -52,11 +62,11 @@ class Window {
     struct AssistLayout {
         static constexpr float card_w = 520, card_h = 472;
         std::array<Box, 2> tabs;
-        Box code, listen, copy, state, change, secret, random, secret_note, days_label, explain;
+        Box device, code, side, copy, state, secret, random, secret_note, days_label, steps, steps_small;
         std::array<Box, 4> days;
-        Box server, server_card, server_switch, server_back, peer, pass, pass_note, route_label;
+        Box server, server_card, server_switch, server_back, peer, pass, route_label, route_note;
         std::array<Box, 3> routes;
-        Box forget, close, primary;
+        Box feedback, forget, close, primary;
         AssistLayout(float x, float y);
     };
 
@@ -67,7 +77,10 @@ class Window {
         wstring code;                  // kept for a retry; the password never is
         string route{"auto"};
         int days{1};
-        bool pending{}, secret{}, retry{};
+        bool pending{}, secret{}, retry{}, closed{};
+        int invalid{-1};       // EDIT the current validation refers to
+        bool needs_password{}; // a password attempt failed; approval needs an explicit choice
+        wstring done;          // inline success, cleared by the next edit
     } assist_ui;
 
     struct GuestPort {
@@ -78,13 +91,38 @@ class Window {
     } guest_port;
 
     std::optional<std::array<wstring, 2>> login_draft; // server and account, never the password
-    bool dialog_backdrop{};                                   // drawing the page behind a dialog
+    bool dialog_backdrop{};                            // drawing the page behind a dialog
+
+    struct Option {
+        Box box;
+        string key;
+        wstring_view text;
+        bool on{};
+        bool enabled{true};
+    };
+
+    struct Tip {
+        RECT area{};
+        wstring text;
+    };
+
+    std::vector<std::vector<string>> groups; // arrow-key siblings, rebuilt by paint
+    std::vector<Tip> tips, shown_tips;
+    HWND tooltip{};
+    void choices(std::initializer_list<Option> options);
+    void feedback(Box b, wstring_view text, Tone tone);
+    void tip(Box area, wstring text);
+    void sync_tips();
+    bool assist_locked() const;
+    wstring assist_action() const;
+    void assist_steps(Box b);
+    void draw_assist_waiting(float x, float y, float w);
     void choice(Box box, const string& key, wstring_view text, bool on, bool enabled = true);
     void draw_assist(float x, float y);
     void draw_assist_host(const AssistLayout& at);
     void draw_assist_view(const AssistLayout& at);
     bool assist_server_shown() const;
-    bool assist_relay();
+    bool assist_relay() const;
     void assist_open();
     void assist_leave(Modal next);
     void assist_focus(int index = -1);
@@ -167,13 +205,14 @@ class Window {
     Modal modal = Modal::none;
     string hover, pressed, focused, selection;
     string note_before;
+    wstring note_value() const;
     const Json* selected_device() const;
     wstring toast, validation;
     bool failed{};
     Clock::time_point toast_until{};
     UINT taskbar_created{};
     void setup();
-    void paint(HDC dc);
+    void paint(HDC dc, UINT dpi);
     void draw_login();
     void draw_sidebar();
     void draw_page();

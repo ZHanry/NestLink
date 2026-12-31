@@ -19,6 +19,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
 
 class Runtime {
     friend struct MailboxTest;
+    friend struct ScreenTest;
     HWND window{};
     Tasks tasks;
     std::mutex queue_lock;
@@ -54,6 +55,7 @@ class Runtime {
     void verify_admission(const Json& event);
     void deny_password(const string& reason = "control_password");
     bool station_ready();
+    bool register_station();
     void load_station();
     void update_assist();
     void assist_info(const Json& j);

@@ -401,6 +401,8 @@ void FramePacing::observe(int network_ms, Clock::time_point sent, Clock::time_po
     if (sized && service >= 100ms) {
         if (long_sample)
             follow(std::max(long_sample, carried) / 10 * 9, network);
+        else if (limited() && carried / 10 * 9 > budget())
+            grow(carried / 10 * 9);
         long_sample = carried;
         congested_since = {};
         stable_since = {};

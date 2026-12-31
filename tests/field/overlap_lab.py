@@ -26,7 +26,7 @@ def serve():
     shutil.copytree("/frontend", "web")
     shutil.copyfile("/icon", "web/icon.svg")
     pw = subprocess.check_output(["/nestlink", "--init", "/lab/test.db"], text=True).strip()
-    cfg = dict(port=SIGNALING[1], domain="console.localhost", web="/lab/web",
+    cfg = dict(port=SIGNALING[1], domain=sys.argv[2], web="/lab/web",
                database="/lab/test.db", gateway=secrets.token_hex(32))
     Path("settings.json").write_text(json.dumps(cfg))
     with subprocess.Popen(["/nestlink", "--config", "/lab/settings.json"],
@@ -61,15 +61,18 @@ def connect():
         if not piece or len(head) + len(piece) > 32768:
             return
         head.extend(piece)
-    head, body = head.split(b"\r\n\r\n", 1)
+    head, body = bytes(head).split(b"\r\n\r\n", 1)
     lines = head.split(b"\r\n")
-    if lines[0] not in (b"POST /api/v1/login HTTP/1.1", b"POST /api/v1/users HTTP/1.1",
+    public = {b"GET /" + name + b" HTTP/1.1" for name in
+              (b"", b"health", b"style.css", b"icon.svg", b"channel.js", b"app.js", b"controls.js",
+               b"remote.js", b"assist.js", b"exchange.js", b"signal.js")}
+    if lines[0] not in public and lines[0] not in (b"POST /api/v1/login HTTP/1.1", b"POST /api/v1/users HTTP/1.1",
                         b"GET /api/v1/link HTTP/1.1",
                         b"GET /api/v1/stream HTTP/1.1", b"GET /api/v1/assist HTTP/1.1"):
         return
     key = json.loads(Path("/lab/settings.json").read_bytes())["gateway"].encode("ascii")
     lines = [line for line in lines if not line.lower().startswith((b"host:", b"x-nestlink-"))]
-    lines += [b"Host: console.localhost", b"X-NestLink-IP: 127.0.0.1", b"X-NestLink-Gateway: " + key]
+    lines += [b"Host: " + sys.argv[2].encode("ascii"), b"X-NestLink-IP: 127.0.0.1", b"X-NestLink-Gateway: " + key]
     with socket.create_connection(SIGNALING, 2) as sock:
         sock.settimeout(120)
         sock.sendall(b"\r\n".join(lines) + b"\r\n\r\n" + body)
@@ -137,7 +140,8 @@ class Link(socketserver.BaseRequestHandler):
 
 
 @contextlib.contextmanager
-def gateway(root, args):
+def gateway(root, args, domain="console.localhost"):
+    assert domain in ("console.localhost", "help.localhost")
     name = "nl-lab-" + secrets.token_hex(8)
     user = "65534:65534"
     run = ["docker", "run", "--rm", "-i", "--pull=never", "--network=none", "--name", name,
@@ -152,14 +156,14 @@ def gateway(root, args):
         run += ["--mount", f"type=bind,source={src},target=/{dst},readonly"]
     command = ["python", "-I", "-B", "-u", "/runner.py"]
     console = ["docker", "exec", "-i", "--user", user, name, *command]
-    with subprocess.Popen([*run, "python:3.13-slim", *command, "serve"],
+    with subprocess.Popen([*run, "python:3.13-slim", *command, "serve", domain],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
         try:
             pwd = server.stdout.readline().decode().strip()
             if not pwd:
                 raise RuntimeError("Cannot start disposable signaling service")
             with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Link) as listener:
-                listener.command = [*console, "connect"]
+                listener.command = [*console, "connect", domain]
                 listener.delay = args.signaling_ms / 1000
                 thread = threading.Thread(target=listener.serve_forever, daemon=True)
                 thread.start()

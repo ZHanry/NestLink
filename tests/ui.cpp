@@ -1542,11 +1542,12 @@ struct ScreenTest {
         check(sent.empty() && !v.keys.active(), "local or stale key reached remote");
     }
 
-    void render(const char* name, int w, int h) {
+    void render(const char* name, int w, int h, UINT preview_dpi = 0) {
         auto window = app.window;
-        bool popup = string_view(name) == "visitor";
-        w = MulDiv(w, GetDpiForWindow(window), 96);
-        h = MulDiv(h, GetDpiForWindow(window), 96);
+        bool popup = string_view(name).starts_with("visitor");
+        const auto dpi = preview_dpi ? preview_dpi : popup ? 120u : GetDpiForWindow(window);
+        w = MulDiv(w, dpi, 96);
+        h = MulDiv(h, dpi, 96);
         RECT outer{0, 0, w, h};
         AdjustWindowRectExForDpi(&outer, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
                                  static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)),
@@ -1556,8 +1557,8 @@ struct ScreenTest {
         RECT area{};
         GetClientRect(window, &area);
         if (popup) {
-            w = 480;
-            h = 305;
+            w = MulDiv(384, dpi, 96);
+            h = MulDiv(244, dpi, 96);
         } else {
             w = area.right;
             h = area.bottom;
@@ -1574,17 +1575,26 @@ struct ScreenTest {
         auto previous = SelectObject(dc, dib);
         if (popup) {
             Canvas canvas;
-            canvas.begin(dc, RECT{0, 0, w, h}, 120);
+            canvas.begin(dc, RECT{0, 0, w, h}, static_cast<float>(dpi));
             app.paint_visitor(canvas);
             canvas.end();
         } else
-            app.paint(dc);
+            app.paint(dc, dpi);
         for (int i = 0; !popup && i < 3; i++)
             if (app.visible[i]) {
                 RECT position{};
                 GetWindowRect(app.edits[i], &position);
                 MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&position), 2);
                 int saved = SaveDC(dc);
+                if (app.modal == Modal::assist) {
+                    // Native EDIT cue banners clip instead of wrapping.
+                    SelectObject(dc, app.font);
+                    const auto& hint = app.hints[i];
+                    SIZE size{};
+                    check(GetTextExtentPoint32W(dc, hint.c_str(), static_cast<int>(hint.size()), &size) &&
+                              size.cx <= position.right - position.left,
+                          "assistance placeholder is clipped");
+                }
                 SetViewportOrgEx(dc, position.left, position.top, nullptr);
                 SendMessageW(app.edits[i], WM_PRINT, reinterpret_cast<WPARAM>(dc),
                              PRF_CLIENT | PRF_ERASEBKGND);
@@ -1601,6 +1611,8 @@ struct ScreenTest {
             }
         }
         check(inside && !app.hits.empty(), "missing action");
+        if (preview_dpi && !popup)
+            check(std::abs(app.scale - dpi / 96.f) < 0.01f, "preview DPI");
         preview(name, info, pixels);
         if (string_view(name) == "remote") {
             example.width = w;
@@ -1611,6 +1623,11 @@ struct ScreenTest {
         SelectObject(dc, previous);
         DeleteObject(dib);
         DeleteDC(dc);
+    }
+
+    void dpi_renders(const char* name) {
+        for (UINT dpi : {96u, 144u, 192u})
+            render((string(name) + "-" + std::to_string(dpi)).c_str(), 772, 536, dpi);
     }
 
     void assist_frame(const char* name) {
@@ -1630,7 +1647,7 @@ struct ScreenTest {
         HBITMAP dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
         check(dc && dib, "assist bitmap");
         auto previous = SelectObject(dc, dib);
-        app.paint(dc);
+        app.paint(dc, dpi);
         GdiFlush();
         SelectObject(dc, previous);
         DeleteObject(dib);
@@ -1704,6 +1721,7 @@ struct ScreenTest {
         app.set_edit(1, L"someone");
         app.set_edit(2, L"loginSecret1");
         assist_frame("guest-login");
+        dpi_renders("login-small");
 
         // Login text never reaches the dialog; only two EDITs show.
         app.command("assist_view");
@@ -1712,41 +1730,155 @@ struct ScreenTest {
         check(app.edit(0).empty() && app.edit(1).empty() && app.edit(2).empty(), "login text leaked");
         check(!app.visible[0] && app.visible[1] && app.visible[2], "viewer fields");
         check(SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0) != 0, "password masked");
+        const auto has = [&](const string& key) {
+            return std::any_of(app.hits.begin(), app.hits.end(), [&](auto& h) { return h.key == key; });
+        };
+        const auto stops = [&](const string& prefix) {
+            return std::count_if(app.tab_order.begin(), app.tab_order.end(),
+                                 [&](auto& key) { return key.starts_with(prefix); });
+        };
+        check(has("cancel") && has("confirm"), "viewer footer");
+        for (auto& key : app.tab_order)
+            check(std::count(app.tab_order.begin(), app.tab_order.end(), key) == 1,
+                  "duplicate tab stop prevents reaching the primary action");
+        check(stops("assist_route_") == 1 && has("assist_route_direct") && has("assist_route_relay"),
+              "choice group tab stop");
+        app.focused = "assist_route_auto";
+        app.key(VK_RIGHT);
+        check(app.assist_ui.route == "direct" && app.focused == "assist_route_direct", "arrow right");
+        assist_frame("guest-direct");
+        app.key(VK_LEFT);
+        check(app.assist_ui.route == "auto" && app.focused == "assist_route_auto", "arrow left");
+        app.focused = "assist_random";
+        app.key(VK_RETURN);
+        check(app.edit(2).empty() && asked.empty(), "stale focus acted");
+        app.focused.clear();
 
         // No password: ask for confirmation.
         app.set_edit(1, L"482 615 930");
+        check(app.assist_action() == L"请求连接", "approval label");
+        SendMessageW(app.edits[1], WM_KEYDOWN, VK_RETURN, 1L << 30);
+        check(asked.empty(), "held Enter must not start a second request");
         app.primary();
         check(asked.size() == 1 && asked[0].server == "https://a.example" &&
                   asked[0].code == "482615930" && asked[0].password.empty(),
               "confirmation request");
         check(app.modal == Modal::waiting, "waiting");
         assist_frame("waiting");
-        app.assist_failed("denied");
+        app.primary();
+        check(app.modal == Modal::waiting && app.assist_ui.pending, "Enter keeps the request visible");
+        // Runtime clears the call before it delivers the reason.
+        app.event({{"op", "call_closed"}});
+        app.event({{"op", "error"}, {"code", "denied"}});
         check(app.modal == Modal::assist && app.edit(1) == L"482 615 930", "retry keeps code");
+        check(!app.assist_ui.pending && !app.validation.empty(), "denied request is no longer pending");
+        assist_frame("guest-denied");
 
         // Another server with a wrong password: fails, no silent fallback.
+        app.set_edit(2, L"Example9");
+        app.command("assist_host");
+        app.command("assist_view");
+        app.primary();
+        check(asked.size() == 1 && app.assist_ui.needs_password,
+              "discarded password became an approval request");
+        app.set_edit(2, L"Example9");
+        app.command("eye");
         app.command("assist_server");
+        check(app.edit(2).empty() && !app.show_password && app.assist_ui.needs_password,
+              "never carry a revealed password to another server");
         app.set_edit(0, L"b.example");
         app.set_edit(2, L"Abcd2345");
+        check(app.assist_action() == L"用密码连接", "password label");
         assist_frame("viewer, other server");
         app.primary();
         check(asked.size() == 2 && asked[1].server.find("b.example") != string::npos &&
                   asked[1].password == "Abcd2345",
               "password request");
-        app.assist_failed("control_password");
+        assist_frame("guest-verifying");
+        app.event({{"op", "call_closed"}});
+        app.event({{"op", "error"}, {"code", "control_password"}});
         assist_frame("wrong password");
+        dpi_renders("guest-error");
         check(asked.size() == 2 && app.edit(0) == L"b.example" && app.edit(2).empty() &&
-                  !app.validation.empty(),
+                  !app.validation.empty() && !app.assist_ui.pending && !app.show_password &&
+                  SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0),
               "wrong password must stop");
+        check(has("assist_ask"), "explicit approval action");
+        app.focused.clear();
+        app.key(VK_RETURN);
+        check(asked.size() == 2 && app.modal == Modal::assist && app.assist_ui.invalid == 2,
+              "failed password became an approval request");
         app.set_edit(2, L"short");
         app.primary();
         check(asked.size() == 2, "invalid password was sent");
+        app.set_edit(2, L"");
+        if (isolated) {
+            // Simulate returning to the password EDIT from a still-visible approval button.
+            const auto sent = asked.size();
+            SetFocus(app.window);
+            app.focused = "assist_ask";
+            SetFocus(app.edits[2]);
+            check(GetFocus() == app.edits[2] && app.focused.empty(), "password EDIT focused");
+            app.set_edit(2, L"DemoTest12");
+            app.key(VK_RETURN);
+            check(asked.size() == sent + 1 && asked.back().password == "DemoTest12",
+                  "Enter in the password field became an approval request");
+            run.call = CallState::waiting;
+            app.event({{"op", "error"}, {"code", "busy"}});
+            check(app.modal == Modal::waiting && app.assist_ui.pending, "unrelated error cancelled call");
+            run.call = CallState::idle;
+            app.event({{"op", "call_closed"}});
+            app.event({{"op", "error"}, {"code", "control_password"}});
+        }
+        // Immediate failures already reported by guest_connect must keep their explanation.
+        auto connect = app.guest_port.connect;
+        app.guest_port.connect = [&](const guest::Target&) {
+            app.event({{"op", "error"}, {"code", "relay_off"}});
+            return false;
+        };
+        app.command("assist_route_relay");
+        app.command("assist_ask");
+        check(app.modal == Modal::assist && !app.assist_ui.pending &&
+                  app.validation.find(L"中转") != wstring::npos,
+              "synchronous rejection explains the unavailable relay");
+        app.guest_port.connect = connect;
+        app.command("assist_route_auto");
+        check(app.validation.empty(), "choosing an alternative clears the relay warning");
+        for (const char* reason : {"throttled", "timeout"}) {
+            app.set_edit(2, L"DemoTest12");
+            app.primary();
+            const auto before = asked.size();
+            check(app.modal == Modal::waiting && asked.back().password == "DemoTest12",
+                  "retry still uses a password");
+            app.assist_failed(reason);
+            app.key(VK_RETURN);
+            check(asked.size() == before && app.modal == Modal::assist && app.assist_ui.invalid == 2,
+                  "failed password must not become approval");
+        }
+        const auto before = asked.size();
+        app.command("assist_ask");
+        check(asked.size() == before + 1 && asked.back().password.empty() && app.modal == Modal::waiting,
+              "explicit approval request");
+        app.event({{"op", "call_closed"}});
+        check(app.modal == Modal::assist && !app.assist_ui.pending && app.edit(0) == L"b.example",
+              "clean close does not leave an invisible pending request");
 
         // Signed-out hosting with a random password.
         app.command("assist_host");
         check(app.edit(2).empty(), "password crossed tabs");
         app.primary();
         check(run.assist.link == guest::Link::online, "enable without password");
+        run.status = Status::online;
+        run.profile.anonymous = true;
+        run.profile.listening = true;
+        check(!run.signed_in(), "a listening station is not a signed-in account");
+        app.cancel();
+        assist_frame("guest-listening");
+        app.primary();
+        check(!app.validation.empty() && run.assist.link == guest::Link::online,
+              "an empty sign-in form must not stop hosting");
+        app.command("assist_host");
+        assist_frame("guest-confirmation-only");
         app.command("assist_random");
         const auto made = app.edit(2);
         check(guest::password_ok(made) && app.show_password, "random password readable");
@@ -1756,8 +1888,49 @@ struct ScreenTest {
         check(run.assist.link == guest::Link::online, "hosting without login");
         app.set_edit(2, L"DemoPass7");
         assist_frame("guest-ready");
+        dpi_renders("guest-ready");
+        run.assist.saving = true;
+        assist_frame("guest-saving");
+        check(!has("assist_random") && !has("assist_forget") && !has("confirm") && !has("assist_listen") &&
+                  !has("assist_view") && !has("assist_days_0"),
+              "no dead buttons during save");
+        check(bool(GetWindowLongPtrW(app.edits[2], GWL_STYLE) & ES_READONLY), "EDIT read-only");
+        app.primary();
+        check(saved.size() == 1, "saved twice");
+        run.assist.saving = false;
+        app.event({{"op", "password_saved"}, {"ok", false}});
+        check(!app.validation.empty() && app.edit(2) == L"DemoPass7", "failed save keeps entry");
+        app.event({{"op", "password_saved"}, {"ok", true}});
+        check(app.validation.empty() && !app.assist_ui.done.empty(), "inline success");
+        assist_frame("guest-password-saved");
+        app.toast.clear();
+        app.command("assist_forget");
+        check(!run.assist.password && app.edit(2).empty() && !app.show_password &&
+                  SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0),
+              "disabling a revealed password masks subsequent edits");
+        app.toast.clear();
+        app.set_edit(2, L"NewPass1");
+        app.command("assist_days_3");
+        app.primary();
+        check(saved.size() == 2 && saved.back().second == 0 && run.assist.until == 0, "permanent password");
+        app.event({{"op", "password_saved"}, {"ok", true}});
+        check(app.assist_action() == L"更新有效期" && app.edit(2).empty(), "duration-only label");
+        app.toast.clear();
+        assist_frame("guest-permanent");
+        app.command("assist_days_2");
+        run.assist.link = guest::Link::failed;
+        run.assist.error = "disconnect";
+        app.event({{"op", "offline"}, {"code", "disconnect"}});
+        check(app.modal == Modal::assist, "station stays open for recovery");
+        assist_frame("guest-reconnecting");
+        app.primary();
+        check(saved.size() == 2, "Enter respects disabled save during reconnect");
+        run.assist.link = guest::Link::online;
+        run.assist.error.clear();
+        app.set_edit(2, L"NewPass1");
+        app.command("eye");
         app.command("assist_view");
-        check(app.edit(2).empty(), "password kept after leaving");
+        check(app.edit(2).empty() && !app.show_password, "password kept after leaving");
         app.command("assist_host");
 
         // Nobody can change credentials during a session.
@@ -1780,9 +1953,15 @@ struct ScreenTest {
                 assist_frame("guest-host");
             }
         run.assist = {};
+        run.profile.anonymous = run.profile.listening = false;
+        run.status = Status::signed_out;
         run.profile.address.clear();
         assist_frame("host, no server yet");
         check(app.visible[0] && !app.visible[2], "server comes first");
+        app.command("assist_view");
+        assist_frame("guest-first-visit");
+        dpi_renders("guest-first-visit");
+        check(app.visible[0] && app.visible[1] && app.visible[2], "first visit needs all three fields");
 
         app.set_modal(Modal::none);
         check(app.edit(0) == L"draft.example" && app.edit(1) == L"someone" && app.edit(2).empty(),
@@ -1852,6 +2031,17 @@ struct ScreenTest {
         runtime.sid = string(16, 'a');
         app.visitor_deadline = Clock::now() + 32s;
         render("visitor", 772, 536);
+        runtime.peer = "Office-PC-Long-Desktop-Computer-Name";
+        runtime.peer_user = "account-name-with-many-letters";
+        render("visitor-long", 772, 536);
+        runtime.peer_user = "@guest";
+        render("visitor-guest", 772, 536);
+        runtime.web_peer = true;
+        app.visitor_deadline = Clock::now() + 10s;
+        dpi_renders("visitor-guest-web");
+        runtime.web_peer = false;
+        runtime.peer_key.clear();
+        render("visitor-loading", 772, 536);
         runtime.temporary = false;
         runtime.sid.clear();
         runtime.peer.clear();
@@ -1878,14 +2068,24 @@ struct ScreenTest {
         devices[1]["note"] = "办公室电脑";
         devices[2]["online"] = false;
         render("device-notes-small", 772, 536);
+        dpi_renders("device-notes");
+        check(std::any_of(app.tips.begin(), app.tips.end(),
+                          [](const auto& t) { return t.text.find(L"办公室电脑") != wstring::npos; }),
+              "full device name available");
         check(has_action("note:pc1") && has_action("note:pc2") && has_action("note:pc3") &&
                   !has_action("ask:pc3"), "notes for self, online and offline devices");
         app.command("note:pc2");
         render("device-note-editor", 772, 536);
+        check(std::count(app.tab_order.begin(), app.tab_order.end(), "cancel") == 1,
+              "note keyboard path reaches Save");
         check(app.modal == Modal::device_note && app.edit(0) == L"办公室电脑", "load note by ID");
+        app.set_edit(0, L" 　");
+        check(app.note_value().empty(), "only whitespace clears note");
+        render("device-note-clear", 772, 536);
         app.set_edit(0, wstring(33, L'字'));
         app.primary();
         check(!app.validation.empty() && app.modal == Modal::device_note, "note length");
+        render("device-note-invalid", 772, 536);
         devices[1]["note"] = "另一台电脑修改";
         app.set_edit(0, L"");
         app.primary();
@@ -1915,6 +2115,28 @@ struct ScreenTest {
         app.command("assist");
         check(app.modal == Modal::assist, "assist button");
         render("assist", 772, 536);
+        app.command("assist_view");
+        render("assist-current", 772, 536);
+        check(!has_action("assist_route_relay") && has_action("assist_route_auto"),
+              "same server respects the administrator's relay policy");
+        runtime.receive({{"op", "relay_policy"}, {"enabled", true}});
+        app.command("assist_route_relay");
+        render("assist-relay", 772, 536);
+        check(has_action("assist_route_relay") && app.assist_ui.route == "relay" &&
+                  runtime.profile.route == "auto",
+              "per-call relay choice leaves saved preference intact");
+        runtime.receive({{"op", "relay_policy"}, {"enabled", false}});
+        render("assist-relay-disabled", 772, 536);
+        check(!has_action("assist_route_relay"), "revoked relay disappears from keyboard navigation");
+        app.command("assist_route_auto");
+        app.command("assist_server");
+        render("assist-cross-server", 772, 536);
+        check(has_action("assist_route_relay") && app.visible[0],
+              "another server has independent relay support");
+        app.command("assist_route_relay");
+        app.command("assist_server");
+        check(app.assist_ui.route == "auto" && runtime.profile.route == "auto",
+              "returning to a server without relay keeps account preferences intact");
         app.cancel();
         app.command("history");
         check(app.modal == Modal::history, "history button");
@@ -2020,7 +2242,31 @@ struct ScreenTest {
         check(app.modal == Modal::connection && app.ice_policy == "auto" && app.paired_connection,
               "automatic route by default");
         render("connection", 772, 536);
+        dpi_renders("connection");
         check(!app.visible[0] && !app.advanced_routes, "advanced settings collapsed");
+        check(clickable("route:direct") && clickable("route:auto") && !clickable("route:relay"),
+              "server enables forced relay");
+        app.command("route:relay");
+        check(app.route_draft == "auto", "unavailable relay cannot be selected");
+        app.command("route:direct");
+        render("connection-direct", 772, 536);
+        check(app.route_draft == "direct" && runtime.profile.route == "auto", "route is still a draft");
+        app.command("route:auto");
+        runtime.receive({{"op", "relay_policy"}, {"enabled", true}});
+        render("connection-relay-auto", 772, 536);
+        check(clickable("route:relay") && app.connection_mode() == L"智能直连 · 自动中转",
+              "server allows relay");
+        app.command("route:relay");
+        render("connection-relay-forced", 772, 536);
+        check(app.route_draft == "relay" && app.ice_policy == "auto" && !app.relay_note().second,
+              "forced relay keeps the direct preference");
+        runtime.receive({{"op", "relay_policy"}, {"enabled", false}});
+        render("connection-relay-disabled", 772, 536);
+        check(!clickable("route:relay") && app.relay_note().second, "a disabled forced route is explained");
+        app.primary();
+        check(app.modal == Modal::connection && !app.validation.empty() && runtime.profile.route == "auto",
+              "a revoked relay choice cannot be saved");
+        app.command("route:auto");
         app.command("advanced_routes");
         render("connection-enabled", 772, 536);
         check(app.visible[0], "STUN field in advanced settings");

@@ -6,8 +6,12 @@ void Hub::update_stun(string address, bool v6) {
     if (address == previous)
         return;
     previous = std::move(address);
+    const Json update{{"op", "stun"}, {"stunAddress", stun_address}, {"stunAddress6", stun_address6}};
     for (const auto& [id, peer] : peers)
-        peer->tell({{"op", "stun"}, {"stunAddress", stun_address}, {"stunAddress6", stun_address6}});
+        peer->tell(update);
+    for (const auto& [id, peer] : guests)
+        if (peer->station)
+            peer->tell(update);
 }
 
 Peer* Hub::online(const string& id) const {
@@ -299,7 +303,7 @@ void Hub::action(Peer& p, const Json& j) {
             for (const auto& [device, peer] : peers)
                 peer->tell({{"op", "relay_policy"}, {"enabled", enabled}});
             for (const auto& [device, peer] : guests)
-                if (peer->call)
+                if (peer->station || peer->call)
                     peer->tell({{"op", "relay_policy"}, {"enabled", enabled}});
         } else
             p.tell({{"op", "relay_policy"}, {"enabled", enabled}});

@@ -2,6 +2,7 @@
 #include "file_folder.hpp"
 #include <shlobj.h>
 #include <exdisp.h>
+#include <oleacc.h>
 #include <uiautomationclient.h>
 
 namespace nl::win {
@@ -37,6 +38,44 @@ bool explorer(DWORD pid) {
 
 bool owns_point(HWND view, HWND hit) {
     return view && IsWindowVisible(view) && (view == hit || IsChild(view, hit));
+}
+
+bool desktop_view(HWND view, HWND root, DWORD pid) {
+    // WorkerW may host the active view while GetShellWindow returns Progman.
+    DWORD shell{}, owner{};
+    return GetWindowThreadProcessId(GetShellWindow(), &shell) && shell == pid &&
+           GetWindowThreadProcessId(view, &owner) && owner == pid && GetParent(view) == root &&
+           class_name(view) == L"SHELLDLL_DefView";
+}
+
+// Ask the desktop list itself. UI Automation can expose only the enclosing
+// pane on a blank point. A failed call or an arbitrary client object is not
+// evidence of blank space.
+DropHit list_hit(HWND list, POINT at) {
+    DWORD_PTR ignored{};
+    if (!SendMessageTimeoutW(list, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 250, &ignored))
+        return DropHit::unknown;
+    ComPtr<IAccessible> accessible;
+    if (AccessibleObjectFromWindow(list, DWORD(OBJID_CLIENT), IID_PPV_ARGS(&accessible)) != S_OK ||
+        !accessible)
+        return DropHit::unknown;
+    VARIANT self{}, role{}, found{};
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    const bool is_list =
+        accessible->get_accRole(self, &role) == S_OK && role.vt == VT_I4 && role.lVal == ROLE_SYSTEM_LIST;
+    VariantClear(&role);
+    if (!is_list)
+        return DropHit::unknown;
+    auto result = DropHit::unknown;
+    if (accessible->accHitTest(at.x, at.y, &found) == S_OK) {
+        if (found.vt == VT_I4 && found.lVal >= 0)
+            result = found.lVal == CHILDID_SELF ? DropHit::background : DropHit::item;
+        else if (found.vt == VT_DISPATCH && found.pdispVal)
+            result = DropHit::item;
+    }
+    VariantClear(&found);
+    return result;
 }
 
 // Explorer tabs may have the same top-level HWND. Only the active shell
@@ -225,12 +264,12 @@ wstring item_folder(IFolderView2* view, IUIAutomationTreeWalker* walker, IUIAuto
     return drop_folder_path(item.Get());
 }
 
-wstring target(IUIAutomation* automation, IFolderView2* view, POINT point, DWORD pid, HWND hit,
-               const wstring& background) {
+DropHit target(IUIAutomation* automation, IFolderView2* view, POINT point, DWORD pid, HWND hit,
+               wstring& item) {
     ComPtr<IUIAutomationElement> node;
     ComPtr<IUIAutomationTreeWalker> walker;
-    if (FAILED(automation->ElementFromPoint(point, &node)) ||
-        FAILED(automation->get_ControlViewWalker(&walker)))
+    if (!automation || FAILED(automation->ElementFromPoint(point, &node)) ||
+        FAILED(automation->get_ControlViewWalker(&walker)) || !walker)
         return {};
     bool group{};
     for (int depth = 0; node && depth < 6; ++depth) {
@@ -239,12 +278,14 @@ wstring target(IUIAutomation* automation, IFolderView2* view, POINT point, DWORD
         if (FAILED(node->get_CurrentProcessId(&process)) || DWORD(process) != pid ||
             FAILED(node->get_CurrentControlType(&type)))
             return {};
-        if (type == UIA_ListItemControlTypeId || type == UIA_DataItemControlTypeId)
-            return item_folder(view, walker.Get(), node.Get(), hit);
+        if (type == UIA_ListItemControlTypeId || type == UIA_DataItemControlTypeId) {
+            item = item_folder(view, walker.Get(), node.Get(), hit);
+            return DropHit::item;
+        }
         if (type == UIA_ListControlTypeId || type == UIA_DataGridControlTypeId) {
             int count{};
             if (!depth || group || (view->ItemCount(SVGIO_ALLVIEW, &count) == S_OK && !count))
-                return background;
+                return DropHit::background;
             return {};
         }
         group |= type == UIA_GroupControlTypeId;
@@ -263,6 +304,23 @@ wstring target(IUIAutomation* automation, IFolderView2* view, POINT point, DWORD
     return {};
 }
 } // namespace
+
+DropHit desktop_hit(HWND view, HWND hit, POINT physical) {
+    if (!view || !IsWindowVisible(view))
+        return DropHit::unknown;
+    const auto list = FindWindowExW(view, nullptr, L"SysListView32", nullptr);
+    if (!list || FindWindowExW(view, list, L"SysListView32", nullptr))
+        return DropHit::unknown;
+    // With "Show desktop icons" off, DefView itself receives the hit.
+    const bool visible = IsWindowVisible(list) != FALSE;
+    if (hit != (visible ? list : view))
+        return DropHit::unknown;
+    RECT bounds{};
+    auto point = physical;
+    if (!GetClientRect(hit, &bounds) || !ScreenToClient(hit, &point) || !PtInRect(&bounds, point))
+        return DropHit::unknown;
+    return visible ? list_hit(list, physical) : DropHit::background;
+}
 
 wstring drop_folder_path(IShellItem* item) {
     PWSTR path{};
@@ -286,23 +344,34 @@ wstring drop_folder(POINT physical) {
     auto view = shell_view(hit, root, desktop);
     ComPtr<IFolderView2> folder;
     ComPtr<IUIAutomation2> automation;
-    if (!view || FAILED(view.As(&folder)) ||
-        FAILED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(&automation))))
+    HWND child{};
+    if (!view || FAILED(view.As(&folder)) || FAILED(view->GetWindow(&child)) || !owns_point(child, hit))
         return {};
-    automation->put_ConnectionTimeout(500);
-    automation->put_TransactionTimeout(500);
+    if (SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&automation)))) {
+        automation->put_ConnectionTimeout(500);
+        automation->put_TransactionTimeout(500);
+    }
     auto current = folder_of(folder.Get(), desktop);
     if (!drive_path(current))
         return {};
-    auto path = target(automation.Get(), folder.Get(), physical, pid, hit, current);
-    HWND child{};
+    auto resolve = [&] {
+        wstring item;
+        auto seen = target(automation.Get(), folder.Get(), physical, pid, hit, item);
+        if (desktop && seen != DropHit::item && desktop_view(child, root, pid))
+            seen = combine_hits(seen, desktop_hit(child, hit, physical));
+        // Either provider can veto a background drop. Only a validated
+        // shell item from the active view can supply an icon's folder.
+        return std::pair{seen, seen == DropHit::background ? current : std::move(item)};
+    };
+    auto destination = resolve();
+    const auto& path = destination.second;
+    HWND again{};
     FileFolder checked;
     if (!drive_path(path) || !checked.open_shared({}, path) ||
-        current != folder_of(folder.Get(), desktop) ||
-        path != target(automation.Get(), folder.Get(), physical, pid, hit, current) ||
-        FAILED(view->GetWindow(&child)) || !owns_point(child, hit) ||
-        WindowFromPhysicalPoint(physical) != hit)
+        current != folder_of(folder.Get(), desktop) || WindowFromPhysicalPoint(physical) != hit ||
+        destination != resolve() || FAILED(view->GetWindow(&again)) || again != child ||
+        !owns_point(child, hit) || WindowFromPhysicalPoint(physical) != hit)
         return {};
     return path;
 }

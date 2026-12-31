@@ -226,7 +226,8 @@ void Window::tray_menu() {
 LRESULT CALLBACK Window::edit_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ptr) {
     auto self = reinterpret_cast<Window*>(ptr);
     if (msg == WM_KEYDOWN && (wp == VK_TAB || wp == VK_ESCAPE || wp == VK_RETURN)) {
-        self->key(wp);
+        if (wp == VK_TAB || !(lp & (1L << 30)))
+            self->key(wp);
         return 0;
     }
     if (msg == WM_CHAR && (wp == VK_TAB || wp == VK_ESCAPE || wp == VK_RETURN))
@@ -298,10 +299,21 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             auto dc = BeginPaint(window, &ps);
-            paint(dc);
+            paint(dc, GetDpiForWindow(window));
             EndPaint(window, &ps);
             return 0;
         }
+        case WM_CTLCOLORSTATIC: {
+            if (std::find(std::begin(edits), std::end(edits), reinterpret_cast<HWND>(lp)) ==
+                std::end(edits))
+                break;
+            auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, RGB(83, 87, 112));
+            SetBkColor(dc, RGB(246, 247, 251));
+            SetDCBrushColor(dc, RGB(246, 247, 251));
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+        }
+
         case WM_CTLCOLOREDIT: {
             auto dc = reinterpret_cast<HDC>(wp);
             SetTextColor(dc, RGB(33, 34, 53));
@@ -310,7 +322,17 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_COMMAND:
             if (HIWORD(wp) == EN_CHANGE) {
+                if (modal == Modal::assist && assist_ui.tab == guest::Tab::view &&
+                    (reinterpret_cast<HWND>(lp) == edits[0] || reinterpret_cast<HWND>(lp) == edits[1]) &&
+                    GetWindowTextLengthW(edits[2])) {
+                    assist_ui.needs_password = true;
+                    set_edit(2, L"");
+                    mask_secret(true);
+                }
                 validation.clear();
+                assist_ui.invalid = -1;
+                assist_ui.done.clear();
+                assist_ui.closed = false;
                 invalidate();
             }
             return 0;
@@ -362,7 +384,9 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_KEYDOWN:
-            key(wp);
+            // A held activation key cannot press a new action after the dialog changes.
+            if (!(lp & (1L << 30)) || (wp != VK_RETURN && wp != VK_SPACE && wp != VK_ESCAPE))
+                key(wp);
             return 0;
         case tick_message:
         case WM_TIMER: {
@@ -444,6 +468,8 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (desktop_shared && !exiting)
                 return 0;
             if (!exiting && !testing && can_hide()) {
+                if (modal == Modal::assist)
+                    set_modal(Modal::none);
                 ShowWindow(window, SW_HIDE);
                 NOTIFYICONDATAW item{sizeof(item)};
                 item.hWnd = window;

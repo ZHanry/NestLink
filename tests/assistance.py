@@ -123,6 +123,12 @@ async def signed(password, secret):
 async def unsigned(secret, code, admin):
     async with visit() as host:
         assert await station(host, secret) == code
+        async with base.link() as manager:
+            await base.attach(manager, admin)
+            for enabled in (False, True):
+                await base.send(manager, "relay_policy", enabled=enabled)
+                assert (await base.get(host, "relay_policy"))["enabled"] is enabled
+        print("PASS idle anonymous host follows administrator relay changes")
         await manual(host, code)
         await proofs(host, code)
         async with base.link() as viewer:
