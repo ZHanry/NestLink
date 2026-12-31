@@ -123,7 +123,7 @@ bool set_start_at_login(bool enabled) {
 
 namespace {
 // A fresh installation must not inherit another release's credentials or grants.
-constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.7)";
+constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.8)";
 constexpr wchar_t value[] = L"Profile";
 constexpr wchar_t stations[] = LR"(Software\NestLink\Stations)";
 

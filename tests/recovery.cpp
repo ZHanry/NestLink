@@ -84,12 +84,51 @@ struct App {
     }
 };
 
+void station_profile() {
+    const string address = "https://assist.example";
+    AssistanceStation host, another;
+    check(!host.load(address, false) && host.load(address, true), "new station");
+    host.code = "012345678";
+    host.salt = utf8(random_name());
+    const auto password = "Example7" + utf8(random_name()).substr(0, 10);
+    host.password_key = password_key(password, host.code, host.salt);
+    host.issued = 1760000000;
+    host.expires = guest::expiry(host.issued, 7);
+    host.days = 7;
+    check(host.save() && another.load(address, false) && host.password_key == another.password_key &&
+              host.secret == another.secret && host.code == another.code, "protected station restored");
+    check(another.active(host.expires - 1) && !another.active(host.expires) &&
+              !another.active(host.issued - 400), "password boundary");
+    another.expires = 0;
+    check(another.active(host.issued + 40LL * 365 * 86400), "permanent password");
+    AssistanceStation separate;
+    check(separate.load("https://second.example", true) && separate.secret != host.secret &&
+              !separate.active(host.issued) && separate.code.empty(), "different servers");
+    const auto a = Identity::create(), b = Identity::create();
+    const AccessProof proof{string(16, '1'), host.code, host.salt, string(16, '2'), string(16, '3'),
+                            utf8(random_name()), utf8(random_name()), a.public_key, b.public_key};
+    auto request = seal_proof(a, proof, host.password_key, false);
+    const auto answer = seal_proof(b, proof, host.password_key, true);
+    check(request.size() == assist_proof_size && verify_proof(b, proof, host.password_key, true, request) &&
+              verify_proof(a, proof, host.password_key, false, answer), "mutual confirmation");
+    for (auto field : {&AccessProof::sid, &AccessProof::viewer_nonce, &AccessProof::host_nonce,
+                       &AccessProof::code, &AccessProof::salt}) {
+        auto changed = proof;
+        (changed.*field)[0] = (changed.*field)[0] == '0' ? '1' : '0';
+        check(!verify_proof(b, changed, host.password_key, true, request), "stale confirmation");
+    }
+    auto different = password_key("Different7", host.code, host.salt);
+    check(!verify_proof(b, proof, different, true, request) &&
+              !verify_proof(a, proof, host.password_key, false, request), "password and direction");
+    std::cout << "PASS: station persistence, password expiry and both proof directions\n";
+}
+
 void user_profile() {
     check(!starts_at_login() && set_start_at_login(true) && starts_at_login() &&
               set_start_at_login(false) && !starts_at_login(),
           "startup preference in test registry");
-    constexpr wchar_t old_key[] = LR"(Software\NestLink\Desktop\Direct\1.6)";
-    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.7)";
+    constexpr wchar_t old_key[] = LR"(Software\NestLink\Desktop\Direct\1.7)";
+    constexpr wchar_t current_key[] = LR"(Software\NestLink\Desktop\Direct\1.8)";
     constexpr BYTE marker[]{3, 1, 4, 1, 5};
     check(RegSetKeyValueW(HKEY_CURRENT_USER, old_key, L"Profile", REG_BINARY, marker, sizeof(marker)) ==
               ERROR_SUCCESS,
@@ -107,6 +146,7 @@ void user_profile() {
     p.token = utf8(random_name() + random_name());
     p.id = utf8(random_name()).substr(0, 16);
     p.allow = false;
+    p.route = "relay";
     p.ice_policy = "auto";
     p.stun_server = "stun.example.com:3478";
     p.tunnels.push_back({{"id", p.id},
@@ -147,7 +187,7 @@ void user_profile() {
               pending_settings().is_null(), "session restore journal in isolated user registry");
     auto loaded = Profile::load();
     check(loaded.token == p.token && !loaded.allow && !loaded.target(p.id).empty(), "DPAPI read");
-    check(loaded.ice_policy == p.ice_policy && loaded.stun_server == p.stun_server && !loaded.paired_udp,
+    check(loaded.route == "relay" && loaded.ice_policy == p.ice_policy && loaded.stun_server == p.stun_server && !loaded.paired_udp,
           "DPAPI route policy");
     IceOptions options;
     options.policy = "auto";
@@ -335,6 +375,7 @@ int main() {
     try {
         TemporaryUser user;
         user_profile();
+        station_profile();
         wchar_t url[512]{}, password[512]{};
         if (GetEnvironmentVariableW(L"NESTLINK_TEST_URL", url, 512) &&
             GetEnvironmentVariableW(L"NESTLINK_TEST_PASSWORD", password, 512))

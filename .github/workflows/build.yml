@@ -178,6 +178,7 @@ jobs:
       - name: Exercise the console in Chrome at desktop and phone sizes
         if: matrix.arch == 'amd64'
         run: |
+          node --test tests/signal.test.mjs
           python3 -m venv build/browser
           build/browser/bin/python -m pip install --disable-pip-version-check --quiet playwright==1.66.1 websockets==17.4 'cryptography>=42'
           NESTLINK_BROWSER_PYTHON=build/browser/bin/python /usr/bin/python3 -B tests/gateway.py build/linux/server/nestlink-server

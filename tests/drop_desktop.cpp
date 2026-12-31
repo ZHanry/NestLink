@@ -60,6 +60,32 @@ void private_list() {
     std::cout << "PASS private desktop list, icon veto, blank, hidden icons, stale and ambiguous hits\n";
 }
 
+bool sample_name(IAccessible* object, long id, const wstring& name) {
+    VARIANT child{};
+    child.vt = VT_I4;
+    child.lVal = id;
+    BSTR label{};
+    const auto result = object->get_accName(child, &label);
+    std::unique_ptr<wchar_t, decltype(&SysFreeString)> release(label, SysFreeString);
+    return result == S_OK && label && (label == name || label == name + L".txt");
+}
+
+bool hits_sample(IAccessible* list, POINT at, const wstring& name) {
+    VARIANT hit{};
+    bool same = false;
+    if (list->accHitTest(at.x, at.y, &hit) == S_OK) {
+        if (hit.vt == VT_I4 && hit.lVal > 0)
+            same = sample_name(list, hit.lVal, name);
+        else if (hit.vt == VT_DISPATCH && hit.pdispVal) {
+            ComPtr<IAccessible> object;
+            same = SUCCEEDED(hit.pdispVal->QueryInterface(IID_PPV_ARGS(&object))) &&
+                   sample_name(object.Get(), CHILDID_SELF, name);
+        }
+    }
+    VariantClear(&hit);
+    return same;
+}
+
 // Real Explorer on a disposable Windows runner. Do not send input, change
 // Explorer preferences or rely on a particular wallpaper, locale or DPI.
 void hosted_desktop() {
@@ -91,8 +117,6 @@ void hosted_desktop() {
     const wstring desktop(raw);
     FileFolder local;
     check(local.open_shared({}, desktop), "safe local Desktop");
-    ComPtr<IAccessible> accessible;
-    hr(AccessibleObjectFromWindow(list, DWORD(OBJID_CLIENT), IID_PPV_ARGS(&accessible)), "desktop list");
     RECT work{};
     check(SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0), "work area");
     std::optional<POINT> blank;
@@ -105,7 +129,8 @@ void hosted_desktop() {
             }
         }
     }
-    check(blank && drop_folder(*blank) == desktop, "unobscured real Desktop background");
+    check(bool(blank), "no exposed desktop background point");
+    check(drop_folder(*blank) == desktop, "unobscured real Desktop background");
     {
         WindowPtr cover(CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST, L"BUTTON", L"", WS_POPUP,
                                         blank->x - 10, blank->y - 10, 20, 20, nullptr, nullptr, nullptr,
@@ -116,20 +141,33 @@ void hosted_desktop() {
         check(WindowFromPhysicalPoint(*blank) == cover.get() && drop_folder(*blank).empty(),
               "obscured Desktop accepted");
     }
-    // A unique, empty, delete-on-close file prevents a false pass caused by
-    // classifying an unsupported icon as background.
-    const auto name = L"NestLinkDrop" + random_name();
+    std::cout << "PASS Explorer desktop background and covering window\n";
+    // Let Explorer observe a normal, closed file. A handle marked for
+    // deletion can prevent the shell from opening or publishing its icon.
+    const auto name = L"NL" + random_name().substr(0, 10);
     const auto path = join_file(desktop, name + L".txt");
-    Handle sample(CreateFileW(path.c_str(), GENERIC_WRITE | DELETE,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
-                              FILE_FLAG_DELETE_ON_CLOSE, nullptr));
+    Handle sample(
+        CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     check(bool(sample), "create disposable desktop icon");
+
+    struct RemoveSample {
+        const wstring& path;
+
+        ~RemoveSample() { DeleteFileW(path.c_str()); }
+    } cleanup{path};
+
+    sample.reset();
     SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path.c_str(), nullptr);
     std::optional<POINT> icon;
-    const auto until = Clock::now() + 8s;
+    bool children{}, labels{}, named{}, positioned{}, exposed{};
+    ComPtr<IAccessible> accessible;
+    const auto start = Clock::now();
     do {
         long count{};
+        hr(AccessibleObjectFromWindow(list, DWORD(OBJID_CLIENT), IID_PPV_ARGS(&accessible)),
+           "desktop list");
         hr(accessible->get_accChildCount(&count), "desktop item count");
+        children |= count > 0;
         for (long i = 1; i <= count; ++i) {
             VARIANT child{};
             child.vt = VT_I4;
@@ -138,22 +176,43 @@ void hosted_desktop() {
             if (accessible->get_accName(child, &label) != S_OK || !label)
                 continue;
             std::unique_ptr<wchar_t, decltype(&SysFreeString)> release(label, SysFreeString);
+            labels = true;
             if (label != name && label != name + L".txt")
                 continue;
+            named = true;
             long x{}, y{}, w{}, h{};
             if (accessible->accLocation(&x, &y, &w, &h, child) != S_OK || w <= 0 || h <= 0)
                 continue;
-            POINT center{x + w / 2, y + h / 2};
-            if (WindowFromPhysicalPoint(center) == list &&
-                desktop_hit(view, list, center) == DropHit::item) {
-                icon = center;
-                break;
+            positioned = true;
+            // The middle of the combined image + text box may be empty.
+            // Require a hit on this child, not a neighbouring item.
+            for (int band : {2, 4, 6, 1, 3, 5, 7}) {
+                POINT at{x + w / 2, y + h * band / 8};
+                if (WindowFromPhysicalPoint(at) != list)
+                    continue;
+                exposed = true;
+                if (hits_sample(accessible.Get(), at, name)) {
+                    icon = at;
+                    break;
+                }
             }
+            if (icon)
+                break;
         }
         if (!icon)
             std::this_thread::sleep_for(100ms);
-    } while (!icon && Clock::now() < until);
-    check(icon && drop_folder(*icon).empty(), "real file icon must not become Desktop");
+    } while (!icon && Clock::now() - start < 12s);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+    std::cout << "Desktop fixture children=" << children << " labels=" << labels << " named=" << named
+              << " positioned=" << positioned << " exposed=" << exposed << " hit=" << bool(icon)
+              << " elapsed_ms=" << ms << std::endl;
+    check(bool(icon), "could not identify a visible point on the disposable file icon");
+    check(desktop_hit(view, list, *icon) == DropHit::item, "file icon classified as background or unknown");
+    const auto destination = drop_folder(*icon);
+    check(destination != desktop, "file icon became Desktop");
+    check(destination.empty(), "file icon became another folder");
+    check(WindowFromPhysicalPoint(*icon) == list && hits_sample(accessible.Get(), *icon, name),
+          "file icon changed during rejection check");
     {
         struct Restore {
             HWND list;
@@ -162,11 +221,13 @@ void hosted_desktop() {
         } restore{list};
 
         ShowWindow(list, SW_HIDE);
-        check(WindowFromPhysicalPoint(*icon) == view && drop_folder(*icon) == desktop,
-              "hidden list did not expose the Desktop");
+        check(!IsWindowVisible(list), "real icon list not hidden");
+        check(WindowFromPhysicalPoint(*icon) == view, "hidden list did not expose DefView");
+        check(drop_folder(*icon) == desktop, "hidden list did not resolve to Desktop");
     }
-    check(WindowFromPhysicalPoint(*icon) == list && drop_folder(*icon).empty(),
-          "icon list was not restored");
+    check(WindowFromPhysicalPoint(*icon) == list && hits_sample(accessible.Get(), *icon, name),
+          "file icon was not restored");
+    check(drop_folder(*icon).empty(), "restored file icon accepted as a folder");
     std::cout << "PASS Explorer desktop, covered point, real file icon, hidden and restored list\n";
 }
 } // namespace
