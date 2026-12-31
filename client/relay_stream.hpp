@@ -16,6 +16,10 @@ public:
     bool closed() const { return stopped; }
     int latency() const { return rtt; }
     int variation() const { return jitter; }
+    bool delayed() const {
+        const auto since = waiting.load();
+        return since != Clock::time_point{} && Clock::now() - since > 2500ms;
+    }
 
 private:
     Cipher cipher;
@@ -28,8 +32,9 @@ private:
     bool active{};
     std::deque<string> queue;
     size_t bytes{};
-    string pending;
-    Clock::time_point sent{}, next{};
+    string pending, reply;
+    std::atomic<Clock::time_point> waiting{};
+    Clock::time_point sent{}, next{}, heard{};
     void writer(Wire&);
     void reader(Wire&);
 };

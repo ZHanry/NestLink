@@ -38,7 +38,7 @@ void RelayStream::writer(Wire& wire) {
     try {
         while (!stopped) {
             std::unique_lock lock(mutex);
-            if (!stopped && queue.empty() && Clock::now() < next) {
+            if (!stopped && reply.empty() && queue.empty() && Clock::now() < next) {
                 const auto deadline = next; // a pong advances the next probe
                 changed.wait_until(lock, deadline);
             }
@@ -47,14 +47,24 @@ void RelayStream::writer(Wire& wire) {
             string message;
             const auto now = Clock::now();
             if (now >= next) {
-                if (!pending.empty())
-                    break;
+                if (!pending.empty()) {
+                    // Large frames can occupy a slow TCP path for multiple
+                    // seconds. Any authenticated traffic shows it is alive,
+                    // but a missing reply still has a hard upper bound.
+                    next = std::min(std::max(sent, heard) + 30s, sent + 60s);
+                    if (!active || now >= next)
+                        break;
+                    continue;
+                }
                 // Both endpoints prove possession of this attempt's keys
                 // on this socket before any desktop or mesh traffic.
                 pending = utf8(random_name()).substr(0, 16);
                 sent = now;
+                waiting = now;
                 next = now + 12s;
                 message = "h" + pending;
+            } else if (!reply.empty()) {
+                message = std::exchange(reply, {});
             } else if (!queue.empty()) {
                 message = std::move(queue.front());
                 queue.pop_front();
@@ -79,12 +89,16 @@ void RelayStream::reader(Wire& wire) {
         check(packet.binary && !stopped, "relay");
         auto data = cipher.open(packet.data);
         check(data && !data->empty(), "relay");
+        std::unique_lock lock(mutex);
+        heard = Clock::now();
         if (data->front() == 'h') {
             check(data->size() == 17 && hex_id(string_view(*data).substr(1)), "relay");
+            // At most one unacknowledged probe per side. Reserve its reply
+            // independently so a full upload queue cannot starve liveness.
             data->front() = 'a';
-            check(enqueue(*data, link_queue_bytes), "relay");
+            reply = std::move(*data);
+            changed.notify_all();
         } else if (data->front() == 'a') {
-            std::lock_guard lock(mutex);
             check(!pending.empty() && data->size() == 17 && string_view(*data).substr(1) == pending, "relay");
             const auto now = Clock::now();
             int ms = std::max(1, int(std::chrono::duration_cast<std::chrono::milliseconds>(now - sent).count()));
@@ -92,12 +106,12 @@ void RelayStream::reader(Wire& wire) {
                 jitter = jitter < 0 ? std::abs(ms - rtt) : (3 * jitter + std::abs(ms - rtt) + 2) / 4;
             rtt = ms;
             pending.clear();
+            waiting = Clock::time_point{};
             next = std::max(now, sent + 1s);
             changed.notify_all();
         } else {
             // A fast peer may send its hello between the proof and our
             // first UI tick. Hold just that one record, preserving order.
-            std::unique_lock lock(mutex);
             check(rtt >= 0 && changed.wait_for(lock, 12s, [&] { return stopped || active; }) && !stopped,
                   "relay");
             lock.unlock();

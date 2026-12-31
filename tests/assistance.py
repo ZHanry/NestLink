@@ -59,6 +59,8 @@ async def manual(host, code):
         sid = await ring(host, v, code)
         await base.send(host, "answer", sid=sid, accept=False)
         assert (await base.get(v, "ended"))["reason"] == "denied"
+        await gone(v)
+        assert v.close_code == 1000
         await base.get(host, "ended")
     async with visit() as v:
         sid = await ring(host, v, code)
@@ -98,6 +100,8 @@ async def proofs(host, code):
         await base.send(host, "permission", sid=sid, control=False)
         await base.send(host, "end", sid=sid)
         assert (await base.get(v, "ended"))["reason"] == "closed"
+        await gone(v)
+        assert v.close_code == 1000
         await base.get(host, "ended")
     print("PASS password mode requires one challenge, one proof and matching host approval")
 

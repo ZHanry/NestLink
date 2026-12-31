@@ -184,7 +184,8 @@ class RelayRoute {
   }
 
   tick(now) {
-    if ((!this.active && now - this.created > 16000) || (this.challenge && now - this.sent > 12000))
+    if ((!this.active && now - this.created > 16000) || (this.challenge &&
+        (now - Math.max(this.sent, this.last || 0) > 30000 || now - this.sent > 60000)))
       return this.fail();
     if (this.active && !this.challenge && now - this.sent >= 900) this.ping();
   }

@@ -233,8 +233,8 @@ void Hub::refresh(const string& user) {
 }
 
 void Hub::message(Peer& p, string data, bool binary) {
-    if (!current(p))
-        return;
+    if (!current(p) || (p.guest && !p.station && !p.call))
+        return; // A crossing ping must not preempt the final "ended" write.
     p.last_seen = now();
     if (binary) {
         if (p.guest && (!p.call || !data.starts_with('R')))
@@ -265,7 +265,7 @@ void Hub::message(Peer& p, string data, bool binary) {
         const bool shared = op == "ping" || op == "end" || op == "path" || op == "relay";
         const bool host = p.station && (op == "allow" || op == "answer" || op == "challenge" ||
                                         op == "permission");
-        if ((!p.station && !p.call) || (!shared && !host && (p.station || op != "prove"))) {
+        if (!shared && !host && (p.station || op != "prove")) {
             p.close();
             return;
         }

@@ -78,8 +78,15 @@ public:
             bytes -= payload.size();
             pending.pop_front();
         }
-        if (guest && !station && !call)
-            close();
+        if (guest && !station && !call && !closing) {
+            // "ended" is the final message for a one-call visitor. Complete
+            // the WebSocket handshake, even when the peer closes at once.
+            closing = true;
+            server.hub.detach(*this);
+            beast::error_code ec;
+            co_await socket.async_close(ws::close_code::normal, asio::redirect_error(use_awaitable, ec));
+            nl::close(beast::get_lowest_layer(socket));
+        }
     }
 
     awaitable<void> run(std::optional<string> visitor) {

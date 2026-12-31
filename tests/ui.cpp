@@ -1542,24 +1542,66 @@ struct ScreenTest {
         check(sent.empty() && !v.keys.active(), "local or stale key reached remote");
     }
 
-    void render(const char* name, int w, int h, UINT preview_dpi = 0) {
+    // Use the actual non-client margins. The preview window is hidden on a
+    // private desktop, whose system track limits may be smaller than a 200%
+    // render or larger than a 100% render. Suppress DefWindowProc's size
+    // adjustment for this test resize only. Production resizing is untouched.
+    RECT preview_client(const char* name, int w, int h, UINT dpi) {
+        const auto window = app.window;
+        RECT outer{}, client{};
+        check(GetWindowRect(window, &outer) && GetClientRect(window, &client), "preview bounds");
+        const int width = MulDiv(w, dpi, 96), height = MulDiv(h, dpi, 96);
+        check(SetWindowPos(window, nullptr, 0, 0, width + outer.right - outer.left - client.right,
+                           height + outer.bottom - outer.top - client.bottom,
+                           SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSENDCHANGING) &&
+                  GetClientRect(window, &client),
+              "resize preview");
+        if (client.right != width || client.bottom != height) {
+            std::cerr << name << " at " << dpi << " DPI (host " << GetDpiForWindow(window) << "): expected "
+                      << width << 'x' << height << ", got " << client.right << 'x' << client.bottom
+                      << ", max track " << GetSystemMetrics(SM_CXMAXTRACK) << 'x'
+                      << GetSystemMetrics(SM_CYMAXTRACK) << '\n';
+            check(false, "preview client size");
+        }
+        return client;
+    }
+
+    // A server image may substitute a font without Han glyphs. A narrow
+    // missing-glyph box must not make a clipped Chinese cue banner pass.
+    static int hint_width(HDC dc, const wstring& text) {
+        const auto count = static_cast<int>(text.size());
+        SIZE full{};
+        check(GetTextExtentPoint32W(dc, text.c_str(), count, &full), "measure cue banner");
+        std::vector<WORD> glyphs(count);
+        if (GetGlyphIndicesW(dc, text.c_str(), count, glyphs.data(), GGI_MARK_NONEXISTING_GLYPHS) ==
+            GDI_ERROR)
+            return full.cx;
+        wstring present;
+        for (int i = 0; i < count; ++i)
+            if (glyphs[i] != 0xffff)
+                present += text[i];
+        const auto known = static_cast<int>(present.size());
+        if (known == count)
+            return full.cx;
+        TEXTMETRICW metrics{};
+        SIZE size{};
+        check(GetTextMetricsW(dc, &metrics) &&
+                  (!known || GetTextExtentPoint32W(dc, present.c_str(), known, &size)),
+              "measure fallback font");
+        return std::max(full.cx,
+                        size.cx + (count - known) * (metrics.tmHeight - metrics.tmInternalLeading));
+    }
+
+    void render(const char* name, int logical_w, int logical_h, UINT preview_dpi = 0) {
         auto window = app.window;
         bool popup = string_view(name).starts_with("visitor");
         const auto dpi = preview_dpi ? preview_dpi : popup ? 120u : GetDpiForWindow(window);
-        w = MulDiv(w, dpi, 96);
-        h = MulDiv(h, dpi, 96);
-        RECT outer{0, 0, w, h};
-        AdjustWindowRectExForDpi(&outer, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
-                                 static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)),
-                                 GetDpiForWindow(window));
-        SetWindowPos(window, nullptr, 0, 0, outer.right - outer.left, outer.bottom - outer.top,
-                     SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
-        RECT area{};
-        GetClientRect(window, &area);
+        int w, h;
         if (popup) {
             w = MulDiv(384, dpi, 96);
             h = MulDiv(244, dpi, 96);
         } else {
+            const auto area = preview_client(name, logical_w, logical_h, dpi);
             w = area.right;
             h = area.bottom;
         }
@@ -1589,11 +1631,11 @@ struct ScreenTest {
                 if (app.modal == Modal::assist) {
                     // Native EDIT cue banners clip instead of wrapping.
                     SelectObject(dc, app.font);
-                    const auto& hint = app.hints[i];
-                    SIZE size{};
-                    check(GetTextExtentPoint32W(dc, hint.c_str(), static_cast<int>(hint.size()), &size) &&
-                              size.cx <= position.right - position.left,
-                          "assistance placeholder is clipped");
+                    const int need = hint_width(dc, app.hints[i]), room = position.right - position.left;
+                    if (need > room)
+                        std::cerr << name << ": EDIT " << i << " cue needs " << need << " px, has " << room
+                                  << " px at " << dpi << " DPI\n";
+                    check(need <= room, "assistance placeholder is clipped");
                 }
                 SetViewportOrgEx(dc, position.left, position.top, nullptr);
                 SendMessageW(app.edits[i], WM_PRINT, reinterpret_cast<WPARAM>(dc),
@@ -1611,8 +1653,13 @@ struct ScreenTest {
             }
         }
         check(inside && !app.hits.empty(), "missing action");
-        if (preview_dpi && !popup)
-            check(std::abs(app.scale - dpi / 96.f) < 0.01f, "preview DPI");
+        if (preview_dpi && !popup &&
+            (std::abs(app.scale - dpi / 96.f) >= 0.01f || std::abs(app.width - logical_w) > 0.5f ||
+             std::abs(app.height - logical_h) > 0.5f)) {
+            std::cerr << name << " at " << dpi << " DPI: " << w << 'x' << h << " pixels, scale "
+                      << app.scale << ", layout " << app.width << 'x' << app.height << '\n';
+            check(false, "preview DPI");
+        }
         preview(name, info, pixels);
         if (string_view(name) == "remote") {
             example.width = w;
@@ -1631,15 +1678,8 @@ struct ScreenTest {
     }
 
     void assist_frame(const char* name) {
-        RECT outer{}, inner{};
-        GetWindowRect(app.window, &outer);
-        GetClientRect(app.window, &inner);
-        const int dpi = static_cast<int>(GetDpiForWindow(app.window));
-        SetWindowPos(app.window, nullptr, 0, 0,
-                     MulDiv(772, dpi, 96) + outer.right - outer.left - inner.right,
-                     MulDiv(536, dpi, 96) + outer.bottom - outer.top - inner.bottom,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        GetClientRect(app.window, &inner);
+        const auto dpi = GetDpiForWindow(app.window);
+        const auto inner = preview_client(name, 772, 536, dpi);
         BITMAPINFO info{};
         info.bmiHeader = {sizeof(BITMAPINFOHEADER), inner.right, -inner.bottom, 1, 32, BI_RGB};
         void* pixels{};

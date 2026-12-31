@@ -138,6 +138,21 @@ public:
                now >= next_detail;
     }
 
+    enum class Repeat { none, normal, detail };
+
+    // `input` arrived in this iteration, `recent` within the last 400 ms.
+    Repeat repeat(Clock::time_point now, bool input, bool recent, bool boost,
+                  Clock::duration rest) const {
+        const bool large = predictive_detail(width, height);
+        if (boost && sharpen(now, large ? input : recent, large ? Clock::duration{} : rest))
+            return Repeat::detail;
+        // After an ordinary repeat the driver skips unchanged blocks, and a
+        // later boost no longer helps. Keep the first repeat for the boost.
+        if (boost && large && sharp)
+            return Repeat::none;
+        return ready(now, input) ? Repeat::normal : Repeat::none;
+    }
+
     void refined(size_t bytes, bool detail, Clock::time_point now) {
         credit -= double(bytes);
         if (detail && sharp) {

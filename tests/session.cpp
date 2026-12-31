@@ -1278,7 +1278,12 @@ void run(const string& url, const string& password, bool measure_idle) {
             v.end();
             wait("end relayed desktop", idle);
             check(applied == before, "input after relay revoke");
-            check(v.set_ice(b.ice_policy, b.stun_server, false, "relay"), "save relay preference");
+            // The viewer without an eligible adapter used to end the file
+            // call on "disabled" before the host's WSS offer arrived.
+            if (scenario == "relay-auto")
+                check(v.set_ice("fixture-missing", "", false, "auto"), "missing direct adapter");
+            else
+                check(v.set_ice(b.ice_policy, b.stun_server, false, "relay"), "save relay preference");
             v.ask(a.id, {}, true);
             wait("file-only relay", [&] { return v.relayed() && h.relayed() && !v.file_ticket().empty(); });
             auto files = v.open_files();

@@ -557,7 +557,7 @@ void Runtime::tick_call() {
         }
         // The viewer owns initial failure UI (including browser retry).
         // A host ending first would replace that error with a generic close.
-        if (files_only && !as_host &&
+        if (files_only && !as_host && !channel->awaiting_relay() &&
             (last_phase == "failed" || last_phase == "disabled" || last_phase == "relay_failed" ||
              last_phase == "relay_off")) {
             const auto error_code = last_phase.starts_with("relay") ? last_phase : "direct";

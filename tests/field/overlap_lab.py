@@ -232,9 +232,23 @@ def main():
                                       "{{.Endpoints.docker.Host}}"], text=True)
     if os.getenv("DOCKER_HOST") or not daemon.startswith("npipe://"):
         raise RuntimeError("Only local Docker Desktop is supported")
-    # Each case has at most two logins. Stay inside the 12/minute login limit.
-    for offset in range(0, len(args.cases), 6):
-        exercise(root, args, args.cases[offset:offset+6])
+    # The two-server test deliberately toggles persistent admin policy. Run
+    # it on its own stores so the following direct-only experiments retain
+    # their default configuration and stay within the login rate limit.
+    batch = []
+    for case in args.cases:
+        if case == "guest-access":
+            if batch:
+                exercise(root, args, batch)
+                batch = []
+            exercise(root, args, [case])
+        else:
+            batch.append(case)
+            if len(batch) == 6:
+                exercise(root, args, batch)
+                batch = []
+    if batch:
+        exercise(root, args, batch)
 
 
 if __name__ == "__main__":

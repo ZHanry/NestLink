@@ -569,7 +569,7 @@ void Channel::reset_paths() {
     cancel_pairing(false);
     retire();
     healthy = began = choose = announce = {};
-    relay_due = {};
+    relay_due = relay_grace = {};
     next = Clock::time_point::max();
     measured_rtt = -1;
     probed = peer_report = previous = {};
@@ -700,7 +700,8 @@ void Channel::fail_relay() {
         choose_mode(true);
         if (relay_failures >= 2)
             relay_due = Clock::time_point::max();
-    } else if (route_mode() == "relay" && relay_failures < 3) {
+    } else if ((route_mode() == "relay" && relay_failures < 3) ||
+               (route_mode() == "auto" && relay_failures < 2)) {
         stage = "relaying";
         relay_due = Clock::now() + 1s * relay_failures;
     } else {
@@ -738,10 +739,24 @@ bool Channel::poll_relay(Clock::time_point now) {
     }
     if (stage == "relay_failed" || stage == "relay_off" || stage == "conflict")
         return true;
-    if (!offer)
-        return stage == "relaying";
     const auto mode = route_mode();
-    if (mode == "relay" && now < relay_due)
+    if (!offer) {
+        // An unavailable local adapter is final for ICE, but in automatic
+        // mode the offerer's authenticated relay announcement may follow.
+        if (mode == "auto" && (stage == "disabled" || stage == "failed")) {
+            if (relay_grace == Clock::time_point{})
+                relay_grace = now + 16s;
+            if (now >= relay_grace) {
+                relay_grace = {};
+                stage = "relay_failed";
+                reason = "relay";
+            }
+            return true;
+        }
+        relay_grace = {};
+        return stage == "relaying";
+    }
+    if ((mode == "relay" || stage == "relaying") && now < relay_due)
         return true;
     if (mode == "auto" && !direct() && relay_due == Clock::time_point{})
         relay_due = now + 5s;
@@ -1860,6 +1875,8 @@ bool Channel::weak_link() const {
         return false;
     const auto heard = inbox->heard.load();
     const bool quiet = direct() && heard != Clock::time_point{} && Clock::now() - heard >= 3000ms;
+    if (relayed() && relay && relay->delayed())
+        return true;
     if (offer)
         return quiet || weak_round == live_round || transport_rtt() >= 400;
     return quiet || flag(peer_report, "weak") || number(peer_report, "rtt") >= 400 ||
@@ -2100,7 +2117,9 @@ Channel::Delivery Channel::write(string_view data, bool required, int round) {
             stalled = "send";
             return Delivery::lost;
         }
-        if (relay->enqueue(data, limit))
+        static_assert(relay_limit(false) >= max_frame);
+        const auto ceiling = reporting ? limit : std::min<size_t>(limit, 256 * 1024);
+        if (relay->enqueue(data, ceiling))
             return Delivery::sent;
         if (required && !video && reporting)
             stalled = "queue";

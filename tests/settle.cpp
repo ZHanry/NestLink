@@ -181,6 +181,63 @@ void large_desktop() {
     check(!s.sharpen(t + 3s, false) && s.sharpen(t + 3120ms, false), "4K detail cooldown");
 }
 
+void first_repeat() {
+    using Repeat = Settle::Repeat;
+    const auto t = Clock::now();
+    FramePacing p;
+    p.mbps = 30;
+    p.start(15, t);
+    p.slow(t, false);
+    p.slow(t + 1s, false); // 7.5 Mbps
+    const auto rest = p.refine_after();
+    check(p.refines() && !p.detailed_key() && rest > 1s, "low estimate");
+    auto shot = [](unsigned w, unsigned h, BYTE light) {
+        Picture f;
+        f.width = w;
+        f.height = h;
+        f.nv12.resize(size_t(w) * h * 3 / 2, light);
+        return f;
+    };
+
+    // Field trace: last motion +3825, ACK and queued input near +4095,
+    // first repeat +4112.
+    Settle s;
+    s.refill(p.quality(), t);
+    s.changed(shot(3840, 2160, 160), true, true, t + 1322ms);
+    s.changed(shot(3840, 2160, 80), false, false, t + 3825ms);
+    s.refill(p.quality(), t + 4095ms);
+    check(s.repeat(t + 4095ms, true, true, true, rest) == Repeat::none, "input now");
+    check(s.ready(t + 4112ms, false) && !s.sharpen(t + 4112ms, true, rest),
+          "the old order sent an ordinary repeat here");
+    check(s.repeat(t + 4112ms, false, true, true, rest) == Repeat::detail, "boost goes first");
+    s.refined(900000, true, t + 4112ms);
+
+    int normal{};
+    for (auto now = t + 4210ms; now < t + 5600ms; now += 100ms) {
+        s.refill(p.quality(), now);
+        const auto r = s.repeat(now, false, false, true, rest);
+        check(r != Repeat::detail, "one boost");
+        if (r == Repeat::normal) {
+            ++normal;
+            s.refined(300, false, now);
+        }
+    }
+    check(normal == 12, "ordinary repeats follow the boost");
+
+    s.changed(shot(3840, 2160, 160), false, false, t + 5600ms);
+    check(s.repeat(t + 5720ms, false, false, true, rest) == Repeat::none, "held in cooldown");
+    check(s.repeat(t + 5720ms, false, false, false, rest) == Repeat::normal, "no boost available");
+    s.refill(p.quality(), t + 7112ms);
+    check(s.repeat(t + 7112ms, false, false, true, rest) == Repeat::detail, "boost after cooldown");
+
+    Settle k;
+    k.refill(p.quality(), t);
+    k.changed(shot(2560, 1440, 80), false, false, t);
+    check(k.repeat(t + 120ms, false, false, true, rest) == Repeat::normal &&
+              k.repeat(t + 1100ms, false, false, true, rest) == Repeat::detail,
+          "1440p unchanged");
+}
+
 void geometry() {
     auto is = [](SIZE s, LONG w, LONG h) { return s.cx == w && s.cy == h; };
     check(is(present_size(2560, 1440, 2560, 1440), 2560, 1440), "exact");
@@ -201,6 +258,7 @@ int main() {
         large_desktop();
         recovery();
         low_estimate();
+        first_repeat();
         std::cout << "PASS settle" << std::endl;
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << std::endl;

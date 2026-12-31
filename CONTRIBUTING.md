@@ -108,9 +108,19 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch mot
 
 ## Ubuntu 24.04
 
-中继回归使用 `python3 -B tests/call_relay.py build/linux/server/nestlink-server`。测试使用独立数据库和回环网关，覆盖开关默认关闭、双端能力协商、单次票据、限速、文件会话锁屏和组网帧拒绝。生产的 `/api/v1/relay` 必须通过原 HTTPS 入口接入。不要将测试账号、临时证书或回环代理放进安装包。
+1.8.0 的中转与协助测试使用独立数据库和回环网关。信令使用 `/api/v1/link` 和 `/api/v1/assist`。桌面、独立文件和组网通过一次性票据连接 `/api/v1/stream`，各自使用独立的加密上下文。管理员开关默认关闭，网关需允许这三条路径的 WebSocket 升级。
 
-在独立测试环境的临时服务配置里开启 `callRelay` 后，可用 `native_pair_test` 运行 `direct-capable`、`relay`、`relay-files`、`relay-browser`、`relay-browser-files` 五个场景。使用测试网关的 `NESTLINK_TEST_URL` 和 `NESTLINK_TEST_PASSWORD`，以 `NESTLINK_FIXTURE_MODE` 选择场景，`NESTLINK_FIXTURE_PRIMARY` 指向隔离的回环 UDP 测试端口。直连对照使用 `NESTLINK_FIXTURE_LAN=1`，其余场景仅设 `NESTLINK_FIXTURE_WAN=1` 并保持两个回环 UDP 探测端口无服务。后两项需要网页测试端发起同账号连接和文件请求，禁用测试浏览器的直接候选地址。所有采集、输入和锁屏操作均由测试替身处理。
+按前文在 Windows 上准备专用二进制、Docker Desktop 和本地 Linux 服务器。以下命令在隔离的网关上验证弱网画质、WebCrypto 互操作及跨账号组网。网页测试额外需要 Edge、Playwright 和 cryptography。网关将两台测试服务器映射到回环地址，临时证书只在浏览器的隔离测试上下文使用。
+
+~~~powershell
+python @lab relay-only relay-auto relay-lan guest-access
+python @lab motion-5ms-quality motion-5ms-levels-4k motion-15ms-detail motion-15ms-detail-4k
+python -B tests/field/browser_assist.py --server $gateway --bin $bin --out build/browser-preview
+python -B tests/field/mesh_relay.py --server $gateway --bin $bin
+node --test tests/signal.test.mjs
+~~~
+
+`guest-access` 使用两套独立服务端，覆盖免登录接入、跨网、设备重新登记、密码修改、停止接入和空密码的本机确认。`motion-5ms-quality` 在真实 HEVC 通道上把传输限到 1.76 Mbps，再恢复带宽，核对固定分辨率及红色、绿色信号。浏览器测试还核对设备备注、管理员中转开关、跨服务器标签页隔离和文件会话。组网用合成网卡分别验证直连、中转、服务授权变化和故障恢复。
 
 在隔离的测试系统安装依赖。网关测试需要空闲的本地 TCP 8080、8081、8443、28747，集成测试还会绑定 UDP 28748 和部分端口映射范围。请勿把这些测试入口暴露到公网。
 
@@ -123,6 +133,8 @@ ctest --test-dir build/linux --output-on-failure
 binary=build/linux/server/nestlink-server
 python3 -B tests/integration.py "$binary"
 python3 -B tests/storage.py "$binary"
+python3 -B tests/assistance.py "$binary"
+python3 -B tests/relay.py "$binary"
 python3 -B tests/gateway.py "$binary"
 ~~~
 

@@ -437,10 +437,21 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             settle.refill(pacing.quality(), start);
             // Stop-and-wait: at most one repeated picture is ever in flight.
             const bool quiet = !view && !key && !captured && previous.width && pending.empty();
-            const bool sharpen = quiet && encoder && encoder->sharpens() && pacing.refines() &&
-                                 settle.sharpen(start, start < last_input + 400ms, pacing.refine_after());
-            const bool pass = sharpen || (quiet && settle.ready(start, interaction));
-            const bool detail = !view && (sharpen || (key && pacing.detailed_key() && pending.empty()));
+            // On large desktops the first high-detail prediction must
+            // precede ordinary still passes, or the encoder skips the
+            // now-static blocks. Wait for the last sent motion frame.
+            const bool predictive = predictive_detail(previous.width, previous.height);
+            const bool boost = encoder && encoder->sharpens() && pacing.refines();
+            const auto repeat = quiet ? settle.repeat(start, interaction, start < last_input + 400ms,
+                                                      boost, pacing.refine_after())
+                                      : Settle::Repeat::none;
+            const bool sharpen = repeat == Settle::Repeat::detail;
+            const bool pass = repeat != Settle::Repeat::none;
+            // The 4K IDR with both a QP ceiling and a temporary peak can
+            // exceed the per-picture limit. Preserve the peak for the first
+            // predictive repeat instead of disabling it on that first IDR.
+            const bool detail =
+                !view && (sharpen || (key && !predictive && pacing.detailed_key() && pending.empty()));
             if (captured)
                 last_method = method;
             else if (pass)
@@ -453,7 +464,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 string payload;
                 try {
                     const bool force_key =
-                        key || (sharpen && !predictive_detail(previous.width, previous.height));
+                        key || (sharpen && !predictive);
                     payload = encoder->encode(previous, serial + 1, monitor, force_key,
                                               view ? 3500000u : pacing.quality(),
                                               view ? 10 : pacing.requested, detail, view ? 0 : video_ceiling(pacing.mbps));

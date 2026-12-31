@@ -36,6 +36,7 @@ public:
     void retry_route();
     bool connected() const { return live_round != 0 && !stopped && !stalled; }
     bool relayed() const { return connected() && selected < 0; }
+    bool awaiting_relay() const { return relay_grace != Clock::time_point{}; }
     void paired_retry(std::unique_ptr<paired_udp::Retry> retry);
 
     bool pairing() const { return pairing_udp; }
@@ -112,7 +113,7 @@ private:
     Signaler request_ticket;
     std::shared_ptr<RelayStream> relay;
     string relay_tag, peer_mode{"direct"};
-    Clock::time_point relay_due{}, relay_timeout{};
+    Clock::time_point relay_due{}, relay_timeout{}, relay_grace{};
     unsigned relay_failures{};
     string route_mode() const;
     void reset_paths();

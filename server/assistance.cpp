@@ -101,7 +101,7 @@ void Hub::expire_assistance() {
     std::erase_if(registrations, [t](const auto& item) { return item.second.empty() || item.second.back() <= t - 86400; });
     std::erase_if(password_failures, [t](const auto& item) { return item.second.empty() || item.second.back() <= t - 900; });
     for (auto& [id, visitor] : guests)
-        if ((!visitor->station && !visitor->call) || visitor->last_seen < t - 35)
+        if (visitor->last_seen < t - 35)
             visitor->close();
 }
 

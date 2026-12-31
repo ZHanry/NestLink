@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory(prefix="nestlink-") as folder, sync_playwright(
                 wait_until(page, "channel?.stage === 'failed'", 84)
                 assert page.evaluate("""filesOnly && !filesReady && !exchange && !inputGrant &&
                     channel.generation === 3 && !channel.direct && !$('file-report').hidden &&
-                    !$('file-retry').hidden && $('file-state').textContent.includes('重试直连') &&
+                    !$('file-retry').hidden && $('file-state').textContent.includes('重新连接') &&
                     !$('file-state').textContent.includes('连接质量')""")
                 page.locator("#file-close").click()
                 out = child.communicate(timeout=12)[0]

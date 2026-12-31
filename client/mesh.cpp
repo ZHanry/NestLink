@@ -98,7 +98,9 @@ struct Mesh::Member {
             // The other peer answers on its UI tick. Allow the same brief
             // scheduling stalls as a confirmed direct channel.
             if (!challenge.empty() && now - sent >= 7500ms) {
-                stalled = progress.direct || progress.relayed;
+                // A bulk transfer may delay this application probe. The relay
+                // has its own priority heartbeat and bounded stall timeout.
+                stalled = progress.direct;
                 progress.checked = true;
                 progress.reachable = false;
                 challenge.clear();
