@@ -84,6 +84,34 @@ DEVICES = r"""function auditDevices() {
   return bad;
 }"""
 
+RETRY = r"""panel => {
+  const bad = [], box = node => node.getBoundingClientRect();
+  const items = [...panel.querySelectorAll("summary, input, button, select, small, .error")]
+    .filter(node => node.checkVisibility() && node.getClientRects().length);
+  const field = panel.querySelector("[name=secret]");
+  const eye = panel.querySelector(".secret button");
+  const edges = box(panel);
+  for (const [i, node] of items.entries()) {
+    const rect = box(node);
+    if (rect.left < edges.left - 1 || rect.right > edges.right + 1 ||
+        node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1)
+      bad.push(node.tagName + " clipped");
+    for (const other of items.slice(i + 1)) {
+      if (node === field && other === eye) continue;
+      const peer = box(other);
+      if (Math.min(rect.right, peer.right) - Math.max(rect.left, peer.left) > 1 &&
+          Math.min(rect.bottom, peer.bottom) - Math.max(rect.top, peer.top) > 1)
+        bad.push(node.tagName + " overlaps " + other.tagName);
+    }
+  }
+  const style = getComputedStyle(field);
+  const context = document.createElement("canvas").getContext("2d");
+  context.font = style.font;
+  if (box(field).left + parseFloat(style.paddingLeft) + context.measureText(field.placeholder).width >
+      box(eye).left) bad.push("placeholder under show-password button");
+  return bad;
+}"""
+
 
 @contextlib.contextmanager
 def tls(url):
@@ -172,6 +200,38 @@ def exercise(root, args):
             assert not page.evaluate("document.documentElement.scrollWidth > innerWidth + 1"), name
             assert not errors, errors
 
+        def retry_layout(page, selector, kind):
+            panel = page.locator(selector + " .assist")
+            manual = panel.get_by_role("button", name="改为请求确认", exact=True)
+            assert manual.is_visible() and manual.get_attribute("type") == "button"
+            for width, height in [(320, 568), (390, 844), (768, 1024), (900, 540), (1280, 800)]:
+                page.set_viewport_size({"width": width, "height": height})
+                page.evaluate("() => { scrollTo(0, 0); $('modal').scrollTop = 0; }")
+                issues = panel.evaluate(RETRY)
+                assert not issues, (kind, width, height, issues)
+                manual.scroll_into_view_if_needed()
+                rect = manual.bounding_box()
+                assert rect["height"] >= 44 and 0 <= rect["y"] <= height - rect["height"] + 1
+                snap(page, f"retry-{kind}-{width}")
+
+        def check_retry(page, selector, expected):
+            panel = page.locator(selector + " .assist")
+            field = panel.locator("[name=secret]")
+            code_input = panel.locator("[name=code]")
+            assert code_input.input_value().replace(" ", "") == expected
+            assert panel.locator("select").input_value() == "relay"
+            assert field.input_value() == "" and field.get_attribute("type") == "password"
+            assert field.evaluate("node => node.required")
+            assert panel.locator("button.primary").inner_text() == "用密码重新连接"
+            assert panel.get_by_role("button", name="改为请求确认", exact=True).is_visible()
+            for trigger in (lambda: field.press("Enter"), lambda: code_input.press("Enter"),
+                            panel.locator("button.primary").click):
+                trigger()
+                assert page.evaluate("!waiting && !visiting && !checkingVideo && !assistAttempt")
+                assert field.get_attribute("aria-invalid") == "true"
+                assert field.evaluate("node => document.activeElement === node")
+            assert expected not in page.url
+
         def login(domain, env):
             page = context.new_page()
             page.set_default_timeout(18000)
@@ -215,6 +275,21 @@ def exercise(root, args):
         admin.locator("#modal").get_by_role("button", name="关闭", exact=True).click()
         assert not origin.evaluate("relayAllowed")
         origin.locator('[data-action="assist"]').click()
+        # A local policy failure never sends a request or changes the selected route.
+        origin.locator("#modal [name=code]").fill("482615930")
+        origin.locator("#modal [name=route]").select_option("relay")
+        origin.locator("#modal [name=secret]").fill("Example9")
+        origin.locator("#modal .secret button").click()
+        origin.locator("#modal button.primary").click()
+        wait(origin, "!!document.querySelector('#modal .error:not(:empty)')")
+        retry_layout(origin, "#modal", "account")
+        check_retry(origin, "#modal", "482615930")
+        # The account connection drops the dialog. Only this login's code and route should return.
+        origin.evaluate("socket.close()")
+        wait(origin, "!ready && !$('modal').open")
+        wait(origin, "ready")
+        origin.locator('[data-action="assist"]').click()
+        check_retry(origin, "#modal", "482615930")
         origin.locator("#modal summary").click()
         origin.locator("#modal [name=server]").fill("https://help.localhost")
         with context.expect_page() as popup:
@@ -226,6 +301,17 @@ def exercise(root, args):
         assert origin.evaluate("ready && !!token && !relayAllowed")
         assert visitor.evaluate("canDecodeVideo()"), "an HEVC-capable Edge test machine is required"
         print("PASS browser admin policy and cross-server tab isolation", flush=True)
+
+        # Interrupt discovery before creating the disposable host. No live code is shown in screenshots.
+        visitor.route("**/health", lambda route: route.abort(), times=1)
+        visitor.locator("#guest [name=code]").fill("482615930")
+        visitor.locator("#guest [name=secret]").fill("Example9")
+        visitor.locator("#guest [name=route]").select_option("relay")
+        visitor.locator("#guest [name=secret]").press("Enter")
+        wait(visitor, "!waiting && !visiting && !!document.querySelector('#guest .error:not(:empty)')")
+        retry_layout(visitor, "#guest", "guest")
+        check_retry(visitor, "#guest", "482615930")
+        print("PASS protected password retries on policy failure and interrupted guest connection", flush=True)
 
         secret = secrets.token_hex(10) + "X6"
         b.update(NESTLINK_FIXTURE_MODE="browser-station", NESTLINK_FIXTURE_PRIMARY="45710",
@@ -268,15 +354,25 @@ def exercise(root, args):
             wait(admin, "state.devices.some(d => d.name === 'Test Host' && d.note === '工作站')")
             print("PASS browser notes and desktop + phone layouts", flush=True)
 
-            def join(password):
-                visitor.locator("#guest [name=code]").fill(code)
-                visitor.locator("#guest [name=secret]").fill(password)
-                visitor.locator("#guest [name=route]").select_option("relay")
-                visitor.locator("#guest button.primary").click()
+            def join(password, page=visitor, panel="#guest"):
+                page.locator(f"{panel} [name=code]").fill(code)
+                page.locator(f"{panel} [name=secret]").fill(password)
+                page.locator(f"{panel} [name=route]").select_option("relay")
+                page.locator(f"{panel} button.primary").click()
 
+            admin.locator('[data-action="assist"]').click()
+            join("WrongPass3", admin, "#modal")
+            wait(admin, "!waiting && !!document.querySelector('#modal .assist .error:not(:empty)')")
+            check_retry(admin, "#modal", code)
+            admin.locator("#modal").get_by_role("button", name="关闭", exact=True).click()
+            assert admin.evaluate("ready && !!token")
+            # Count only the type of request, never the WebSocket contents.
+            manual = []
+            visitor.on("websocket", lambda ws: ws.on("framesent", lambda frame:
+                       manual.append(True) if isinstance(frame, str) and '"access":"consent"' in frame else None))
             join("WrongPass3")
             wait(visitor, """!waiting && !visiting && !!document.querySelector('#guest .error:not(:empty)')""")
-            assert visitor.locator("#guest [name=secret]").input_value() == ""
+            check_retry(visitor, "#guest", code)
             assert secret not in visitor.url and code not in visitor.url
             join(secret)
             wait(visitor, "channel?.relay?.active && control && firstFrame")
@@ -293,8 +389,11 @@ def exercise(root, args):
             wait(visitor, "!control && firstFrame")
             visitor.locator('[data-action="end"]').click()
             wait(visitor, "!session && !socket && !token && !state")
-            join("")
+            assert not manual
+            visitor.locator("#guest").get_by_role("button", name="改为请求确认", exact=True).click()
             wait(visitor, "!waiting && !visiting && document.querySelector('#guest .error:not(:empty)')?.textContent.includes('拒绝')")
+            assert len(manual) == 1
+            assert visitor.locator("#guest button.primary").inner_text() == "请求对方确认"
             assert not errors, errors
             print("PASS Windows ↔ web password, encrypted relay, HEVC playback, revoke and manual refusal", flush=True)
             card = admin.locator("#content .row").filter(has_text="工作站").first

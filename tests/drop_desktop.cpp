@@ -86,6 +86,28 @@ bool hits_sample(IAccessible* list, POINT at, const wstring& name) {
     return same;
 }
 
+// Keep failure logs independent of actual window titles, paths and application names.
+const char* point_kind(POINT at, HWND view, HWND list) {
+    if (!MonitorFromPoint(at, MONITOR_DEFAULTTONULL))
+        return "offscreen";
+    const auto hit = WindowFromPhysicalPoint(at);
+    if (!hit || hit == list || hit == view)
+        return !hit ? "none" : hit == list ? "list" : "view";
+    const auto root = GetAncestor(hit, GA_ROOT);
+    if (root == GetAncestor(view, GA_ROOT))
+        return "desktop-other";
+    wchar_t raw[64]{};
+    GetClassNameW(root, raw, 64);
+    constexpr std::pair<wstring_view, const char*> known[]{
+        {L"ConsoleWindowClass", "console"}, {L"CASCADIA_HOSTING_WINDOW_CLASS", "terminal"},
+        {L"Shell_TrayWnd", "taskbar"},      {L"Shell_SecondaryTrayWnd", "taskbar"},
+        {L"CabinetWClass", "folder"},       {L"#32770", "dialog"}};
+    for (const auto& [match, kind] : known)
+        if (raw == match)
+            return kind;
+    return "other";
+}
+
 // Real Explorer on a disposable Windows runner. Do not send input, change
 // Explorer preferences or rely on a particular wallpaper, locale or DPI.
 void hosted_desktop() {
@@ -160,6 +182,7 @@ void hosted_desktop() {
     SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path.c_str(), nullptr);
     std::optional<POINT> icon;
     bool children{}, labels{}, named{}, positioned{}, exposed{};
+    RECT box{};
     ComPtr<IAccessible> accessible;
     const auto start = Clock::now();
     do {
@@ -184,6 +207,7 @@ void hosted_desktop() {
             if (accessible->accLocation(&x, &y, &w, &h, child) != S_OK || w <= 0 || h <= 0)
                 continue;
             positioned = true;
+            box = {x, y, x + w, y + h};
             // The middle of the combined image + text box may be empty.
             // Require a hit on this child, not a neighbouring item.
             for (int band : {2, 4, 6, 1, 3, 5, 7}) {
@@ -206,6 +230,15 @@ void hosted_desktop() {
     std::cout << "Desktop fixture children=" << children << " labels=" << labels << " named=" << named
               << " positioned=" << positioned << " exposed=" << exposed << " hit=" << bool(icon)
               << " elapsed_ms=" << ms << std::endl;
+    if (positioned && !icon) {
+        const auto w = box.right - box.left, h = box.bottom - box.top;
+        std::cout << "Desktop fixture relative=" << box.left - work.left << ',' << box.top - work.top
+                  << " box=" << w << 'x' << h << " work=" << work.right - work.left << 'x'
+                  << work.bottom - work.top << " dpi=" << GetDpiForWindow(list) << " bands=";
+        for (int band = 1; band < 8; ++band)
+            std::cout << point_kind({box.left + w / 2, box.top + h * band / 8}, view, list)
+                      << (band < 7 ? "," : "\n");
+    }
     check(bool(icon), "could not identify a visible point on the disposable file icon");
     check(desktop_hit(view, list, *icon) == DropHit::item, "file icon classified as background or unknown");
     const auto destination = drop_folder(*icon);

@@ -1,14 +1,18 @@
 "use strict";
 
 const assistErrors = new Map([
-  ["control_password", "控制密码错误、未设置或已过期。请重新输入，或请求对方确认。"],
+  ["control_password", "控制密码错误、未设置或已过期。"],
   ["throttled", "尝试次数过多，请稍后再试。"],
   ["assist", "找不到这台设备，请核对编码，并确认对方已开启协助。"],
+  ["offline", "暂时无法连接服务器，请检查网络后重试。"],
   ["relay_off", "该服务器未开启中转，改选自动或仅直连后再试。"],
   ["denied", "对方拒绝了这次请求。"],
   ["timeout", "对方没有及时确认，可以再试一次。"]
 ]);
 let assistAttempt = null, visiting = false, assistSeries = 0;
+// A signed-in socket loss closes the dialog. Restore only the non-secret
+// fields when the same sign-in opens it again, never across account changes.
+const interruptedAssist = new WeakMap();
 
 function deviceCode(text) {
   const digits = String(text).normalize("NFKC").replace(/[\s-]/g, "");
@@ -54,7 +58,7 @@ function assistError(parent, ...inputs) {
   };
 }
 
-function assistPanel(code = "") {
+function assistPanel(code = "", retry = false) {
   const root = element("div", undefined, "assist"), form = element("form");
   form.noValidate = true;
   const codeInput = assistInput(form, "对方的设备编码", {name: "code", inputMode: "numeric",
@@ -76,7 +80,8 @@ function assistPanel(code = "") {
   reveal(false);
   eye.onclick = () => reveal(secret.type === "password");
   row.append(eye);
-  form.append(row, element("small", "留空则由对方在电脑前确认。"));
+  const hint = element("small", "留空则由对方在电脑前确认。");
+  form.append(row, hint);
   const route = element("select");
   route.name = "route";
   for (const [value, [label]] of Object.entries(routes)) {
@@ -89,34 +94,56 @@ function assistPanel(code = "") {
   choice.append(route);
   form.append(choice);
   const report = assistError(form, codeInput, secret, route);
-  const submit = element("button", "请求对方确认", "primary wide");
-  const updateButton = () => { submit.textContent = secret.value ? "使用密码连接" : "请求对方确认"; };
+  const note = form.querySelector(".error");
+  const submit = element("button", "", "primary wide");
+  const manual = element("button", "改为请求确认", "wide assist-retry-manual");
+  manual.type = "button";
+  manual.hidden = true;
+  const updateButton = () => {
+    submit.textContent = retry ? "用密码重新连接" : secret.value ? "使用密码连接" : "请求对方确认";
+    if (!retry || !manual.hidden) return;
+    manual.hidden = false;
+    secret.required = true;
+    secret.previousSibling.data = "控制密码";
+    secret.placeholder = "请重新输入控制密码";
+    hint.textContent = "上次的密码已清除，也可改由对方在电脑前确认。";
+    note.classList.add("assist-retry-note");
+    note.tabIndex = -1;
+    row.before(note);
+  };
   secret.addEventListener("input", updateButton);
-  form.append(submit);
-  form.onsubmit = async event => {
-    event.preventDefault();
+  form.append(submit, manual);
+  updateButton();
+  const connect = async consent => {
     if (submit.disabled) return;
-    const target = deviceCode(codeInput.value), password = secret.value;
+    const target = deviceCode(codeInput.value), password = consent ? "" : secret.value;
     if (!target) return report("请输入对方的 9 位设备编码。", codeInput);
+    if (retry && !consent && !password)
+      return report("请输入控制密码，或点“改为请求确认”。", secret);
     if (password && !controlPassword(password))
-      return report("控制密码是 8–32 位数字和字母，不含空格。也可以留空。", secret);
+      return report("控制密码为 8–32 位，须同时包含英文字母和数字。", secret);
     report("");
     secret.value = "";
     reveal(false);
-    submit.disabled = true;
+    // Commit to password mode before preflight, even if the form is not replaced.
+    if (password) {
+      retry = true;
+      updateButton();
+    }
+    submit.disabled = manual.disabled = true;
     submit.textContent = "正在连接…";
     try {
       await startAssist(target, password, route.value);
     } catch (e) {
-      const text = assistErrors.get(e.message) || message(e.message);
-      const field = e.message === "control_password" ? secret : e.message === "relay_off" ? route : codeInput;
-      if (root.isConnected) report(text, field);
-      else toast(text);
+      if (root.isConnected) root.report(e.message);
+      else toast(assistErrors.get(e.message) || message(e.message));
     } finally {
-      submit.disabled = false;
+      submit.disabled = manual.disabled = false;
       updateButton();
     }
   };
+  form.onsubmit = event => { event.preventDefault(); connect(false); };
+  manual.onclick = () => connect(true);
 
   const elsewhere = element("details"), jump = element("form");
   jump.noValidate = true;
@@ -141,7 +168,17 @@ function assistPanel(code = "") {
   elsewhere.append(summary, jump);
   // Before the form in the DOM, so focus order matches what is shown.
   root.append(elsewhere, form);
-  root.report = (text, atSecret) => report(text, atSecret ? secret : codeInput);
+  root.report = reason => {
+    const field = reason === "relay_off" ? route : reason === "assist" ? codeInput :
+      reason === "control_password" ? secret : null;
+    const focusNote = retry && (!field || matchMedia("(pointer: coarse)").matches);
+    report(assistErrors.get(reason) || message(reason), focusNote ? null : field);
+    if (focusNote) {
+      note.focus();
+      // Keep both choices in reach on short screens without opening the keyboard.
+      manual.scrollIntoView({block: "nearest"});
+    }
+  };
   return root;
 }
 
@@ -160,6 +197,13 @@ async function startAssist(code, password, route) {
 function finishAssist() {
   const attempt = assistAttempt;
   assistAttempt = null;
+  if (token && !ready && identity) {
+    const form = $("modal").querySelector(".assist [name=secret]:required")?.form;
+    if (attempt?.requested) interruptedAssist.set(identity, {code: attempt.code, route: attempt.route});
+    else if (form) interruptedAssist.set(identity, {
+      code: deviceCode(form.elements.code.value), route: form.elements.route.value
+    });
+  }
   if (attempt) {
     attempt.password = "";
     clearTimeout(attempt.deadline);
@@ -179,9 +223,9 @@ function failedAssist(reason) {
   const attempt = assistAttempt;
   if (!attempt) return false;
   closeViewer(reason);
-  const panel = token ? assistForm(attempt.code) : mountGuest(attempt.code);
+  const panel = (token ? assistForm : mountGuest)(attempt.code, attempt.requested);
   panel.querySelector("select").value = attempt.route;
-  panel.report(assistErrors.get(reason) || message(reason), reason === "control_password" || reason === "throttled");
+  panel.report(reason);
   return true;
 }
 
@@ -284,14 +328,19 @@ async function answerChallenge(j) {
   } catch { if (a === assistAttempt) failedAssist("identity"); }
 }
 
-function assistForm(code = "") {
-  const panel = assistPanel(code);
+function assistForm(code = "", retry = false) {
+  const saved = !code && interruptedAssist.get(identity);
+  interruptedAssist.delete(identity);
+  const panel = assistPanel(saved ? saved.code : code, retry || !!saved);
   modal("临时协助", panel, [button("关闭", hideModal)]);
-  panel.querySelector("[name=code]").focus();
+  if (saved) {
+    panel.querySelector("select").value = saved.route;
+    panel.report("disconnect");
+  } else if (!retry) panel.querySelector("[name=code]").focus();
   return panel;
 }
-function mountGuest(code = "") {
-  const panel = assistPanel(code);
+function mountGuest(code = "", retry = false) {
+  const panel = assistPanel(code, retry);
   $("guest").replaceChildren(panel);
   return panel;
 }

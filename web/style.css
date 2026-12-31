@@ -436,6 +436,20 @@ dialog button[aria-disabled=true] { opacity: .55; cursor: default }
   background: white; border: 1px solid #dadce8; border-radius: 9px; cursor: pointer }
 /* dialog button.wide spreads its content, which left-aligns a lone label. */
 .assist button.wide { justify-content: center; margin-top: 18px }
+.assist .assist-retry-note {
+  margin: 14px 0 0; padding: 9px 12px; border: 1px solid #efc4c0; border-radius: 10px;
+  background: #fdf1f0; color: #8f1f17; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.assist .assist-retry-note:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px }
+.assist button.assist-retry-manual {
+  margin-top: 10px; min-height: 44px; border-color: #b9b2cc; color: #3a3350;
+  touch-action: manipulation; scroll-margin-block: 12px;
+}
+.assist button.assist-retry-manual:hover { background: #f6f4fb; color: var(--accent) }
+@media (max-height: 600px) {
+  .assist .assist-retry-note { margin-top: 8px; padding: 8px 10px }
+  .assist button.assist-retry-manual { margin-top: 8px }
+}
 @media (min-width: 801px) and (min-height: 760px) {
   .welcome { min-height: 640px; align-items: start }
   .intro { align-self: center }

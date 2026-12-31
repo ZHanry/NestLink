@@ -51,6 +51,11 @@ function Test-NestLinkService {
 }
 if (Get-Service -Name NestLinkConsole -ErrorAction SilentlyContinue) { throw 'Existing service' }
 $tests = Join-Path $Build 'client\Release'
+# Verify an actual exposed icon before the display-driver and shortcut
+# fixtures can cover it or change the monitor layout.
+if ($hosted) {
+    & "$tests\drop_desktop_tests.exe" --hosted-drop
+}
 try {
     Invoke-NestLinkInstaller $Installer
     $first = Test-NestLinkService
@@ -184,6 +189,5 @@ Write-Output 'PASS: unmanaged directory with an identical file version was left 
 # profile. Run only on a fresh manually requested GitHub-hosted VM.
 if ($hosted) {
     & "$tests\shortcut_tests.exe" --hosted-shortcuts
-    & "$tests\drop_desktop_tests.exe" --hosted-drop
     & "$PSScriptRoot\test-console.ps1" -Tests $tests
 }
