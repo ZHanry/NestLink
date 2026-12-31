@@ -1,6 +1,7 @@
 #include "stream.hpp"
 #include "hevc.hpp"
 #include "texture.hpp"
+#include "field/text_page.hpp"
 #include "color.hpp"
 #include <deque>
 #include <iostream>
@@ -121,6 +122,52 @@ void textures(D3D_DRIVER_TYPE driver) {
                   picture.bgra.front() == first,
               "unsupported format fallback");
     }
+}
+
+void edge_text(unsigned w, unsigned h, bool switch_software) {
+    const auto sheet = text_page::sheet(w, h);
+    VideoEncoder preferred, software(true), legacy(false, false);
+    VideoDecoder decoder;
+    unsigned deltas{};
+    bool padded{};
+    for (int n = 1; n <= 9; ++n) {
+        auto p = text_page::page(sheet, n * 9, false);
+        text_page::mark_right_edge(p);
+        if (!(n & 1)) {
+            p.nv12.resize(size_t(w) * h * 3 / 2);
+            color::nv12(p, p.nv12.data());
+            p.bgra.clear();
+        }
+        const bool use_software = switch_software && n >= 4 && n < 7;
+        auto& encoder = use_software ? software : preferred;
+        const bool key = n == 1 || n == 4 || n == 7;
+        auto data = encoder.encode(p, n, 0, key, 14000000, 60, false, video_ceiling(14));
+        auto frame = VideoFrame::parse(data);
+        check(frame && frame->width == w && frame->height == h && (!key || frame->key) &&
+                  frame->coded_width == (frame->hardware ? padded_width(w) : w) &&
+                  (!use_software || !frame->hardware) && data.size() <= max_frame, "visible video header");
+        padded |= frame->coded_width > w;
+        deltas += !frame->key;
+        const auto picture = decoder.decode(*frame);
+        check(picture.width == w && picture.height == h && picture.bgra.size() == size_t(w) * h * 4,
+              "padded frame must display at visible size");
+        for (unsigned y = 0; y < h; ++y) {
+            const auto* edge = picture.bgra.data() + (size_t(y) + 1) * w * 4;
+            for (unsigned c : {0, 1, 2}) {
+                check(*(edge - 9 * 4 + c) < 90 && *(edge - 10 * 4 + c) > 180, "edge marker moved");
+                for (unsigned i = 1; i <= 8; ++i)
+                    check(*(edge - i * 4 + c) > 180, "truncated HEVC right edge");
+            }
+        }
+    }
+    check(deltas >= 3, "encoder rebuilt on every padded frame");
+    auto first = text_page::page(sheet, 0, false);
+    const auto data = legacy.encode(first, 1, 0, true);
+    const auto legacy_frame = VideoFrame::parse(data);
+    check(legacy_frame && legacy_frame->coded_width == w && !(data[6] & 16) &&
+              decoder.decode(*legacy_frame).width == w, "viewer without padding support");
+    std::cout << "PASS HEVC edge " << w << "x" << h << " padding=" << padded
+              << " deltas=" << deltas << std::endl;
 }
 
 void run(bool software, unsigned width, unsigned height) {
@@ -277,6 +324,9 @@ int main(int argc, char** argv) {
             }
             run(false, 1920, 1080);
             run(false, 1366, 768);
+            edge_text(1366, 768, support.software);
+            edge_text(2428, 1516, false);
+            edge_text(1516, 2428, false);
             return 0;
         }
         if (!support.decoder) {
@@ -311,6 +361,21 @@ int main(int argc, char** argv) {
                 check(frame->key && frame->cursor == bool(flags & 8) && frame->hardware == bool(flags & 2),
                       "HEVC flags");
         }
+        auto unaligned = packet;
+        unaligned[6] = 23; // HEVC, IDR, hardware, padded
+        unaligned[8] = 6;
+        const auto padded = VideoFrame::parse(unaligned);
+        check(padded && padded->width == 518 && padded->coded_width == 520, "padded header");
+        unaligned[6] = 21;
+        check(!VideoFrame::parse(unaligned), "software padding flag");
+        unaligned[6] = 23;
+        // 2700 x 3072 fits exactly. Rounding to 2704 would exceed the cap.
+        auto* bytes = reinterpret_cast<BYTE*>(unaligned.data());
+        bytes[7] = 2700 >> 8;
+        bytes[8] = 2700 & 255;
+        bytes[9] = 3072 >> 8;
+        bytes[10] = 0;
+        check(!VideoFrame::parse(unaligned), "excessive padded surface");
         check(!VideoFrame::parse(header + nal(33) + nal(34) + nal(19)) &&
                   !VideoFrame::parse(header + nal(32) + nal(33) + nal(34) + nal(21)) &&
                   !VideoFrame::parse(header + nal(32) + nal(33) + nal(34) + nal(20) + nal(1)),
@@ -378,10 +443,15 @@ int main(int argc, char** argv) {
         check(video_ceiling(8) > video_ceiling(14) && video_ceiling(14) > video_ceiling(30), "QP order");
         check(!video_bitrate(-1) && !video_bitrate(16) && !video_bitrate(31), "invalid quality");
         check(!video_rate(0) && !video_rate(59) && !video_rate(145), "invalid video rate");
-        for (auto [w,h] : {std::pair{3840,2160},{2160,3840},{3000,3000},{2560,1920},{1920,1200}}) {
+        const auto native = capture_size(1366, 768, 2560);
+        check(native.cx == 1366 && native.cy == 768, "do not rescale a native 1366 desktop");
+        for (auto [w,h] : {std::pair{3840,2160},{2160,3840},{3000,3000},{2560,1920},{1920,1200},
+                           {2560,1600},{1600,2560},{3840,2400}}) {
             const auto size = capture_size(w,h,2560);
             check(!(size.cx % 2 || size.cy % 2) && size.cx * size.cy <= 2560 * 1440 &&
-                      size.cx <= w && size.cy <= h, "capture pixel budget");
+                      size.cx <= w && size.cy <= h && !predictive_detail(size.cx, size.cy), "capture pixel budget");
+            auto uhd = capture_size(w, h, 3840);
+            check(padded_width(uhd.cx) * uhd.cy <= max_video_pixels, "UHD capture leaves padding space");
         }
         for (auto [w, h] :
              {std::pair{3840, 2160}, {2160, 3840}, {3440, 1440}, {5120, 1440}, {1920, 1200}}) {

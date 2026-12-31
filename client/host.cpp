@@ -469,7 +469,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             size_t motion_bytes{};
             if (captured || pass) {
                 if (!encoder)
-                    encoder.emplace();
+                    encoder.emplace(false, edge_padding);
                 check(serial < INT_MAX, "frame");
                 string payload;
                 try {

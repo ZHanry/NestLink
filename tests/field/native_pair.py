@@ -19,7 +19,7 @@ from sequence_pair import SequenceLab, SEED, FIRST_LIVE, SENDER, LOCAL, COOKIE
 RECOVERY = {"recovery", "rebuild-loss", "resume", "readonly", "sustain", "outage", "new-binding"}
 DAMAGED = {"motion-repair", "motion-lost", "motion-first", "motion-ack", "motion-delay",
            "motion-frozen", "motion-broken", "motion-catalog"}
-THROTTLED = {"motion-5ms-quality", "motion-5ms-quality-hd", "motion-5ms-quality-4k"}
+THROTTLED = {"motion-5ms-quality", "motion-5ms-quality-hd", "motion-5ms-quality-4k", "motion-5ms-quality-16x10"}
 MOTION = THROTTLED | {"motion", "motion-4k", "motion-pause", "motion-5ms", "motion-5ms-1440p", "motion-5ms-4k",
           "motion-switch", "motion-5ms-rates", "motion-5ms-levels-4k", "motion-5ms-repair",
           "motion-5ms-repair-p", "motion-5ms-busy", "motion-5ms-slow", "motion-5ms-cut",

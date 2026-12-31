@@ -308,14 +308,17 @@ std::optional<VideoFrame> VideoFrame::parse(string_view packet) {
     auto p = reinterpret_cast<const BYTE*>(packet.data());
     unsigned serial = (unsigned(p[1]) << 24) | (p[2] << 16) | (p[3] << 8) | p[4];
     unsigned w = 256u * p[7] + p[8], h = 256u * p[9] + p[10];
-    if (!serial || serial > INT_MAX || p[5] >= 16 || (p[6] & 0xf4) != 4 || !dimensions(w, h))
+    const bool padded = (p[6] & 16) != 0;
+    const unsigned coded = padded ? padded_width(w) : w;
+    if (!serial || serial > INT_MAX || p[5] >= 16 || (p[6] & 0xe4) != 4 || !dimensions(w, h) ||
+        (padded && (!(p[6] & 2) || coded == w || !dimensions(coded, h))))
         return {};
     auto data = packet.substr(header);
     Units units(data);
     const bool key = (p[6] & 1) != 0;
     if (key ? !units.key() : !units.predictive())
         return {};
-    return VideoFrame{int(serial), p[5], w, h, key, bool(p[6] & 2), bool(p[6] & 8), data};
+    return VideoFrame{int(serial), p[5], w, h, coded, key, bool(p[6] & 2), bool(p[6] & 8), data};
 }
 
 void FramePacing::start(int network_ms, Clock::time_point now) {
@@ -460,16 +463,33 @@ void FramePacing::observe(int network_ms, Clock::time_point sent, Clock::time_po
     }
 }
 
+namespace {
+// A BGRA source was converted directly into the tightly packed prefix
+// of dst. Work backwards so expanding rows cannot overwrite unread data.
+// Repeat the last Y sample and the last interleaved U,V pair separately.
+void pad_nv12(const BYTE* src, BYTE* dst, unsigned visible, unsigned width, unsigned height) {
+    for (unsigned row = height * 3 / 2; row-- > 0;) {
+        auto out = dst + size_t(row) * width;
+        memmove(out, src + size_t(row) * visible, visible);
+        const unsigned step = row < height ? 1 : 2;
+        for (unsigned x = visible; x < width; ++x)
+            out[x] = out[x - step];
+    }
+}
+} // namespace
+
 struct VideoEncoder::Impl : Transform {
+    const unsigned visible;
     unsigned target;
     int fps;
     bool hardware, peak_set{}, bounded{};
     unsigned ceiling{};
     UINT index{}, delivered{};
 
-    Impl(unsigned w, unsigned h, IMFActivate* candidate, bool gpu, unsigned bitrate, int rate,
-         unsigned bound)
-        : Transform(w, h)
+    Impl(unsigned w, unsigned coded, unsigned h, IMFActivate* candidate, bool gpu, unsigned bitrate,
+         int rate, unsigned bound)
+        : Transform(coded, h)
+        , visible(w)
         , target(bitrate)
         , fps(rate)
         , hardware(gpu)
@@ -522,10 +542,13 @@ struct VideoEncoder::Impl : Transform {
         {
             Buffer memory(data.Get());
             check(memory.capacity >= bytes, "frame");
+            const auto* src = picture.nv12.empty() ? memory.data : picture.nv12.data();
             if (picture.nv12.empty())
                 color::nv12(picture, memory.data);
-            else
-                memcpy(memory.data, picture.nv12.data(), bytes);
+            if (visible != width)
+                pad_nv12(src, memory.data, visible, width, height);
+            else if (src != memory.data)
+                memcpy(memory.data, src, bytes);
             media(memory.buffer->SetCurrentLength(bytes), "size");
         }
         if (force && time != 0)
@@ -544,9 +567,10 @@ struct VideoEncoder::Impl : Transform {
                       char(serial >> 8),
                       char(serial),
                       char(monitor),
-                      char((key ? 1 : 0) | (hardware ? 2 : 0) | 4 | (picture.cursor ? 8 : 0)),
-                      char(width >> 8),
-                      char(width),
+                      char((key ? 1 : 0) | (hardware ? 2 : 0) | 4 | (picture.cursor ? 8 : 0) |
+                           (visible != width ? 16 : 0)),
+                      char(visible >> 8),
+                      char(visible),
                       char(height >> 8),
                       char(height)};
         // Some hardware encoders pad every access unit to a constant bitrate.
@@ -556,8 +580,9 @@ struct VideoEncoder::Impl : Transform {
     }
 };
 
-VideoEncoder::VideoEncoder(bool software_only)
-    : software_only(software_only) {}
+VideoEncoder::VideoEncoder(bool software_only, bool pad)
+    : software_only(software_only)
+    , edge_padding(pad) {}
 
 VideoEncoder::~VideoEncoder() = default;
 
@@ -585,7 +610,7 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
     boosted = detail && boost_available && !software_only && normal == 30000000u && peak > normal;
     if (!ceiling_available)
         ceiling = 0;
-    if (impl && (impl->width != w || impl->height != h || impl->fps != fps || impl->ceiling != ceiling))
+    if (impl && (impl->visible != w || impl->height != h || impl->fps != fps || impl->ceiling != ceiling))
         impl.reset();
     if (impl) {
         if (!impl->hardware)
@@ -624,6 +649,11 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
     for (bool hardware : {true, false}) {
         if (hardware && software_only)
             continue;
+        const unsigned coded = hardware && edge_padding ? padded_width(w) : w;
+        if (!dimensions(coded, h)) {
+            found = true; // preserve the full picture on a software transform if possible
+            continue;
+        }
         Transforms encoders(true, hardware);
         auto& attempts = faults[hardware];
         if (encoders.count > attempts.size())
@@ -638,7 +668,7 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
             for (;;) {
                 boosted &= hardware;
                 try {
-                    auto candidate = std::make_unique<Impl>(w, h, encoders.list[i], hardware,
+                    auto candidate = std::make_unique<Impl>(w, coded, h, encoders.list[i], hardware,
                                                             boosted ? peak : normal, fps, bound);
                     auto packet = candidate->encode(picture, serial, monitor, true);
                     candidate->index = i;
@@ -663,6 +693,7 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
 namespace {
 struct Decoder : Transform {
     int last{}, screen{};
+    unsigned visible{};
 
     explicit Decoder(IMFActivate* candidate)
         : Transform(0, 0) {
@@ -673,7 +704,8 @@ struct Decoder : Transform {
 
     void configure(const VideoFrame& frame) {
         screen = frame.monitor;
-        width = frame.width;
+        width = frame.coded_width;
+        visible = frame.width;
         height = frame.height;
         auto compressed = format(MFVideoFormat_HEVC, width, height);
         media(codec->SetInputType(0, compressed.Get(), 0), "decoder input");
@@ -701,10 +733,10 @@ struct Decoder : Transform {
         last = frame.serial;
         destination.cursor = frame.cursor;
         destination.nv12.clear();
-        destination.width = width;
+        destination.width = visible;
         destination.height = height;
-        destination.bgra.resize(size_t(width) * height * 4);
-        color::bgra(memory.data, stride, rows, width, height, destination.bgra.data());
+        destination.bgra.resize(size_t(visible) * height * 4);
+        color::bgra(memory.data, stride, rows, visible, height, destination.bgra.data());
         return destination;
     }
 };
@@ -743,12 +775,14 @@ Picture VideoDecoder::decode(const VideoFrame& frame, Picture destination) {
     const auto* decoder = impl->active.get();
     if (!frame.key) {
         check(decoder && frame.serial == decoder->last + 1 && frame.monitor == decoder->screen &&
-                  frame.width == decoder->width && frame.height == decoder->height,
+                  frame.width == decoder->visible && frame.coded_width == decoder->width &&
+                  frame.height == decoder->height,
               "keyframe");
     } else {
         if (!decoder ||
-            (decoder->width && (frame.width != decoder->width || frame.height != decoder->height ||
-                                frame.monitor != decoder->screen || frame.serial != decoder->last + 1)))
+            (decoder->width && (frame.width != decoder->visible || frame.coded_width != decoder->width ||
+                                frame.height != decoder->height || frame.monitor != decoder->screen ||
+                                frame.serial != decoder->last + 1)))
             impl = std::make_unique<Impl>();
         // A registered decoder may activate but reject this profile or
         // resolution. Give other HEVC transforms the very same IDR.

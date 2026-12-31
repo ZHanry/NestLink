@@ -39,9 +39,15 @@ struct Picture {
     bool cursor{};
 };
 
+// Some hardware transforms black out the final width % 8 columns.
+// Replicate edge pixels in the encoder input, never rescale the visible area.
+inline constexpr unsigned padded_width(unsigned visible) {
+    return (visible + 7u) & ~7u;
+}
+
 struct VideoFrame {
     int serial{}, monitor{};
-    unsigned width{}, height{};
+    unsigned width{}, height{}, coded_width{};
     bool key{}, hardware{}, cursor{};
     string_view data;
     static std::optional<VideoFrame> parse(string_view packet);
@@ -315,7 +321,7 @@ struct SignalHold {
 class VideoEncoder {
     struct Impl;
     std::unique_ptr<Impl> impl;
-    const bool software_only;
+    const bool software_only, edge_padding;
     // A driver can produce a valid IDR but fail on every predictive frame.
     // Bound restarts of the same transform for the lifetime of this encoder.
     std::array<std::vector<unsigned>, 2> faults;
@@ -324,7 +330,7 @@ class VideoEncoder {
 public:
     bool boosted{};
     bool sharpens() const;
-    explicit VideoEncoder(bool software_only = false);
+    explicit VideoEncoder(bool software_only = false, bool pad = true);
     ~VideoEncoder();
     string encode(const Picture& picture, int serial, int monitor, bool force, unsigned cap = 9000000,
                   int fps = 30, bool detail = false, unsigned ceiling = 0);

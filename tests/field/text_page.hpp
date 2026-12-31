@@ -56,6 +56,16 @@ inline Picture page(const Picture& text, unsigned offset, bool caret) {
     return p;
 }
 
+// A marker nine columns from the right and a bright final eight columns
+// detect either a truncated hardware block or a rescaled padded picture.
+inline void mark_right_edge(Picture& image) {
+    for (unsigned y = 0; y < image.height; ++y) {
+        auto end = image.bgra.data() + 4 * (size_t(y) + 1) * image.width;
+        memset(end - 32 * 4, 255, 32 * 4);
+        memset(end - 9 * 4, 0, 3);
+    }
+}
+
 inline int luma(const BYTE* p) {
     return (29 * p[0] + 150 * p[1] + 77 * p[2] + 128) >> 8;
 }

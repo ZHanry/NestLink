@@ -554,10 +554,13 @@ class RemoteVideo {
     const header = new DataView(packet.buffer, packet.byteOffset, 11);
     const serial = header.getUint32(1), screen = packet[5], flags = packet[6], key = Boolean(flags & 1);
     const w = header.getUint16(7), h = header.getUint16(9);
-    if (!serial || serial > 2147483647 || screen >= 16 || (flags & 0xf4) !== 4 || w < 2 || h < 2 ||
-        w % 2 || h % 2 || w > 3840 || h > 3840 || w * h > 8294400) return this.repair(true);
+    const padded = Boolean(flags & 16), codedWidth = padded ? (w + 7) & ~7 : w;
+    if (!serial || serial > 2147483647 || screen >= 16 || (flags & 0xe4) !== 4 || w < 2 || h < 2 ||
+        w % 2 || h % 2 || codedWidth > 3840 || h > 3840 || codedWidth * h > 8294400 ||
+        (padded && (!(flags & 2) || codedWidth === w))) return this.repair(true);
     if (serial <= lastFrame || serial <= this.serial) return;
-    const gap = serial !== this.serial + 1 || this.screen !== screen || this.width !== w || this.height !== h;
+    const gap = serial !== this.serial + 1 || this.screen !== screen || this.width !== w ||
+      this.codedWidth !== codedWidth || this.height !== h;
     if (!key && (gap || !this.decoder || this.pending.size >= 16)) return this.repair();
     const bytes = packet.subarray(11);
     const codec = hevcUnit(bytes, key);
@@ -566,6 +569,7 @@ class RemoteVideo {
       if (key && (!this.decoder || gap || codec !== this.codec || this.pending.size >= 4)) {
         this.reset();
         this.width = w;
+        this.codedWidth = codedWidth;
         this.height = h;
         this.screen = screen;
         this.codec = codec;
@@ -579,13 +583,17 @@ class RemoteVideo {
               if (!this.pending.size) clearTimeout(this.watchdog);
               else this.waitForOutput(decoder);
               if (!shown || id <= lastFrame) return;
-              if (frame.displayWidth !== w || frame.displayHeight !== h) return this.repair(true);
+              if (frame.displayWidth !== codedWidth || frame.displayHeight !== h ||
+                  (padded && (frame.visibleRect?.width !== codedWidth || frame.visibleRect.height !== h)))
+                return this.repair(true);
               const resized = screenCanvas.width !== w || screenCanvas.height !== h;
               if (resized) {
                 screenCanvas.width = w;
                 screenCanvas.height = h;
               }
-              context.drawImage(frame, 0, 0, w, h);
+              // Discard only the encoder's replicated columns. Stretching
+              // the coded width into w would blur 1:1 text and move clicks.
+              context.drawImage(frame, 0, 0, w, h, 0, 0, w, h);
               this.failures = 0;
               this.repeat = 500;
               if (!(shown.flags & 1) && ++this.goodDeltas >= 30) this.decodeFailures = 0;
@@ -616,7 +624,7 @@ class RemoteVideo {
             if (this.decoder === decoder) this.repair(error.name !== "QuotaExceededError");
           }
         });
-        decoder.configure({codec, codedWidth: w, codedHeight: h, optimizeForLatency: true});
+        decoder.configure({codec, codedWidth, codedHeight: h, optimizeForLatency: true});
       }
       this.serial = serial;
       if (!this.pending.size) this.waitForOutput(this.decoder);

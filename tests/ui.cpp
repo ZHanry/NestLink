@@ -861,6 +861,10 @@ struct ScreenTest {
             app.strip_button(button, WM_LBUTTONDOWN, true);
             app.strip_button(button, WM_LBUTTONUP, true);
         };
+        click(Action::quality);
+        check(app.strip_metrics.is_open() && !IsWindowVisible(wnd), "sharing card metrics unavailable");
+        click(Action::quality);
+        check(!app.strip_metrics.is_open() && !IsWindowVisible(wnd), "sharing card metrics not dismissed");
         click(Action::permission);
         check(!runtime.controlling && !app.strip_control && app.desktop_shared,
               "local revoke unavailable during recovery");

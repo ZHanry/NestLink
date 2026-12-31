@@ -486,7 +486,8 @@ class SecureChannel {
 
   sendHello() {
     this.tell(this.filesOnly ? {kind: "hello", filesOnly: true}
-      : {kind: "hello", pointerShapes: true, fps: this.targetFps, mbps: this.mbps, peerIp: this.active?.remoteIp || ""});
+      : {kind: "hello", pointerShapes: true, edgePadding: true, fps: this.targetFps, mbps: this.mbps,
+         peerIp: this.active?.remoteIp || ""});
     this.helloAttempts++;
     this.helloDue = performance.now() + (this.helloAttempts === 1 ? 1000 : 3000);
   }

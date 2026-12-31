@@ -25,9 +25,18 @@ inline unsigned offset(unsigned frame) {
     return frame * 7 % height;
 }
 
-inline void prepare_detail(bool uhd, bool hd) {
+inline void prepare_detail(const string& mode) {
+    const bool hd = mode.ends_with("-hd"), uhd = mode.ends_with("-4k");
     width = uhd ? 3840 : hd ? 1920 : text_page::W;
     height = uhd ? 2160 : hd ? 1080 : text_page::H;
+    if (mode.ends_with("-16x10")) {
+        // Generate text at the post-scaling dimensions to isolate the
+        // codec's treatment of the final partial block from scaling loss.
+        const auto scaled = capture_size(2560, 1600, 2560);
+        width = scaled.cx;
+        height = scaled.cy;
+        check(width % 8 && !predictive_detail(width, height), "expected non-aligned 14M capture");
+    }
     sheet = text_page::sheet(width, height);
     // A custom hotspot and shape, distinct from all shared system handles.
     PointerImage image{32, 32, 15, 12, 1, 96, int(width), std::vector<uint32_t>(1024)};
@@ -259,7 +268,7 @@ struct ScreenTest {
         relay = mode == "relay-quality";
         constrained = relay || mode.starts_with("motion-5ms-quality");
         if (caret || mode.starts_with("motion-15ms-still") || constrained)
-            motion::prepare_detail(mode.ends_with("-4k"), mode.ends_with("-hd"));
+            motion::prepare_detail(mode);
         else if (mode.ends_with("-4k")) {
             motion::width = 3840;
             motion::height = 2160;

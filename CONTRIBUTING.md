@@ -94,6 +94,8 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch mot
 
 `outage` 同时阻断查看端信令和媒体 20 秒。`quiet` 模拟网卡枚举、候选回调和队列读数缺失。`sustain` 在断流恢复后继续发送一分钟合成画面并检查权限。网关退出前会核对临时设备和未结束通话已清零。测试程序、模拟网络和调试开关均不进入 Windows 安装包。
 
+在 1366 × 768 等宽度不是 8 的倍数的画面上，支持此功能的查看端会在握手中声明 `edgePadding`。硬件编码时仅在右边复制边缘列，视频头的宽度仍为可见宽度，标志位 `0x10` 表示编码宽度向上补齐到 8 的倍数。Windows 和网页只绘制原图区域。编码前后的总像素和单包限制保持不变。用原生 HEVC 往返和浏览器协助测试核对最后 8 列及相邻标线。
+
 在具备硬件 HEVC 编码和解码的 Windows 机器上，另行构建目标 `video_sharpness_test`，运行时加 `--compare` 可在当前目录保存同一合成文字页的前后对照位图。`motion-15ms-detail` 在双客户端链路上验证 2560 × 1440 原画、3 秒滚动后每秒 4 次的光标闪动以及完全静止后的亮度信噪比和边缘。`motion-15ms-still` 停滚后不再改动画面，`motion-15ms-caret` 连续闪动 15 秒。`motion-15ms-detail-4k` 用 3840 × 2160 画面检验停稳后保留参考帧。`video_quality_test.exe --detail` 对照冷启动、画面突变和停稳时的字形误差。这些文字画面测试还会在无新图像时核对自定义指针的样式、热点和切换。
 
 [动画和虚拟输入](tests/field/motion.hpp)使用真实的采集调度、编码、数据通道、解码和隐藏查看窗口。`motion-5ms` 、`motion-5ms-1440p` 和 `motion-5ms-4k` 分别对 1080p、1440p 和 4K 源模拟单向 2.5 毫秒传输，记录输入到达、对应画面提交、画面间隔、纹理读取和编码耗时的分位值，同时报告实际接收尺寸、硬编帧数、关键帧数与视频字节数。它们不测物理屏幕或实际桌面复制耗时。`motion-pause` 暂停 UI 绘制 300 毫秒。`motion-repair` 损坏静止画面首帧，`motion-lost` 还会丢弃首次补帧请求。`motion-broken` 持续损坏视频，检查双方都收到明确的 HEVC 解码失败提示。
@@ -114,7 +116,7 @@ python @lab motion-first motion-ack motion-delay motion-frozen motion-switch mot
 
 ~~~powershell
 python @lab relay-only relay-auto relay-lan guest-access guest-lan relay-quality
-python @lab motion-5ms-quality motion-5ms-quality-hd motion-5ms-quality-4k motion-5ms-levels-4k
+python @lab motion-5ms-quality motion-5ms-quality-hd motion-5ms-quality-4k motion-5ms-quality-16x10 motion-5ms-levels-4k
 python @lab motion-15ms-detail motion-15ms-detail-4k
 python @lab motion-15ms-still-4k motion-15ms-caret-4k
 python -B tests/field/browser_assist.py --server $gateway --bin $bin --out build/browser-preview
@@ -122,7 +124,7 @@ python -B tests/field/mesh_relay.py --server $gateway --bin $bin
 node --test tests/signal.test.mjs
 ~~~
 
-`guest-access` 使用两套独立服务端，覆盖免登录接入、跨网、设备重新登记、密码修改、会话中途到期、停止接入和空密码的本机确认。`guest-lan` 在中转关闭时使用同一设备码连续发起两次免登录直连，分别确认仅查看和允许操作，再验证本机撤权。`motion-5ms-quality` 在真实 HEVC 通道上把传输限到 1.76 Mbps，再恢复带宽，核对固定分辨率及红色、绿色信号。`relay-quality` 在独立网关上将服务端中转带宽限制为 2 Mbps，核对真实 HEVC 解码、最终画面和弱网信号。弱网场景都会在限速期间停滚 6 秒（4K 为 14 秒），对收到的文字页和原始图像逐像素计算亮度误差与边缘保留情况，再恢复滚动。4K 测试用文字滚动、静止和光标闪烁比较解码后的亮度和边缘质量。浏览器测试还核对设备备注、管理员中转开关、跨服务器标签页隔离和文件会话。组网用合成网卡分别验证直连、中转、服务授权变化和故障恢复。包含首次协商中途更改选路、两次中转失败和直连重试耗尽后单端重新检测、网卡恢复。
+`guest-access` 使用两套独立服务端，覆盖免登录接入、跨网、设备重新登记、密码修改、会话中途到期、停止接入和空密码的本机确认。`guest-lan` 在中转关闭时使用同一设备码连续发起两次免登录直连，分别确认仅查看和允许操作，再验证本机撤权。`motion-5ms-quality` 在真实 HEVC 通道上把传输限到 1.76 Mbps，再恢复带宽，核对固定分辨率及红色、绿色信号。`relay-quality` 在独立网关上将服务端中转带宽限制为 2 Mbps，核对真实 HEVC 解码、最终画面和弱网信号。弱网场景都会在限速期间停滚 6 秒（4K 为 14 秒），对收到的文字页和原始图像逐像素计算亮度误差与边缘保留情况，再恢复滚动。4K 测试用文字滚动、静止和光标闪烁比较解码后的亮度和边缘质量。浏览器测试还核对设备备注、管理员中转开关、跨服务器标签页隔离和文件会话。组网用合成网卡分别验证直连、中转、服务授权变化和故障恢复。包含首次协商中途更改选路、两次中转失败和直连重试耗尽后单端重新检测、网卡恢复及重试耗尽后最后一张网卡消失。
 
 在隔离的测试系统安装依赖。网关测试需要空闲的本地 TCP 8080、8081、8443、28747，集成测试还会绑定 UDP 28748 和部分端口映射范围。请勿把这些测试入口暴露到公网。
 

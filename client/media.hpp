@@ -49,7 +49,7 @@ public:
 
 class Host {
     const int round;
-    const bool pointer_shapes_enabled;
+    const bool pointer_shapes_enabled, edge_padding;
     std::mutex mutex;
     std::condition_variable changed;
     bool stopped{}, refresh{}, repair_pending{}, announcing{};
@@ -73,9 +73,10 @@ class Host {
 public:
     const string sid;
 
-    Host(string sid, int round, bool shapes)
+    Host(string sid, int round, bool shapes, bool pad)
         : round(round)
         , pointer_shapes_enabled(shapes)
+        , edge_padding(pad)
         , sid(std::move(sid)) {}
 
     // Flow control only. Never acknowledge presentation or authorize

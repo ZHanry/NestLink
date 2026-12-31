@@ -377,6 +377,26 @@ def exercise(root, args):
             join(secret)
             wait(visitor, "channel?.relay?.active && control && firstFrame")
             assert visitor.evaluate("!channel.direct && !token && channel.routes.size === 0")
+            assert visitor.evaluate("""() => {
+                const canvas = document.getElementById('screen');
+                if (canvas.width !== 1366 || canvas.height !== 768) return false;
+                const bounds = canvas.getBoundingClientRect();
+                const factor = Math.min(bounds.width / 1366, bounds.height / 768);
+                for (const x of [0, 1357, 1365]) {
+                    const hit = point({clientX: bounds.left + (bounds.width - 1366 * factor) / 2 + (x + .5) * factor,
+                                       clientY: bounds.top + bounds.height / 2}, true);
+                    if (!hit || Math.floor(hit.x * 1366 / 65535) !== x) return false;
+                }
+                const edge = canvas.getContext('2d').getImageData(1356, 0, 10, 768).data;
+                for (let y = 0; y < 768; ++y)
+                  for (let x = 0; x < 10; ++x)
+                    for (let c = 0; c < 3; ++c) {
+                      const v = edge[(y * 10 + x) * 4 + c];
+                      if (x === 1 ? v >= 90 : v <= 180) return false;
+                    }
+                return true;
+            }"""), "1366-pixel desktop lost or rescaled its right edge"
+            print("PASS browser preserved the 1366-pixel desktop and right edge", flush=True)
             visitor.evaluate("() => {channel.info.weak=true; drawSignal()}")
             assert visitor.locator("#quality").get_attribute("data-signal") == "poor"
             snap(visitor, "weak-signal")

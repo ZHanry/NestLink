@@ -388,7 +388,7 @@ def browser(ws):
         send(ws, "answer", sid=sid, accept=True, control=True, nonce=secrets.token_hex(16))
         channel = Channel(identity, host_id, receive(ws, "start"))
         channel.connect(tab, ws)
-        assert channel.hello["pointerShapes"] is True
+        assert channel.hello["pointerShapes"] is True and channel.hello["edgePadding"] is True
         assert (channel.hello["fps"], channel.hello["mbps"]) == (60, 14)
         tab.evaluate("() => { RTCPeerConnection.prototype.getStats = window.readStats; }")
         def displays(screen, first, revision=2):

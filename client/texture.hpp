@@ -21,6 +21,10 @@ inline SIZE capture_size(int width, int height, int limit) {
         w = int(w * factor) & ~1;
         h = int(h * factor) & ~1;
     }
+    // Only on an already scaled desktop, leave room for up to six
+    // replicated columns without exceeding the decoder's total pixel cap.
+    if ((w < width || h < height) && padded_width(w) * unsigned(h) > max_video_pixels)
+        w &= ~7;
     return {w, h};
 }
 

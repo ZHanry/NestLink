@@ -3,6 +3,7 @@
 #include "runtime.hpp"
 #include "test_profile.hpp"
 #include "test_clipboard.hpp"
+#include "field/text_page.hpp"
 #include <iostream>
 #include <psapi.h>
 #ifdef NL_NATIVE_MOTION
@@ -195,6 +196,7 @@ std::shared_ptr<SettingsLink> make_settings_link() {
 std::atomic<bool> hold_catalog{};
 #ifndef NL_NATIVE_MOTION
 std::weak_ptr<Channel> test_channel;
+std::atomic<bool> browser_edge{};
 
 void Host::rescan() {
     std::lock_guard lock(mutex);
@@ -295,11 +297,17 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         rescan();
         if (!send_video.exchange(false))
             return;
-        VideoEncoder encoder(true);
+        const bool check_edge = browser_edge;
+        check(!check_edge || edge_padding, "browser did not announce padding support");
+        VideoEncoder encoder(!check_edge, edge_padding);
         Picture image{640, 360, std::vector<BYTE>(640 * 360 * 4, 72)};
+        if (check_edge) {
+            image = text_page::page(text_page::sheet(1366, 768), 0, false);
+            text_page::mark_right_edge(image);
+        }
         for (int i = 1; i <= 6; ++i) {
             for (int y = 100; y < 200; ++y)
-                memset(image.bgra.data() + (y * 640 + i * 50) * 4, 189, 50 * 4);
+                memset(image.bgra.data() + (y * image.width + i * 50) * 4, 189, 50 * 4);
             auto data = encoder.encode(image, i, 0, i == 1 || i == 5);
             if (i == 3)
                 continue; // Force the real native receiver to request a new IDR.
@@ -1093,6 +1101,7 @@ void run(const string& url, const string& password, bool measure_idle) {
 #else
         send_video = true;
         if (scenario == "browser-station") {
+            browser_edge = true;
             wchar_t test_secret[64]{};
             check(GetEnvironmentVariableW(L"NESTLINK_TEST_CONTROL", test_secret, 64), "browser test password");
             check(h.guest_listen(true, {}), "enable test station");

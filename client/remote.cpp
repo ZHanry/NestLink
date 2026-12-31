@@ -202,6 +202,7 @@ void Runtime::send_hello() {
     Json request{{"kind", "hello"}, {"filesOnly", files_only}};
     if (!files_only)
         request.update({{"pointerShapes", true},
+                        {"edgePadding", true},
                         {"fps", preferred_fps},
                         {"mbps", preferred_mbps},
                         {"peerIp", channel->selected_ips().second}});
@@ -1057,7 +1058,7 @@ void Runtime::begin_host(const Json& hello) {
     local_desktop = desktop_status();
     driver_present.reset();
     record(L"已收到画面请求");
-    host = std::make_shared<Host>(sid, path_round, flag(hello, "pointerShapes"));
+    host = std::make_shared<Host>(sid, path_round, flag(hello, "pointerShapes"), flag(hello, "edgePadding"));
     observed_ip = display_ip(str(hello, "peerIp"));
     host->request_video(number(hello, "fps"), number(hello, "mbps"));
     rights();
