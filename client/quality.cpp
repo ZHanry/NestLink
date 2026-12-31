@@ -481,7 +481,8 @@ void Runtime::switch_path(bool relay) {
         if (visit)
             visit->route = admission.mode;
         channel->set_route(admission.mode, true);
-        if (!relay && channel->relayed())
+        if (channel->phase() == "relay_failed" ||
+            (!relay && (channel->relayed() || channel->phase() == "failed" || channel->phase() == "disabled")))
             channel->retry_route();
         if (wake)
             wake();

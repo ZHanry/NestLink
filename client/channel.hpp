@@ -126,7 +126,7 @@ private:
     bool smart_peer{}, smart_tried{}, preferred_udp{}, restoring_ordinary{};
     int pairing_id{}, last_pairing_id{};
     Clock::time_point next_survey{};
-    bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{}, peer_system{};
+    bool started{}, offer{}, reporting{}, peer_disabled{}, peer_ready{}, peer_system{}, reported_weak{};
     int generation{}, tries{}, peer_count{1}, peer_family{}, peer_alternate{};
     string stage{"waiting"}, reason, last_stage, interruption;
     Json previous, peer_report, probed;
@@ -138,6 +138,7 @@ private:
     void retry(string why, bool immediate = false);
     void start_round();
     void send_ready(const IceOptions&);
+    void send_paths(size_t count);
     void try_smart(Clock::time_point now, int progress);
     bool send_pairing(Json item);
     void end_pairing(const string& why, bool notify = true);

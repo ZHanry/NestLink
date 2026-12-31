@@ -434,6 +434,15 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
         // Re-enumerating a NIC must not tear down a working WSS stream.
         settings.route = options.route;
         settings.relay_allowed = options.relay_allowed;
+        // A deliberate retry or network change starts a new route search
+        // at both ends. The peer may already have exhausted its relay grace
+        // period, in which case it ignores ordinary ICE offers.
+        if (relay_tag.empty() && change != IceChange::discovery &&
+            (stage == "relay_failed" || (stage == "failed" && route_mode() == "auto"))) {
+            options = std::move(settings);
+            retry_route();
+            return;
+        }
         if (!relay_tag.empty() || stage == "relay_failed" || stage == "relay_off" ||
             stage == "conflict") {
             options = std::move(settings);
@@ -519,12 +528,7 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
     auto why = "interface";
     if ((!reporting || peer_ready || !offer) &&
         (generation || !count || stage == "disabled" || (!offer && count > 1)))
-        signal({{"op", "paths"},
-                {"count", count},
-                {"family", options.single_family()},
-                {"alternate4", offer ? 0 : options.alternate_ipv4().advertised()},
-                {"systemPair", !offer && options.spare_system()},
-                {"reason", count ? "" : why}});
+        send_paths(count);
     if (keep_socket)
         return;
     if (!count) {
@@ -544,6 +548,15 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
         reason.clear();
         next = {};
     }
+}
+
+void Channel::send_paths(size_t count) {
+    signal({{"op", "paths"},
+            {"count", count},
+            {"family", options.single_family()},
+            {"alternate4", offer ? 0 : options.alternate_ipv4().advertised()},
+            {"systemPair", !offer && options.spare_system()},
+            {"reason", count ? "" : "interface"}});
 }
 
 // The controller chooses how to reach a desktop or a file session. Hosting
@@ -606,10 +619,14 @@ void Channel::choose_mode(bool retrying) {
                          stage == "conflict" || stage == "relay_failed" || stage == "relaying";
     if (restart) {
         reset_paths();
-        stage = options.paths().empty() || peer_disabled ? "disabled" : "waiting";
+        const auto count = options.paths().size();
+        stage = count ? "waiting" : "disabled";
         if (offer) {
             signal({{"op", "direct"}});
-            if (stage == "waiting")
+            // Adapter availability may have changed during a WSS session.
+            // Exchange fresh counts after the ordered reset, on both ends.
+            send_paths(count);
+            if (count)
                 next = {};
         }
     }
@@ -626,10 +643,12 @@ void Channel::set_route(const string& mode, bool allowed) {
     const auto changed = options.route != mode;
     options.route = mode;
     options.relay_allowed = allowed;
+    // The answerer's ready message was already queued by begin(). Its
+    // preference may change before the offerer's ready reply arrives.
+    if (changed && started && (!offer || (!reporting && peer_ready)))
+        signal({{"op", "route"}, {"route", mode}});
     if (!peer_ready)
         return;
-    if (changed && (!offer || !reporting))
-        signal({{"op", "route"}, {"route", mode}});
     if (before != route_mode()) {
         relay_failures = 0;
         choose_mode();
@@ -805,7 +824,9 @@ bool Channel::accept_route(const Json& event, const string& op, int round) {
         if (route_mode() == "auto" || route_mode() == "direct") {
             reset_paths();
             generation = round;
-            stage = options.paths().empty() || peer_disabled ? "disabled" : "waiting";
+            const auto count = options.paths().size();
+            stage = count ? "waiting" : "disabled";
+            send_paths(count);
         }
         return true;
     }
@@ -1174,6 +1195,11 @@ void Channel::retry(string why, bool immediate) {
     retire();
     if (reset) {
         tries = 0;
+        // Recovery of a working direct route gets its own relay budget.
+        if (route_mode() == "auto") {
+            relay_failures = 0;
+            relay_due = {};
+        }
         original_interfaces.clear();
     }
     healthy = began = choose = announce = {};
@@ -1827,11 +1853,17 @@ void Channel::tick() {
         if (stage == "failed" || stage == "disabled")
             poll_relay(now);
     }
-    if (reporting && now >= announce) {
+    // Propagate changes on the next runtime tick, without waiting for
+    // the periodic quality report or sending updates on every frame.
+    const bool weak_changed = reporting && offer && connected() && weak_link() != reported_weak;
+    if (reporting && (now >= announce || weak_changed)) {
         announce = stage == "failed" || stage == "disabled"
                        ? Clock::time_point::max()
                        : now + (direct() || stage == "retry" ? 2s : 1s);
-        signal({{"op", "status"}, {"info", diagnostics()}});
+        auto info = diagnostics();
+        const bool weak = flag(info, "weak");
+        if (signal({{"op", "status"}, {"info", std::move(info)}}))
+            reported_weak = weak;
     }
 }
 

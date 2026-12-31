@@ -398,6 +398,7 @@ class SecureChannel {
     if (op === "direct" && this.mode !== "relay") {
       this.closeDirect();
       this.generation = g;
+      if (this.unsupported) this.signal({op: "paths", count: 0, reason: "unsupported"});
       this.update("retry");
       return;
     }
@@ -491,8 +492,12 @@ class SecureChannel {
   }
 
   retry() {
-    if (this.stage === "relay_failed") return this.route(this.mode);
-    if (this.closed || this.unsupported || this.connected || performance.now() - this.lastRetry < 5000) return;
+    if (this.closed || this.connected || performance.now() - this.lastRetry < 5000) return;
+    if (this.stage === "relay_failed" || (this.stage === "failed" && this.mode === "auto" && this.allowed)) {
+      this.lastRetry = performance.now();
+      return this.route(this.mode);
+    }
+    if (this.unsupported) return;
     this.lastRetry = performance.now();
     this.lastStage = "";
     this.reason = "network";

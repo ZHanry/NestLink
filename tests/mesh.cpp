@@ -77,7 +77,7 @@ struct EndpointPeer {
     IP address{};
     int network{}, tickets{}, signals{};
     string sid, left, tcp, udp;
-    bool online{}, offline_stream{};
+    bool online{}, offline_stream{}, change_before_ready{};
 
     EndpointPeer(const Endpoint& endpoint, const string& user, const string& password,
                  const string& route) {
@@ -165,6 +165,12 @@ struct EndpointPeer {
                 tell(mesh->invitation(event));
             } else if (op == "pair_start") {
                 check(mesh->begin(event), "pair authentication");
+                // The answerer has sent ready, but cannot have processed its
+                // peer's encrypted ready until the next mesh tick.
+                if (std::exchange(change_before_ready, false)) {
+                    check(signals > 0, "answerer did not send ready");
+                    route("direct");
+                }
             } else if (op == "relay") {
                 check(ice.relay_allowed && sid == str(event, "sid") && hex_id(str(event, "ticket"), 32),
                       "unexpected relay ticket");
@@ -193,8 +199,11 @@ void check_relay() {
     check(!endpoint.tls && endpoint.host == L"127.0.0.1", "use the disposable loopback gateway");
     const auto mode = fixture("NESTLINK_FIXTURE_MODE");
     const bool manual = mode == "relay-only", direct = mode == "direct-only", lan = mode == "relay-lan";
-    const bool smart = mode == "relay-smart";
-    check(manual || direct || lan || smart || mode == "relay-auto", "unknown test case");
+    const bool smart = mode == "relay-smart", ready_change = mode == "ready-change";
+    const bool adapter = mode == "auto-adapter", restore_udp = mode == "auto-udp" || adapter;
+    const bool recover = restore_udp || mode == "auto-retry";
+    check(manual || direct || lan || smart || mode == "relay-auto" || ready_change || recover,
+          "unknown test case");
     EndpointPeer a(endpoint, "admin", fixture("NESTLINK_TEST_PASSWORD"), direct ? "direct" : "auto");
     EndpointPeer b(endpoint, fixture("NESTLINK_GUEST"), fixture("NESTLINK_GUEST_PASSWORD"),
                    manual ? "relay" : "auto");
@@ -205,6 +214,16 @@ void check_relay() {
         }
     auto& provider = a.profile.id;
     auto& guest = b.profile.id;
+    auto& offerer = provider < guest ? a : b;
+    auto& answerer = provider < guest ? b : a;
+    if (ready_change) {
+        offerer.ice.route = "relay";
+        answerer.change_before_ready = true;
+    }
+    if (recover)
+        a.offline_stream = b.offline_stream = true;
+    if (adapter)
+        answerer.ice.interfaces.clear();
     auto wait = [&](auto ready, const char* error, std::chrono::seconds limit = 12s) {
         auto end = Clock::now() + limit;
         do {
@@ -214,6 +233,16 @@ void check_relay() {
                 return;
             std::this_thread::sleep_for(15ms);
         } while (Clock::now() < end);
+        if (offerer.mesh && answerer.mesh) {
+            for (auto peer : {&offerer, &answerer}) {
+                const auto other = peer == &offerer ? &answerer : &offerer;
+                const auto state = peer->mesh->status(other->profile.id);
+                std::cerr << (peer == &offerer ? "offerer" : "answerer") << " checked=" << state.checked
+                          << " reachable=" << state.reachable << " conflict=" << state.conflict
+                          << " relay_failed=" << state.relay_failed << " tickets=" << peer->tickets
+                          << " signals=" << peer->signals << "\n";
+            }
+        }
         throw Failure(error);
     };
     wait([&] { return a.online && b.online; }, "login");
@@ -257,6 +286,39 @@ void check_relay() {
         });
     };
     check(!visitor.send(request) && !host.send(response), "data before authentication");
+    const auto original = a.sid;
+    if (ready_change) {
+        wait([&] { return blocked(true); }, "only one side learned the new route preference");
+        check(!visitor.send(request) && !host.send(response), "data during route conflict");
+        answerer.route("auto");
+    }
+    if (recover) {
+        // Keep signaling online through two failed streams and the remaining
+        // ordinary ICE attempts. Let the answerer's relay grace expire too.
+        const auto outage = Clock::now();
+        wait(
+            [&] {
+                return a.tickets == 2 && b.tickets == 2 &&
+                       both([](Connectivity state) { return state.checked && !state.reachable; }) &&
+                       answerer.mesh->status(offerer.profile.id).relay_failed;
+            },
+            "automatic route did not exhaust", 135s);
+        std::cout << mode << " exhausted after "
+                  << std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - outage).count()
+                  << " s, offerer relay_failed=" << offerer.mesh->status(answerer.profile.id).relay_failed
+                  << " answerer relay_failed=" << answerer.mesh->status(offerer.profile.id).relay_failed
+                  << " tickets=" << offerer.tickets << "/" << answerer.tickets << std::endl;
+        check(!visitor.send(request) && !host.send(response), "data during transport outage");
+        if (restore_udp)
+            check(SetEnvironmentVariableA("NESTLINK_FIXTURE_LAN", "1"), "restore loopback path");
+        else
+            a.offline_stream = b.offline_stream = false;
+        if (adapter) {
+            answerer.ice.interfaces = network_interfaces();
+            answerer.mesh->configure(answerer.ice, IceChange::network);
+        } else
+            offerer.mesh->probe(answerer.profile.id);
+    }
     if (manual || direct) {
         wait([&] { return blocked(false); }, "restricted route did not stop", direct ? 85s : 12s);
         check(!a.tickets && !b.tickets && !visitor.send(request), "forbidden fallback");
@@ -275,8 +337,14 @@ void check_relay() {
         wait([&] { return a.packets.received(request); }, "LAN packet");
         a.route("relay");
     }
-    wait([&] { return connected(true); }, "encrypted mesh relay", 30s);
-    check(a.tickets == 1 && b.tickets == 1, "expected one stream per endpoint");
+    wait([&] { return connected(!restore_udp); },
+         restore_udp ? "direct path did not recover" : "encrypted mesh relay did not connect", 30s);
+    check(a.sid == original && b.sid == original, "recreated session instead of recovering");
+    const int expected = recover ? (restore_udp ? 2 : 3) : 1;
+    // An announcement for the old choice can reach the offerer first.
+    check(answerer.tickets == expected && offerer.tickets >= expected &&
+              offerer.tickets <= expected + int(ready_change),
+          "unexpected stream attempts");
     // Turning off extra discovery must not tear down the established stream.
     if (smart)
         for (auto peer : {&a, &b}) {
@@ -286,12 +354,12 @@ void check_relay() {
     check(visitor.destination(provider, 8080) == a.address && !visitor.destination(provider, 7070) &&
               !visitor.send(datagram(b.address, a.address, 17, 5555, 8080)) &&
               !visitor.send(datagram(b.address, a.address, 6, 45000, 80)) && !host.send(response),
-          "relay bypassed service rules");
+          "mesh bypassed service rules");
     auto signals = a.signals + b.signals;
-    check(visitor.send(request), "relayed TCP request");
-    wait([&] { return a.packets.received(request); }, "relayed TCP payload");
-    check(host.send(reply), "relayed TCP response");
-    wait([&] { return b.packets.received(reply); }, "relayed TCP return");
+    check(visitor.send(request), "mesh TCP request");
+    wait([&] { return a.packets.received(request); }, "mesh TCP payload");
+    check(host.send(reply), "mesh TCP response");
+    wait([&] { return b.packets.received(reply); }, "mesh TCP return");
     check(signals && a.signals + b.signals == signals, "TCP data on signaling link");
     if (manual) {
         allow(false);
@@ -324,19 +392,19 @@ void check_relay() {
         a.tell({{"op", "revoke_service"}, {"network", a.network}, {"id", service}});
     };
     const auto sid = a.sid;
-    const auto before = a.tickets;
+    const auto left = a.tickets, right = b.tickets;
     revoke(a.tcp);
-    wait([&] { return a.sid != sid && !a.sid.empty() && a.sid == b.sid && connected(true); },
+    wait([&] { return a.sid != sid && !a.sid.empty() && a.sid == b.sid && connected(!restore_udp); },
          "new pair after partial revocation", 30s);
-    check(a.tickets == before + 1 && b.tickets == a.tickets && !visitor.destination(provider, 8080) &&
-              !visitor.send(request) && !host.send(reply),
+    check(a.tickets == left + int(!restore_udp) && b.tickets == right + int(!restore_udp) &&
+              !visitor.destination(provider, 8080) && !visitor.send(request) && !host.send(reply),
           "revoked TCP flow survived");
     signals = a.signals + b.signals;
     check(visitor.observe_udp(provider, 7070) && visitor.send(udp), "remaining UDP grant");
-    wait([&] { return a.packets.received(udp); }, "relayed UDP payload");
+    wait([&] { return a.packets.received(udp); }, "mesh UDP payload");
     check(!host.send(datagram(a.address, b.address, 17, 7070, 5556)) && host.send(response),
           "UDP reply must match request");
-    wait([&] { return b.packets.received(response); }, "relayed UDP return");
+    wait([&] { return b.packets.received(response); }, "mesh UDP return");
     check(a.signals + b.signals == signals, "UDP data on signaling link");
     check(visitor.status(provider).udp == UdpCheck::received, "UDP observation");
     revoke(a.udp);

@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 import integration as base
 
-CASES = ("relay-only", "relay-auto", "relay-smart", "relay-lan", "direct-only")
+CASES = ("relay-only", "relay-auto", "relay-smart", "relay-lan", "direct-only",
+         "ready-change", "auto-retry", "auto-udp", "auto-adapter")
 
 
 async def create_guest(env):
@@ -46,7 +47,7 @@ def exercise(exe, env, case):
         lab = NativeLab(stack, "silent" if case == "relay-smart" else case)
         child = dict(env, NESTLINK_FIXTURE_MODE=case,
                      NESTLINK_FIXTURE_PRIMARY=str(lab.services[0].getsockname()[1]))
-        if case == "relay-only":
+        if case == "relay-only" or case.startswith("auto-"):
             # Reserve without listening so that only the stream connection fails.
             offline = stack.enter_context(socket.socket())
             offline.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -59,15 +60,16 @@ def exercise(exe, env, case):
         else:
             child["NESTLINK_FIXTURE_WAN"] = "1"
         try:
-            subprocess.run([exe, "--relay"], env=child, timeout=155, check=True)
+            subprocess.run([exe, "--relay"], env=child, timeout=235 if case.startswith("auto-") else 155,
+                           check=True)
         finally:
             # The UDP thread adds sockets to the stack during discovery.
             lab.finish()
     if not lab.events.empty():
         raise lab.events.get()[1]
-    if case == "relay-only":
+    if case in {"relay-only", "ready-change"}:
         assert not lab.blocked and not lab.normal, "forced relay contacted a UDP endpoint"
-    elif case in {"relay-auto", "relay-smart", "direct-only"}:
+    elif case in {"relay-auto", "relay-smart", "direct-only", "auto-retry", "auto-udp"}:
         assert lab.normal == {"127.0.0.1", "127.0.0.2"}, "missing blocked peer traffic"
     if case == "relay-smart":
         assert lab.anchor_auxiliary and lab.auxiliary, "missing enhanced UDP discovery"
