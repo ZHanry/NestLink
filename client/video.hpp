@@ -70,7 +70,7 @@ class Settle {
     unsigned width{}, height{};
     std::vector<BYTE> samples;
     bool sharp{};
-    double credit{};
+    double credit{}, detail_credit{1200000};
     Clock::time_point due{}, moved{}, filled{}, next_detail{};
 
     // Encoded size is unreliable after a rate change. Sample one luma in
@@ -107,9 +107,12 @@ class Settle {
     }
 
 public:
-    // One quarter of the link budget, with a half-second burst allowance.
+    // One quarter of the selected tier, with a half-second burst allowance.
     void refill(unsigned budget, Clock::time_point now) {
         const double depth = budget / 16.;
+        // Reserve at most a third of a second of the selected tier. A
+        // fixed 1.2 MB threshold can never fit the 8 or 14 Mbps bucket.
+        detail_credit = std::min(1200000., budget / 24.);
         if (filled == Clock::time_point{})
             credit = depth;
         else
@@ -134,7 +137,7 @@ public:
 
     bool sharpen(Clock::time_point now, bool interaction, Clock::duration rest = {}) const {
         const Clock::duration pause = predictive_detail(width, height) ? 120ms : 600ms;
-        return sharp && !interaction && credit >= 1200000 && now >= moved + std::max(pause, rest) &&
+        return sharp && !interaction && credit >= detail_credit && now >= moved + std::max(pause, rest) &&
                now >= next_detail;
     }
 
@@ -207,9 +210,13 @@ struct FramePacing {
     // detailed picture when the desktop has settled and the queue is empty:
     // small repeated frames alone cannot repair a low bandwidth estimate.
     bool detailed_key() const { return mbps == 30 && baseline > 0 && budget() >= 15000000; }
-    bool refines() const { return mbps == 30 && baseline > 0 && budget() >= 1000000; }
+    // The 8 and 14 Mbps tiers use one ordinary keyframe at their selected
+    // bitrate. Only the 30 Mbps tier requests a temporary rate boost.
+    bool refines() const { return mbps < 30 || (baseline > 0 && budget() >= 1000000); }
 
     Clock::duration refine_after() const {
+        if (mbps < 30)
+            return std::min<Clock::duration>(1500ms, wire(mbps == 8 ? 180000 : 400000));
         return detailed_key() ? Clock::duration{} : Clock::duration(wire(1000000));
     }
 

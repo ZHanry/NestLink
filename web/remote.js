@@ -183,7 +183,7 @@ function drawSignal() {
   const live = Boolean(channel?.connected);
   const broken = Boolean(recovering) || ["retry", "failed", "disabled", "relay_failed", "relay_off"].includes(channel?.stage);
   const state = linkSignal.update({key: filesOnly ? null : session || null, live, broken,
-    weak: channel?.info?.weak || channel?.info?.rtt >= 400 || channel?.info?.frameMs >= 600,
+    weak: channel?.info?.weak, rtt: channel?.info?.rtt,
     heardAt: channel?.relay?.last || channel?.active?.last}, performance.now());
   const next = state + (broken ? "!" : "");
   if (next === shownSignal) return;

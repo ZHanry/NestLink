@@ -10,6 +10,12 @@ test("host report turns red, holds, then clears", () => {
   assert.equal(s.update({...live, weak: false}, 3499), "poor");
   assert.equal(s.update({...live, weak: false}, 3500), "good");
 });
+test("a slow decoder alone does not count as a slow network", () => {
+  const s = new LinkSignal();
+  assert.equal(s.update({...live, weak: false, frameMs: 1144, rtt: 22}, 1000), "good");
+  assert.equal(s.update({...live, weak: false, frameMs: 65, rtt: 400}, 1500), "poor");
+  assert.equal(s.update({...live, weak: false, rtt: 23}, 3000), "good");
+});
 test("silence is red even when no report can arrive", () => {
   const s = new LinkSignal();
   assert.equal(s.update({...live, heardAt: 1000}, 3499), "good");

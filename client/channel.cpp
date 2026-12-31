@@ -1911,8 +1911,9 @@ bool Channel::weak_link() const {
         return true;
     if (offer)
         return quiet || weak_round == live_round || transport_rtt() >= 400;
-    return quiet || flag(peer_report, "weak") || number(peer_report, "rtt") >= 400 ||
-           number(peer_report, "frameMs") >= 600;
+    // Frame round trips also include codec startup and local rendering.
+    // The host reports sustained pressure separately from those delays.
+    return quiet || flag(peer_report, "weak") || number(peer_report, "rtt") >= 400;
 }
 
 void Channel::frame_time(int ms, CaptureMethod method) {

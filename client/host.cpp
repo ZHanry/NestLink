@@ -451,17 +451,17 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             // precede ordinary still passes, or the encoder skips the
             // now-static blocks. Wait for the last sent motion frame.
             const bool predictive = predictive_detail(previous.width, previous.height);
-            const bool boost = encoder && encoder->sharpens() && pacing.refines();
+            const bool refine = encoder && pacing.refines() && (pacing.mbps < 30 || encoder->sharpens());
             const auto repeat = quiet ? settle.repeat(start, interaction, start < last_input + 400ms,
-                                                      boost, pacing.refine_after())
+                                                      refine, pacing.refine_after())
                                       : Settle::Repeat::none;
             const bool sharpen = repeat == Settle::Repeat::detail;
             const bool pass = repeat != Settle::Repeat::none;
             // The 4K IDR with both a QP ceiling and a temporary peak can
             // exceed the per-picture limit. Preserve the peak for the first
             // predictive repeat instead of disabling it on that first IDR.
-            const bool detail =
-                !view && (sharpen || (key && !predictive && pacing.detailed_key() && pending.empty()));
+            const bool detail = !view && pacing.mbps == 30 &&
+                                (sharpen || (key && !predictive && pacing.detailed_key() && pending.empty()));
             if (captured)
                 last_method = method;
             else if (pass)
@@ -536,7 +536,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     settle.refined(payload.size(), intra || sharpen, start);
                 else {
                     if (!view)
-                        settle.changed(previous, intra, encoder->boosted, start);
+                        settle.changed(previous, intra, pacing.mbps < 30 || encoder->boosted, start);
                     if (!intra || pacing.limited())
                         motion_bytes = payload.size();
                 }

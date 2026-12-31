@@ -104,7 +104,7 @@ Recent successful strategies guide future attempts for the same device and netwo
 ### From screen capture to pointer feedback
 
 - **Capture and encoding**　Windows uses DXGI desktop duplication or GDI, with GPU scaling and color conversion when available. The desktop, Windows sign-in screen and web viewer all use H.265 (HEVC) exclusively. The host tries hardware HEVC encoding first and can also use a software HEVC encoder. If either end lacks support, an error identifies the affected side.
-- **Pacing and recovery**　During congestion, the host adjusts frame pacing while keeping the selected quality tier. At 30 Mbps, it can refine text after scrolling stops. A still desktop needs fewer updates. Cumulative acknowledgments bound the video backlog, and the sender can replace a missing first frame.
+- **Pacing and recovery**　During congestion, the host adjusts frame pacing while keeping the selected quality tier. All three quality tiers can refine text after scrolling stops. A still desktop needs fewer updates. Cumulative acknowledgments bound the video backlog, and the sender can replace a missing first frame.
 - **Rendering and input**　Windows decodes on a worker thread and presents the latest image through Direct2D. Browsers decode through WebCodecs. With control enabled, the local pointer moves immediately. In view-only mode, a picture containing the remote pointer hides the local one over the video. The title bar, web toolbar and margins keep the local pointer.
 
 ### Private networks and tunnels

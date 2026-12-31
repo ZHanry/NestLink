@@ -25,9 +25,9 @@ inline unsigned offset(unsigned frame) {
     return frame * 7 % height;
 }
 
-inline void prepare_detail(bool uhd) {
-    width = uhd ? 3840 : text_page::W;
-    height = uhd ? 2160 : text_page::H;
+inline void prepare_detail(bool uhd, bool hd) {
+    width = uhd ? 3840 : hd ? 1920 : text_page::W;
+    height = uhd ? 2160 : hd ? 1080 : text_page::H;
     sheet = text_page::sheet(width, height);
     // A custom hotspot and shape, distinct from all shared system handles.
     PointerImage image{32, 32, 15, 12, 1, 96, int(width), std::vector<uint32_t>(1024)};
@@ -257,9 +257,9 @@ struct ScreenTest {
         continuous = mode.starts_with("motion-15ms-caret");
         caret = continuous || mode.starts_with("motion-15ms-detail");
         relay = mode == "relay-quality";
-        constrained = relay || mode == "motion-5ms-quality";
+        constrained = relay || mode.starts_with("motion-5ms-quality");
         if (caret || mode.starts_with("motion-15ms-still") || constrained)
-            motion::prepare_detail(mode.ends_with("-4k"));
+            motion::prepare_detail(mode.ends_with("-4k"), mode.ends_with("-hd"));
         else if (mode.ends_with("-4k")) {
             motion::width = 3840;
             motion::height = 2160;
@@ -437,30 +437,56 @@ struct ScreenTest {
               "detail lost on static refresh");
     }
 
-    // The Python fixture limits the actual ordered HEVC transport to
-    // 1.76 Mbps and then restores its full rate. No simulated ACKs or
-    // substitutions for the real encoder, decoder, signal or path checks.
+    // The ordered HEVC transport runs on a 1.76 Mbps shaped link or
+    // a real server capped at 2 Mbps. Check both scrolling and a pause
+    // before the throttle is released, then compare to the settled page.
     template <class Pump> void weak_path(Runtime& host, Runtime& remote, Pump pump) {
-        auto start = Clock::now(), next = start;
+        const int mbps = motion::width == 1920 ? 8 : motion::width == 3840 ? 30 : 14;
+        remote.set_video(60, mbps);
+        const auto deadline = Clock::now() + 10s;
+        while (viewer.picture.width != motion::width && Clock::now() < deadline) {
+            pump();
+            paint();
+            video_wait_until(Clock::now() + 1ms);
+        }
+        check(viewer.picture.width == motion::width && remote.video_mbps() == mbps, "initial video tier");
+        // Allow the real 1.4 MB UHD detail frame to traverse the 1.76 Mbps
+        // link (plus the final motion frame) before taking measurements.
+        const auto extra = mbps == 30 ? 8s : 0s;
+        auto start = Clock::now(), next = start, logged = start;
         int moves{};
-        bool poor{}, recovered{}, throttled{}, released{}, red{}, received_red{};
-        auto logged = start;
-        size_t before{}, after{};
-        while (Clock::now() < start + 26s) {
+        bool poor{}, recovered{}, throttled{relay}, released{}, red{}, received_red{};
+        size_t before{}, after{}, paused{}, resumed{};
+        auto measure = [&](const char* name) {
+            check(latest_frame && latest_frame + 1 == motion::sent.size(), "last text page not delivered");
+            const auto page = text_page::page(motion::sheet, motion::offset(latest_frame), false);
+            text_page::Score sample;
+            sample.add(page, viewer.picture, 160);
+            std::cout << "weak text " << name << " PSNR_Y=" << sample.psnr() << " edge=" << sample.edge()
+                      << " marker=" << latest_frame << std::endl;
+            return sample;
+        };
+        std::optional<text_page::Score> limited;
+        while (Clock::now() < start + extra + 34s) {
             auto now = Clock::now();
-            if (relay)
-                throttled = true;
             if (!throttled && now >= start + 3s) {
                 std::cout << "THROTTLE" << std::endl;
                 before = visual_ms.size();
                 throttled = true;
             }
-            if (!relay && !released && now >= start + 15s) {
+            if (!relay && !released && now >= start + extra + 21s) {
                 std::cout << "DRAIN" << std::endl;
                 after = visual_ms.size();
                 released = true;
             }
-            if (now >= next && now < start + 23s) {
+            const bool resting = now >= start + 9s && now < start + extra + 15s;
+            if (resting && !paused)
+                paused = visual_ms.size();
+            if (!limited && now >= start + extra + 15s) {
+                limited = measure("during_limit");
+                resumed = visual_ms.size();
+            }
+            if (now >= next && !resting && now < start + extra + 29s) {
                 viewer.mouse(WM_MOUSEMOVE, 0, MAKELPARAM(260 + (++moves * 7) % 1024, 435));
                 viewer.flush_move(now);
                 next = now + 32ms;
@@ -470,8 +496,8 @@ struct ScreenTest {
             const bool path = relay ? host.relayed() && remote.relayed() : host.direct() && remote.direct();
             check(path && remote.controlling, "quality test disconnected");
             if (viewer.picture.width)
-                check(viewer.picture.width == 2560 && viewer.picture.height == 1440 &&
-                          remote.video_mbps() == 14 && remote.video_fps() == 60, "network lowered quality");
+                check(viewer.picture.width == motion::width && viewer.picture.height == motion::height &&
+                          remote.video_mbps() == mbps && remote.video_fps() == 60, "network lowered quality");
             if (host.weak_link() != red || remote.weak_link() != received_red || now >= logged) {
                 red = host.weak_link();
                 received_red = remote.weak_link();
@@ -481,12 +507,19 @@ struct ScreenTest {
                           << " pictures=" << visual_ms.size() << std::endl;
                 logged = now + 2s;
             }
-            if (received_red && throttled && !released)
+            if (received_red && throttled && !released && !resting && now >= start + 5s)
                 poor = true;
-            if (!received_red && now > start + 22s)
+            if (!received_red && now > start + extra + 28s)
                 recovered = true;
             video_wait_until(now + 1ms);
         }
+        const auto final = measure(relay ? "second_stop" : "after_recovery");
+        check(limited && paused > before + 2 && visual_ms.size() > resumed + 3,
+              "movement before and after pause");
+        const double minimum = mbps == 30 ? 32. : mbps == 14 ? 28. : 26.;
+        const double edges = mbps == 30 ? .85 : .78;
+        check(limited->psnr() >= minimum && limited->edge() >= edges && final.psnr() >= minimum &&
+                  final.edge() >= edges, "unreadable settled text");
         if (relay) {
             std::cout << "2 Mbps relay, fixed 2560x1440 14M: pictures=" << visual_ms.size()
                       << " red=" << poor << std::endl;
@@ -494,10 +527,11 @@ struct ScreenTest {
                   "slow relay signal and ordered delivery");
             return;
         }
-        std::cout << "fixed 2560x1440 14M: start=" << before << " shaped=" << after - before
+        std::cout << "fixed " << motion::width << "x" << motion::height << " " << mbps
+                  << "M: start=" << before << " shaped=" << after - before
                   << " recovered=" << visual_ms.size() - after << " red=" << poor << " green=" << recovered
                   << std::endl;
-        check(poor && recovered && after > before && visual_ms.size() > after + 3, "weak link indication");
+        check(poor && recovered && after > resumed + 2 && visual_ms.size() > after + 3, "weak link indication");
     }
 
     template <class Pump> void run(Runtime& host, Runtime& remote, Pump pump) {

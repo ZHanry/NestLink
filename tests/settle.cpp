@@ -160,6 +160,33 @@ void low_estimate() {
     check(!p.limited(), "one large frame repairs the estimate");
 }
 
+void standard_tiers() {
+    const auto t = Clock::now();
+    for (int mbps : {8, 14}) {
+        FramePacing p;
+        p.mbps = mbps;
+        p.start(15, t);
+        p.slow(t, true);
+        p.slow(t + 1s, true);
+        p.slow(t + 2s, true);
+        Settle s;
+        s.refill(p.quality(), t);
+        s.changed(page(70), true, true, t);
+        check(!s.sharpen(t + 3s, false), "no duplicate opening key");
+        s.changed(page(140), false, true, t + 3s);
+        check(p.refines() && !p.detailed_key() && !s.sharpen(t + 3400ms, false, p.refine_after()),
+              "wait for scrolling to stop");
+        for (int i = 0; i < 16; ++i)
+            s.refined(2000, false, t + 3300ms);
+        s.refill(p.quality(), t + 5s);
+        check(s.repeat(t + 5s, false, false, p.refines(), p.refine_after()) == Settle::Repeat::detail,
+              "ordinary deltas do not block HD detail");
+        s.refined(mbps == 8 ? 180000 : 400000, true, t + 5s);
+        s.refill(p.quality(), t + 1h);
+        check(!s.sharpen(t + 1h, false), "one key per settled page");
+    }
+}
+
 void large_desktop() {
     Settle s;
     const auto t = Clock::now();
@@ -255,6 +282,7 @@ int main() {
         traffic();
         motion();
         geometry();
+        standard_tiers();
         large_desktop();
         recovery();
         low_estimate();
