@@ -387,7 +387,7 @@ void Window::share(HWND owner) {
         return;
     const bool queued =
         ticket == runtime.file_ticket() && runtime.sends_directly() &&
-        (runtime.files_only ? file_window.add_files({std::move(path)}) : open_files({std::move(path)}));
+        (runtime.files_only ? file_window.add_files({std::move(path)}, true) : open_files({std::move(path)}));
     if (!queued)
         notice(L"未能开始发送，请在文件窗口重试。", true);
 }
@@ -406,7 +406,7 @@ bool Window::open_files(std::vector<wstring> paths) {
                           wide(runtime.peer), runtime.file_hint(), paths.empty()))
         return false;
     file_window.incoming(runtime.incoming_file_label());
-    return paths.empty() || file_window.add_files(std::move(paths));
+    return paths.empty() || file_window.add_files(std::move(paths), true);
 }
 
 // Use the same range-checked, formatted diagnostics as the full report.

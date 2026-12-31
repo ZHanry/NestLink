@@ -18,6 +18,7 @@ struct FileJob {
 struct FileState {
     std::shared_ptr<const FileListing> panes[2];
     DWORD drives[2]{};
+    uint64_t navigation[2]{}; // The address request each pane actually answers.
     std::vector<FileJob> jobs;
     wstring notice;
     unsigned version{};
@@ -45,7 +46,7 @@ public:
     void receive(string packet);
     void manual_update(string id, FileStatus state, int percent = 0);
 
-    void browse(bool remote, wstring path = {}, wstring create = {});
+    void browse(bool remote, wstring path = {}, wstring create = {}, uint64_t navigation = 0);
     uint64_t enqueue(std::vector<FileJob> files);
     void cancel(string id = {}, string batch = {});
     void retry(string id);

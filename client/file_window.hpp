@@ -38,8 +38,13 @@ class FileWindow {
         std::vector<wstring> history;
         DWORD drives{};
         int checked{};
-        bool creating{};
+        bool creating{}, editing{};
+        uint64_t requested{};
         Box bounds;
+
+        bool ready() const {
+            return !creating && !editing && listing && !listing->loading && listing->error.empty();
+        }
     } panes[2];
 
     HWND window{}, queue{}, tip{};
@@ -48,6 +53,7 @@ class FileWindow {
     HFONT font{};
     HIMAGELIST icons{};
     bool changing{}, splitting{};
+    uint64_t navigation{};
     wstring incoming_status;
     std::shared_ptr<FileSession> session;
     FileState state;
@@ -73,6 +79,7 @@ class FileWindow {
     void refresh_table(int side);
     void refresh_queue();
     void address_text(int side);
+    void browse(int side, wstring path, wstring create = {});
     void navigate(int side, wstring path, bool history = true);
     void submit(int side);
     void enter_folder(int side, int index);
@@ -92,7 +99,7 @@ public:
 
     bool open(HWND parent, std::shared_ptr<FileSession> current, const wstring& local, const wstring& peer,
               wstring message, bool activate = true);
-    bool add_files(std::vector<wstring> paths);
+    bool add_files(std::vector<wstring> paths, bool shortcut = false);
     bool translate(MSG& msg);
     void close();
 };

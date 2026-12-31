@@ -383,14 +383,15 @@ void exchange() {
     write_file(p.a / L"照片.bin", large);
     write_file(p.a / "empty", "");
     write_file(p.b / "report.txt", "report");
-    p.viewer.browse(false);
-    p.viewer.browse(true, {}, L"接收");
+    p.viewer.browse(false, {}, {}, 1);
+    p.viewer.browse(true, {}, L"接收", 2);
     p.wait(
         [&] {
             return p.view.panes[0] && p.view.panes[1] && p.view.panes[0]->rows.size() == 2 &&
                    p.view.panes[1]->rows.size() == 2;
         },
         "initial folders and creation");
+    check(p.view.navigation[0] == 1 && p.view.navigation[1] == 2, "per-pane navigation");
     check(p.view.panes[1]->rows.front().folder && p.view.panes[1]->rows.front().name == L"接收",
           "folders first");
     p.viewer.pause(true);
@@ -400,7 +401,7 @@ void exchange() {
                       {{}, true, L"", p.a.wstring(), L"report.txt", {}, 6}});
     p.wait([&] { return p.view.paused && p.view.jobs.size() == 4; }, "pause queue");
     check(!fs::exists(p.b / "empty"), "pause started file");
-    p.viewer.browse(true, L"接收");
+    p.viewer.browse(true, L"接收", {}, 3);
     p.viewer.pause(false);
     p.wait([&] { return p.view.jobs.back().status == FileStatus::done; }, "two-way queue");
     check(read_file(p.b / L"接收" / L"照片.bin") == large &&
@@ -408,6 +409,9 @@ void exchange() {
               read_file(p.a / "report.txt") == "report",
           "binary round trip, collision, zero file");
     check(read_file(p.a / "report.txt:Zone.Identifier").find("ZoneId=3") != string::npos, "MOTW");
+    p.wait([&] { return !p.view.panes[1]->loading && p.view.panes[1]->rows.size() == 2 &&
+                      p.view.panes[1]->path == L"接收"; }, "remote refresh after upload");
+    check(p.view.navigation[0] == 1 && p.view.navigation[1] == 3, "refresh kept navigation");
     check(!p.leaked, "absolute folder appeared on wire");
     p.viewer.clear();
     p.wait([&] { return p.view.jobs.empty(); }, "clear completed");

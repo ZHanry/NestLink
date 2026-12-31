@@ -657,8 +657,10 @@ void FileSession::manual_update(string id, FileStatus status, int percent) {
     });
 }
 
-void FileSession::browse(bool remote, wstring path, wstring create) {
-    impl->post([p = impl.get(), remote, path = std::move(path), create = std::move(create)] {
+void FileSession::browse(bool remote, wstring path, wstring create, uint64_t navigation) {
+    impl->post([p = impl.get(), remote, path = std::move(path), create = std::move(create), navigation] {
+        // Internal refreshes keep this serial, including a failed mkdir.
+        p->state.navigation[remote] = navigation;
         p->browse(remote, path, create);
     });
 }

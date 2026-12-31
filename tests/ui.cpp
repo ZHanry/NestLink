@@ -74,6 +74,8 @@ struct ScreenTest {
         auto fixture = std::make_shared<FileSession>(
             false, "1122334411223344", L"", [](string_view) { return true; }, [] { return true; });
         check(f.open(app.window, fixture, L"Studio-PC", L"Office-PC", L"", false), "file window");
+        auto send = [&](bool shortcut = false) { return f.add_files({LR"(C:\Demo\Report.pdf)"}, shortcut); };
+        check(!send() && send(true), "only the opening shortcut can assume Downloads");
         auto local = std::make_shared<FileListing>();
         local->path = LR"(C:\Users\Demo\Downloads)";
         SYSTEMTIME time{2026, 12, 0, 29, 6, 30};
@@ -209,9 +211,53 @@ struct ScreenTest {
         remote->error = L"目录不可用";
         check(!f.add_files({LR"(C:\Demo\Report.pdf)"}) && f.warning == L"请先打开可用的接收目录",
               "destination error");
+        remote->error.clear();
+        ListView_SetCheckState(left, 1, TRUE);
+        auto can_upload = [&] { return IsWindowEnabled(GetDlgItem(f.window, FileWindow::upload)) != FALSE; };
+        auto& peer = f.panes[1];
+        check(send() && can_upload(), "listed folder accepts files");
+        f.navigate(1, LR"(D:\Drafts)");
+        auto drafts = peer.requested;
+        check(peer.listing->loading && !can_upload() && !send() && !send(true), "stale folder rejected");
+        f.transfer(0);
+        check(f.panes[0].checked == 1, "blocked Ctrl+Enter preserves source");
+        f.navigate(1, LR"(D:\Final)");
+        check(peer.requested != drafts && !send(true), "second navigation supersedes first");
+        auto publish = [&](uint64_t serial, const wchar_t* path, bool loading) {
+            auto next = std::make_shared<FileListing>();
+            next->path = path;
+            next->loading = loading;
+            f.state.navigation[1] = serial;
+            f.state.panes[1] = next;
+            f.update(true);
+        };
+        publish(0, L"D:\\", false);
+        publish(drafts, LR"(D:\Drafts)", false);
+        check(!send(true) && peer.listing->path == LR"(D:\Final)", "late folder cannot replace new address");
+        publish(peer.requested, LR"(D:\Final)", true);
+        check(!send() && !send(true), "pending listing refused");
+        publish(peer.requested, LR"(D:\Final)", false);
+        check(send() && !peer.editing, "current folder accepted");
+        f.command(FileWindow::remote_base + FileWindow::make_folder);
+        check(!send(), "unfinished folder name cannot target parent");
+        MSG escape{peer.path, WM_KEYDOWN, VK_ESCAPE};
+        check(f.translate(escape) && send(), "Escape restores the folder");
+        SendMessageW(f.window, WM_COMMAND,
+                     MAKEWPARAM(FileWindow::remote_base + FileWindow::address, CBN_SELENDOK),
+                     LPARAM(peer.path));
+        check(!send() && !send(true), "pending combo cannot use previous address");
+        SetWindowTextW(peer.path, LR"(D:\Pending)");
+        f.submit(1);
+        check(!send() && peer.listing->path == LR"(D:\Pending)", "pending typed address");
         f.close();
         check(!f.window && fixture->alive(), "closing files kept queue");
         fixture->stop();
+        auto manual = std::make_shared<FileSession>(
+            false, "", L"", [](string_view) { return true; }, [] { return true; });
+        check(f.open(app.window, manual, L"Studio-PC", L"Visitor", L"", false) && send(),
+              "manual offers still let the recipient choose");
+        f.close();
+        manual->stop();
     }
 
     void viewer_layout() {

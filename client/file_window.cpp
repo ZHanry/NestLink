@@ -448,10 +448,12 @@ void FileWindow::paint_button(const DRAWITEMSTRUCT& info) {
 
 void FileWindow::address_text(int side) {
     auto& pane = panes[side];
-    if (pane.creating)
+    if (pane.creating || pane.editing)
         return;
     auto path = pane.listing ? pane.listing->path : wstring{};
+    const bool was_changing = std::exchange(changing, true);
     title(pane.path, side ? remote_label(path) : path);
+    changing = was_changing;
 }
 
 void FileWindow::refresh_table(int side) {
@@ -533,10 +535,7 @@ void FileWindow::controls() {
         return;
     auto enable = [&](int id, bool on) { EnableWindow(GetDlgItem(window, id), on); };
     const bool automatic = session->automatic();
-    auto ready = [&](int side) {
-        auto& p = panes[side];
-        return p.listing && !p.listing->loading && p.listing->error.empty();
-    };
+    enable(choose, !automatic || panes[1].ready());
     for (int side : {0, 1}) {
         auto& p = panes[side];
         const auto base = side ? remote_base : local_base;
@@ -545,7 +544,7 @@ void FileWindow::controls() {
         enable(base + up, enabled && p.listing && !p.listing->path.empty() &&
                               !(drive_path(p.listing->path) && p.listing->path.size() == 3));
         enable(base + refresh, enabled);
-        enable(base + make_folder, enabled && ready(side));
+        enable(base + make_folder, enabled && p.ready());
         enable(base + address, enabled);
         enable(base + table, enabled);
         auto id = side ? download : upload;
@@ -555,7 +554,7 @@ void FileWindow::controls() {
                   incoming_status == L"待接收" ? L"待接收…" : L"接收中 " + incoming_status);
             continue;
         }
-        enable(id, p.checked && ready(side) && (!automatic || ready(!side)) && (!side || automatic));
+        enable(id, p.checked && p.ready() && (!automatic || panes[!side].ready()) && (!side || automatic));
         wstring count = p.checked ? L" (" + std::to_wstring(p.checked) + L")" : L"";
         title(GetDlgItem(window, id), side ? L"← 取回到本机" + count : L"发送到远端" + count + L" →");
     }
@@ -590,6 +589,10 @@ void FileWindow::update(bool force) {
         return;
     for (int side : {0, 1}) {
         auto& p = panes[side];
+        // The queue or a superseded directory may publish before the
+        // worker reaches the latest navigation. Leave the new address up.
+        if (p.requested != state.navigation[side])
+            continue;
         if (force || p.listing != state.panes[side]) {
             p.listing = state.panes[side];
             refresh_table(side);
@@ -597,6 +600,20 @@ void FileWindow::update(bool force) {
     }
     refresh_queue();
     controls();
+}
+
+void FileWindow::browse(int side, wstring path, wstring create) {
+    auto& p = panes[side];
+    p.creating = p.editing = false;
+    p.requested = ++navigation;
+    auto loading = std::make_shared<FileListing>();
+    loading->path = path;
+    loading->loading = true;
+    p.listing = std::move(loading);
+    // Retire the previous list immediately, including Ctrl+Enter and drops.
+    refresh_table(side);
+    controls();
+    session->browse(side != 0, std::move(path), std::move(create), p.requested);
 }
 
 void FileWindow::navigate(int side, wstring path, bool history) {
@@ -609,8 +626,7 @@ void FileWindow::navigate(int side, wstring path, bool history) {
             p.history.erase(p.history.begin());
         p.history.push_back(p.listing->path);
     }
-    p.creating = false;
-    session->browse(side != 0, std::move(path));
+    browse(side, std::move(path));
 }
 
 void FileWindow::submit(int side) {
@@ -624,8 +640,7 @@ void FileWindow::submit(int side) {
         }
         p.creating = false;
         warning.clear();
-        session->browse(side != 0, p.listing->path, value);
-        address_text(side);
+        browse(side, p.listing->path, value);
     } else {
         std::replace(value.begin(), value.end(), L'/', L'\\');
         if (value == L"下载")
@@ -654,7 +669,8 @@ void FileWindow::enter_folder(int side, int index) {
 void FileWindow::transfer(int side) {
     auto& p = panes[side];
     auto dest = panes[!side].listing;
-    if (!p.listing || !IsWindowEnabled(GetDlgItem(window, side ? download : upload)))
+    if (!p.ready() || (session->automatic() && !panes[!side].ready()) ||
+        !IsWindowEnabled(GetDlgItem(window, side ? download : upload)))
         return;
     std::vector<FileJob> batch;
     for (size_t i = 0; i < p.listing->rows.size(); ++i) {
@@ -679,11 +695,16 @@ void FileWindow::transfer(int side) {
     controls();
 }
 
-bool FileWindow::add_files(std::vector<wstring> paths) {
+bool FileWindow::add_files(std::vector<wstring> paths, bool shortcut) {
     if (!window || !session || !session->alive() || paths.empty() || paths.size() > task_limit)
         return false;
-    const auto destination = panes[1].listing;
-    if (destination && !destination->error.empty()) {
+    const auto& pane = panes[1];
+    const auto destination = pane.listing;
+    // The control-center shortcut explicitly targets Downloads on first
+    // open. A drop in the file manager always needs a confirmed folder.
+    const bool opening = shortcut && !pane.requested && !pane.creating && !pane.editing &&
+                         (!destination || (destination->loading && destination->path.empty()));
+    if (session->automatic() && !opening && !pane.ready()) {
         warning = L"请先打开可用的接收目录";
         InvalidateRect(window, nullptr, FALSE);
         return false;
@@ -790,6 +811,7 @@ void FileWindow::command(int id) {
                 break;
             case make_folder:
                 p.creating = true;
+                controls();
                 SetWindowTextW(p.path, L"新建文件夹");
                 SetFocus(p.path);
                 SendMessageW(p.path, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
@@ -818,8 +840,9 @@ bool FileWindow::translate(MSG& msg) {
                     return true;
                 }
                 if (code == VK_ESCAPE) {
-                    p.creating = false;
+                    p.creating = p.editing = false;
                     address_text(side);
+                    controls();
                     SetFocus(p.list);
                     InvalidateRect(window, nullptr, FALSE);
                     return true;
@@ -1091,10 +1114,15 @@ LRESULT FileWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND: {
             auto id = LOWORD(wp);
             if (id == local_base + address || id == remote_base + address) {
+                auto& p = panes[id >= remote_base];
                 if (HIWORD(wp) == CBN_SELENDOK) {
-                    auto& p = panes[id >= remote_base];
                     p.creating = false;
+                    p.editing = true;
+                    controls();
                     PostMessageW(window, WM_APP + 1, id, 0);
+                } else if (HIWORD(wp) == CBN_EDITCHANGE && !changing && !p.creating && !p.editing) {
+                    p.editing = true;
+                    controls();
                 }
             } else if (HIWORD(wp) == BN_CLICKED)
                 command(id);
