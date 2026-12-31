@@ -31,10 +31,20 @@ void Window::draw_remote(Box b) {
     canvas.circle(x + 80, mid_y + 24, 5, runtime.online() ? 0x19ad80 : 0xe3a74c);
     canvas.text({x + 100, mid_y - 30, w - 337, 22}, L"这台电脑", 12.5f, purple, true);
     auto device_name = machine_name();
+    string local_note;
+    bool can_edit = false;
     for (const auto& d : list(runtime.state, "devices"))
-        if (str(d, "id") == runtime.profile.id)
+        if (str(d, "id") == runtime.profile.id) {
             device_name = str(d, "name");
-    canvas.text({x + 100, mid_y - 4, w - 327, 36}, wide(device_name), 19, ink, true);
+            local_note = str(d, "note");
+            can_edit = runtime.online() && d.contains("note");
+        }
+    if (can_edit)
+        button({x + 182, mid_y - 34, 52, 28}, "note:" + runtime.profile.id, L"备注");
+    canvas.text({x + 100, mid_y - 5, w - 348, 34}, wide(local_note.empty() ? device_name : local_note),
+                19, ink, true);
+    if (!local_note.empty())
+        canvas.text({x + 100, mid_y + 24, w - 348, 21}, wide(device_name), 12, mid);
     float tx = x + w - 219;
     auto allow = runtime.profile.allow;
     canvas.rect({tx - 18, mid_y - 26, 1, 52}, 0xd2ceef);
@@ -91,7 +101,7 @@ void Window::draw_remote(Box b) {
                         : str(row, "desktop") == "offline"  ? L"等待用户登录"
                         : str(row, "desktop") == "secure"   ? L"等待本机确认"
                         : str(row, "desktop") == "display"  ? L"正在恢复显示"
-                        : locked && unlock                  ? L"已锁屏 · 可登录 Windows"
+                        : locked && unlock                  ? (w < 580 ? L"已锁屏 · 可登录" : L"已锁屏 · 可登录 Windows")
                         : locked && lock == "service"       ? L"锁屏服务准备中"
                         : locked && lock == "authorization" ? L"当前会话未授权"
                         : locked && lock == "system"        ? L"等待本机确认"
@@ -107,13 +117,21 @@ void Window::draw_remote(Box b) {
                             : !online ? muted
                             : !flag(row, "allow") || flag(row, "busy") || (locked && !unlock) ? amber
                                                                                               : green;
-        constexpr auto space = 252.f;
+        const auto note = str(row, "note");
+        const bool editable = runtime.online() && row.contains("note");
+        const auto space = editable ? 316.f : 252.f;
         card({x, y, w, 76}, 12);
         canvas.rect({x + 18, y + 17, 42, 42}, online ? 0xf0edff : backdrop, 11);
         canvas.icon(Icon::monitor, x + 28, y + 27, 22, online ? purple : muted);
-        canvas.text({x + 76, y + 13, w - space - 76, 24}, wide(str(row, "name")), 15, ink, true);
-        canvas.circle(x + 80, y + 51, 3.3f, state);
-        canvas.text({x + 91, y + 39, w - space - 91, 23}, label, 12.5f, state);
+        canvas.text({x + 76, y + (note.empty() ? 13 : 5), w - space - 76, 24},
+                    wide(note.empty() ? str(row, "name") : note), 15, ink, true);
+        if (!note.empty())
+            canvas.text({x + 76, y + 28, w - space - 76, 19}, wide(str(row, "name")), 12, muted);
+        float status_y = y + (note.empty() ? 39 : 46);
+        canvas.circle(x + 80, status_y + 12, 3.3f, state);
+        canvas.text({x + 91, status_y, w - space - 91, 23}, label, 12.5f, state);
+        if (editable)
+            button({b.right() - 306, y + 20, 56, 36}, "note:" + id, L"备注");
         const bool only = active && runtime.files_only;
         button({b.right() - (only ? 148.f : 242.f), y + 20, 86, 36}, "files:" + id,
                only ? L"返回文件" : L"文件传输", only ? Style::primary : Style::quiet, {},
@@ -451,7 +469,7 @@ void Window::draw_modal() {
               : modal == Modal::assist     ? AssistLayout::card_h
               : modal == Modal::history    ? 442.f
               : modal == Modal::publish    ? 462.f
-              : modal == Modal::create     ? 300.f
+              : modal == Modal::create || modal == Modal::device_note ? 300.f
               : modal == Modal::quality    ? (show_diagnostics ? 516.f : 358.f)
               : modal == Modal::connection ? (advanced_routes ? 510.f : 312.f + relay_block)
               : modal == Modal::settings   ? 488.f
@@ -578,6 +596,17 @@ void Window::draw_modal() {
             body = L"此账号的所有设备都将退出该网络，服务授权和地址也会清除。再次加入需要对方重新邀请。";
             accept = L"退出网络";
             break;
+        case Modal::device_note: {
+            title = L"设备备注";
+            const auto* row = selected_device();
+            canvas.text({x + 30, y + 62, w - 60, 24},
+                        row ? L"设备原名 · " + wide(str(*row, "name")) : L"设备已移除", 13, mid);
+            field(0, {x + 30, y + 125, w - 60, 42}, L"备注", L"例如  书房电脑");
+            canvas.text({x + 30, y + 175, w - 60, 22},
+                        L"同账号同步，最多 32 个字符。留空保存可清除备注。", 12, muted);
+            accept = L"保存";
+            break;
+        }
         case Modal::create:
             title = L"创建网络";
             canvas.text({x + 30, y + 62, w - 60, 24}, L"默认仅同账号互访。加入后可以按服务邀请其他账号。",

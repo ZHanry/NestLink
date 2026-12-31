@@ -65,6 +65,9 @@ async def enroll(password):
     async with t.link() as ws:
         state = await t.attach(ws, session)
         assert len(state["devices"]) == 1
+        assert state["devices"][0]["note"] == ""
+        await t.send(ws, "device_note", id=session["id"], note="客厅电脑")
+        assert (await t.get(ws, "state"))["devices"][0]["note"] == "客厅电脑"
         await t.send(ws, "create", name="Studio")
         assigned = await t.get(ws, "assigned")
         await t.send(ws, "publish", label="music", protocol="https", port=8080, public=True)
@@ -122,12 +125,13 @@ async def revoke_on_write_error(host, password, path, action):
 async def verify(session, device, assigned, route):
     async with t.link() as ws:
         state = await t.attach(ws, session)
+        assert state["devices"][0]["note"] == "客厅电脑"
         [site] = state["tunnels"]
         assert site["paused"] and not site["restricted"] and not site["active"]
         assert site["revision"] == route["revision"] and site["id"] == route["id"]
         await t.send(ws, "join", network=assigned["network"])
         assert (await t.get(ws, "assigned"))["ip"] == assigned["ip"]
-        code, body = t.request("/api/v1/login", {**device, "version": t.VERSION})
+        code, body = t.request("/api/v1/login", {**device, "version": t.VERSION, "name": "Renamed"})
         current = json.loads(body)
         assert current["version"] == t.VERSION
         assert code == 200 and current["id"] == session["id"] and current["token"] != session["token"]
@@ -141,6 +145,7 @@ async def verify(session, device, assigned, route):
         assert (await t.get(invalid, "error"))["code"] == "version"
     async with t.link() as fresh:
         state = await t.attach(fresh, {**current, "publicKey": device["publicKey"]})
+        assert state["devices"][0]["name"] == "Renamed" and state["devices"][0]["note"] == "客厅电脑"
         assert state["tunnels"][0]["paused"]
         await t.send(fresh, "join", network=assigned["network"])
         assert (await t.get(fresh, "assigned"))["ip"] == assigned["ip"]
@@ -150,7 +155,12 @@ async def verify(session, device, assigned, route):
 def test(binary, home):
     boundaries(binary, home)
     t.PORT = t.port()
-    with t.service(binary, home, t.PORT) as password:
+    def existing_v7(db_path):
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("DROP TABLE device_notes")
+            db.commit()
+
+    with t.service(binary, home, t.PORT, prepare=existing_v7) as password:
         data = asyncio.run(enroll(password))
         for action in ("permission", "resume"):
             asyncio.run(revoke_on_write_error(data[0], password, home / "app.db", action))

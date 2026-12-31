@@ -3,7 +3,8 @@ param(
     [string]$Build = "$PSScriptRoot\..\..\build\win",
     [string]$Output = "$PSScriptRoot\..\..\dist",
     [string]$Compiler,
-    [switch]$PackageOnly
+    [switch]$PackageOnly,
+    [string]$PrivateHevcBundle
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -13,6 +14,21 @@ if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
 $Build = [IO.Path]::GetFullPath($Build)
 $Output = [IO.Path]::GetFullPath($Output)
 $payload = "$Build\payload"
+$outputBase = "NestLink-$version-win-x64-setup"
+$extraDefines = @()
+if ($PrivateHevcBundle) {
+    # 仅供已获授权的个人电脑离线使用。常规构建和发布流程不附带微软扩展。
+    if ($env:GITHUB_ACTIONS -eq 'true') { throw '个人 HEVC 安装包不能用于自动发布。' }
+    $bundle = (Resolve-Path -LiteralPath $PrivateHevcBundle).Path
+    $expected = '06c76aa2ec4367b4b884d845d229be8dca631e22aa36312dfba1fbf596437ea4'
+    $signature = Get-AuthenticodeSignature -LiteralPath $bundle
+    if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ine $expected -or
+        $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike 'CN=Microsoft Corporation,*') {
+        throw '请提供签名与摘要匹配的微软 HEVC 设备厂商版 2.4.171.0。'
+    }
+    $outputBase = "NestLink-$version-notes-hevc-win-x64-setup"
+    $extraDefines = @("/DHevcBundle=$bundle", "/DHevcHash=$expected", "/DHevcProbe=$Build\client\Release\hevc_probe.exe")
+}
 New-Item -ItemType Directory -Force -Path "$payload\licenses",$Output | Out-Null
 
 function Get-NestLinkDependency([string]$Url,[string]$Destination,[string]$Expected) {
@@ -49,6 +65,7 @@ if (!$PackageOnly) {
     if (!$generator) { throw "This CMake does not support Visual Studio $major" }
     cmake -S $root -B $Build -G $generator -A x64
     cmake --build $Build --config Release --parallel 3
+    if ($PrivateHevcBundle) { cmake --build $Build --config Release --target hevc_probe }
     ctest --test-dir $Build -C Release --output-on-failure
 }
 $binary = "$Build\client\Release\NestLink.exe"
@@ -113,5 +130,5 @@ if (!$Compiler) {
     if ($setup.ExitCode) { throw "Compiler extraction failed: $($setup.ExitCode)" }
     $Compiler = "$Build\inno\ISCC.exe"
 }
-& $Compiler '/Qp' "/DVersion=$version" "/DFileVersion=$fileVersion" "/DPayload=$payload" "/DOutput=$Output" "$PSScriptRoot\NestLink.iss"
-Get-FileHash -LiteralPath "$Output\NestLink-$version-win-x64-setup.exe"
+& $Compiler '/Qp' "/DVersion=$version" "/DFileVersion=$fileVersion" "/DPayload=$payload" "/DOutput=$Output" "/DOutputBase=$outputBase" @extraDefines "$PSScriptRoot\NestLink.iss"
+Get-FileHash -LiteralPath "$Output\$outputBase.exe"

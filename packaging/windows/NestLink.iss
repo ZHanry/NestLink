@@ -24,7 +24,10 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19045
 OutputDir={#Output}
-OutputBaseFilename=NestLink-{#Version}-win-x64-setup
+#ifndef OutputBase
+  #define OutputBase "NestLink-" + Version + "-win-x64-setup"
+#endif
+OutputBaseFilename={#OutputBase}
 VersionInfoVersion={#FileVersion}
 UninstallDisplayIcon={app}\NestLink.exe
 SetupIconFile=..\..\brand\nestlink.ico
@@ -44,6 +47,10 @@ UsedUserAreasWarning=no
 [Languages]
 Name: "chinesesimp"; MessagesFile: "languages\ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+#ifdef HevcBundle
+  #include "hevc.iss"
+#endif
 
 [Files]
 Source: "{#Payload}\NestLink.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -142,6 +149,10 @@ begin
   if CurStep = ssPostInstall then
     if not ManageService('--install-display') then
       SuppressibleMsgBox(CustomMessage('DisplayError'), mbInformation, MB_OK, IDOK);
+#ifdef HevcBundle
+  if CurStep = ssPostInstall then
+    CompleteHevc;
+#endif
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

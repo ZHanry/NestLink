@@ -123,6 +123,10 @@ Store::Store(const string& path, bool initialize) {
         rows("CREATE TABLE IF NOT EXISTS stations("
              "code TEXT PRIMARY KEY CHECK(length(code)=9 AND code NOT GLOB '*[^0-9]*'),"
              "secret TEXT UNIQUE NOT NULL, created INTEGER NOT NULL)");
+        // 兼容已部署的 v7 数据库。旧版仍能读取原表，移除设备会同时清除备注。
+        rows("CREATE TABLE IF NOT EXISTS device_notes("
+             "device TEXT PRIMARY KEY NOT NULL REFERENCES devices(id) ON DELETE CASCADE,"
+             "note TEXT NOT NULL CHECK(length(note) BETWEEN 1 AND 32))");
     } catch (...) {
         sqlite3_close(db);
         throw;

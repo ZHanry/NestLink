@@ -228,6 +228,29 @@ def browser(ws):
         tab.get_by_role("button", name="登录", exact=True).click()
         tab.locator("#workspace").wait_for()
         tab.get_by_text("Studio-PC", exact=True).wait_for()
+        card = tab.locator(".device").filter(has_text="Studio-PC")
+        edit = card.get_by_role("button", name="备注", exact=True)
+        edit.click()
+        note = tab.get_by_role("textbox", name="设备备注")
+        note.fill("测" * 33)
+        note.press("Enter")
+        expect(tab.locator("#modal .error")).to_contain_text("32")
+        note.fill("  书房 <PC>  ")
+        tab.get_by_role("button", name="保存", exact=True).click()
+        expect(card.locator("b")).to_have_text("书房 <PC>")
+        assert not card.locator("pc").count()
+        for _ in range(16):
+            if any(d.get("note") == "书房 <PC>" for d in receive(ws, "state")["devices"]):
+                break
+        else:
+            raise AssertionError("web note not synchronized to desktop")
+        send(ws, "device_note", id=host_id, note="办公机")
+        expect(card.locator("b")).to_have_text("办公机")
+        edit.click()
+        expect(note).to_have_value("办公机")
+        note.fill("")
+        note.press("Enter")
+        expect(card.locator("b")).to_have_text("Studio-PC")
         for section in ["tunnels", "networks", "devices"]:
             tab.locator(f'button[data-page="{section}"]').click()
             if section=="tunnels":

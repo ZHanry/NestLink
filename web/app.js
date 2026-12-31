@@ -352,13 +352,21 @@ function render() {
         !d.locked ? "在线" : d.desktop === "offline" ? "等待用户登录" : d.desktop === "secure" ? "等待本机确认" : d.desktop === "display" ? "正在恢复显示" : d.lockState === "ready" ? "已锁屏 · 可登录 Windows" :
           d.lockState === "service" ? "锁屏服务准备中" : d.lockState === "system" ? "等待本机确认" :
           d.lockState === "authorization" ? "当前 Windows 会话未授权" : "已锁屏，等待本机解锁";
-      const { item, actions } = row(icon, d.name, status, online);
+      const { item, actions } = row(icon, d.note || d.name, status, online);
       item.classList.add("device");
+      if (d.note) item.querySelector(".detail b").after(element("small", d.name));
+      if (typeof d.note === "string") {
+        const edit = button("备注", () => editDeviceNote(d));
+        edit.disabled = !ready;
+        edit.title = "编辑设备备注 · " + d.name;
+        actions.append(edit);
+      }
       const files = button("文件传输", () => routed(() => ask(d, true)));
       files.disabled = !online || !d.allow || d.busy || d.locked;
       const start = button("连接", () => routed(() => ask(d)), "primary");
       start.disabled = !online || !d.allow || d.busy || (d.locked && (d.desktop !== "locked" || d.lockState !== "ready"));
-      actions.append(files, start, remove("移除设备", d.name + " 将退出登录，远控授权、分享配置和虚拟地址也会移除。", "revoke", { id: d.id }));
+      const caption = d.note ? d.note + "（" + d.name + "）" : d.name;
+      actions.append(files, start, remove("移除设备", caption + " 将退出登录，远控授权、分享配置和虚拟地址也会移除。", "revoke", { id: d.id }));
       result.append(item);
     } else if (page === "tunnels") {
       result.append(renderShare(d));
@@ -427,6 +435,34 @@ function remove(label, description, op, args) {
   control.disabled = !ready;
   return control;
 }
+function editDeviceNote(device) {
+  const form = element("form");
+  const label = element("label", "设备原名 · " + device.name);
+  const input = element("input");
+  input.autocomplete = "off";
+  input.placeholder = "例如：书房电脑";
+  input.setAttribute("aria-label", "设备备注");
+  input.value = device.note;
+  label.append(input);
+  const error = element("div", "", "error");
+  error.setAttribute("role", "alert");
+  form.append(label, element("small", "同账号同步，最多 32 个字符。留空保存可清除备注。"), error);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const note = input.value.trim();
+    const current = state.devices.find(d => d.id === device.id);
+    if (!current) error.textContent = "该设备已移除。";
+    else if (current.note !== device.note) error.textContent = "备注已在其他设备修改，请重新打开。";
+    else if ([...note].length > 32 || /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(note))
+      error.textContent = "请填写不超过 32 个字符的单行备注。";
+    else if (note === current.note || send("device_note", { id: device.id, note })) hideModal();
+    else error.textContent = "服务器连接已断开，请稍后重试。";
+  });
+  modal("设备备注", form, [button("取消", hideModal), button("保存", () => form.requestSubmit(), "primary")]);
+  input.focus();
+  input.select();
+}
+
 function settings() {
   const box = element("div");
   box.append(element("p", state.user + " · " + state.domain),
