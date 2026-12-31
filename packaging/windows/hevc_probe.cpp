@@ -55,7 +55,8 @@ int main(int argc, char** argv) {
         return 2;
     try {
         VideoDecoder decoder;
-        const VideoFrame frame{1, 0, 640, 360, true, false, false, {blue, sizeof(blue) - 1}};
+        const VideoFrame frame{.serial = 1, .width = 640, .height = 360, .coded_width = 640,
+                               .key = true, .data = {blue, sizeof(blue) - 1}};
         auto picture = decoder.decode(frame);
         if (picture.width != 640 || picture.height != 360 || picture.bgra.size() != 640 * 360 * 4)
             return 1;

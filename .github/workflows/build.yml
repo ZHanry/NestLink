@@ -27,6 +27,16 @@ jobs:
         if: ${{ !inputs.console_only }}
         shell: pwsh
         run: ./packaging/windows/build.ps1
+      - name: Compile the standalone HEVC probe and check the public payload
+        if: ${{ !inputs.console_only }}
+        shell: pwsh
+        run: |
+          cmake --build build/win --config Release --target hevc_probe
+          if ($LASTEXITCODE) { throw 'HEVC probe failed to build' }
+          if (Get-ChildItem -Path build/win/payload -Recurse -File |
+              Where-Object { $_.Name -match 'hevc_probe|[.](appx|msix)(bundle)?$' }) {
+            throw 'Private component in the public installer payload'
+          }
       - name: Build the isolated console test
         if: inputs.console_only
         shell: pwsh
