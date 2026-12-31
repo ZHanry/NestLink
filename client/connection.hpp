@@ -26,7 +26,7 @@ class Wire {
     std::unique_ptr<Impl> impl;
 
 public:
-    Wire(const Endpoint&, bool stream);
+    Wire(const Endpoint&, bool stream, bool assistance = false);
     ~Wire();
     Wire(const Wire&) = delete;
     Wire& operator=(const Wire&) = delete;
@@ -43,10 +43,13 @@ class Link {
     bool stopped{}, logout{}, ready{};
     Clock::time_point last = Clock::now();
     void writer(Wire&);
+    void run(const Endpoint&, const Json& opening, const std::function<void(Message)>&);
 
 public:
     void connect(const Endpoint&, const string& token, const std::function<void(Message)>& consume,
-                 const string& public_key);
+                 const string& public_key, const string& station = {});
+    void visit(const Endpoint&, const string& code, const string& public_key, const string& nonce,
+               bool password, const std::function<void(Message)>& consume);
     bool send(string data, bool binary, bool optional = false);
 
     bool tell(const Json& j) { return send(j.dump(), false, str(j, "op") == "path"); }

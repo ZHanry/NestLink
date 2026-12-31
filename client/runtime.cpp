@@ -12,8 +12,9 @@ void Runtime::init(HWND owner, std::shared_ptr<ClipboardPort> port, wstring down
         });
     window = owner;
     profile = Profile::load();
+    load_station();
     record(administrator ? L"启动 · 管理员模式" : L"启动 · 普通模式");
-    if (signed_in())
+    if (signed_in() || profile.anonymous)
         connect();
 }
 
@@ -65,7 +66,7 @@ void Runtime::persist() {
 }
 
 void Runtime::sign_in(string url, string user, string password) {
-    if (status != Status::signed_out)
+    if (status != Status::signed_out || visit || call != CallState::idle)
         return;
     auto ticket = ++generation;
     status = Status::signing_in;
@@ -95,6 +96,7 @@ void Runtime::sign_in(string url, string user, string password) {
                 return;
             }
             profile = std::move(next);
+            load_station();
             persist();
             notify({{"op", "signed_in"}});
             connect();
@@ -111,14 +113,20 @@ bool Runtime::cancel_login() {
 }
 
 void Runtime::connect() {
-    if (quitting || !signed_in())
+    if (quitting || (!signed_in() && !profile.anonymous))
         return;
+    if (profile.anonymous && !station_ready()) {
+        assist.link = guest::Link::failed;
+        assist.error = "save";
+        error("save");
+        return;
+    }
     auto session = std::make_shared<Link>();
     link = session;
     status = Status::connecting;
     auto ticket = ++generation;
     tasks.start([this, ticket, session, url = profile.address, token = profile.token,
-                 key = profile.identity.public_key] {
+                 key = profile.identity.public_key, service = profile.anonymous ? station.secret : string{}] {
         Com com;
         string fault = "disconnect";
         try {
@@ -147,7 +155,7 @@ void Runtime::connect() {
                         const auto weight = m.data.size();
                         check(post(
                                   [this, ticket, data = std::move(m.data)] {
-                                      if (generation != ticket || data.compare(1, sid_size, sid) != 0)
+                                      if (generation != ticket || visit || data.compare(1, sid_size, sid) != 0)
                                           return;
                                       if (auto channel = remote.load()) {
                                           channel->receive(string_view(data).substr(1 + sid_size));
@@ -170,7 +178,7 @@ void Runtime::connect() {
                                   "disconnect");
                     }
                 },
-                key);
+                key, service);
         } catch (const std::exception& e) {
             fault = e.what();
         }
@@ -196,8 +204,12 @@ void Runtime::disconnected(const string& code) {
     if (link)
         link->stop();
     link.reset();
-    disconnect_call();
-    assist_code.clear();
+    if (!visit)
+        disconnect_call();
+    if (profile.listening) {
+        assist.link = guest::Link::failed;
+        assist.error = code;
+    }
     stop_tunnels();
     stop_mesh();
     if (auto card = adapter.load()) {
@@ -304,7 +316,9 @@ void Runtime::release() {
     publication.reset();
     address.clear();
     state = nullptr;
-    assist_code.clear();
+    ++password_ticket;
+    assist = {};
+    station = {};
     status = Status::signed_out;
 }
 
@@ -327,6 +341,9 @@ void Runtime::shutdown() {
 }
 
 bool Runtime::tell(const Json& j) {
+    // No account operations ever go to the guest server.
+    if (visit && (str(j, "op") == "path" || str(j, "op") == "end") && str(j, "sid") == sid)
+        return visit->session->tell(j);
     return link && online() && link->tell(j);
 }
 
@@ -382,6 +399,7 @@ void Runtime::adapter_ready() {
                 device->feed(std::move(packet));
         },
         &tasks);
+    active->set_gateway(link);
     mesh.store(active);
     card->bind([active](string bytes) { active->send(std::move(bytes)); });
     tell({{"op", "ready"}, {"network", network}, {"ip", address}});

@@ -72,6 +72,11 @@ class Viewer {
     void control_center();
     HMENU make_menu() const;
     void menu_choice(int id);
+    static bool streaming(const string& stage) { return stage == "direct" || stage == "relay"; }
+    bool failed_path() const { return phase == "failed" || phase == "relay_failed"; }
+    bool weak{};
+    SignalHold weak_signal;
+    void draw_weak_badge(float width);
     bool media_available() const;
     bool curtain() const;
     WPARAM curtain_key{};
@@ -140,6 +145,7 @@ public:
     void show(Picture&& p);
     void configure(const DisplayList& list, const SessionSettings& state, bool temporary, bool waiting = false);
     void pointer(const Json& update);
+    void link(bool poor);
     void sync(bool operate, bool hidden, bool offline, const wstring& path, int selected, int count,
               const wstring& transfer, const string& state = {}, const string& phase = "direct",
               int target_fps = default_video_rate, int target_mbps = default_video_mbps,

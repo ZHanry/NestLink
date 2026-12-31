@@ -8,10 +8,12 @@
   <link rel="icon" href="/icon.svg">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/channel.js"></script>
+  <script defer src="/signal.js"></script>
   <script defer src="/app.js"></script>
   <script defer src="/remote.js"></script>
   <script defer src="/exchange.js"></script>
   <script defer src="/controls.js"></script>
+  <script defer src="/assist.js"></script>
 </head>
 <body>
   <main id="login">
@@ -28,15 +30,29 @@
         <h1>你的设备，就在身边</h1>
         <p>远程操作电脑、管理公网地址，查看专属网络。</p>
       </div>
-      <form id="credentials" class="panel">
-        <h2>登录控制台</h2>
-        <p id="origin"></p>
-        <label>账号<input name="user" required maxlength="32" autocomplete="username" placeholder="输入账号"></label>
-        <label>密码<input name="password" type="password" required maxlength="256" autocomplete="current-password" placeholder="输入密码"></label>
-        <div class="error" role="alert" id="login-error"></div>
-        <button class="primary wide">登录</button>
-        <small>首次使用请填写安装服务端时生成的管理员账号和密码。</small>
-      </form>
+      <div class="entry">
+        <div class="entry-tabs" role="tablist" aria-label="进入方式">
+          <button type="button" role="tab" id="tab-login" aria-controls="panel-login" aria-selected="true">登录</button>
+          <button type="button" role="tab" id="tab-assist" aria-controls="panel-assist" aria-selected="false" tabindex="-1">远程协助</button>
+        </div>
+        <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
+          <form id="credentials" class="panel">
+            <h2>登录控制台</h2>
+            <p id="origin"></p>
+            <label>账号<input name="user" required maxlength="32" autocomplete="username" placeholder="输入账号"></label>
+            <label>密码<input name="password" type="password" required maxlength="256" autocomplete="current-password" placeholder="输入密码"></label>
+            <div class="error" role="alert" id="login-error"></div>
+            <button class="primary wide">登录</button>
+            <small>首次使用请填写安装服务端时生成的管理员账号和密码。</small>
+          </form>
+        </div>
+        <div id="panel-assist" class="panel" role="tabpanel" aria-labelledby="tab-assist" hidden>
+          <h2>控制别人的电脑</h2>
+          <p>无需登录。填入对方的设备码，等待确认或使用控制密码。</p>
+          <div id="guest"></div>
+          <small>要让别人控制本机，请使用 Windows 客户端。</small>
+        </div>
+      </div>
     </div>
   </main>
   <main id="workspace" hidden>
@@ -58,6 +74,7 @@
       <div id="remote-actions" class="actions">
         <button id="failure-export" type="button" hidden>导出上次日志</button>
         <button data-action="history">访问记录</button>
+        <button id="route-button" data-action="route">连接方式</button>
         <button data-action="assist">临时协助</button>
       </div>
       <div id="content"></div>
@@ -92,7 +109,7 @@
         <option value="120">120 FPS</option>
         <option value="144">144 FPS</option>
       </select>
-      <button id="quality" aria-controls="quality-panel" aria-expanded="false">连接质量</button>
+      <button id="quality" data-signal="off" aria-controls="quality-panel" aria-expanded="false"><span class="signal" aria-hidden="true"><i></i><i></i><i></i></span>连接质量</button>
       <button id="transfer" disabled>传递</button>
       <button data-action="full">全屏</button><button data-action="end" class="danger">结束远控</button>
     </div>
@@ -136,6 +153,7 @@
       <footer id="display-note" role="status"></footer>
     </section>
     <div class="stage">
+      <div id="weak-badge" role="status"></div>
       <span id="cover" role="status" hidden></span>
       <canvas id="screen" width="1280" height="720" tabindex="0" aria-label="远程桌面"></canvas>
       <section id="quality-panel" aria-label="连接质量" hidden>
@@ -151,7 +169,8 @@
         <p>帧延时从采集算到画面回执。丢失率按最近 30 次心跳超时统计，抖动按往返时间变化估算。</p>
         </details>
         <div class="quality-actions">
-          <button id="quality-retry">重试直连</button>
+          <button id="quality-route" hidden>改用中转</button>
+          <button id="quality-retry">重新连接</button>
           <button id="quality-export">导出日志</button>
           <button id="quality-copy">复制脱敏诊断</button>
         </div>
@@ -173,7 +192,7 @@
       <p id="file-result" role="status"></p>
       <div class="actions">
         <button id="file-report" type="button" hidden>查看脱敏诊断</button>
-        <button id="file-retry" type="button" hidden>重试直连</button>
+        <button id="file-retry" type="button" hidden>重新连接</button>
         <button id="file-cancel" type="button" hidden>取消传递</button>
         <button id="file-accept" type="button" class="primary" hidden>接收</button>
         <button id="file-pick" type="button" class="primary" disabled>选择文件</button>

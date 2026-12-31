@@ -252,8 +252,9 @@ struct Wire::Impl {
     Internet socket;
     std::atomic<bool> closing{};
 
-    Impl(const Endpoint& ep, bool stream)
-        : upgrade(ep, L"GET", stream ? L"/api/v1/stream" : L"/api/v1/link") {
+    Impl(const Endpoint& ep, bool stream, bool assistance)
+        : upgrade(ep, L"GET", assistance ? L"/api/v1/assist"
+                            : stream ? L"/api/v1/stream" : L"/api/v1/link") {
         auto req = upgrade.request.value;
         http_check(WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) != FALSE);
         check(upgrade.send() == 101, "websocket");
@@ -265,8 +266,8 @@ struct Wire::Impl {
     }
 };
 
-Wire::Wire(const Endpoint& ep, bool stream)
-    : impl(std::make_unique<Impl>(ep, stream)) {}
+Wire::Wire(const Endpoint& ep, bool stream, bool assistance)
+    : impl(std::make_unique<Impl>(ep, stream, assistance)) {}
 
 Wire::~Wire() {
     close();
@@ -373,10 +374,23 @@ void Link::writer(Wire& wire) {
 }
 
 void Link::connect(const Endpoint& ep, const string& token, const std::function<void(Message)>& consume,
-                   const string& public_key) {
-    Wire wire(ep, false);
-    wire.send(
-        Json{{"op", "auth"}, {"version", version}, {"token", token}, {"publicKey", public_key}}.dump());
+                   const string& public_key, const string& station) {
+    if (!station.empty()) {
+        check(token.empty() && hex_id(station, 64), "identity");
+        run(ep, {{"op", "host"}, {"version", version}, {"station", station}, {"publicKey", public_key}}, consume);
+    } else
+        run(ep, {{"op", "auth"}, {"version", version}, {"token", token}, {"publicKey", public_key}}, consume);
+}
+
+void Link::visit(const Endpoint& ep, const string& code, const string& public_key, const string& nonce,
+                 bool password, const std::function<void(Message)>& consume) {
+    run(ep, {{"op", "guest"}, {"access", password ? "password" : "consent"}, {"version", version}, {"code", code}, {"publicKey", public_key},
+             {"nonce", nonce}, {"web", false}}, consume);
+}
+
+void Link::run(const Endpoint& ep, const Json& opening, const std::function<void(Message)>& consume) {
+    Wire wire(ep, false, str(opening, "op") != "auth");
+    wire.send(opening.dump());
     // Start the watchdog before receiving the welcome message. A lost route
     // after the HTTP upgrade must not hold the client in "connecting".
     std::jthread sender([&] { writer(wire); });

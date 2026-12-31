@@ -135,7 +135,8 @@ awaitable<void> Server::accept(Stream client) {
         co_await reply(client, http::status::ok, info);
         co_return;
     }
-    if ((path == "/api/v1/link" || path == "/api/v1/stream") && ws::is_upgrade(req)) {
+    if ((path == "/api/v1/link" || path == "/api/v1/stream" || path == "/api/v1/assist") &&
+        ws::is_upgrade(req)) {
         if (buffer.size() || !parser.is_done())
             co_return;
         Socket link(std::move(client));
@@ -145,6 +146,8 @@ awaitable<void> Server::accept(Stream client) {
         co_await link.async_accept(req, use_awaitable);
         if (path == "/api/v1/link")
             control(std::move(link));
+        else if (path == "/api/v1/assist")
+            control(std::move(link), string(req["X-NestLink-IP"]));
         else
             co_await bridge(std::move(link));
         co_return;

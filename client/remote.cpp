@@ -152,7 +152,7 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
                                 video->spare = std::move(*picture);
                             }
                             if (auto channel = remote.load())
-                                channel->tell({{"kind", "seen"}, {"frame", serial}}, direct_round);
+                                channel->tell({{"kind", "seen"}, {"frame", serial}}, path_round);
                         }
                     },
                     sizeof(std::weak_ptr<Picture>)))
@@ -177,8 +177,8 @@ void Runtime::play_video(const std::shared_ptr<Playback>& video, uint64_t epoch)
 
 void Runtime::send_hello() {
     auto channel = remote.load();
-    if (!verified || call != CallState::viewing || !channel || !direct_round ||
-        channel->active_round() != direct_round)
+    if (!verified || call != CallState::viewing || !channel || !path_round ||
+        channel->active_round() != path_round)
         return;
     Json request{{"kind", "hello"}, {"filesOnly", files_only}};
     if (!files_only)
@@ -186,8 +186,8 @@ void Runtime::send_hello() {
                         {"fps", preferred_fps},
                         {"mbps", preferred_mbps},
                         {"peerIp", channel->selected_ips().second}});
-    if (!channel->tell(request, direct_round)) {
-        channel->interrupt(direct_round);
+    if (!channel->tell(request, path_round)) {
+        channel->interrupt(path_round);
         return;
     }
     // A direct message can precede the peer's UI notification of a new path.
@@ -234,7 +234,7 @@ void Runtime::pause_media() {
         host->stop();
     host.reset();
     control.reset();
-    direct_round = 0;
+    path_round = 0;
     saw_frame = false;
     hello_retry = {};
     hello_count = 0;
@@ -260,6 +260,9 @@ void Runtime::clear_call() {
         record(L"会话结束");
     }
     stop_media();
+    reset_admission();
+    if (auto guest = std::exchange(visit, {}))
+        guest->session->stop();
     curtain.reset();
     direct_session.reset();
     auto previous = std::exchange(call, CallState::idle);
@@ -281,7 +284,7 @@ void Runtime::clear_call() {
 void Runtime::disconnect_call() {
     if (call == CallState::recovering)
         return;
-    if (files_only || (call != CallState::hosting && call != CallState::viewing) || !verified) {
+    if (visit || profile.anonymous || admission.password || files_only || (call != CallState::hosting && call != CallState::viewing) || !verified) {
         clear_call();
         return;
     }
@@ -382,9 +385,12 @@ void Runtime::tick_call() {
         else if (!channel || !transfer->retry(now, [&](string data) { return channel->send(data); }))
             finish_transfer("failed", true);
     }
-    if (!assist_code.empty() && Clock::now() >= assist_deadline) {
-        assist_code.clear();
-        notify({{"op", "assist"}});
+    if (as_host && admission.password && !station.active(std::time(nullptr))) {
+        if (call == CallState::proving)
+            deny_password();
+        else
+            end();
+        return;
     }
     if (online()) {
         if (local_desktop != desktop_status() || (permit && !permit->alive()) ||
@@ -473,7 +479,7 @@ void Runtime::tick_call() {
         if (verified && channel->phase() != last_phase) {
             last_phase = channel->phase();
             record_path();
-            if (last_phase == "direct" || last_phase == "failed" || last_phase == "retry" ||
+            if (last_phase == "direct" || last_phase == "relay" || last_phase == "failed" || last_phase == "retry" ||
                 last_phase == "disabled") {
                 auto info = channel->diagnostics();
                 int generated = 0, received = 0, added = 0;
@@ -521,11 +527,11 @@ void Runtime::tick_call() {
                       {"open", open}});
             }
         }
-        const int round = channel->direct() ? channel->active_round() : 0;
-        if (direct_round != round) {
+        const int round = channel->connected() ? channel->active_round() : 0;
+        if (path_round != round) {
             // Retire the previous media workers and grants even if a fast
             // replacement happened between two UI ticks.
-            if (direct_round) {
+            if (path_round) {
                 // The standalone window and its queue belong to the original
                 // file grant. Never leave an invisible call after losing it.
                 if (files_only && file_ready) {
@@ -537,10 +543,10 @@ void Runtime::tick_call() {
                     finish_transfer("cancel");
                 pause_media();
             }
-            direct_round = round;
-            if (direct_round && !as_host && files_only) {
+            path_round = round;
+            if (path_round && !as_host && files_only) {
                 send_hello();
-            } else if (direct_round && !as_host) {
+            } else if (path_round && !as_host) {
                 // The viewer has verified its own nominated pair. Only now
                 // request a fresh input grant and an independent first frame.
                 auto video = std::make_shared<Playback>();
@@ -551,12 +557,15 @@ void Runtime::tick_call() {
         }
         // The viewer owns initial failure UI (including browser retry).
         // A host ending first would replace that error with a generic close.
-        if (files_only && !as_host && (last_phase == "failed" || last_phase == "disabled")) {
+        if (files_only && !as_host &&
+            (last_phase == "failed" || last_phase == "disabled" || last_phase == "relay_failed" ||
+             last_phase == "relay_off")) {
+            const auto error_code = last_phase.starts_with("relay") ? last_phase : "direct";
             end();
-            error("direct");
+            error(error_code);
             return;
         }
-        if (!as_host && direct_round && hello_count && now >= hello_retry) {
+        if (!as_host && path_round && hello_count && now >= hello_retry) {
             if (hello_count >= 4) {
                 end();
                 error("timeout");
@@ -571,7 +580,6 @@ void Runtime::allow(bool enabled) {
     profile.allow = enabled;
     const bool saved = profile.save();
     if (!enabled) {
-        assist_code.clear();
         if (hosting()) {
             stop_settings(true);
             end();
@@ -579,6 +587,8 @@ void Runtime::allow(bool enabled) {
     }
     refresh_console();
     announce();
+    if (enabled && profile.listening && !profile.anonymous)
+        guest_listen(true, {});
     if (!saved)
         error("save_access");
 }
@@ -586,8 +596,13 @@ void Runtime::allow(bool enabled) {
 void Runtime::ask(const string& id, const string& code, bool only) {
     if (call != CallState::idle || (only && !code.empty()))
         return;
+    if ((admission.mode.empty() ? profile.route : admission.mode) == "relay" && !ice.relay_allowed) {
+        error("relay_off");
+        return;
+    }
     local_nonce = utf8(random_name());
-    if (tell({{"op", "ask"}, {"id", id}, {"code", code}, {"filesOnly", only}, {"nonce", local_nonce}})) {
+    if (tell({{"op", "ask"}, {"id", id}, {"code", code}, {"filesOnly", only}, {"nonce", local_nonce},
+              {"access", admission.password ? "password" : code.empty() ? "" : "consent"}})) {
         files_only = only;
         record(only ? L"发起文件传输" : code.empty() ? L"发起远控" : L"发起临时协助");
         call = CallState::requesting;
@@ -599,9 +614,9 @@ void Runtime::ask(const string& id, const string& code, bool only) {
 }
 
 string Runtime::fingerprint() const {
-    if (peer_key.empty() || profile.identity.public_key.empty())
+    const auto& mine = visit ? visit->identity.public_key : profile.identity.public_key;
+    if (peer_key.empty() || mine.empty())
         return {};
-    auto& mine = profile.identity.public_key;
     auto fp = sha256(std::min(mine, peer_key) + std::max(mine, peer_key) + sid);
     return fp.substr(0, 4) + " " + fp.substr(4, 4) + " " + fp.substr(8, 4);
 }
@@ -640,8 +655,8 @@ void Runtime::permission(bool enabled) {
     // and remains available while reconnecting or waiting for the desktop.
     if (enabled) {
         const auto channel = remote.load();
-        if (call != CallState::hosting || !verified || !host || !channel || !channel->direct() ||
-            !direct_round || channel->active_round() != direct_round || blocked())
+        if (call != CallState::hosting || !verified || !host || !channel || !channel->connected() ||
+            !path_round || channel->active_round() != path_round || blocked())
             return;
     }
     control.reset();
@@ -665,7 +680,7 @@ void Runtime::rights() {
         console->stop();
     console.reset();
     auto channel = remote.load();
-    if (!channel || !verified || !as_host || !host || !channel->direct())
+    if (!channel || !verified || !as_host || !host || !channel->connected())
         return;
     if (local_desktop == "locked" && console_retry == Clock::time_point{} &&
         can_open_console(same_account(), temporary, controlling, console_ready(), local_station()))
@@ -675,7 +690,7 @@ void Runtime::rights() {
 
 void Runtime::publish_rights(bool login) {
     auto channel = remote.load();
-    if (!channel || !verified || !as_host || !host || !channel->direct())
+    if (!channel || !verified || !as_host || !host || !channel->connected())
         return;
     if (login)
         curtain.arrived();
@@ -703,8 +718,8 @@ void Runtime::publish_rights(bool login) {
                         {"desktop", login ? "console" : local_desktop},
                         {"lockState", temporary || !controlling ? "" : reason},
                         {"first", first}},
-                       direct_round)) {
-        channel->interrupt(direct_round);
+                       path_round)) {
+        channel->interrupt(path_round);
         return;
     }
     host->announced();
@@ -724,11 +739,11 @@ void Runtime::publish_rights(bool login) {
 // authorize input, capture, clipboard, file transfers or another session.
 uint64_t Runtime::curtain_scope() const {
     if (!console || console->stage != ConsoleStage::probing || !host || !as_host ||
-        call != CallState::hosting || !verified || !direct_round || local_desktop != "locked" ||
+        call != CallState::hosting || !verified || !path_round || local_desktop != "locked" ||
         !input_grant.empty() || choosing || !online())
         return 0;
     const auto channel = remote.load();
-    return channel && channel->direct() && channel->active_round() == direct_round &&
+    return channel && channel->connected() && channel->active_round() == path_round &&
                    can_open_console(same_account(), temporary, controlling, console_ready(),
                                     local_station())
                ? rights_serial
@@ -748,25 +763,25 @@ void Runtime::tick_curtain() {
         return;
     }
     auto channel = remote.load();
-    if (channel && !channel->tell({{"kind", "curtain"}, {"ticket", *change}}, direct_round))
-        channel->interrupt(direct_round);
+    if (channel && !channel->tell({{"kind", "curtain"}, {"ticket", *change}}, path_round))
+        channel->interrupt(path_round);
 }
 
 void Runtime::show_login() {
     auto channel = remote.load();
-    if (curtain_ticket.empty() || !channel || !verified || !direct_round || !channel->direct() ||
+    if (curtain_ticket.empty() || !channel || !verified || !path_round || !channel->connected() ||
         call != CallState::viewing || !controlling || !locked || desktop != "locked" ||
         lock_reason != "curtain" || !input_grant.empty() || !same_account())
         return;
     const auto ticket = std::exchange(curtain_ticket, {});
     lock_reason = "waiting";
-    if (!channel->tell({{"kind", "showLogin"}, {"ticket", ticket}}, direct_round))
-        channel->interrupt(direct_round);
+    if (!channel->tell({{"kind", "showLogin"}, {"ticket", ticket}}, path_round))
+        channel->interrupt(path_round);
     notify({{"op", "rights"}});
 }
 
 void Runtime::send_input(Json command) {
-    if (call == CallState::viewing && verified && direct_round && controlling && !locked &&
+    if (call == CallState::viewing && verified && path_round && controlling && !locked &&
         !input_grant.empty() && input_sequence < INT_MAX && input_event(command)) {
         command["screen"] = screen;
         command["revision"] = displays.revision;
@@ -774,23 +789,23 @@ void Runtime::send_input(Json command) {
         command["grant"] = input_grant;
         command["sequence"] = ++input_sequence;
         if (auto channel = remote.load())
-            channel->tell(command, direct_round);
+            channel->tell(command, path_round);
     }
 }
 
 void Runtime::select_screen(int index) {
-    if (!files_only && call == CallState::viewing && verified && direct_round && !locked &&
+    if (!files_only && call == CallState::viewing && verified && path_round && !locked &&
         desktop != "console" && index >= 0 && index < screen_count)
         if (auto channel = remote.load())
             channel->tell({{"kind", "select"}, {"screen", index}, {"revision", displays.revision}},
-                          direct_round);
+                          path_round);
 }
 
 void Runtime::set_video(int fps, int mbps) {
     if (files_only || !video_rate(fps) || !video_bitrate(mbps) || call != CallState::viewing || !verified ||
-        !direct_round || locked || !desktop.empty())
+        !path_round || locked || !desktop.empty())
         return;
-    if (auto channel = remote.load(); channel && channel->direct() &&
+    if (auto channel = remote.load(); channel && channel->connected() &&
                                       channel->tell({{"kind", "video"}, {"fps", fps}, {"mbps", mbps}})) {
         preferred_fps = fps;
         preferred_mbps = mbps;
@@ -800,11 +815,14 @@ void Runtime::set_video(int fps, int mbps) {
 
 void Runtime::remote_event(const Json& j) {
     auto op = str(j, "op"), id = str(j, "sid");
+    if (op == "challenge" || op == "prove") {
+        if (id == sid && admission.password)
+            verify_admission(j);
+        return;
+    }
     if (op == "assist") {
-        auto code = str(j, "code");
-        assist_code = hex_id(code, 12) ? code : "";
-        assist_deadline = Clock::now() + 300s;
-        notify(j);
+        assist_info(j);
+        notify({{"op", "assist"}});
         return;
     }
     if (!hex_id(id))
@@ -813,7 +831,9 @@ void Runtime::remote_event(const Json& j) {
         bool invitation = op == "invite";
         auto device = str(j, "id"), key = str(j, "publicKey"), user = str(j, "user");
         bool temp = flag(j, "temporary"), only = flag(j, "filesOnly");
-        if ((invitation && (!profile.allow || call != CallState::idle)) || (only && temp) ||
+        if ((invitation && (!profile.allow || call != CallState::idle || (profile.anonymous && !temp) ||
+                            (temp && (!profile.listening || assist.link != guest::Link::online)))) ||
+            (only && temp) ||
             (!invitation && only != files_only) ||
             (!invitation &&
              (call != CallState::requesting || temporary != temp || (!temp && device != peer_id))) ||
@@ -833,6 +853,15 @@ void Runtime::remote_event(const Json& j) {
         sid = id;
         call = invitation ? CallState::invited : CallState::waiting;
         call_timeout = Clock::now() + (invitation ? 32s : 38s);
+        if (temp && invitation && str(j, "access") == "password") {
+            host_challenge(j);
+            return;
+        }
+        if (temp && str(j, "access") != (admission.password ? "password" : "consent")) {
+            end();
+            error("identity");
+            return;
+        }
         if (invitation) {
             // The hub authenticated this account and bound the public key at login.
             // Never auto-accept an assistance code, even from the same account.
@@ -847,6 +876,10 @@ void Runtime::remote_event(const Json& j) {
         }
         notify(j);
     } else if (op == "suspended") {
+        if (admission.password || profile.anonymous || visit) {
+            end();
+            return;
+        }
         if (id != sid ||
             (call != CallState::hosting && call != CallState::viewing && call != CallState::recovering)) {
             tell({{"op", "end"}, {"sid", id}});
@@ -890,25 +923,44 @@ void Runtime::start_call(const Json& j) {
             temporary == flag(j, "temporary") && hex_id(first, 32) && hex_id(second, 32) &&
             local_nonce == (as_host ? second : first),
         "identity");
+    if (admission.password) {
+        const auto& e = admission.proof;
+        check(temporary && call != CallState::recovering && flag(j, "control") && e.sid == sid &&
+                  e.viewer_nonce == first && e.host_nonce == second, "identity");
+        if (as_host)
+            check(controlling && !blocked() && profile.listening && station.active(std::time(nullptr)) &&
+                      station.salt == e.salt && desktop_status().empty(), "identity");
+        else
+            check(verify_proof(visit ? visit->identity : profile.identity, e, admission.key, false,
+                               str(j, "hostProof")), "identity");
+        wipe_string(admission.key);
+    }
     stop_media();
     auto epoch = media_epoch.load();
     const auto context = (files_only ? "call/files/" : "call/") + sid + "/" + first + "/" + second;
+    const auto& identity = visit ? visit->identity : profile.identity;
+    const auto& local_id = visit ? visit->id : profile.id;
+    const auto session = visit ? visit->session : link;
+    auto options = call_options();
     auto channel = std::make_shared<Channel>(
-        profile.identity, peer_key, context, profile.id, peer_id,
-        [session = link, prefix = "R" + sid](string packet) {
+        identity, peer_key, context, local_id, peer_id,
+        [session, prefix = "R" + sid](string packet) {
             return session->send(prefix + packet, true);
         },
         [this, epoch](string payload) { remote_data(epoch, std::move(payload)); },
-        [session = link, prefix = "R" + sid](string packet) {
+        [session, prefix = "R" + sid](string packet) {
             return session->send(prefix + packet, true, true);
         });
+    channel->set_relay([session, id = sid](const string& tag) {
+        return session->tell({{"op", "relay"}, {"sid", id}, {"tag", tag}});
+    });
     // Only an admitted call reaches here. Temporary invitations must have
     // passed answer() and the identity checks above, even for the same user.
     if ((same_account() || temporary) && !web_peer && profile.paired_udp && ice.policy != "system") {
         if (!direct_session)
             direct_session = std::make_shared<paired_udp::DirectSession>();
-        channel->paired_retry(paired_udp::make_retry(tasks, direct_session, profile.identity, peer_key,
-                                                     context, profile.id, peer_id));
+        channel->paired_retry(paired_udp::make_retry(tasks, direct_session, identity, peer_key,
+                                                     context, local_id, peer_id));
     }
     record(wstring(as_host ? L"被控端" : L"控制端") +
            (files_only  ? L" · 文件传输"
@@ -922,7 +974,7 @@ void Runtime::start_call(const Json& j) {
     proof_deadline = Clock::now() + 12s;
     remote.store(channel);
     call = as_host ? CallState::hosting : CallState::viewing;
-    channel->begin(as_host, ice);
+    channel->begin(as_host, options);
     if (wake)
         wake();
 }
@@ -935,7 +987,7 @@ void Runtime::remote_data(uint64_t epoch, string data) {
         auto size = data.size();
         post(
             [this, epoch, path, data = std::move(data)]() mutable {
-                if (epoch == media_epoch && path == path_epoch && verified && direct_round)
+                if (epoch == media_epoch && path == path_epoch && verified && path_round)
                     file_packet(std::move(data));
             },
             size);
@@ -945,7 +997,7 @@ void Runtime::remote_data(uint64_t epoch, string data) {
         auto size = data.size();
         post(
             [this, epoch, path, data = std::move(data)]() mutable {
-                if (epoch == media_epoch && path == path_epoch && verified && direct_round && controlling &&
+                if (epoch == media_epoch && path == path_epoch && verified && path_round && controlling &&
                     !locked && !blocked() && desktop.empty() && sync && clip_grant == input_grant)
                     sync->receive(std::move(data));
             },
@@ -956,7 +1008,7 @@ void Runtime::remote_data(uint64_t epoch, string data) {
         auto size = data.size();
         post(
             [this, epoch, path, data = std::move(data)] {
-                if (epoch == media_epoch && path == path_epoch && direct_round && verified)
+                if (epoch == media_epoch && path == path_epoch && path_round && verified)
                     exchange_data(data);
             },
             size);
@@ -970,7 +1022,7 @@ void Runtime::remote_data(uint64_t epoch, string data) {
         if (!j.empty())
             post(
                 [this, epoch, path, j = std::move(j)] {
-                    if (epoch == media_epoch && path == path_epoch && direct_round && verified)
+                    if (epoch == media_epoch && path == path_epoch && path_round && verified)
                         remote_command(j);
                 },
                 data.size());
@@ -978,15 +1030,15 @@ void Runtime::remote_data(uint64_t epoch, string data) {
 }
 
 void Runtime::begin_host(const Json& hello) {
-    if (!profile.allow || !as_host || !verified || host || !direct_round || call != CallState::hosting)
+    if (!profile.allow || !as_host || !verified || host || !path_round || call != CallState::hosting)
         return;
     auto channel = remote.load();
-    if (!channel || !channel->direct() || channel->active_round() != direct_round)
+    if (!channel || !channel->connected() || channel->active_round() != path_round)
         return;
     local_desktop = desktop_status();
     driver_present.reset();
     record(L"已收到画面请求");
-    host = std::make_shared<Host>(sid, direct_round, flag(hello, "pointerShapes"));
+    host = std::make_shared<Host>(sid, path_round, flag(hello, "pointerShapes"));
     observed_ip = display_ip(str(hello, "peerIp"));
     host->request_video(number(hello, "fps"), number(hello, "mbps"));
     rights();
@@ -1082,7 +1134,7 @@ void Runtime::remote_command(const Json& j) {
         // particular a static desktop may not produce a second frame.
         if ((was_locked || changed_desktop) && !locked && first <= last_frame)
             if (auto channel = remote.load())
-                channel->tell({{"kind", "keyframe"}}, direct_round);
+                channel->tell({{"kind", "keyframe"}}, path_round);
         file_ready = !locked && desktop.empty();
         peer_folders = file_ready && same_account() && controlling && !web_peer && hex_id(input_grant) &&
                        flag(j, "folders");

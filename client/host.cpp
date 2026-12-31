@@ -94,13 +94,16 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             Clock::time_point captured, transmitted;
             size_t bytes;
             CaptureMethod method;
-            bool burst;
+            bool clean;
             Clock::time_point progress{};
             bool arrived{};
+            Clock::time_point arrived_at{};
         };
 
         std::deque<Flight> pending;
         FramePacing pacing;
+        LinkHealth health;
+        channel->link_weak(false, round);
         Settle settle;
         auto last_method = CaptureMethod::gdi;
         pacing.start(channel->transport_rtt(), Clock::now());
@@ -155,7 +158,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
         };
         for (;;) {
             auto start = Clock::now();
-            if (!channel->direct() || channel->active_round() != round)
+            if (!channel->connected() || channel->active_round() != round)
                 return;
             bool key = false, local_pointer = false;
             {
@@ -194,44 +197,54 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     previous_screen = -1;
                     key = true;
                 }
+                size_t group{};
+                Clock::time_point group_sent{};
+                bool clean = acknowledged > 1, viewer_bound = false;
                 while (!pending.empty() && pending.front().serial <= acknowledged) {
-                    if (pending.front().serial == acknowledged) {
-                        auto last_delay = int(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                  received_at - pending.front().captured)
-                                                  .count());
-                        channel->frame_time(last_delay, pending.front().method);
-                        if (!key && !pending.front().burst && acknowledged > 1) {
-                            const auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                received_at - pending.front().transmitted);
-                            pacing.observe(channel->transport_rtt(), int(delay.count()), start);
-                        }
+                    const auto& item = pending.front();
+                    if (!group)
+                        group_sent = item.transmitted;
+                    group += item.bytes;
+                    clean = clean && item.clean;
+                    // The transport delivered it long before the viewer finished.
+                    viewer_bound = viewer_bound ||
+                                   (item.arrived && received_at - item.arrived_at >= 100ms);
+                    if (item.serial == acknowledged) {
+                        channel->frame_time(int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                    received_at - item.captured).count()),
+                                            item.method);
+                        if (clean)
+                            pacing.observe(channel->transport_rtt(), group_sent, received_at, group,
+                                           viewer_bound);
+                        else
+                            pacing.passed(received_at);
                     }
                     pending.pop_front();
                 }
-                if (!pending.empty()) {
-                    const auto age = start - pending.front().transmitted;
-                    // Keyframes and one-off detail predictions can be much
-                    // larger than steady motion. Do not treat their own wire
-                    // time as sustained congestion. ACK timeouts still apply.
-                    if (acknowledged && !pending.front().burst &&
-                        age > std::chrono::milliseconds(pacing.baseline * 2 + 200))
-                        pacing.slow(start);
-                    // A completely missed first IDR leaves no decoder error
-                    // and no further frames on a still desktop. Repeat it once.
-                    // Allow for fragmentation and retransmission when the
-                    // first IDR alone fills the window on a long path.
-                    const auto first_wait =
-                        pacing.baseline > 55 && pending.front().bytes >= pacing.byte_window() ? 1600ms : 1000ms;
+                bool trouble = pacing.baseline >= 400;
+                if (pending.empty())
+                    pacing.drained(start);
+                else {
                     auto& first = pending.front();
+                    const auto age = start - first.transmitted;
                     channel->delivery_progress(first.transmitted, first.progress, first.arrived);
+                    if (first.arrived && first.arrived_at == Clock::time_point{})
+                        first.arrived_at = start;
+                    const auto ahead = carried_bytes + first.bytes;
+                    if (acknowledged) {
+                        trouble = trouble || (!first.arrived && pacing.stalled(first.transmitted, start));
+                        if (pacing.overdue(first.transmitted, ahead, start))
+                            pacing.slow(start, !first.arrived);
+                    }
+                    // Full-quality pictures need longer on a slow link. Don't
+                    // answer their own wire time with yet another keyframe.
+                    const auto wire = pacing.wire(ahead);
+                    const auto first_wait = (pacing.baseline > 55 ? 1600ms : 1000ms) + wire;
                     const auto silence = start - first.progress;
                     if (serial == 1 && silence >= first_wait &&
                         age >= 2 * std::chrono::milliseconds(channel->transport_rtt()))
                         key = true;
-                    // The ordered channel may still be healthy while a viewer
-                    // is slow to decode or present. Try one fresh IDR before
-                    // renegotiating. Do not invalidate an older frame in flight.
-                    if (silence > 5s) {
+                    if (silence > std::min<Clock::duration>(5s + 2 * wire, 20s)) {
                         if (retried_ack == acknowledged) {
                             lock.unlock();
                             channel->interrupt(round);
@@ -241,6 +254,7 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                         key = true;
                     }
                 }
+                channel->link_weak(health.note(trouble, start), round);
                 if (acknowledged >= carried_until)
                     carried_bytes = 0;
                 if (key) {
@@ -420,23 +434,19 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
             // A single IDR is often too coarse for desktop text. Only repeat
             // the most recent validated pixels in an idle, healthy pipeline.
             // Real captures always win and every send repeats the grant check.
-            settle.refill(pacing.budget(), start);
+            settle.refill(pacing.quality(), start);
+            // Stop-and-wait: at most one repeated picture is ever in flight.
             const bool quiet = !view && !key && !captured && previous.width && pending.empty();
-            const bool still = quiet && pacing.roomy();
-            const bool sharpen = still && encoder && encoder->sharpens() && pacing.detailed_key() &&
+            const bool sharpen = quiet && encoder && encoder->sharpens() && pacing.detailed_key() &&
                                  settle.sharpen(start, start < last_input + 400ms);
-            const bool pass = sharpen || (still && settle.ready(start, interaction));
-            const bool probe = quiet && !pass && encoder &&
-                               pacing.needs_probe(encoder->sharpens(), start) &&
-                               settle.probe(start, interaction);
-            const bool refine = pass || probe;
+            const bool pass = sharpen || (quiet && settle.ready(start, interaction));
             const bool detail = !view && (sharpen || (key && pacing.detailed_key() && pending.empty()));
             if (captured)
                 last_method = method;
-            else if (refine)
+            else if (pass)
                 method = last_method;
             size_t motion_bytes{};
-            if (captured || refine) {
+            if (captured || pass) {
                 if (!encoder)
                     encoder.emplace();
                 check(serial < INT_MAX, "frame");
@@ -445,8 +455,8 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     const bool force_key =
                         key || (sharpen && !predictive_detail(previous.width, previous.height));
                     payload = encoder->encode(previous, serial + 1, monitor, force_key,
-                                              view ? 3500000u : pacing.budget(),
-                                              view ? 10 : pacing.requested, detail);
+                                              view ? 3500000u : pacing.quality(),
+                                              view ? 10 : pacing.requested, detail, view ? 0 : video_ceiling(pacing.mbps));
                 } catch (const Failure& e) {
                     // A device reset can temporarily remove a working MFT.
                     // Recheck the desktop and permissions before trying again.
@@ -498,21 +508,19 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                     continue;
                 const bool intra = (payload[6] & 1) != 0;
                 pending.push_back(
-                    {serial, start, Clock::now(), payload.size(), method, intra || encoder->boosted});
-                if (probe)
-                    settle.probed(payload.size(), start);
-                else if (refine)
+                    {serial, start, Clock::now(), payload.size(), method, carried_bytes == 0});
+                if (pass)
                     settle.refined(payload.size(), intra || sharpen, start);
-                else if (!view && pacing.mbps == 30) {
-                    settle.changed(previous, intra, encoder->boosted, start);
-                    if (pacing.roomy() && !intra)
+                else {
+                    if (!view)
+                        settle.changed(previous, intra, encoder->boosted, start);
+                    if (!intra || pacing.limited())
                         motion_bytes = payload.size();
                 }
-                // Recovery probes do not postpone the periodic full recapture.
-                if (!probe) {
-                    sent = start;
-                    interval = pacing.interval();
-                }
+                if (pacing.starved(payload.size()))
+                    health.note(true, start);
+                sent = start;
+                interval = pacing.interval();
             } else
                 interval = std::min(160000us, interval + 16ms);
             if (captured || pass) {
@@ -521,12 +529,22 @@ void Host::stream(const std::shared_ptr<Channel>& channel, const Notify& notify)
                 if (due + period <= start || due > start)
                     due = start;
                 due += period;
+                const auto paced = due;
                 if (motion_bytes)
                     due = std::max(due, pacing.charge(motion_bytes, start));
-                if (due - Clock::now() > 40ms) {
-                    rest(due, monitor, [&] { return stopped || refresh || paused; });
-                } else
-                    video_wait_until(due);
+                auto pause = [&](Clock::time_point until, bool early) {
+                    if (until - Clock::now() > 40ms)
+                        rest(until, monitor, [&] {
+                            return stopped || refresh || paused || (early && acknowledged >= serial);
+                        });
+                    else
+                        video_wait_until(until);
+                };
+                // Wait before capture, so the next picture is always current.
+                const bool held = pacing.limited() && due > paced;
+                if (held)
+                    pause(paced, false);
+                pause(due, held);
             } else {
                 // Wake an idle capture loop for an actual accepted input.
                 // A busy stream is still paced by the encoder and ACK window.

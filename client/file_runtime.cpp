@@ -35,7 +35,7 @@ bool Runtime::locate_drop(POINT point, std::function<void(wstring)> deliver) {
                         {"screen", screen},
                         {"revision", displays.revision},
                         {"frame", shown_frame}},
-                       direct_round))
+                       path_round))
         return false;
     placement.id = id;
     placement.deadline = Clock::now() + 8s;
@@ -131,7 +131,7 @@ void Runtime::poll_drop() {
     if (!drive_path(path) || !shared_folder(path))
         path.clear();
     channel->tell({{"kind", "dropFolder"}, {"id", lookup.id}, {"grant", input_grant}, {"path", utf8(path)}},
-                  direct_round);
+                  path_round);
 }
 
 wstring Runtime::file_hint() const {
@@ -178,14 +178,14 @@ std::shared_ptr<FileSession> Runtime::start_files(bool automatic) {
     if (files)
         return files;
     auto channel = remote.load();
-    if (!channel || channel->active_round() != direct_round)
+    if (!channel || channel->active_round() != path_round)
         return {};
-    auto round = direct_round;
+    auto round = path_round;
     files = std::make_shared<FileSession>(
         as_host, automatic ? file_grant() : "", download_path,
         [channel, round](string_view packet) { return channel->try_send(packet, round); },
         [channel, round] {
-            return channel->direct() && channel->active_round() == round && accessible_desktop();
+            return channel->connected() && channel->active_round() == round && accessible_desktop();
         },
         [this, epoch = file_epoch](string id, std::shared_ptr<Transfer> item) {
             post([this, epoch, id = std::move(id), item = std::move(item)]() mutable {
@@ -237,7 +237,7 @@ void Runtime::file_command(const Json& j) {
         if (file_ready)
             return;
         auto channel = remote.load();
-        if (!channel || channel->active_round() != direct_round)
+        if (!channel || channel->active_round() != path_round)
             return;
         if (!web_peer)
             folder_grant = utf8(random_name()).substr(0, 16);
@@ -248,8 +248,8 @@ void Runtime::file_command(const Json& j) {
                             {"control", false},
                             {"folders", host_folders()},
                             {"fileGrant", folder_grant}},
-                           direct_round))
-            channel->interrupt(direct_round);
+                           path_round))
+            channel->interrupt(path_round);
         return;
     }
     if (kind == "rights" && call == CallState::viewing && !file_ready && flag(j, "filesOnly")) {
@@ -275,7 +275,7 @@ void Runtime::request_files() {
     if (as_host && controlling && !web_peer && call == CallState::hosting && hex_id(input_grant) &&
         exchange_allowed()) {
         if (auto channel = remote.load())
-            channel->tell({{"kind", "open_files"}, {"grant", input_grant}}, direct_round);
+            channel->tell({{"kind", "open_files"}, {"grant", input_grant}}, path_round);
     }
 }
 } // namespace nl::win

@@ -47,6 +47,10 @@ struct AlternatePair {
 
 enum class IceChange { discovery, network, restart };
 
+inline bool route_choice(string_view mode) {
+    return mode == "auto" || mode == "direct" || mode == "relay";
+}
+
 struct IceOptions {
     string policy{"system"}, server, hint;
     string dns{"off"};
@@ -54,6 +58,8 @@ struct IceOptions {
     unsigned system_route{}; // last route_index() result, zero if unknown
     std::shared_ptr<RouteHistory> recent;
     bool smart{};
+    string route{"auto"};
+    bool relay_allowed{};
     std::vector<IcePath> paths(unsigned rotation = 0, int peer_family = 0) const;
     AlternatePair alternate_ipv4() const;
     bool spare_system() const;

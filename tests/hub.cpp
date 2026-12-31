@@ -251,9 +251,10 @@ int main() {
     act(b, files);
     act(a, {{"op", "answer"}, {"sid", a->call->sid}, {"accept", true}, {"nonce", random_hex(16)}});
     CHECK(!a->call && !b->call); // a desktop response cannot authorize file-only
-    act(a, {{"op", "assist"}, {"enabled", true}});
+    const auto station = random_hex(32);
+    act(a, {{"op", "assist"}, {"enabled", true}, {"station", station}});
     auto code = str(a->last("assist"), "code");
-    CHECK(hex_id(code, 12));
+    CHECK(assistance_code(code));
     Json help = {{"op", "ask"}, {"code", code}, {"nonce", random_hex(16)}};
     auto invalid_help = help;
     invalid_help["filesOnly"] = true;
@@ -263,12 +264,18 @@ int main() {
     CHECK(a->call && a->call->temporary && flag(a->last("invite"), "temporary"));
     act(a, {{"op", "answer"}, {"sid", a->call->sid}, {"accept", false}});
     act(other, help);
+    CHECK(a->call && other->call && !a->call->live);
+    act(a, {{"op", "assist"}, {"enabled", false}});
+    CHECK(!a->call && !other->call);
+    act(other, help);
     CHECK(!a->call && !other->call);
     act(other, {{"op", "history"}});
-    CHECK(other->last("history")["entries"].size() == 1);
+    CHECK(other->last("history")["entries"].size() == 2);
+    act(a, {{"op", "assist"}, {"enabled", true}, {"station", station}});
+    CHECK(str(a->last("assist"), "code") == code);
     act(a, {{"op", "history"}});
     const auto history = a->last("history").at("entries");
-    CHECK(history.size() == 4);
+    CHECK(history.size() == 5);
     CHECK(std::count_if(history.begin(), history.end(),
                         [](const Json& e) { return number(e, "files_only") == 1; }) == 2);
     act(browser, ask);

@@ -5,6 +5,12 @@
 
 namespace nl::win {
 string sha256(string_view value);
+void wipe_string(string& value);
+string password_key(string_view password, const string& code, const string& salt);
+
+struct AccessProof {
+    string sid, code, salt, viewer, host, viewer_nonce, host_nonce, viewer_key, host_key;
+};
 
 // A private CNG P-256 blob is kept in the current user's DPAPI-protected device record.
 // Only the SEC1 uncompressed public point is exchanged.
@@ -31,4 +37,8 @@ public:
     string seal(string_view plain);
     std::optional<string> open(string_view envelope);
 };
+// Both peers authenticate the same attempt, before opening any media path.
+// These records use independent keys from live signaling and relay traffic.
+string seal_proof(const Identity&, const AccessProof&, const string& key, bool host);
+bool verify_proof(const Identity&, const AccessProof&, const string& key, bool host, const string& proof);
 } // namespace nl::win

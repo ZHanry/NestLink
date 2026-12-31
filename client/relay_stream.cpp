@@ -1,0 +1,127 @@
+#include "relay_stream.hpp"
+
+namespace nl::win {
+RelayStream::RelayStream(const Identity& local, const string& peer_key, const string& context,
+                         const string& me, const string& peer, bool mesh, Receiver receive)
+    : cipher(local, peer_key, context, me, peer)
+    , max_message(relay_limit(mesh))
+    , consume(std::move(receive)) {}
+
+void RelayStream::stop() {
+    {
+        std::lock_guard lock(mutex);
+        stopped = true;
+        queue.clear();
+        bytes = 0;
+    }
+    changed.notify_all();
+}
+
+void RelayStream::activate() {
+    std::lock_guard lock(mutex);
+    active = true;
+    changed.notify_all();
+}
+
+bool RelayStream::enqueue(string_view data, size_t limit) {
+    std::lock_guard lock(mutex);
+    if (stopped || data.empty() || data.size() + 24 > max_message ||
+        bytes + data.size() + 24 > limit || queue.size() >= link_queue_count)
+        return false;
+    queue.emplace_back(data);
+    bytes += data.size() + 24;
+    changed.notify_one();
+    return true;
+}
+
+void RelayStream::writer(Wire& wire) {
+    try {
+        while (!stopped) {
+            std::unique_lock lock(mutex);
+            if (!stopped && queue.empty() && Clock::now() < next) {
+                const auto deadline = next; // a pong advances the next probe
+                changed.wait_until(lock, deadline);
+            }
+            if (stopped)
+                break;
+            string message;
+            const auto now = Clock::now();
+            if (now >= next) {
+                if (!pending.empty())
+                    break;
+                // Both endpoints prove possession of this attempt's keys
+                // on this socket before any desktop or mesh traffic.
+                pending = utf8(random_name()).substr(0, 16);
+                sent = now;
+                next = now + 12s;
+                message = "h" + pending;
+            } else if (!queue.empty()) {
+                message = std::move(queue.front());
+                queue.pop_front();
+                bytes -= message.size() + 24;
+            } else
+                continue;
+            lock.unlock();
+            auto sealed = cipher.seal(message);
+            if (stopped)
+                break;
+            wire.send(sealed, true);
+        }
+    } catch (const std::exception&) {
+    }
+    stop();
+    wire.close();
+}
+
+void RelayStream::reader(Wire& wire) {
+    while (!stopped) {
+        auto packet = wire.receive(max_message);
+        check(packet.binary && !stopped, "relay");
+        auto data = cipher.open(packet.data);
+        check(data && !data->empty(), "relay");
+        if (data->front() == 'h') {
+            check(data->size() == 17 && hex_id(string_view(*data).substr(1)), "relay");
+            data->front() = 'a';
+            check(enqueue(*data, link_queue_bytes), "relay");
+        } else if (data->front() == 'a') {
+            std::lock_guard lock(mutex);
+            check(!pending.empty() && data->size() == 17 && string_view(*data).substr(1) == pending, "relay");
+            const auto now = Clock::now();
+            int ms = std::max(1, int(std::chrono::duration_cast<std::chrono::milliseconds>(now - sent).count()));
+            if (rtt >= 0)
+                jitter = jitter < 0 ? std::abs(ms - rtt) : (3 * jitter + std::abs(ms - rtt) + 2) / 4;
+            rtt = ms;
+            pending.clear();
+            next = std::max(now, sent + 1s);
+            changed.notify_all();
+        } else {
+            // A fast peer may send its hello between the proof and our
+            // first UI tick. Hold just that one record, preserving order.
+            std::unique_lock lock(mutex);
+            check(rtt >= 0 && changed.wait_for(lock, 12s, [&] { return stopped || active; }) && !stopped,
+                  "relay");
+            lock.unlock();
+            consume(*this, std::move(*data));
+        }
+    }
+}
+
+void RelayStream::run(const Endpoint& endpoint, const string& ticket) {
+    try {
+        if (stopped)
+            return;
+        Wire wire(endpoint, true);
+        if (stopped)
+            return;
+        wire.send(Json{{"op", "relay"}, {"version", version}, {"ticket", ticket}}.dump());
+        std::jthread sender([&] { writer(wire); });
+        try {
+            reader(wire);
+        } catch (const std::exception&) {
+        }
+        stop();
+    } catch (const std::exception&) {
+        stop();
+    }
+}
+} // namespace nl::win

@@ -74,6 +74,7 @@ void Hub::unpair(Peer& p, const string& edge) {
     if (it == p.links.end())
         return;
     auto target = online(it->second.device);
+    relays.stop(sid);
     p.links.erase(it);
     Json event = {{"op", "unpair"}, {"sid", sid}};
     p.tell(event);

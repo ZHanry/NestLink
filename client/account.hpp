@@ -1,5 +1,6 @@
 #pragma once
 #include "secure.hpp"
+#include "guest.hpp"
 #include "direct/preference.hpp"
 
 namespace nl::win {
@@ -30,12 +31,27 @@ string machine_name();
 bool starts_at_login();
 bool set_start_at_login(bool enabled);
 
+// DPAPI, scoped to this Windows user and a normalized server address.
+// Separate from account tokens, device registration and unattended grants.
+struct AssistanceStation {
+    string address, secret, code, salt, password_key;
+    int64_t issued{}, expires{};
+    int days{1};
+    bool active(int64_t now) const {
+        return assistance_code(code) && hex_id(password_key, 64) && hex_id(salt, 32) &&
+               issued > 0 && now >= issued - 300 && (!expires || now < expires);
+    }
+    bool load(const string& url, bool create);
+    bool save() const;
+};
+
 struct Profile {
     string address, user, token, id;
     Identity identity;
     string device_key;
+    bool anonymous{}, listening{};
     bool allow{true};
-    string ice_policy{"auto"}, stun_server;
+    string ice_policy{"auto"}, stun_server, route{"auto"};
     bool paired_udp{true}, share_clipboard{true};
     std::shared_ptr<RouteHistory> recent = std::make_shared<RouteHistory>();
     void load_routes(const Json& record);

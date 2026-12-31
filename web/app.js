@@ -54,7 +54,10 @@ const errors = {
   identity: "无法建立端到端加密，请检查浏览器或更新客户端。",
   hevc_encoder: "被控电脑无法编码 H.265。请在被控电脑安装 HEVC 视频扩展或更新显卡驱动。",
   hevc_decoder: "此浏览器无法解码 H.265。请检查系统 HEVC 支持和浏览器硬件加速，或改用支持 H.265 的 Windows 客户端。",
-  assist: "协助码已过期、已使用或输入有误。",
+  assist: "设备码无效或对方暂时无法接入，请检查服务端和设备码。",
+  control_password: "控制密码不正确、未设置或已失效。",
+  throttled: "尝试次数过多，请稍后再试。",
+  relay_off: "管理员未开启中转，请改用自动或仅直连。",
   revoked: "设备授权已撤销。", locked: "锁屏时不能使用临时协助。",
   lock_off: "被控电脑暂时无法在锁屏时连接，请先在本机解锁。",
   lock_service: "锁屏服务尚未就绪，正在自动恢复。",
@@ -72,13 +75,20 @@ const errors = {
 const message = (code) => errors[code] || "操作未完成，请检查网络后再试。";
 let token = "", version = "", state, socket, ready = false, retry = 0, retryTimer, heartbeat, last;
 let page = "devices", session = "", waiting = false, toastTimer, modalCancel;
+let relayAllowed = false, relayRequest;
+const routeMemory = new Map();
+const routes = {
+  auto: ["自动", "优先直连，无法直连时经服务器中转。"],
+  direct: ["仅直连", "只尝试直连，部分网络下可能无法连接。"],
+  relay: ["始终中转", "始终经服务器转发，不尝试直连，延迟可能更高。"],
+};
 $("origin").textContent = location.host;
 const fileEndings = {
   closed: "文件传输已结束。",
   locked: "被控电脑已锁屏或离开桌面，文件传输已结束。解锁后可重新发起。"
 };
 function endedMessage(reason) {
-  if (filesOnly && reason === "closed" && (!channel?.direct || exchange || downloadUrl))
+  if (filesOnly && reason === "closed" && (!channel?.connected || exchange || downloadUrl))
     return "文件连接已中断或未建立。未完成的文件需重新发送，可导出上次日志。";
   if (filesOnly && Object.hasOwn(fileEndings, reason)) return fileEndings[reason];
   return reason === "closed" ? "远控已结束" : message(reason);
@@ -110,7 +120,7 @@ $("credentials").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const submit = form.querySelector("button");
-  if (submit.disabled) return;
+  if (submit.disabled || visiting || assistAttempt) return;
   submit.disabled = true;
   submit.textContent = "正在登录…";
   $("login-error").textContent = "";
@@ -138,6 +148,9 @@ function signOut(reason = "") {
   closeViewer();
   dropReport();
   hideModal();
+  clearTimeout(relayRequest?.timer);
+  relayRequest = undefined;
+  relayAllowed = false;
   send("logout");
   const old = socket;
   socket = undefined;
@@ -152,6 +165,12 @@ function signOut(reason = "") {
   $("login").hidden = false;
   $("login-error").textContent = reason;
   $("credentials").elements.password.focus();
+}
+function readStun(j) {
+  stun = typeof j.stunServer === "string" && /^[a-z0-9.-]{1,253}:[1-9]\d{0,4}$/.test(j.stunServer)
+    && Number(j.stunServer.split(":")[1]) <= 65535 ? "stun:" + j.stunServer : "";
+  stunHint = stunAddress(j.stunAddress, stun);
+  stun6 = stunAddress6(j.stunAddress6, stun);
 }
 function connect() {
   if (!token) return;
@@ -172,14 +191,12 @@ function connect() {
       case "welcome":
         clearTimeout(opening);
         ready = true;
-        stun = typeof j.stunServer === "string" && /^[a-z0-9.-]{1,253}:[1-9]\d{0,4}$/.test(j.stunServer)
-          && Number(j.stunServer.split(":")[1]) <= 65535 ? "stun:" + j.stunServer : "";
-        stunHint = stunAddress(j.stunAddress, stun);
-        stun6 = stunAddress6(j.stunAddress6, stun);
+        readStun(j);
         if (session && recovering && session !== j.resume) {
           closeViewer();
           toast("上一次远控已经结束。如需继续，请重新连接。");
         }
+        setRelay(j.relayAllowed);
         retry = 0;
         clearInterval(heartbeat);
         heartbeat = setInterval(() => {
@@ -199,16 +216,21 @@ function connect() {
         break;
       case "state":
         state = j;
+        setRelay(j.relayAllowed);
         $("login").hidden = true;
         $("workspace").hidden = false;
         render();
         break;
+      case "relay_policy": setRelay(j.enabled); break;
+      case "relay": channel?.relayTicket(j); break;
+      case "challenge": answerChallenge(j); break;
       case "waiting": waitingFor(j); break;
       case "start": startViewer(j); break;
       case "suspended": suspendViewer(j.sid); break;
       case "history": showHistory(j.entries); break;
       case "ended":
         if (session === j.sid) {
+          if (waiting && failedAssist(j.reason)) break;
           const text = endedMessage(j.reason);
           closeViewer(j.reason);
           toast(text);
@@ -216,7 +238,10 @@ function connect() {
         break;
       case "error":
         if (j.action === "auth") signOut(j.code === "version" ? message("version") : "登录已失效，请重新登录。");
+        else if (j.action === "relay_policy") relayFailed(j.code === "forbidden" ?
+          "只有管理员可以更改中转设置。" : message(j.code));
         else {
+          if (j.action === "ask" && failedAssist(j.code)) break;
           const text = endedMessage(j.code);
           if (["ask","resume"].includes(j.action)) closeViewer(j.code);
           toast(text);
@@ -232,6 +257,7 @@ function connect() {
     if (session && !waiting) suspendViewer(session);
     else closeViewer();
     hideModal();
+    if (relayRequest) relayFailed("连接中断，重新连接后会显示服务器的实际状态。");
     if (state) render();
     else $("login-error").textContent = "正在重新连接…";
     retryTimer = setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++));
@@ -328,9 +354,9 @@ function render() {
           d.lockState === "authorization" ? "当前 Windows 会话未授权" : "已锁屏，等待本机解锁";
       const { item, actions } = row(icon, d.name, status, online);
       item.classList.add("device");
-      const files = button("文件传输", () => ask(d, true));
+      const files = button("文件传输", () => routed(() => ask(d, true)));
       files.disabled = !online || !d.allow || d.busy || d.locked;
-      const start = button("连接", () => ask(d), "primary");
+      const start = button("连接", () => routed(() => ask(d)), "primary");
       start.disabled = !online || !d.allow || d.busy || (d.locked && (d.desktop !== "locked" || d.lockState !== "ready"));
       actions.append(files, start, remove("移除设备", d.name + " 将退出登录，远控授权、分享配置和虚拟地址也会移除。", "revoke", { id: d.id }));
       result.append(item);
@@ -368,6 +394,7 @@ function render() {
     }
   }
   $("content").replaceChildren(result);
+  syncRelay();
 }
 
 function modal(title, body, actions, cancel) {
@@ -403,11 +430,177 @@ function remove(label, description, op, args) {
 function settings() {
   const box = element("div");
   box.append(element("p", state.user + " · " + state.domain),
+    button("连接方式", () => routeForm(settings), "wide", "arrow"),
     button("修改密码", () => accountForm(false), "wide", "arrow"));
-  box.append(element("small", "网页远控仅使用直连，遵循浏览器的网络策略。"));
-  if (state.admin) box.append(button("添加账号", () => accountForm(true), "wide", "arrow"));
+  if (state.admin) box.append(button("添加账号", () => accountForm(true), "wide", "arrow"), relaySection());
   modal("账号设置", box, [button("关闭", hideModal)]);
+  syncRelay();
 }
+
+// The origin already separates servers, so the key only needs the user.
+const routeKey = () => "nestlink.route." + state.user;
+function routePreference() {
+  let saved = routeMemory.get(state.user);
+  if (!saved) try { saved = localStorage.getItem(routeKey()); } catch { /* Storage is blocked. */ }
+  return Object.hasOwn(routes, saved) ? saved : "auto";
+}
+function saveRoute(value) {
+  try {
+    localStorage.setItem(routeKey(), value);
+    routeMemory.delete(state.user);
+  } catch { routeMemory.set(state.user, value); }
+  syncRelay();
+}
+function routeChoice() {
+  const saved = routePreference();
+  if (relayAllowed) return saved;
+  return saved === "relay" ? "blocked" : "direct";
+}
+// Never turn "始终中转" into a direct attempt without asking.
+function routed(action) {
+  if (routeChoice() !== "blocked") { action(); return; }
+  modal("当前无法使用中转",
+    "此浏览器设置为“始终中转”，但管理员已关闭中转。改为自动后会尝试直连，对方可能看到你的网络地址。",
+    [button("取消", hideModal), button("改为自动并继续", () => {
+      saveRoute("auto");
+      hideModal();
+      action();
+    }, "primary")]);
+}
+function routeForm(back) {
+  const box = element("div"), options = element("div", undefined, "routes");
+  options.setAttribute("role", "radiogroup");
+  options.setAttribute("aria-labelledby", "dialog-title");
+  options.setAttribute("aria-describedby", "route-note");
+  for (const [value, [name, detail]] of Object.entries(routes)) {
+    const option = element("label", undefined, "route-option"), input = element("input");
+    const text = element("span"), title = element("b", name), hint = element("small", detail);
+    title.id = "route-" + value;
+    hint.id = title.id + "-detail";
+    input.type = "radio";
+    input.name = "route";
+    input.value = value;
+    input.setAttribute("aria-labelledby", title.id);
+    input.setAttribute("aria-describedby", hint.id);
+    input.addEventListener("change", () => saveRoute(value));
+    text.append(title, hint);
+    option.append(input, text);
+    options.append(option);
+  }
+  const note = element("small");
+  note.id = "route-note";
+  note.setAttribute("role", "status");
+  box.append(element("p", "用于由此浏览器发起的远控和文件传输，从下次连接开始生效。"), options, note);
+  modal("连接方式", box, [back ? button("返回", back) : button("关闭", hideModal)], back);
+  syncRelay();
+  box.querySelector(":checked").focus();
+}
+
+function relaySection() {
+  const section = element("section", undefined, "policy");
+  const label = element("b", "允许所有用户使用中转"), status = element("small");
+  const help = element("small", "适用于远程桌面、文件传输、虚拟组网和临时协助，远控双方无需单独授权中转。");
+  const error = element("div", "", "error"), toggle = element("button", undefined, "switch");
+  label.id = "relay-label";
+  status.id = "relay-state";
+  status.setAttribute("role", "status");
+  help.id = "relay-help";
+  error.id = "relay-error";
+  error.setAttribute("role", "alert");
+  toggle.id = "relay-switch";
+  toggle.type = "button";
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-labelledby", label.id);
+  toggle.setAttribute("aria-describedby", status.id + " " + help.id);
+  toggle.addEventListener("click", () => { if (!relayRequest) relayForm(!relayAllowed); });
+  section.append(label, toggle, status, help, error);
+  return section;
+}
+function relaySettings() {
+  settings();
+  $("relay-switch")?.focus();
+}
+function relayForm(enabled) {
+  const box = element("div"), progress = element("small"), error = element("div", "", "error");
+  progress.id = "relay-progress";
+  progress.setAttribute("role", "status");
+  error.id = "relay-error";
+  error.setAttribute("role", "alert");
+  box.append(...(enabled ? [
+    element("p", "此服务器的所有用户都可以使用中转，包括临时协助。流量会占用此服务器的带宽。"),
+    element("p", "仅转发已获准的加密会话。设备授权、控制密码与本机确认规则不变。"),
+  ] : [
+    element("p", "正在使用中转的远程桌面、文件传输和虚拟组网会立即中断。"),
+    element("p", "允许直连的连接会尝试改为直连，但不一定成功。未完成的文件可能需要重新发送。"),
+  ]), progress, error);
+  const cancel = button("取消", relaySettings);
+  const commit = button(enabled ? "开启中转" : "关闭中转", () => requestRelay(enabled),
+    enabled ? "primary" : "danger");
+  commit.id = "relay-commit";
+  commit.dataset.enabled = String(enabled);
+  modal(enabled ? "开启服务器中转？" : "关闭服务器中转？", box, [cancel, commit], relaySettings);
+  syncRelay();
+  cancel.focus();
+}
+function requestRelay(enabled) {
+  if (relayRequest) return;
+  $("relay-error").textContent = "";
+  if (!send("relay_policy", { enabled })) {
+    relayFailed("未连接到服务器，设置没有更改。");
+    return;
+  }
+  relayRequest = { enabled, timer: setTimeout(() =>
+    relayFailed("服务器没有确认这项更改。当前显示的是服务器上次报告的状态，可以重试。"), 10000) };
+  syncRelay();
+}
+function relayFailed(text) {
+  clearTimeout(relayRequest?.timer);
+  relayRequest = undefined;
+  // A toast sits behind an open dialog and is inert there.
+  if ($("relay-error")) $("relay-error").textContent = text;
+  else toast(text);
+  syncRelay();
+}
+function setRelay(enabled) {
+  if (typeof enabled !== "boolean") return;
+  const changed = enabled !== relayAllowed;
+  relayAllowed = enabled;
+  if (state) state.relayAllowed = enabled;
+  if (relayRequest?.enabled === enabled) {
+    clearTimeout(relayRequest.timer);
+    relayRequest = undefined;
+    if (!$("modal").open) toast(enabled ? "已开启中转，所有用户均可使用" : "已关闭中转");
+  }
+  // This also covers a late answer, or another administrator making the same change.
+  if ($("relay-commit")?.dataset.enabled === String(enabled)) relaySettings();
+  syncRelay();
+  if (changed) channel?.relayPolicy?.(enabled);
+}
+function syncRelay() {
+  if (!state || !token) return;
+  const saved = routePreference(), choice = routeChoice(), pending = Boolean(relayRequest);
+  $("route-button").textContent = "连接方式 · " + (choice === "blocked" ? "中转不可用" : routes[choice][0]);
+  $("route-button").classList.toggle("attention", choice === "blocked");
+  if ($("relay-switch")) {
+    $("relay-switch").setAttribute("aria-checked", String(relayAllowed));
+    $("relay-switch").setAttribute("aria-disabled", String(pending));
+    $("relay-state").textContent = pending ? "正在等待服务器确认…" : relayAllowed ? "已开启" : "已关闭";
+  }
+  if ($("relay-commit")) {
+    $("relay-commit").setAttribute("aria-disabled", String(pending));
+    $("relay-progress").textContent = pending ? "正在等待服务器确认…" : "";
+  }
+  if (!$("route-note")) return;
+  document.querySelectorAll("#modal [name=route]").forEach((input) => {
+    input.checked = input.value === saved;
+    input.disabled = input.value === "relay" && saved !== "relay" && !relayAllowed;
+  });
+  $("route-note").textContent = (choice === "blocked" ? "管理员已关闭中转，“始终中转”目前无法连接。请改选其他方式。" :
+    relayAllowed ? "服务器已开启中转。" : "管理员未开启中转，目前只会尝试直连。") +
+    (routeMemory.has(state.user) ? "浏览器不允许保存设置，重新打开页面后需再次选择。" : "");
+}
+window.addEventListener("storage", syncRelay);
+
 function accountForm(create) {
   const form = element("form");
   function field(title, name, password) {
@@ -455,6 +648,7 @@ document.addEventListener("click", (event) => {
     case "settings": settings(); break;
     case "history": send("history"); break;
     case "assist": assistForm(); break;
+    case "route": routeForm(); break;
     case "full":
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else if ($("viewer").classList.contains("immersive")) toast("按 F11 退出浏览器全屏");

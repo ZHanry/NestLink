@@ -4,14 +4,14 @@ namespace nl::win {
 bool Runtime::allow_settings() const {
     auto channel = remote.load();
     return can_configure(as_host && host && call == CallState::hosting && profile.allow && online() &&
-                             verified && direct_round && channel && channel->direct() &&
-                             channel->active_round() == direct_round,
+                             verified && path_round && channel && channel->connected() &&
+                             channel->active_round() == path_round,
                          same_account(), controlling, !blocked() && !console, choosing, input_grant);
 }
 
 void Runtime::change_settings(const Json& msg) {
     const auto channel = remote.load();
-    if (call != CallState::viewing || !verified || !direct_round || !channel || !channel->direct() ||
+    if (call != CallState::viewing || !verified || !path_round || !channel || !channel->connected() ||
         !session_settings.allowed || session_settings.busy || !same_account() || !controlling || locked ||
         !desktop.empty() || !hex_id(input_grant) || !displays.revision || settings_sequence >= INT_MAX)
         return;
@@ -23,7 +23,7 @@ void Runtime::change_settings(const Json& msg) {
     (*command)["grant"] = input_grant;
     (*command)["sequence"] = ++settings_sequence;
     session_settings.error.clear();
-    session_settings.busy = channel->tell(*command, direct_round);
+    session_settings.busy = channel->tell(*command, path_round);
     if (!session_settings.busy)
         session_settings.error = "offline";
     else
@@ -58,7 +58,7 @@ void Runtime::stop_settings(bool revoke) {
 
 void Runtime::publish_settings() {
     auto channel = remote.load();
-    if (!host || !channel || !channel->direct() || !verified || !direct_round)
+    if (!host || !channel || !channel->connected() || !verified || !path_round)
         return;
     session_settings.allowed = allow_settings();
     if (!settings_guard) {
@@ -77,7 +77,7 @@ void Runtime::publish_settings() {
     }
     auto outgoing = session_settings;
     outgoing.busy |= confirm_after >= 0;
-    const bool sent = channel->send_stats("J" + outgoing.message().dump(), direct_round);
+    const bool sent = channel->send_stats("J" + outgoing.message().dump(), path_round);
     if (!sent && settings_retry == Clock::time_point{})
         record(L"会话设置暂缓发送");
     if (sent && settings_retry != Clock::time_point{})

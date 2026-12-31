@@ -44,7 +44,8 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                                {"signaling", L"交换连接描述"}, {"checking", L"ICE 连通性检查"},
                                {"channel", L"建立数据通道"},   {"heartbeat", L"验证双向心跳"},
                                {"direct", L"双向心跳正常"},    {"retry", L"等待重试"},
-                               {"disabled", L"直连不可用"},    {"failed", L"自动重试已停止"}};
+                               {"relay", L"已连接"}, {"relaying", L"验证通道"}, {"relay_failed", L"中转失败"},
+                               {"relay_off", L"管理员未开启中转"}, {"disabled", L"直连不可用"},    {"failed", L"自动重试已停止"}};
     static const Labels reasons{{"ice", L"ICE 未找到可用路径"},     {"sdp", L"连接描述无效"},
                                 {"candidate", L"候选不可用"},       {"channel", L"数据通道中断"},
                                 {"heartbeat", L"心跳超时"},         {"quality", L"持续高延时"},
@@ -53,11 +54,11 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                                 {"network", L"网络或策略变更"},     {"policy", L"对端未启用直连"},
                                 {"unsupported", L"对方不支持直连"}, {"pair", L"未确认选中候选对"},
                                 {"interface", L"所选网卡不可用"},   {"timeout", L"协商超时"},
-                                {"signaling", L"等待应答超时"},     {"family", L"两端没有共用的地址类型"}};
+                                {"relay", L"服务器中转不可用"}, {"signaling", L"等待应答超时"},     {"family", L"两端没有共用的地址类型"}};
     static const Labels networks{{"system", L"系统路由"},   {"wifi", L"WLAN"},
                                  {"ethernet", L"有线"},     {"virtual", L"虚拟网卡"},
                                  {"tun", L"TUN"},           {"vpn", L"VPN"},
-                                 {"cellular", L"蜂窝网络"}, {"browser", L"浏览器未提供"}};
+                                 {"cellular", L"蜂窝网络"}, {"relay", L"服务器中转"}, {"browser", L"浏览器未提供"}};
     static const Labels stun{{"off", L"未探测"},
                              {"pending", L"探测中"},
                              {"mapped", L"已获映射"},
@@ -65,19 +66,25 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
                              {"error", L"探测异常"}};
     static const Labels capture{
         {"dxgi", L"GDI · DXGI 变化检测"}, {"gdi", L"GDI"}, {"duplication", L"DXGI 桌面复制"}};
+    const bool relayed = phase == "relay";
+    const bool connected = direct || relayed;
     const bool enhanced = direct && (flag(host, "enhanced") || flag(viewer, "enhanced"));
     const bool was_enhanced = !direct && flag(state, "wasEnhanced");
-    auto route = enhanced            ? L"智能直连 · 增强路径"
+    auto route = relayed             ? L"服务器中转"
+                 : phase == "relaying" ? L"正在连接中转"
+                 : phase == "relay_off" ? L"中转未开启"
+                 : phase == "relay_failed" ? L"中转失败"
+                 : enhanced            ? L"智能直连 · 增强路径"
                  : direct            ? flag(host, "lan") ? L"局域网直连" : L"UDP P2P 直连"
                  : phase == "failed" ? L"直连失败"
                                      : L"尚未直连";
     auto transport = wstring(route) + L"  ·  " + label(stages, phase);
     if (auto round = number(state, "attempt", number(state, "round")); round > 0 && round <= 1000000)
         transport += L"  ·  第 " + std::to_wstring(round) + L" 轮";
-    auto kbps = direct ? number(viewer, "kbps") : -1;
+    auto kbps = connected ? number(viewer, "kbps") : -1;
     const auto width = number(viewer, "width"), height = number(viewer, "height");
     const auto limit = number(viewer, "targetFps");
-    wstring format = direct && width > 0 && height > 0 && width <= int(max_video_edge) &&
+    wstring format = connected && width > 0 && height > 0 && width <= int(max_video_edge) &&
                              height <= int(max_video_edge) && width * height <= int(max_video_pixels)
                          ? std::to_wstring(width) + L" × " + std::to_wstring(height)
                          : L"—";
@@ -87,7 +94,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     if (video_rate(limit))
         format += L" · 上限 " + std::to_wstring(limit) + L" FPS";
     wstring codec = L"—";
-    if (direct && viewer.contains("hardware") && viewer["hardware"].is_boolean()) {
+    if (connected && viewer.contains("hardware") && viewer["hardware"].is_boolean()) {
         codec = L"H.265";
         codec += flag(viewer, "hardware") ? L" 硬件编码" : L" 软件编码";
         codec += web ? L" / WebCodecs" : L" / Media Foundation";
@@ -172,12 +179,12 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
     if (has_v6(host))
         host_candidates += L" · 公网 IPv6";
     QualityRows rows{
-        {L"网络往返", direct ? metric(number(host, "rtt"), L" ms") : L"—"},
-        {L"帧往返", direct ? metric(number(host, "frameMs"), L" ms") : L"—"},
-        {L"帧率", direct ? metric(number(viewer, "fps"), L" FPS", 240) : L"—"},
+        {L"网络往返", connected ? metric(number(host, "rtt"), L" ms") : L"—"},
+        {L"帧往返", connected ? metric(number(host, "frameMs"), L" ms") : L"—"},
+        {L"帧率", connected ? metric(number(viewer, "fps"), L" FPS", 240) : L"—"},
         {L"接收带宽", kbps < 1000 ? metric(kbps, L" Kbps") : metric(kbps / 100, L" Mbps", 10000, true)},
-        {L"心跳丢失率", direct ? metric(number(host, "loss"), L"%", 1000, true) : L"—"},
-        {L"抖动", direct ? metric(number(host, "jitter"), L" ms") : L"—"},
+        {L"心跳丢失率", connected ? metric(number(host, "loss"), L"%", 1000, true) : L"—"},
+        {L"抖动", connected ? metric(number(host, "jitter"), L" ms") : L"—"},
         {L"连接方式", transport},
         {L"控制端 / 被控端", endpoints(networks, "interface")},
         {L"STUN 探测", enhanced       ? L"已复核，沿用原端口"
@@ -192,7 +199,7 @@ QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool di
         {direct && !interruption.empty() ? L"上次直连中断" : L"最近失败",
          direct && !interruption.empty() ? interruption : failure},
         {L"编码 / 解码", codec},
-        {L"屏幕采集", direct ? label(capture, str(host, "capture")) : L"—"}};
+        {L"屏幕采集", connected ? label(capture, str(host, "capture")) : L"—"}};
     if (!copy) {
         rows.emplace(rows.begin() + 7, L"传输画面", format);
         return rows;
@@ -392,6 +399,8 @@ void Runtime::record_path() {
     static const Labels phases{
         {"waiting", L"等待对端"},     {"gathering", L"收集候选"}, {"checking", L"检查连通性"},
         {"channel", L"建立数据通道"}, {"heartbeat", L"验证心跳"}, {"direct", L"直连已建立"},
+        {"relay", L"中转已建立"}, {"relaying", L"正在连接中转"}, {"relay_off", L"中转未开启"},
+        {"relay_failed", L"中转失败"},
         {"retry", L"准备重试"},       {"failed", L"直连失败"},    {"disabled", L"网卡不可用"}};
     const auto channel = remote.load();
     if (!channel)
@@ -399,7 +408,7 @@ void Runtime::record_path() {
     auto info = channel->diagnostics();
     auto line =
         L"协商轮次 " + std::to_wstring(number(info, "round", 0)) + L"  " + label(phases, channel->phase());
-    if (channel->phase() == "direct" || channel->phase() == "retry" || channel->phase() == "failed")
+    if (channel->phase() == "direct" || channel->phase() == "relay" || channel->phase() == "retry" || channel->phase() == "failed")
         for (const auto& [key, value] : quality(true))
             line += L"\r\n    " + key + L"  " + value;
     record(std::move(line));
@@ -428,8 +437,8 @@ string Runtime::diagnostics_log() const {
 string Runtime::route_phase() const {
     if (call == CallState::recovering)
         return "recovering";
-    if (direct())
-        return "direct";
+    if (connected())
+        return relayed() ? "relay" : "direct";
     if (auto channel = remote.load())
         return channel->pairing() ? "measuring" : channel->phase();
     return "waiting";
@@ -437,13 +446,20 @@ string Runtime::route_phase() const {
 
 wstring Runtime::route_label() const {
     const auto phase = route_phase();
-    if (phase == "direct") {
+    if (phase == "direct" || phase == "relay") {
         auto channel = remote.load();
         const int rtt = !channel  ? -1
                         : as_host ? channel->transport_rtt()
                                   : number(channel->peer_info(), "rtt");
-        return rtt < 0 || rtt > 9999 ? L"已连接" : L"直连 · " + std::to_wstring(rtt) + L" ms";
+        const wstring name = phase == "relay" ? L"中转" : L"直连";
+        return rtt < 0 || rtt > 9999 ? name : name + L" · " + std::to_wstring(rtt) + L" ms";
     }
+    if (phase == "relaying")
+        return L"正在连接中转";
+    if (phase == "relay_failed")
+        return L"中转失败";
+    if (phase == "relay_off")
+        return L"中转未开启";
     if (phase == "disabled")
         return L"网卡不可用";
     if (phase == "failed")
@@ -453,9 +469,26 @@ wstring Runtime::route_label() const {
     return L"正在连接";
 }
 
+bool Runtime::can_switch_path() const {
+    return !as_host && !files_only && call == CallState::viewing && verified && call_relay_allowed() &&
+           (connected() || route_phase() == "failed" || route_phase() == "relay_failed" ||
+            route_phase() == "disabled");
+}
+
+void Runtime::switch_path(bool relay) {
+    if (auto channel = remote.load(); channel && can_switch_path()) {
+        channel->set_route(relay ? "relay" : "auto", true);
+        if (!relay && channel->relayed())
+            channel->retry_route();
+        if (wake)
+            wake();
+    }
+}
+
 bool Runtime::can_retry_direct() const {
     auto channel = remote.load();
-    return channel && verified && !channel->direct() && channel->phase() != "disabled";
+    return channel && verified && !channel->connected() && channel->phase() != "disabled" &&
+           channel->phase() != "relay_off" && channel->phase() != "relaying";
 }
 
 void Runtime::retry_direct() {
@@ -464,9 +497,13 @@ void Runtime::retry_direct() {
         ice.refresh_local();
         update_ice(IceChange::discovery);
         auto channel = remote.load();
+        if (channel->phase() == "relay_failed") {
+            channel->retry_route();
+            return;
+        }
         // Recheck the adapter on a manual retry, without discarding a
         // measurement still running on that very same physical binding.
-        channel->configure(ice, channel->pairing() ? IceChange::network : IceChange::restart);
+        channel->configure(call_options(), channel->pairing() ? IceChange::network : IceChange::restart);
     }
 }
 } // namespace nl::win

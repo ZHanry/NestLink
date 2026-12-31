@@ -1,6 +1,8 @@
 #pragma once
-#include "store.hpp"
+#include "relays.hpp"
 #include <functional>
+#include <chrono>
+#include <deque>
 #include <map>
 #include <memory>
 #include <utility>
@@ -9,7 +11,9 @@ namespace nl {
 struct Call {
     string sid, host, viewer, host_user, viewer_user, host_key, viewer_key, host_nonce, viewer_nonce;
     int64_t deadline{};
-    bool live{}, suspended{}, control{}, temporary{}, files_only{};
+    bool live{}, suspended{}, control{}, temporary{}, files_only{}, guest{};
+    bool password{}, proved{};
+    string host_proof, guess_key;
     // Ephemeral correlation for bounded, coarse path reports. Never log the SID.
     unsigned serial{};
 
@@ -29,8 +33,9 @@ struct Peer {
     Device device;
     bool allow{}, ready{}, locked{};
     string desktop, lock_state{"off"};
-    string assistance;
-    int64_t assist_until{}, lock_report{};
+    bool guest{}, station{};
+    string guest_source, assist;
+    int64_t lock_report{};
     int network{};
     IP ip{};
     std::map<string, Edge> links;
@@ -75,7 +80,17 @@ class Hub {
     Store& db;
     string domain;
     unsigned call_count{};
-    std::map<string, std::shared_ptr<Peer>> peers;
+    std::map<string, std::shared_ptr<Peer>> peers, guests;
+    using Attempts = std::deque<int64_t>;
+    std::map<string, Attempts> assist_attempts, registrations, password_failures;
+    std::map<string, string> codes;
+    string station_code(const string& secret, const string& source);
+    void claim(Peer&, const string& code);
+    void release_station(Peer&);
+    std::array<Attempts, 2> assist_pool;
+    void check_assistance(const Peer&);
+    void manage_assistance(Peer&, const Json&);
+    void expire_assistance();
     std::map<string, Route> routes;
     std::map<string, std::shared_ptr<Call>> calls;
     void end(std::shared_ptr<Call> call, const string& reason);
@@ -98,12 +113,17 @@ class Hub {
     void update_services(int net, const string& guest, const string& target);
     void leave(Peer&);
     Json state(const Peer&);
+    Peer* counterpart(const Peer& p, const string& sid) const;
+    void relay(Peer& p, const Json& j);
+    bool relay_allowed{};
 
 public:
     Hub(Store& db, string domain)
         : db(db)
-        , domain(std::move(domain)) {}
+        , domain(std::move(domain))
+        , relay_allowed(number(db.one("SELECT enabled FROM relay_policy WHERE id=1"), "enabled") == 1) {}
 
+    Relays relays;
     int stun_port{};
     string stun_server, stun_address, stun_address6;
 
@@ -121,6 +141,8 @@ public:
     std::function<int64_t()> route_clock = now;
     void arrived(const Route& route, bool allowed);
     void attach(const std::shared_ptr<Peer>& peer, Device d);
+    void visit(const std::shared_ptr<Peer>& peer, const Json& auth, const string& source);
+    void serve(const std::shared_ptr<Peer>& peer, const Json& auth, const string& source);
     bool current(const Peer& peer) const;
     void detach(Peer& peer);
     void revoke(const string& id);

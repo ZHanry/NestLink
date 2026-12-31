@@ -101,9 +101,9 @@ void Window::draw_remote(Box b) {
                             (runtime.call == CallState::viewing || runtime.call == CallState::recovering);
         if (active)
             label = runtime.files_only ? L"文件传输 · " + runtime.route_label()
-                    : runtime.direct() ? L"远控中 · " + runtime.route_label()
+                    : runtime.connected() ? L"远控中 · " + runtime.route_label()
                                        : runtime.route_label();
-        const Color state = active    ? (runtime.direct() ? green : amber)
+        const Color state = active    ? (runtime.connected() ? green : amber)
                             : !online ? muted
                             : !flag(row, "allow") || flag(row, "busy") || (locked && !unlock) ? amber
                                                                                               : green;
@@ -337,15 +337,16 @@ void Window::draw_connection(float x, float y, float w) {
     const float left = x + 30, span = w - 60;
     // Keep all three route choices visible. Extra probes are an independent
     // preference and never cause a pinned adapter or the system to be replaced.
-    auto choice = [&](int index, const string& key, wstring_view label, bool selected, bool enabled) {
-        Box item{left + index * 154.f, y + 73, 142, 46};
+    auto choice = [&](int index, float top, const string& key, wstring_view label, bool selected,
+                      bool enabled) {
+        Box item{left + index * 154.f, y + top, 142, 46};
         button(item, key, label, selected ? Style::quiet : Style::normal, {}, enabled);
         if (selected)
             canvas.stroke(item, purple, 8, 1.5f);
     };
-    choice(0, "ice:auto", L"智能直连（推荐）", smart, true);
-    choice(1, "ice:system", L"跟随系统路由", system, true);
-    choice(2, "interface", L"指定网卡…", pinned, !cards.empty());
+    choice(0, 73, "ice:auto", L"智能直连（推荐）", smart, true);
+    choice(1, 73, "ice:system", L"跟随系统路由", system, true);
+    choice(2, 73, "interface", L"指定网卡…", pinned, !cards.empty());
     if (pinned) {
         auto selected = std::find_if(cards.begin(), cards.end(),
                                      [&](const Interface& c) { return c.id == ice_policy; });
@@ -362,12 +363,32 @@ void Window::draw_connection(float x, float y, float w) {
                         : L"自动选择有线或 WLAN，仅尝试常规直连。可能绕过代理，对端和探测服务可见本机 IP。";
         canvas.text({left, y + 129, span, 47}, note, 13, mid, false, Align::left, true);
     }
-    Box more{left, y + 181, span, 34};
+    // Expanding the advanced section takes this slot, so the dialog still fits
+    // a 536 px client area. The current choice stays in the summary below.
+    if (!advanced_routes) {
+        canvas.rect({left, y + 181, span, 1}, palette::line);
+        canvas.text({left, y + 188, 140, 22}, L"服务器中转", 13.5f, ink, true);
+        canvas.text({left + 140, y + 188, span - 140, 22},
+                    L"本机发起的远控、文件传输与组网", 12.5f,
+                    muted, false, Align::right);
+        choice(0, 214, "route:direct", L"仅直连", route_draft == "direct", true);
+        choice(1, 214, "route:auto", L"自动（推荐）", route_draft == "auto", true);
+        choice(2, 214, "route:relay", L"始终中转", route_draft == "relay", runtime.relay_allowed());
+        const auto note = relay_note();
+        canvas.text({left, y + 268, span, 40}, note.first, 13, note.second ? amber : mid, false,
+                    Align::left, true);
+    }
+    Box more{left, y + 181 + (advanced_routes ? 0.f : relay_block), span, 34};
     if (hover == "advanced_routes")
         canvas.rect(more, backdrop, 7);
     canvas.text({left + 1, more.y, 120, more.h}, L"高级设置", 13.5f, ink, true);
-    const auto extra =
+    wstring extra =
         available ? active ? L"增强探测已开启" : L"增强探测已关闭" : L"当前线路不使用增强探测";
+    if (advanced_routes)
+        extra = (route_draft == "direct"    ? L"仅直连 · "
+                 : route_draft == "auto" ? L"自动中转 · "
+                                        : L"始终中转 · ") +
+                extra;
     canvas.text({left + 123, more.y, span - 150, more.h}, extra, 12.5f, muted, false, Align::right);
     const float cx = more.right() - 10, cy = more.y + 17, d = advanced_routes ? -2.f : 2.f;
     canvas.poly({{cx - 5, cy - d}, {cx, cy + d}, {cx + 5, cy - d}}, mid, 1.7f);
@@ -392,25 +413,51 @@ void Window::draw_connection(float x, float y, float w) {
     const bool changes_live = runtime.call != CallState::idle || runtime.network;
     const auto hint = runtime.fake_stun() && !restore_routes
                           ? L"当前地址疑似 Fake-IP，可填写可信服务器的真实 IPv4 和端口。"
-                      : restore_routes ? L"保存后会清除近期线路记录，保留设备和访问授权。"
+                      : restore_routes ? L"保存后清除近期线路记录，保留访问授权和中转选择。"
                       : changes_live   ? L"开启探测从下次连接生效。更改网卡或服务器会重新协商。"
                                        : L"例如 stun.example.com:3478，仅在这台电脑上生效。";
     canvas.text({left, y + 394, span, 22}, hint, 12,
                 runtime.fake_stun() && !restore_routes ? amber : muted);
 }
 
+wstring Window::connection_mode() const {
+    const auto& profile = runtime.profile;
+    if (profile.route == "relay")
+        return runtime.relay_allowed() ? L"始终中转" : L"中转不可用";
+    const wstring direct = profile.ice_policy == "system" ? L"系统路由"
+                         : profile.ice_policy == "auto"   ? L"智能直连"
+                                                          : L"指定网卡";
+    return direct + (profile.route == "auto" && runtime.relay_allowed() ? L" · 自动中转" : L" · 仅直连");
+}
+
+std::pair<wstring, bool> Window::relay_note() const {
+    if (!runtime.relay_allowed()) {
+        if (route_draft == "relay")
+            return {L"管理员已关闭中转，请改用自动或仅直连。", true};
+        return {L"当前仅可直连。管理员在网页控制台开启中转后，所有用户都能使用。", false};
+    }
+    if (route_draft == "direct")
+        return {L"只使用直连。若网络不通，连接会失败。被控时由控制端选择。", false};
+    if (route_draft == "relay")
+        return {L"跳过直连，按系统路由经服务器转发。内容端到端加密，延迟可能更高。", false};
+    return {ice_policy == "auto" || ice_policy == "system"
+                ? L"优先直连，连不上时自动通过服务器中转。内容端到端加密。"
+                : L"直连使用所选网卡，连不上时按系统路由中转。内容端到端加密。", false};
+}
+
 void Window::draw_modal() {
     auto mh = modal == Modal::services     ? 486.f
               : modal == Modal::diagnose   ? 390.f
-              : modal == Modal::assist     ? 396.f
+              : modal == Modal::assist     ? AssistLayout::card_h
               : modal == Modal::history    ? 442.f
               : modal == Modal::publish    ? 462.f
               : modal == Modal::create     ? 300.f
               : modal == Modal::quality    ? (show_diagnostics ? 516.f : 358.f)
-              : modal == Modal::connection ? (advanced_routes ? 510.f : 312.f)
+              : modal == Modal::connection ? (advanced_routes ? 510.f : 312.f + relay_block)
               : modal == Modal::settings   ? 488.f
                                            : 254.f;
-    float w = modal == Modal::quality ? 546.f
+    float w = modal == Modal::assist ? AssistLayout::card_w
+              : modal == Modal::quality ? 546.f
               : modal == Modal::publish || modal == Modal::services || modal == Modal::diagnose ||
                       modal == Modal::connection
                   ? 510.f
@@ -432,13 +479,18 @@ void Window::draw_modal() {
             title = L"连接质量";
             button({x + w - 208, y + 23, 134, 30}, "details", show_diagnostics ? L"收起诊断" : L"详细诊断",
                    Style::quiet);
+            if (runtime.can_switch_path())
+                button({x + w - 342, y + 23, 126, 30}, "switch_path",
+                       runtime.relayed() ? L"尝试直连" : L"改走中转", Style::quiet);
             auto rows = runtime.quality();
             if (!show_diagnostics) {
                 rows[0].first = L"网络延迟";
                 rows[1].first = L"画面往返";
                 rows[2].first = L"画面更新";
                 rows[6].first = L"连接状态";
-                rows[6].second = runtime.direct() ? L"已连接 · 点对点直连" : runtime.route_label();
+                rows[6].second = runtime.relayed()  ? L"已连接 · 服务器中转"
+                                 : runtime.direct() ? L"已连接 · 点对点直连"
+                                                    : runtime.route_label();
             }
             canvas.rect({x + 30, y + 68, w - 60, 108}, backdrop, 10);
             for (size_t i = 0; i < rows.size() && (show_diagnostics || i < 10); ++i) {
@@ -457,7 +509,7 @@ void Window::draw_modal() {
                 }
             }
             if (runtime.can_retry_direct())
-                button({x + 30, controls.y, 132, 40}, "retry_direct", L"重试直连", Style::primary,
+                button({x + 30, controls.y, 132, 40}, "retry_direct", L"重新连接", Style::primary,
                        Icon::refresh, Clock::now() >= retry_after);
             button({controls.right() - 166, controls.y, 166, 40}, "copy_quality", L"复制脱敏诊断",
                    Style::normal, Icon::copy);
@@ -553,12 +605,8 @@ void Window::draw_modal() {
             auto startup = !testing && starts_at_login();
             const auto boot = row(176, "startup", Icon::power, L"随 Windows 登录启动");
             switch_track(canvas, {boot.right() - 8 - 42, boot.y + 10, 42, 24}, startup);
-            const auto& policy = runtime.profile.ice_policy;
-            auto mode = policy == "system"           ? L"跟随系统路由"
-                        : policy != "auto"           ? L"指定网卡"
-                        : runtime.profile.paired_udp ? L"智能直连（推荐）"
-                                                     : L"智能直连 · 仅常规探测";
-            const auto link = row(222, "connection", Icon::network, L"直连设置");
+            const auto mode = connection_mode();
+            const auto link = row(222, "connection", Icon::network, L"连接设置");
             canvas.text({link.x + 140, link.y, link.w - 170, link.h}, mode, 13, purple, true, Align::right);
             canvas.icon(Icon::chevron, link.right() - 22, link.y + 14, 16, purple);
             const auto share = row(268, "share_clipboard", Icon::copy, L"共享剪贴板");
@@ -577,10 +625,10 @@ void Window::draw_modal() {
             break;
         }
         case Modal::connection:
-            title = L"直连设置";
+            title = L"连接设置";
             draw_connection(x, y, w);
             if (advanced_routes)
-                button({x + 30, controls.y, 112, 40}, "restore_routes", L"恢复默认", Style::normal);
+                button({x + 30, controls.y, 112, 40}, "restore_routes", L"重置直连", Style::normal);
             accept = L"保存设置";
             break;
         case Modal::remove_device:
@@ -609,26 +657,16 @@ void Window::draw_modal() {
             break;
         case Modal::assist:
             title = L"临时协助";
-            canvas.text({x + 30, y + 66, w - 60, 24}, L"邀请对方登录自己的账号，使用一次性协助码连接。", 13,
-                        mid);
-            if (runtime.assist_code.empty()) {
-                button({x + 30, y + 104, w - 60, 40}, "generate", L"生成 5 分钟有效的协助码", Style::quiet,
-                       Icon::link, runtime.profile.allow);
-                canvas.text({x + 30, y + 152, w - 60, 22},
-                            runtime.profile.allow ? L"连接时仍需你确认。" : L"请先允许远程控制本机。", 12,
-                            muted);
-            } else {
-                canvas.text({x + 30, y + 104, 184, 40}, wide(runtime.assist_code), 20, purple, true);
-                button({x + 222, y + 104, 84, 38}, "copy_code", L"复制", Style::quiet, Icon::copy);
-                button({x + 316, y + 104, 88, 38}, "withdraw", L"作废");
-                canvas.text({x + 30, y + 152, w - 60, 22}, L"仅发给认识的人，使用一次或 5 分钟后失效。", 12,
-                            amber);
-            }
-            canvas.rect({x + 30, y + 192, w - 60, 1}, palette::line);
-            field(0, {x + 30, y + 244, w - 60, 42}, L"协助其他人", L"输入对方提供的 12 位协助码");
-            accept = L"发起协助";
+            draw_assist(x, y);
             break;
         case Modal::waiting:
+            if (assist_ui.pending) {
+                title = assist_ui.secret ? L"正在验证控制密码" : L"正在等待对方确认";
+                body = assist_ui.secret ? L"密码正确后会直接连接。" : L"请对方核对安全码并确认本次连接。";
+                if (!runtime.fingerprint().empty())
+                    body += L"\n\n安全码  " + wide(runtime.fingerprint());
+                break;
+            }
             title = runtime.files_only  ? L"正在连接文件传输"
                     : runtime.temporary ? L"正在等待对方确认"
                                         : L"正在连接";
@@ -641,7 +679,7 @@ void Window::draw_modal() {
     canvas.text({x + 30, y + 20, w - 100, 39}, title, 21, ink, true);
     if (!body.empty())
         canvas.text({x + 30, y + 65, w - 60, mh - 154}, body, 14, mid, false, Align::left, true);
-    if (modal == Modal::services || modal == Modal::diagnose || modal == Modal::quality)
+    if (modal == Modal::services || modal == Modal::diagnose || modal == Modal::quality || modal == Modal::assist)
         return;
     if (!validation.empty())
         canvas.text({x + 30, controls.y - 25, w - 60, 23}, validation, 12.5f, red);

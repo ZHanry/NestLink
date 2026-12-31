@@ -312,12 +312,12 @@ bool IceOptions::refresh_local() {
     auto cards = read_interfaces();
     if (!cards)
         return false;
-    auto route = route_index();
-    if (!route && system_route && std::any_of(cards->begin(), cards->end(), [&](const auto& card) {
+    auto index = route_index();
+    if (!index && system_route && std::any_of(cards->begin(), cards->end(), [&](const auto& card) {
             return card.index == system_route;
         }))
-        route = system_route;
-    return refresh(std::move(*cards), route);
+        index = system_route;
+    return refresh(std::move(*cards), index);
 }
 
 string stun_resolution(const string& endpoint) {

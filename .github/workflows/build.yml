@@ -171,6 +171,8 @@ jobs:
           ctest --test-dir build/linux --output-on-failure
           /usr/bin/python3 -B tests/integration.py build/linux/server/nestlink-server
           /usr/bin/python3 -B tests/storage.py build/linux/server/nestlink-server
+          /usr/bin/python3 -B tests/relay.py build/linux/server/nestlink-server
+          /usr/bin/python3 -B tests/assistance.py build/linux/server/nestlink-server
           /usr/bin/python3 -B tests/gateway.py build/linux/server/nestlink-server
           strip -o nestlink-server-${{ matrix.arch }} build/linux/server/nestlink-server
       - name: Exercise the console in Chrome at desktop and phone sizes

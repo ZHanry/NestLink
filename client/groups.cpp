@@ -39,11 +39,13 @@ bool authorized(const Json& group, const string& local, const Json& other) {
 }
 
 wstring link_label(Connectivity status) {
+    if (status.conflict)
+        return L"连接方式冲突";
     if (!status.checked)
         return L"正在检查…";
     if (!status.reachable)
         return L"两端暂不通";
-    return wstring(L"直连 · ") + std::to_wstring(status.latency) + L" ms";
+    return wstring(status.relayed ? L"中转 · " : L"直连 · ") + std::to_wstring(status.latency) + L" ms";
 }
 } // namespace
 

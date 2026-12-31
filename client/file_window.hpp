@@ -1,4 +1,5 @@
 #pragma once
+#include "caption_press.hpp"
 #include "canvas.hpp"
 #include "drop_target.hpp"
 #include "files.hpp"
@@ -9,6 +10,7 @@ std::vector<wstring> select_local_files(HWND owner);
 
 class FileWindow {
     friend struct ScreenTest;
+    CaptionPress caption_press;
 
     enum Command {
         upload = 100,

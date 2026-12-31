@@ -39,7 +39,8 @@ SUCCESS = {"unit", "reverse-host", "auth-source", "loss", "churn", "quiet", "aut
            "assist", "mesh", "remember", "remember-change", "remember-live", "competition", "disturbed",
            "mesh-wait", "mesh-wait-recheck", "mesh-preempt"} | RECOVERY | WAN | AUTH_SEED
 SINGLE = set()
-NO_EXTRA = {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied", "files-blocked"} | DAMAGED
+RELAY = {"relay-only", "relay-auto", "relay-lan", "guest-access"}
+NO_EXTRA = RELAY | {"standard", "ordinary", "host-only", "viewer-only", "decline", "assist-denied", "files-blocked"} | DAMAGED
 ORDINARY_WINS = {"late-ordinary", "mid-decline"}
 PAIRED = SUCCESS | NO_EXTRA | {"mismatch", "silent", "cancel", "both-vary", "both-vary-repeat"} | ORDINARY_WINS
 
@@ -448,13 +449,13 @@ class NativeLab(SequenceLab):
             # an independent comparison. Both peers must start at the seed.
             env["NESTLINK_FIXTURE_SECONDARY"] = env["NESTLINK_FIXTURE_PRIMARY"]
             self.sockets["B"].extend([None] * SEED)
-        if self.case in {"ordinary", "standard", "motion-switch"} | DAMAGED:
+        if self.case in {"ordinary", "standard", "motion-switch", "relay-lan"} | DAMAGED:
             env["NESTLINK_FIXTURE_LAN"] = "1"
         if self.case == "wan-stall":
             env["NESTLINK_FIXTURE_STALL"] = "1"
         if self.case == "quiet":
             env["NESTLINK_FIXTURE_QUIET"] = "1"
-        if self.case == "files-blocked" or self.case in SUCCESS - {"rebuild-loss"}:
+        if self.case in {"files-blocked", "relay-auto"} or self.case in SUCCESS - {"rebuild-loss"}:
             env["NESTLINK_FIXTURE_WAN"] = "1"
         if self.proxy:
             env["NESTLINK_FIXTURE_PROXY"] = str(self.proxy.server_address[1])
@@ -493,7 +494,9 @@ class NativeLab(SequenceLab):
         if self.case.startswith("motion-15ms"):
             expected = "3840x2160" if self.case.endswith("-4k") else "2560x1440"
             assert detail_size == expected, "missing detail measurement: rebuild native_motion_test"
-        if self.case not in {"ordinary", "standard", "assist-denied"} | DAMAGED:
+        if self.case in {"relay-only", "guest-access"}:
+            assert not self.normal, "forced relay gathered UDP candidates"
+        if self.case not in {"ordinary", "standard", "assist-denied", "relay-only", "relay-lan", "guest-access"} | DAMAGED:
             assert self.normal == {LOCAL, "127.0.0.2"}
         if self.case in NO_EXTRA:
             assert not self.tx and not self.auxiliary and not self.anchor_probes and not self.transactions

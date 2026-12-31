@@ -7,7 +7,7 @@ let exchange, transferTimeout, activeDialog, downloadUrl;
 let fileResult = "", pickedFor, retryDraw;
 
 function transferAllowed() {
-  return channel?.direct && !locked && !desktopState && !recovering && (!filesOnly || filesReady);
+  return channel?.connected && !locked && !desktopState && !recovering && (!filesOnly || filesReady);
 }
 
 function safeFileName(name) {
@@ -256,10 +256,10 @@ function drawFiles() {
   if (!filesOnly) return;
   clearTimeout(retryDraw);
   const t = exchange, live = Boolean(transferAllowed());
-  const failed = !recovering && ["failed", "disabled"].includes(channel?.stage);
+  const failed = !recovering && ["failed", "disabled", "relay_failed", "relay_off"].includes(channel?.stage);
   $("file-state").textContent = recovering || !channel ? "网络中断，正在恢复加密会话…"
-    : !channel.direct ? pathMessage()
-    : !filesReady ? "正在等待对方电脑准备…" : "已直连。对方在电脑上确认后才会接收文件。";
+    : !channel.connected ? pathMessage()
+    : !filesReady ? "正在等待对方电脑准备…" : (channel.relay ? "已通过服务器中转。" : "已直连。") + "对方在电脑上确认后才会接收文件。";
   $("file-state").classList.toggle("on", live);
   $("file-item").hidden = !t;
   if (t) {
@@ -276,7 +276,7 @@ function drawFiles() {
   $("file-cancel").hidden = !t;
   $("file-cancel").textContent = t?.incoming && !t.accepted ? "拒绝" : "取消传递";
   $("file-report").hidden = !failed;
-  $("file-retry").hidden = !failed || channel.stage !== "failed" || channel.unsupported;
+  $("file-retry").hidden = !failed || !["failed","relay_failed"].includes(channel.stage);
   const rest = failed ? 5000 - (performance.now() - channel.lastRetry) : 0;
   $("file-retry").disabled = rest > 0;
   if (rest > 0) retryDraw = setTimeout(drawFiles, rest);

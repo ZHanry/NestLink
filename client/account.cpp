@@ -1,4 +1,5 @@
 #include "account.hpp"
+#include "ice.hpp"
 #include <dpapi.h>
 #include <cctype>
 
@@ -124,6 +125,7 @@ namespace {
 // A fresh installation must not inherit another release's credentials or grants.
 constexpr wchar_t key[] = LR"(Software\NestLink\Desktop\Direct\1.7)";
 constexpr wchar_t value[] = L"Profile";
+constexpr wchar_t stations[] = LR"(Software\NestLink\Stations)";
 
 struct Blob {
     DATA_BLOB data{};
@@ -136,14 +138,14 @@ struct Blob {
     }
 };
 
-Json protected_read(const wchar_t* field) {
+Json protected_read(const wchar_t* field, const wchar_t* path = key) {
     DWORD bytes{};
-    if (RegGetValueW(HKEY_CURRENT_USER, key, field, RRF_RT_REG_BINARY, nullptr, nullptr, &bytes) !=
+    if (RegGetValueW(HKEY_CURRENT_USER, path, field, RRF_RT_REG_BINARY, nullptr, nullptr, &bytes) !=
             ERROR_SUCCESS ||
         !bytes || bytes > 128 * 1024)
         return nullptr;
     std::vector<BYTE> buffer(bytes);
-    if (RegGetValueW(HKEY_CURRENT_USER, key, field, RRF_RT_REG_BINARY, nullptr, buffer.data(), &bytes) !=
+    if (RegGetValueW(HKEY_CURRENT_USER, path, field, RRF_RT_REG_BINARY, nullptr, buffer.data(), &bytes) !=
         ERROR_SUCCESS)
         return nullptr;
     DATA_BLOB input{bytes, buffer.data()};
@@ -154,7 +156,7 @@ Json protected_read(const wchar_t* field) {
     return parse({reinterpret_cast<const char*>(clear.data.pbData), clear.data.cbData});
 }
 
-bool protected_write(const wchar_t* field, const Json& j) {
+bool protected_write(const wchar_t* field, const Json& j, const wchar_t* path = key) {
     auto payload = j.dump();
     DATA_BLOB input{static_cast<DWORD>(payload.size()), reinterpret_cast<BYTE*>(payload.data())};
     Blob result;
@@ -162,7 +164,7 @@ bool protected_write(const wchar_t* field, const Json& j) {
         payload.size() <= max_text && CryptProtectData(&input, L"NestLink", nullptr, nullptr, nullptr,
                                                        CRYPTPROTECT_UI_FORBIDDEN, &result.data);
     SecureZeroMemory(payload.data(), payload.size());
-    return success && RegSetKeyValueW(HKEY_CURRENT_USER, key, field, REG_BINARY, result.data.pbData,
+    return success && RegSetKeyValueW(HKEY_CURRENT_USER, path, field, REG_BINARY, result.data.pbData,
                                       result.data.cbData) == ERROR_SUCCESS;
 }
 
@@ -170,6 +172,54 @@ wstring device_value(const string& address, const string& user) {
     return L"Device-" + wide(sha256(address + "/" + user));
 }
 } // namespace
+
+bool AssistanceStation::load(const string& url, bool create) {
+    if (url.empty())
+        return false;
+    const auto name = wide(sha256(url));
+    const auto stored = protected_read(name.c_str(), stations);
+    AssistanceStation next;
+    next.address = url;
+    if (stored.is_null()) {
+        DWORD size{};
+        const auto result = RegGetValueW(HKEY_CURRENT_USER, stations, name.c_str(), RRF_RT_REG_BINARY,
+                                         nullptr, nullptr, &size);
+        if (!create || (result != ERROR_FILE_NOT_FOUND && result != ERROR_PATH_NOT_FOUND))
+            return false;
+        next.secret = utf8(random_name() + random_name());
+        if (!next.save())
+            return false;
+    } else {
+        next.secret = str(stored, "secret");
+        if (str(stored, "address") != url || !hex_id(next.secret, 64))
+            return false;
+        next.code = str(stored, "code");
+        if (!next.code.empty() && !assistance_code(next.code))
+            return false;
+        next.salt = str(stored, "salt");
+        next.password_key = str(stored, "key");
+        next.days = number(stored, "days", 1);
+        if (!next.password_key.empty()) {
+            if (!hex_id(next.salt, 32) || !hex_id(next.password_key, 64) ||
+                !stored.contains("issued") || !stored.at("issued").is_number_integer() ||
+                !stored.contains("expires") || !stored.at("expires").is_number_integer())
+                return false;
+            next.issued = stored.at("issued").get<int64_t>();
+            next.expires = stored.at("expires").get<int64_t>();
+        }
+    }
+    *this = std::move(next);
+    return true;
+}
+
+bool AssistanceStation::save() const {
+    if (address.empty() || !hex_id(secret, 64))
+        return false;
+    return protected_write(wide(sha256(address)).c_str(),
+                           {{"address", address}, {"secret", secret}, {"code", code},
+                            {"salt", salt}, {"key", password_key}, {"days", days},
+                            {"issued", issued}, {"expires", expires}}, stations);
+}
 
 Json pending_settings() {
     return protected_read(L"SessionRestore");
@@ -195,6 +245,7 @@ Profile Profile::device(const string& url, const string& account) {
     }
     profile.identity = Identity::restore(str(record, "secret"));
     profile.device_key = str(record, "proof");
+    profile.listening = flag(record, "listening");
     profile.id = str(record, "id");
     profile.allow = flag(record, "allow");
     profile.share_clipboard = !record.contains("shareClipboard") || flag(record, "shareClipboard");
@@ -210,6 +261,8 @@ Profile Profile::device(const string& url, const string& account) {
 void Profile::load_routes(const Json& record) {
     if (auto policy = str(record, "icePolicy"); !policy.empty())
         ice_policy = policy;
+    const auto mode = str(record, "route");
+    route = route_choice(mode) ? mode : "auto";
     stun_server = str(record, "stunServer");
     auto smart = record.find("smartDirect");
     paired_udp = smart == record.end() || !smart->is_boolean() || smart->get<bool>();
@@ -218,6 +271,7 @@ void Profile::load_routes(const Json& record) {
 void Profile::bind(const string& new_id) {
     if (new_id != id) {
         // Never inherit another device's published services or network.
+        listening = false;
         tunnels = Json::array();
         network = 0;
         // Local routing preferences survive re-enrolment, unlike grants
@@ -232,6 +286,17 @@ Profile Profile::load() {
     Profile profile;
     profile.address = str(j, "address");
     profile.user = str(j, "user");
+    if (flag(j, "anonymous") && !profile.address.empty()) {
+        try {
+            profile.address = Endpoint::from(profile.address).url;
+            profile.identity = Identity::create();
+            profile.anonymous = profile.listening = true;
+            profile.user.clear();
+        } catch (const Failure&) {
+            return {};
+        }
+        return profile;
+    }
     if (!hex_id(str(j, "token"), 64) || !hex_id(str(j, "id")) || !username(profile.user))
         return profile;
     try {
@@ -248,6 +313,10 @@ Profile Profile::load() {
 
 bool Profile::save() const {
     Json session = {{"address", address}, {"user", user}};
+    if (anonymous) {
+        session["anonymous"] = true;
+        return protected_write(value, session);
+    }
     if (!id.empty()) {
         if (!hex_id(device_key, 64) || identity.secret.empty() ||
             !protected_write(device_value(address, user).c_str(), {{"address", address},
@@ -256,7 +325,9 @@ bool Profile::save() const {
                                                                    {"proof", device_key},
                                                                    {"secret", identity.secret},
                                                                    {"allow", allow},
+                                                                   {"listening", listening},
                                                                    {"icePolicy", ice_policy},
+                                                                   {"route", route},
                                                                    {"stunServer", stun_server},
                                                                    {"smartDirect", paired_udp},
                                                                    {"shareClipboard", share_clipboard},
@@ -285,10 +356,10 @@ void Profile::forget() {
     save();
 }
 
-Json Profile::target(const string& route) const {
-    if (hex_id(route))
+Json Profile::target(const string& route_id) const {
+    if (hex_id(route_id))
         for (const auto& j : tunnels)
-            if (str(j, "id") == route && port(number(j, "port")) && hex_id(str(j, "revision")) &&
+            if (str(j, "id") == route_id && port(number(j, "port")) && hex_id(str(j, "revision")) &&
                 !j.contains("access") && !j.contains("guard") && !j.contains("protected") &&
                 j.contains("originTls") && j["originTls"].is_boolean() &&
                 (website(str(j, "protocol"))

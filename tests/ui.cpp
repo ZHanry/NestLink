@@ -5,6 +5,46 @@
 #include <iostream>
 
 namespace nl::win {
+// The real host dispatch posts the remote release to this same thread.
+// Exercise native caption hit testing without touching the user's desktop.
+bool find_hit(HWND w, LRESULT code, POINT& at) {
+    RECT r{};
+    GetWindowRect(w, &r);
+    auto is = [&](LONG x, LONG y) {
+        return SendMessageW(w, WM_NCHITTEST, 0, MAKELPARAM(x, y)) == code;
+    };
+    for (LONG y = r.top; y < r.top + 80; y += 4)
+        for (LONG x = r.right; x > r.left; x -= 4)
+            if (is(x, y) && is(x - 8, y + 8)) {
+                at = {x - 8, y + 8};
+                return true;
+            }
+    return false;
+}
+
+struct HostCaptionProbe {
+    static constexpr UINT arrival = WM_APP + 0x3a1;
+    LPARAM release{};
+    WPARAM command{};
+    unsigned commands{};
+    bool arrived{};
+
+    static LRESULT CALLBACK filter(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+        auto& p = *reinterpret_cast<HostCaptionProbe*>(data);
+        if (msg == arrival) {
+            p.arrived = true;
+            PostMessageW(wnd, WM_LBUTTONUP, 0, p.release);
+            return 0;
+        }
+        if (msg == WM_SYSCOMMAND && (wp & 0xfff0) != SC_MOVE) {
+            p.command = wp & 0xfff0;
+            ++p.commands;
+            return 0;
+        }
+        return DefSubclassProc(wnd, msg, wp, lp);
+    }
+};
+
 struct ScreenTest {
     Window app;
     std::filesystem::path out;
@@ -72,6 +112,7 @@ struct ScreenTest {
                   IsWindowEnabled(GetDlgItem(f.window, FileWindow::upload)) &&
                   IsWindowEnabled(GetDlgItem(f.window, FileWindow::download)),
               "file selection");
+        std::vector<BYTE> pane_image;
         auto render_files = [&](const char* label, int w, int h, UINT dpi) {
             RECT bounds{0, 0, MulDiv(w, dpi, 96), MulDiv(h, dpi, 96)};
             AdjustWindowRectExForDpi(&bounds, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(f.window));
@@ -105,10 +146,43 @@ struct ScreenTest {
             }
             GdiFlush();
             preview(label, info, pixels);
+            // Compare the actual list body, excluding the status line and
+            // header, even when the snapshot has zero rows throughout.
+            RECT body{};
+            GetWindowRect(left, &body);
+            MapWindowPoints(nullptr, f.window, reinterpret_cast<POINT*>(&body), 2);
+            pane_image.clear();
+            const auto src = static_cast<const BYTE*>(pixels);
+            for (auto y = std::max(0L, body.top + f.px(40)); y < std::min(bounds.bottom, body.bottom - f.px(24)); ++y) {
+                const auto row = src + 4 * y * bounds.right;
+                pane_image.insert(pane_image.end(), row + 4 * std::max(0L, body.left),
+                                  row + 4 * std::min(bounds.right, body.right));
+            }
             SelectObject(dc, previous);
             DeleteObject(surface);
             DeleteDC(dc);
         };
+        auto blank = [&](bool loading, bool error, const char* label) {
+            auto listing = std::make_shared<FileListing>();
+            listing->path = LR"(C:\Demo\Downloads)";
+            listing->loading = loading;
+            if (error)
+                listing->error = L"无法读取";
+            f.state.panes[0] = listing;
+            f.update(true);
+            render_files(label, 964, 620, GetDpiForWindow(f.window));
+        };
+        blank(true, false, "files-loading");
+        const auto loading_image = pane_image;
+        blank(false, false, "files-empty");
+        check(!pane_image.empty() && pane_image != loading_image, "empty folder still says loading");
+        const auto empty_image = pane_image;
+        blank(false, true, "files-error");
+        check(pane_image != empty_image && pane_image != loading_image, "stale folder error message");
+        f.state.panes[0] = local;
+        f.update(true);
+        ListView_SetCheckState(left, 1, TRUE);
+        ListView_SetCheckState(right, 2, TRUE);
         render_files("files", 964, 620, GetDpiForWindow(f.window));
         render_files("files-small", 820, 520, 96);
         render_files("files-large", 964, 620, 144);
@@ -627,6 +701,104 @@ struct ScreenTest {
         DeleteDC(dc);
     }
 
+    void host_caption() {
+        if (!isolated)
+            return;
+        auto wnd = app.window;
+        const bool shown = IsWindowVisible(wnd) != FALSE;
+        ShowWindow(wnd, SW_SHOWNOACTIVATE);
+        HostCaptionProbe probe;
+        check(SetWindowSubclass(wnd, HostCaptionProbe::filter, 88, DWORD_PTR(&probe)), "caption probe");
+        struct Case {
+            int hit;
+            WPARAM command;
+            bool inside;
+        };
+        bool timely = true, correct = true, free = true;
+        for (auto item : {Case{HTMINBUTTON, SC_MINIMIZE, true},
+                          Case{HTMAXBUTTON, SC_MAXIMIZE, true},
+                          Case{HTCLOSE, SC_CLOSE, true},
+                          Case{HTCLOSE, 0, false}}) {
+            POINT at{};
+            check(find_hit(wnd, item.hit, at), "caption button not found");
+            POINT up = at;
+            check(ScreenToClient(wnd, &up), "caption coordinate");
+            if (!item.inside)
+                up = {40, 40};
+            probe.release = MAKELPARAM(up.x, up.y);
+            probe.command = probe.commands = 0;
+            probe.arrived = false;
+            PostMessageW(wnd, WM_NCLBUTTONDOWN, item.hit, MAKELPARAM(at.x, at.y));
+            PostMessageW(wnd, HostCaptionProbe::arrival, 0, 0);
+            const auto until = Clock::now() + 3s;
+            MSG msg{};
+            while (Clock::now() < until) {
+                if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+                    DispatchMessageW(&msg);
+                else if (probe.arrived)
+                    break;
+                else
+                    Sleep(2);
+            }
+            timely &= probe.arrived;
+            correct &= probe.command == item.command && probe.commands == unsigned(item.inside);
+            free &= GetCapture() != wnd;
+        }
+        RemoveWindowSubclass(wnd, HostCaptionProbe::filter, 88);
+        if (!shown)
+            ShowWindow(wnd, SW_HIDE);
+        check(timely, "caption press starved posted work");
+        check(correct, "caption release ran the wrong command");
+        check(free, "caption press kept the mouse");
+        std::cout << "PASS host caption commands, drag cancellation and posted releases\n";
+    }
+
+    void host_visibility() {
+        if (!isolated)
+            return;
+        const auto wnd = app.window;
+        const auto shown = IsWindowVisible(wnd);
+        auto& runtime = app.runtime;
+        auto start = [&] {
+            runtime.call = CallState::hosting;
+            app.event({{"op", "start"}});
+        };
+        auto end = [&] {
+            runtime.call = CallState::idle;
+            app.event({{"op", "call_closed"}});
+        };
+        ShowWindow(wnd, SW_SHOWNOACTIVATE);
+        start();
+        check(!IsWindowVisible(wnd) && app.desktop_shared, "the desktop host stayed visible");
+        SendMessageW(wnd, bring_message, 0, 0);
+        SendMessageW(wnd, WM_CLOSE, 0, 0);
+        check(IsWindow(wnd) && !IsWindowVisible(wnd), "tray activation or close disturbed host");
+        runtime.call = CallState::recovering;
+        app.event({{"op", "recovering"}});
+        check(!IsWindowVisible(wnd), "main window shown during recovery");
+        start();
+        check(!IsWindowVisible(wnd), "main window shown on resume");
+        end();
+        check(IsWindowVisible(wnd), "previously visible host was not restored");
+        ShowWindow(wnd, SW_HIDE);
+        start();
+        end();
+        check(!IsWindowVisible(wnd), "tray-only host popped up");
+        ShowWindow(wnd, SW_SHOWMINNOACTIVE);
+        start();
+        end();
+        check(IsWindowVisible(wnd) && IsIconic(wnd), "minimized host was raised");
+        ShowWindow(wnd, SW_RESTORE);
+        runtime.files_only = true;
+        start();
+        check(IsWindowVisible(wnd) && !app.desktop_shared, "file-only transfer hid the host");
+        end();
+        runtime.files_only = false;
+        if (!shown)
+            ShowWindow(wnd, SW_HIDE);
+        std::cout << "PASS host hidden through resume, tray and file-only states preserved\n";
+    }
+
     void caption_window() {
         // Opening a real top-level viewer is restricted to the private
         // preview desktop. Never take focus on the user's own desktop.
@@ -1129,6 +1301,7 @@ struct ScreenTest {
 
         app.fold_strip(true);
         app.show_strip(false);
+        app.runtime.call = CallState::idle;
         check(!app.strip_folded, "folding persisted into the next session");
     }
 
@@ -1434,6 +1607,188 @@ struct ScreenTest {
         DeleteDC(dc);
     }
 
+    void assist_frame(const char* name) {
+        RECT outer{}, inner{};
+        GetWindowRect(app.window, &outer);
+        GetClientRect(app.window, &inner);
+        const int dpi = static_cast<int>(GetDpiForWindow(app.window));
+        SetWindowPos(app.window, nullptr, 0, 0,
+                     MulDiv(772, dpi, 96) + outer.right - outer.left - inner.right,
+                     MulDiv(536, dpi, 96) + outer.bottom - outer.top - inner.bottom,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        GetClientRect(app.window, &inner);
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), inner.right, -inner.bottom, 1, 32, BI_RGB};
+        void* pixels{};
+        HDC dc = CreateCompatibleDC(nullptr);
+        HBITMAP dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        check(dc && dib, "assist bitmap");
+        auto previous = SelectObject(dc, dib);
+        app.paint(dc);
+        GdiFlush();
+        SelectObject(dc, previous);
+        DeleteObject(dib);
+        DeleteDC(dc);
+
+        std::vector<Box> boxes;
+        for (auto& hit : app.hits)
+            boxes.push_back(hit.box);
+        for (int i = 0; i < 3; ++i) {
+            const bool shown = GetWindowLongPtrW(app.edits[i], GWL_STYLE) & WS_VISIBLE;
+            check(shown == app.visible[i], "EDIT visibility");
+            if (!shown)
+                continue;
+            RECT r{};
+            GetWindowRect(app.edits[i], &r);
+            MapWindowPoints(nullptr, app.window, reinterpret_cast<POINT*>(&r), 2);
+            boxes.push_back({r.left / app.scale, r.top / app.scale, (r.right - r.left) / app.scale,
+                             (r.bottom - r.top) / app.scale});
+        }
+        bool good = !app.hits.empty();
+        for (size_t i = 0; i < boxes.size(); ++i) {
+            const auto& a = boxes[i];
+            good &= a.x >= 0 && a.y >= 0 && a.right() <= app.width + 1 && a.bottom() <= app.height + 1;
+            for (size_t j = i + 1; j < boxes.size(); ++j) {
+                const auto& b = boxes[j];
+                good &= a.right() <= b.x + 1 || b.right() <= a.x + 1 || a.bottom() <= b.y + 1 ||
+                        b.bottom() <= a.y + 1;
+            }
+        }
+        if (!good)
+            std::cerr << name << ": controls overlap or leave the window\n";
+        check(good, "assist layout");
+        if (!out.empty())
+            render(name, 772, 536);
+    }
+
+    void assist() {
+        auto& run = app.runtime;
+        const Status status = run.status;
+        const auto address = run.profile.address;
+        const auto saved_state = run.assist;
+        std::vector<guest::Target> asked;
+        std::vector<std::pair<string, int>> saved;
+        app.guest_port.listen = [&](bool on, const string&) {
+            run.assist.link = on ? guest::Link::online : guest::Link::off;
+            run.assist.code = "111222333";
+            return true;
+        };
+        app.guest_port.password = [&](const string& p, int days) {
+            saved.emplace_back(p, days);
+            run.assist.password = true;
+            run.assist.days = days;
+            run.assist.until = guest::expiry(std::time(nullptr), days);
+            return true;
+        };
+        app.guest_port.forget = [&] {
+            run.assist.password = false;
+            return true;
+        };
+        app.guest_port.connect = [&](const guest::Target& t) {
+            asked.push_back(t);
+            return true;
+        };
+
+        run.status = Status::signed_out;
+        check(!run.signed_in(), "signed-out fixture");
+        run.profile.address = "https://a.example";
+        run.assist = {};
+        app.set_modal(Modal::none);
+        app.set_edit(0, L"draft.example");
+        app.set_edit(1, L"someone");
+        app.set_edit(2, L"loginSecret1");
+        assist_frame("guest-login");
+
+        // Login text never reaches the dialog; only two EDITs show.
+        app.command("assist_view");
+        check(app.modal == Modal::assist, "viewer entry unavailable");
+        assist_frame("viewer, same server");
+        check(app.edit(0).empty() && app.edit(1).empty() && app.edit(2).empty(), "login text leaked");
+        check(!app.visible[0] && app.visible[1] && app.visible[2], "viewer fields");
+        check(SendMessageW(app.edits[2], EM_GETPASSWORDCHAR, 0, 0) != 0, "password masked");
+
+        // No password: ask for confirmation.
+        app.set_edit(1, L"482 615 930");
+        app.primary();
+        check(asked.size() == 1 && asked[0].server == "https://a.example" &&
+                  asked[0].code == "482615930" && asked[0].password.empty(),
+              "confirmation request");
+        check(app.modal == Modal::waiting, "waiting");
+        assist_frame("waiting");
+        app.assist_failed("denied");
+        check(app.modal == Modal::assist && app.edit(1) == L"482 615 930", "retry keeps code");
+
+        // Another server with a wrong password: fails, no silent fallback.
+        app.command("assist_server");
+        app.set_edit(0, L"b.example");
+        app.set_edit(2, L"Abcd2345");
+        assist_frame("viewer, other server");
+        app.primary();
+        check(asked.size() == 2 && asked[1].server.find("b.example") != string::npos &&
+                  asked[1].password == "Abcd2345",
+              "password request");
+        app.assist_failed("control_password");
+        assist_frame("wrong password");
+        check(asked.size() == 2 && app.edit(0) == L"b.example" && app.edit(2).empty() &&
+                  !app.validation.empty(),
+              "wrong password must stop");
+        app.set_edit(2, L"short");
+        app.primary();
+        check(asked.size() == 2, "invalid password was sent");
+
+        // Signed-out hosting with a random password.
+        app.command("assist_host");
+        check(app.edit(2).empty(), "password crossed tabs");
+        app.primary();
+        check(run.assist.link == guest::Link::online, "enable without password");
+        app.command("assist_random");
+        const auto made = app.edit(2);
+        check(guest::password_ok(made) && app.show_password, "random password readable");
+        app.command("assist_days_2");
+        app.primary();
+        check(saved.size() == 1 && saved[0] == std::pair{utf8(made), 7}, "password saved");
+        check(run.assist.link == guest::Link::online, "hosting without login");
+        app.set_edit(2, L"DemoPass7");
+        assist_frame("guest-ready");
+        app.command("assist_view");
+        check(app.edit(2).empty(), "password kept after leaving");
+        app.command("assist_host");
+
+        // Nobody can change credentials during a session.
+        app.desktop_shared = true;
+        assist_frame("host, shared");
+        app.command("assist_random");
+        app.command("assist_days_3");
+        app.command("assist_forget");
+        check(!app.visible[2] && app.edit(2).empty() && app.assist_ui.days == 7 && run.assist.password,
+              "credentials changed during a session");
+        app.desktop_shared = false;
+
+        for (auto link : {guest::Link::off, guest::Link::connecting, guest::Link::online,
+                          guest::Link::failed})
+            for (int kind = 0; kind < 4; ++kind) { // none, dated, permanent, expired
+                run.assist.link = link;
+                run.assist.error = "assist_offline";
+                run.assist.password = kind > 0;
+                run.assist.until = kind == 1 ? std::time(nullptr) + 9000 : kind == 3 ? 1 : 0;
+                assist_frame("guest-host");
+            }
+        run.assist = {};
+        run.profile.address.clear();
+        assist_frame("host, no server yet");
+        check(app.visible[0] && !app.visible[2], "server comes first");
+
+        app.set_modal(Modal::none);
+        check(app.edit(0) == L"draft.example" && app.edit(1) == L"someone" && app.edit(2).empty(),
+              "login draft restored");
+
+        app.guest_port = {};
+        run.status = status;
+        run.profile.address = address;
+        run.assist = saved_state;
+        app.set_modal(Modal::none);
+    }
+
     void run() {
         viewer_input();
         shortcuts();
@@ -1441,6 +1796,7 @@ struct ScreenTest {
         check(window != nullptr, "window");
         sharing_card();
         file_manager();
+        assist();
         app.toast.clear();
         app.validation.clear();
         render("login", 1060, 664);
@@ -1513,6 +1869,8 @@ struct ScreenTest {
         check(app.max_scroll == 0, "three rows should fit");
         viewer_layout();
         caption_window();
+        host_caption();
+        host_visibility();
         runtime.call = CallState::viewing;
         runtime.peer_id = "pc2";
         render("remote-active", 772, 536);

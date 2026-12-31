@@ -166,18 +166,22 @@ struct FileSession::Impl {
                 list_result(L"无法读取远端目录");
             return;
         }
-        FileFolder local;
-        state.drives[0] = file_drives();
-        auto gate = [&] { return live(); };
-        if (!local.open(path))
-            next->error = L"无法打开此本地目录";
-        else {
-            if (!create.empty() && !local.create(create, [&] { return live(true); }))
-                state.notice = L"新建失败，请检查名称和写入权限";
-            if (!local.scan(*next, gate))
-                next->error = L"无法列出本地文件";
+        try {
+            FileFolder local;
+            state.drives[0] = file_drives();
+            if (!local.open(path))
+                next->error = L"无法打开此本地目录";
+            else {
+                if (!create.empty() && !local.create(create, [&] { return live(true); }))
+                    state.notice = L"新建失败，请检查名称和写入权限";
+                if (!local.scan(*next, [&] { return live(); }))
+                    next->error = L"无法列出本地文件";
+            }
+            sort_files(*next);
+        } catch (const std::exception&) {
+            next->rows.clear();
+            next->error = L"无法处理目录";
         }
-        sort_files(*next);
         state.panes[0] = next;
         publish();
     }

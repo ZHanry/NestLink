@@ -12,7 +12,7 @@ namespace nl::win {
 bool write_clipboard(HWND owner, const wstring& text);
 constexpr UINT dispatch_message = WM_APP + 20;
 enum class Status { signed_out, signing_in, connecting, online, offline };
-enum class CallState { idle, requesting, waiting, invited, accepting, hosting, viewing, recovering };
+enum class CallState { idle, requesting, waiting, invited, accepting, hosting, viewing, recovering, proving };
 using QualityRows = std::vector<std::pair<wstring, wstring>>;
 QualityRows quality_rows(const Json& host, const Json& viewer, bool web, bool direct, const string& phase,
                          bool copy, bool as_host);
@@ -28,6 +28,35 @@ class Runtime {
     void signal_mailbox();
     std::atomic<bool> quitting{};
     std::shared_ptr<Link> link;
+    // A visit has its own destination, proof, transient identity and link.
+    // Never give that link account dispatch or incoming desktop privileges.
+    struct Visit {
+        Endpoint endpoint;
+        Identity identity;
+        string id, stun, hint;
+        bool relay_allowed{};
+        string route;
+        std::shared_ptr<Link> session = std::make_shared<Link>();
+    };
+    std::shared_ptr<Visit> visit;
+    void visit_event(const Json&);
+    IceOptions call_options() const;
+    AssistanceStation station;
+    unsigned password_ticket{}, proof_ticket{};
+    std::deque<Clock::time_point> password_failures;
+    struct Admission {
+        bool password{}, challenged{};
+        string code, text, key, mode;
+        AccessProof proof;
+    } admission;
+    void reset_admission();
+    void host_challenge(const Json& invite);
+    void verify_admission(const Json& event);
+    void deny_password(const string& reason = "control_password");
+    bool station_ready();
+    void load_station();
+    void update_assist();
+    void assist_info(const Json& j);
     std::shared_ptr<Host> host;
     Control control;
     std::shared_ptr<SettingsLink> settings_guard;
@@ -116,7 +145,7 @@ class Runtime {
     void play_video(const std::shared_ptr<Playback>& video, uint64_t epoch);
     std::atomic<uint64_t> media_epoch{}, path_epoch{};
     bool as_host{}, verified{}, resumed{};
-    int direct_round{}, rights_first{};
+    int path_round{}, rights_first{};
     string local_desktop, last_phase;
 
     bool blocked() const { return !local_desktop.empty(); }
@@ -137,7 +166,7 @@ class Runtime {
     int video_width{}, video_height{};
     string observed_ip;
     Clock::time_point sampled{};
-    Clock::time_point proof_deadline{}, assist_deadline{};
+    Clock::time_point proof_deadline{};
     void announce();
     void remote_event(const Json& j);
     void start_call(const Json& j);
@@ -205,7 +234,16 @@ public:
     Json state;
     string sid, peer, problem, lock_reason;
     bool web_peer{}, temporary{}, controlling{}, locked{}, files_only{};
-    string peer_id, peer_key, peer_user, assist_code, desktop;
+    string peer_id, peer_key, peer_user, desktop;
+    guest::Status assist;
+    bool guest_listen(bool on, const string& server);
+    bool guest_password(const string& text, int days);
+    bool guest_forget();
+    bool guest_connect(const guest::Target& target);
+    bool password_call() const { return admission.password; }
+    void ask_cross(const string& target, const string& code, const string& mode = {});
+    bool guest_call() const { return bool(visit); }
+    bool call_relay_allowed() const { return visit ? visit->relay_allowed : relay_allowed(); }
     int screen{}, screen_count{1};
     DisplayList displays;
     bool waiting_display{};
@@ -214,7 +252,19 @@ public:
     void retry_settings();
     void display_changed();
 
-    bool direct() const { return direct_round != 0; }
+    bool connected() const { return path_round != 0; }
+    bool weak_link() const {
+        auto channel = remote.load();
+        return channel && verified && channel->weak_link();
+    }
+    bool relayed() const {
+        auto channel = remote.load();
+        return connected() && channel && channel->relayed();
+    }
+    bool direct() const { return connected() && !relayed(); }
+    bool relay_allowed() const { return ice.relay_allowed; }
+    bool can_switch_path() const;
+    void switch_path(bool relay);
 
     QualityRows quality(bool copy = false) const;
     string diagnostics_log() const;
@@ -231,7 +281,7 @@ public:
 
     bool hosting() const { return as_host && call != CallState::idle; }
 
-    bool same_account() const { return !temporary && !peer_user.empty() && peer_user == profile.user; }
+    bool same_account() const { return signed_in() && !temporary && !peer_user.empty() && peer_user == profile.user; }
 
     string fingerprint() const;
     void permission(bool enabled);
@@ -239,7 +289,8 @@ public:
     void show_login();
     bool console_ready() const;
     string lock_state() const;
-    bool set_ice(const string& policy, const string& server, std::optional<bool> paired = {});
+    bool set_ice(const string& policy, const string& server, std::optional<bool> paired = {},
+                 const string& route = {});
 
     bool fake_stun() const { return ice.dns == "fake"; }
 

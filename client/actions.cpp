@@ -33,10 +33,16 @@ wstring explain(const string& code) {
         {"lock_service", L"被控电脑的锁屏服务尚未就绪，正在自动重试。"},
         {"lock_system", L"Windows 要求在被控电脑上确认，完成后可继续。"},
         {"lock_authorization", L"当前 Windows 会话未授权，请在被控电脑解锁并等待服务就绪。"},
-        {"assist", L"协助码无效、已用过或已过期。请对方重新生成。"},
+        {"assist", L"设备码无效或对方暂时无法接入，请核对地址、设备码和协助状态。"},
+        {"control_password", L"控制密码错误、未设置或已失效。清空密码可改为请求本机确认。"},
+        {"throttled", L"尝试次数过多，请稍后再试。"},
+        {"password_storage", L"本次已停用密码，但保存失败。请停止接入并检查本机存储。"},
+        {"station_changed", L"服务端重新分配了设备码，原控制密码已停用。"},
         {"revoked", L"对方已撤销访问授权。"},
         {"expired_call", L"上一次远控已经结束。如需继续，请重新连接。"},
         {"input", L"Windows 已阻止远程输入，已切换为仅查看。"},
+        {"relay_off", L"管理员未开启中转，请在连接设置中改用自动或仅直连。"},
+        {"relay_failed", L"中转连接失败，请检查网络或重试。"},
         {"settings_restore", L"远控结束后部分设置未恢复，请检查本机显示和声音设置。"},
         {"settings_lock", L"Windows 未能自动锁屏，请手动锁定电脑。"},
         {"capture", L"无法读取桌面，请检查显示器及桌面状态。"},
@@ -81,6 +87,10 @@ void Window::copy(const wstring& text) {
 }
 
 void Window::set_modal(Modal which, string id) {
+    const bool login = !runtime.signed_in();
+    if (login && modal == Modal::none && which != Modal::none)
+        login_draft.emplace(std::array<wstring, 2>{edit(0), edit(1)});
+    assist_leave(which);
     SetFocus(window);
     selection = std::move(id);
     modal = which;
@@ -90,12 +100,21 @@ void Window::set_modal(Modal which, string id) {
     validation.clear();
     toast.clear();
     reset_edits();
+    if (which == Modal::none) {
+        if (login && login_draft)
+            for (int i = 0; i < 2; ++i)
+                if (!(*login_draft)[i].empty())
+                    set_edit(i, (*login_draft)[i]);
+        login_draft.reset();
+    } else if (which == Modal::assist)
+        assist_open();
     if (which == Modal::quality)
         show_diagnostics = false;
     if (which == Modal::connection) {
         advanced_routes = restore_routes = false;
         ice_policy = runtime.profile.ice_policy;
         paired_connection = runtime.profile.paired_udp;
+        route_draft = runtime.profile.route;
         cards = testing ? std::vector<Interface>{} : network_interfaces();
         set_edit(0, wide(runtime.profile.stun_server));
     } else if (which == Modal::services) {
@@ -143,14 +162,27 @@ void Window::set_modal(Modal which, string id) {
     }
     invalidate();
     UpdateWindow(window);
-    if (which == Modal::publish || which == Modal::create || which == Modal::assist ||
+    if (which == Modal::assist)
+        assist_focus();
+    if (which == Modal::publish || which == Modal::create ||
         ((which == Modal::services || which == Modal::diagnose) && visible[0]))
         SetFocus(edits[0]);
 }
 
 void Window::event(const Json& j) {
     auto op = str(j, "op");
-    if (op == "error") {
+    if (op == "password_saved") {
+        if (flag(j, "ok")) {
+            notice(L"已保存控制密码。关闭窗口后不再显示，请妥善保管。");
+            if (modal == Modal::assist && assist_ui.tab == guest::Tab::host && !show_password)
+                set_edit(2, L"");
+        } else
+            notice(L"未能保存控制密码，请在连接结束后重试。", true);
+    } else if (op == "error") {
+        if (assist_ui.pending && runtime.call == CallState::idle) {
+            assist_failed(str(j, "code"));
+            return;
+        }
         // Input failure can revoke control even if the rights reply failed.
         if (strip && strip_control != runtime.controlling)
             update_viewer();
@@ -205,6 +237,8 @@ void Window::event(const Json& j) {
         if (modal == Modal::assist || (modal == Modal::waiting && !runtime.files_only))
             set_modal(Modal::none);
         if (runtime.call == CallState::hosting) {
+            if (!runtime.files_only)
+                share_desktop(true);
             if (!strip)
                 show_strip(true);
         } else if (!runtime.files_only && !flag(j, "resumed")) {
@@ -272,6 +306,7 @@ void Window::event(const Json& j) {
         if (strip)
             InvalidateRect(strip, nullptr, FALSE);
     } else if (op == "quality") {
+        viewer.link(runtime.weak_link());
         if (viewer.path() != runtime.route_label())
             update_viewer();
         if (modal != Modal::quality && page != Page::remote)
@@ -281,6 +316,7 @@ void Window::event(const Json& j) {
             set_modal(Modal::none);
         update_viewer(op == "rights");
     } else if (op == "call_closed") {
+        const bool pending = assist_ui.pending;
         show_visitor(false);
         show_strip(false);
         file_window.close();
@@ -288,6 +324,8 @@ void Window::event(const Json& j) {
         viewer.close();
         if (modal == Modal::waiting || modal == Modal::quality)
             set_modal(Modal::none);
+        share_desktop(false);
+        assist_ui.pending = pending;
     } else if (op == "published") {
         set_modal(Modal::none);
         notice(L"已保存隧道，服务就绪后自动转发");
@@ -335,7 +373,7 @@ bool Window::open_files(std::vector<wstring> paths) {
 // Use the same range-checked, formatted diagnostics as the full report.
 SignalView Window::signal() const {
     SignalView result;
-    if (!runtime.direct() || runtime.route_phase() != "direct") {
+    if (!runtime.connected()) {
         result.route = runtime.route_label();
         return result;
     }
@@ -379,14 +417,15 @@ void Window::update_viewer(bool new_grant) {
         InvalidateRect(strip, nullptr, FALSE);
     }
     viewer.configure(runtime.displays, runtime.session_settings, runtime.temporary, runtime.waiting_display);
-    viewer.sync(runtime.controlling && runtime.direct(), runtime.locked,
+    viewer.sync(runtime.controlling && runtime.connected(), runtime.locked,
                 runtime.call == CallState::recovering, runtime.route_label(), runtime.screen,
                 runtime.screen_count, runtime.transfer_label(),
-                !runtime.direct() ? "negotiating"
+                !runtime.connected() ? "negotiating"
                 : runtime.locked && runtime.desktop == "locked" && !runtime.lock_reason.empty()
                     ? "lock_" + runtime.lock_reason
                     : runtime.desktop,
                 runtime.route_phase(), runtime.video_fps(), runtime.video_mbps(), new_grant);
+    viewer.link(runtime.weak_link());
 }
 
 void Window::cancel() {
@@ -396,8 +435,10 @@ void Window::cancel() {
         set_modal(Modal::settings);
         return;
     }
-    if (modal == Modal::waiting)
+    if (modal == Modal::waiting) {
+        assist_ui.pending = false;
         runtime.end();
+    }
     else if (modal == Modal::publish && runtime.publishing)
         return;
     else if (modal == Modal::create && runtime.joining)
@@ -413,7 +454,9 @@ void Window::cancel() {
 void Window::primary() {
     validation.clear();
     if (modal == Modal::none) {
-        if (!runtime.signed_in() && runtime.status == Status::signed_out) {
+        if (runtime.profile.anonymous && runtime.call == CallState::idle)
+            runtime.guest_listen(false, {});
+        if (!runtime.signed_in() && runtime.status == Status::signed_out && runtime.call == CallState::idle) {
             auto user = utf8(edit(1));
             std::transform(user.begin(), user.end(), user.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -433,7 +476,9 @@ void Window::primary() {
                 invalidate();
                 return;
             }
-            if (!testing && !runtime.set_ice(ice_policy, server, paired_connection)) {
+            if (testing)
+                runtime.profile.route = route_draft;
+            else if (!runtime.set_ice(ice_policy, server, paired_connection, route_draft)) {
                 validation = explain("save");
                 invalidate();
                 return;
@@ -445,7 +490,7 @@ void Window::primary() {
                 runtime.profile.save_routes();
             }
             set_modal(Modal::settings);
-            notice(L"已保存直连设置");
+            notice(L"已保存连接设置");
             return;
         }
         case Modal::publish: {
@@ -532,18 +577,9 @@ void Window::primary() {
         case Modal::remove_network:
             runtime.tell({{"op", "delete_network"}, {"network", decimal(selection)}});
             break;
-        case Modal::assist: {
-            auto code = utf8(edit(0));
-            std::erase(code, ' ');
-            std::transform(code.begin(), code.end(), code.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (!hex_id(code, 12))
-                validation = L"请输入对方提供的 12 位协助码。";
-            else
-                runtime.ask("", code);
-            invalidate();
+        case Modal::assist:
+            assist_submit();
             return;
-        }
         case Modal::logout:
             runtime.sign_out();
             return;
@@ -591,6 +627,10 @@ void Window::export_log(HWND owner) {
 }
 
 void Window::command(const string& key) {
+    if (key.starts_with("assist_") || (key == "eye" && modal == Modal::assist)) {
+        assist_command(key);
+        return;
+    }
     auto split = key.find(':');
     auto action = key.substr(0, split);
     auto id = split == string::npos ? "" : key.substr(split + 1);
@@ -658,6 +698,11 @@ void Window::command(const string& key) {
         set_edit(0, L"");
     } else if (action == "ice")
         ice_policy = id;
+    else if (action == "route" && modal == Modal::connection && route_choice(id) &&
+             (id != "relay" || runtime.relay_allowed()))
+        route_draft = id;
+    else if (action == "switch_path" && modal == Modal::quality)
+        runtime.switch_path(!runtime.relayed());
     else if (action == "paired_udp" && modal == Modal::connection && can_enhance())
         paired_connection = !paired_connection;
     else if (action == "settings")
@@ -672,13 +717,7 @@ void Window::command(const string& key) {
             notice(explain("address"), true);
         }
     } else if (action == "assist")
-        set_modal(Modal::assist);
-    else if (action == "generate")
-        runtime.tell({{"op", "assist"}, {"enabled", true}});
-    else if (action == "withdraw")
-        runtime.tell({{"op", "assist"}, {"enabled", false}});
-    else if (action == "copy_code")
-        copy(wide(runtime.assist_code));
+        assist_tab(guest::Tab::host);
     else if (action == "history") {
         history_offset = 0;
         history_more = false;
@@ -833,7 +872,7 @@ void Window::key(WPARAM code) {
             pos = -1;
         auto next = tab_order[(count + pos + (reverse ? -1 : 1)) % count];
         focused.clear();
-        if (next.starts_with("edit"))
+        if (next.size() == 5 && next.starts_with("edit") && next.back() >= '0' && next.back() <= '2')
             SetFocus(edits[next.back() - '0']);
         else {
             focused = next;

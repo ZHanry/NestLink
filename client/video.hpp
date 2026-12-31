@@ -17,6 +17,12 @@ inline wstring video_tier(int mbps) {
     return mbps == 8 ? L"高清" : mbps == 14 ? L"超清" : mbps == 30 ? L"原画" : L"";
 }
 
+// Highest HEVC QP a tier may use. Past it a frame grows and waits instead
+// of turning to mush. Drivers that do not implement this control still receive the full tier.
+inline unsigned video_ceiling(int mbps) {
+    return mbps == 8 ? 38 : mbps == 14 ? 35 : 32;
+}
+
 inline bool video_rate(int rate) {
     return std::find(video_rates.begin(), video_rates.end(), rate) != video_rates.end();
 }
@@ -60,12 +66,12 @@ inline bool predictive_detail(unsigned width, unsigned height) {
 // Allow an unchanged desktop to converge without sending a continuous
 // stream. Only substantial changes re-arm a single higher-detail picture.
 class Settle {
-    int passes{}, probes{};
+    int passes{};
     unsigned width{}, height{};
     std::vector<BYTE> samples;
     bool sharp{};
     double credit{};
-    Clock::time_point due{}, moved{}, filled{}, next_detail{}, next_probe{};
+    Clock::time_point due{}, moved{}, filled{}, next_detail{};
 
     // Encoded size is unreliable after a rate change. Sample one luma in
     // each 8x8 cell so a blinking caret can't re-arm a large keyframe.
@@ -114,24 +120,12 @@ public:
 
     // Called only on real captures, after the encoder validated the planes.
     void changed(const Picture& frame, bool key, bool fine, Clock::time_point now) {
-        next_probe = now + 400ms;
         if (different(frame) || key) {
             passes = 16;
-            probes = 40; // Up to four gradual rate increases after two backoffs.
             sharp = predictive_detail(width, height) || !(key && fine);
             moved = now;
             due = now + 120ms;
         }
-    }
-
-    bool probe(Clock::time_point now, bool interaction) const {
-        return sharp && probes && credit > 0 && !interaction && now >= next_probe;
-    }
-
-    void probed(size_t bytes, Clock::time_point now) {
-        credit -= double(bytes);
-        --probes;
-        next_probe = now + 400ms;
     }
 
     bool ready(Clock::time_point now, bool interaction) const {
@@ -146,7 +140,6 @@ public:
     }
 
     void refined(size_t bytes, bool detail, Clock::time_point now) {
-        next_probe = now + 400ms;
         credit -= double(bytes);
         if (detail && sharp) {
             sharp = false;
@@ -158,20 +151,21 @@ public:
     }
 };
 
-// Size the pipeline for propagation time only. Local buffering and a slow
-// decoder must not cause us to send still more frames into a congested link.
+// The tier alone decides the picture. The path only decides when the next
+// picture may leave, so a slow link costs frames and never sharpness.
 struct FramePacing {
+    static constexpr unsigned min_rate = 200000, max_rate = 30000000;
+
     int baseline{}, requested{default_video_rate};
     int mbps{default_video_mbps};
-    int limit{max_video_edge}, codec_limit{max_video_edge}, cap{144};
-    unsigned bitrate{30000000};
+    int codec_limit{max_video_edge}; // hardware capability, not the network
+    unsigned rate{max_rate};         // wire pace, never an encoder setting
+    bool constrained{};              // the network was measured below the tier
 
     int edge() const {
-        return std::min({limit, codec_limit, mbps == 8 ? 1920 : mbps == 14 ? 2560 : int(max_video_edge)});
+        return std::min(codec_limit, mbps == 8 ? 1920 : mbps == 14 ? 2560 : int(max_video_edge));
     }
 
-    // Network recovery may raise limit again. Keep the encoder ceiling
-    // separate so an unsupported mode cannot return every few seconds.
     bool smaller_mode(unsigned width, unsigned height) {
         const auto current = std::min(edge(), int(std::max(width, height)));
         if (current <= 960)
@@ -180,41 +174,54 @@ struct FramePacing {
         return true;
     }
 
-    unsigned budget() const { return std::min(bitrate, unsigned(mbps) * 1000000u); }
-    Clock::time_point next_change{}, congested_since{}, stable_since{}, last_sample{}, measured{};
-    int minimum{2500};
+    unsigned quality() const { return unsigned(mbps) * 1000000u; } // encoder
+    unsigned budget() const { return std::min(rate, quality()); }  // wire
+    bool limited() const { return rate < quality(); }
 
-    Clock::time_point air{};
-
-    // cap returns to 144 only after recovery from congestion.
-    bool roomy() const {
-        return mbps == 30 && baseline <= 55 && cap == 144 && budget() >= 14000000 &&
-               congested_since == Clock::time_point{};
+    std::chrono::microseconds wire(size_t bytes) const {
+        return std::chrono::microseconds(uint64_t(bytes) * 8000000 / budget());
     }
 
-    bool detailed_key() const { return roomy() && baseline > 0 && budget() == 30000000; }
-
-    // Recovery needs an ACK at least every second. An idle screen normally
-    // sends a refresh only every four seconds, leaving the rate stuck after
-    // a single transient slowdown. Respect the cooldown and the lower tiers.
-    bool needs_probe(bool hardware, Clock::time_point now) const {
-        return mbps == 30 && baseline > 0 && baseline <= 55 && budget() > 5000000 &&
-               !(hardware ? detailed_key() : roomy()) && (cap == 144 || now >= next_change);
+    // The estimate may sit up to 1.4x above the real rate, so 1.5 intervals
+    // means roughly half the selected frame rate. Rates over 60 count as 60.
+    bool starved(size_t bytes) const {
+        return constrained && limited() &&
+               wire(bytes) * 2 > 3 * std::max<std::chrono::microseconds>(interval(), 16667us);
     }
 
-    // Small frames earn up to 100 ms of credit for a later large one.
+    // A bonus above the tier. Without it ordinary passes still converge.
+    bool detailed_key() const { return mbps == 30 && baseline > 0 && budget() >= 15000000; }
+
+    // Small frames earn some credit for a later large one.
     Clock::time_point charge(size_t bytes, Clock::time_point now) {
-        air = std::max(air, now - 100ms) + std::chrono::microseconds(uint64_t(bytes) * 8000000 / budget());
+        air = std::max<Clock::time_point>(air, now - (limited() ? 20ms : 100ms)) + wire(bytes);
         return air;
     }
 
+    // Everything was acknowledged early: the estimate was too low.
+    void drained(Clock::time_point now) {
+        if (limited())
+            air = std::min(air, now);
+    }
+
+    bool overdue(Clock::time_point sent, size_t bytes, Clock::time_point now) const {
+        return now - std::max(sent, freed) > std::chrono::milliseconds(2 * baseline + 200) + wire(bytes);
+    }
+
+    bool stalled(Clock::time_point sent, Clock::time_point now) const {
+        return now - std::max(sent, freed) > std::chrono::milliseconds(2 * baseline + 500);
+    }
+
     void start(int network_ms, Clock::time_point now);
-    void observe(int network_ms, int ack_ms, Clock::time_point now);
-    void slow(Clock::time_point now);
+    void reroute(int network_ms, Clock::time_point now);
+    // `sent` belongs to the first and `acked` to the last frame of a group.
+    void observe(int network_ms, Clock::time_point sent, Clock::time_point acked, size_t bytes,
+                 bool viewer_bound = false);
+    void passed(Clock::time_point acked);
+    void slow(Clock::time_point now, bool network);
 
     int fps() const {
-        const int ceiling = bitrate < 900000 ? 12 : baseline > 400 ? 15 : baseline > 150 ? 30 : 144;
-        return std::min({requested, cap, ceiling});
+        return std::min(requested, baseline > 400 ? 15 : baseline > 150 ? 30 : 144);
     }
 
     size_t window() const {
@@ -222,12 +229,49 @@ struct FramePacing {
     }
 
     size_t byte_window() const {
-        // Even a single large IDR can fill several round trips of the link.
-        const auto ms = std::clamp(baseline + 50, 70, 350);
-        return std::clamp<size_t>(size_t(budget()) * ms / 8000, 64*1024, link_queue_bytes / 4);
+        const auto ms = std::clamp(baseline + 50, 70, 1000);
+        return std::clamp<size_t>(size_t(budget()) * ms / 8000, 32 * 1024, link_queue_bytes / 4);
     }
 
     std::chrono::microseconds interval() const { return 1000000us / fps(); }
+
+private:
+    void follow(unsigned value, bool network);
+    void grow(unsigned value);
+
+    int minimum{2500}, full{};
+    unsigned long_sample{};
+    size_t congested_bytes{};
+    Clock::time_point air{}, freed{}, measured{}, last_sample{}, next_change{}, congested_since{},
+        stable_since{};
+};
+
+// Red after 400 ms of repeated trouble, clear after 2 s without any.
+class LinkHealth {
+    Clock::time_point since{}, last{};
+    bool poor{};
+
+public:
+    bool note(bool trouble, Clock::time_point now) {
+        if (trouble) {
+            if (now - last > 1s)
+                since = now;
+            last = now;
+            poor = poor || now - since >= 400ms;
+        } else if (now - last >= 2s)
+            poor = false;
+        return poor;
+    }
+};
+
+// Bridges the gap between a local silence and the next host report.
+struct SignalHold {
+    Clock::time_point until{};
+    bool update(bool poor, Clock::time_point now) {
+        if (poor)
+            until = now + 1500ms;
+        return now < until;
+    }
 };
 
 // A single HEVC Main Annex B access unit per encrypted message. The stream keeps
@@ -239,7 +283,7 @@ class VideoEncoder {
     // A driver can produce a valid IDR but fail on every predictive frame.
     // Bound restarts of the same transform for the lifetime of this encoder.
     std::array<std::vector<unsigned>, 2> faults;
-    bool boost_available{true};
+    bool boost_available{true}, ceiling_available{true};
 
 public:
     bool boosted{};
@@ -247,7 +291,7 @@ public:
     explicit VideoEncoder(bool software_only = false);
     ~VideoEncoder();
     string encode(const Picture& picture, int serial, int monitor, bool force, unsigned cap = 9000000,
-                  int fps = 30, bool detail = false);
+                  int fps = 30, bool detail = false, unsigned ceiling = 0);
 };
 
 class VideoDecoder {

@@ -113,9 +113,13 @@ void Window::end_list(Box b) {
 void Window::field(int index, Box b, wstring_view caption, wstring_view hint, bool eye) {
     auto e = edits[index];
     bool selected = GetFocus() == e;
-    visible[index] = true;
     canvas.text({b.x, b.y - 26, b.w, 21}, caption, 13, ink, true);
     canvas.rect(b, white, 9);
+    if (dialog_backdrop) {
+        canvas.stroke(b, 0xd9dbe7, 9, 1.f);
+        return;
+    }
+    visible[index] = true;
     if (selected)
         canvas.stroke(b.inset(-2), 0xeae4ff, 11, 3);
     canvas.stroke(b, selected ? purple : 0xd9dbe7, 9, selected ? 1.6f : 1.f);
@@ -133,6 +137,7 @@ void Window::field(int index, Box b, wstring_view caption, wstring_view hint, bo
         SendMessageW(e, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(hints[index].c_str()));
     }
     const bool frozen = runtime.status == Status::signing_in ||
+                        (modal == Modal::assist && runtime.assist.saving) ||
                         (modal == Modal::publish && runtime.publishing) ||
                         (modal == Modal::create && runtime.joining);
     if (bool(GetWindowLongPtrW(e, GWL_STYLE) & ES_READONLY) != frozen)
@@ -157,19 +162,23 @@ void Window::draw_login() {
                 mid, false, Align::center);
     float w = std::min(354.f, width - left - 72);
     float x = left + (width - left - w) / 2;
-    float y = (height - 444) / 2;
-    canvas.text({x, y, w, 40}, L"登录 NestLink", 27, ink, true);
-    canvas.text({x, y + 46, w, 24}, L"使用你的服务端账号连接设备", 14, muted);
-    field(0, {x, y + 115, w, 44}, L"服务器地址", L"例如  console.example.com");
-    field(1, {x, y + 201, w, 44}, L"账号", L"输入账号");
-    field(2, {x, y + 287, w, 44}, L"密码", L"输入密码", true);
-    canvas.text({x, y + 342, w - 96, 43}, L"登录后自动保持登录。\n公用电脑用完后请退出登录。", 12.5f, mid,
+    float y = (height - 476) / 2;
+    canvas.text({x, y, w, 36}, L"登录 NestLink", 26, ink, true);
+    canvas.text({x, y + 37, w, 22}, L"使用你的服务端账号连接设备", 14, muted);
+    field(0, {x, y + 96, w, 42}, L"服务器地址", L"例如  console.example.com");
+    field(1, {x, y + 170, w, 42}, L"账号", L"输入账号");
+    field(2, {x, y + 244, w, 42}, L"密码", L"输入密码", true);
+    canvas.text({x, y + 291, w - 96, 38}, L"登录后自动保持登录。\n公用电脑用完后请退出登录。", 12.5f, mid,
                 false, Align::left, true);
-    button({x + w - 90, y + 346, 90, 32}, "export_log", L"导出日志", Style::quiet);
-    auto busy = runtime.status == Status::signing_in;
-    button({x, y + 394, w, 46}, "login", busy ? L"正在登录…" : L"登录", Style::primary, {}, !busy);
+    button({x + w - 90, y + 292, 90, 32}, "export_log", L"导出日志", Style::quiet);
+    auto busy = runtime.status == Status::signing_in || runtime.call != CallState::idle;
+    button({x, y + 334, w, 42}, "login", runtime.status == Status::signing_in ? L"正在登录…" : runtime.profile.anonymous ? L"停止免登录接入并登录" : L"登录", Style::primary, {}, !busy);
     if (!validation.empty())
-        canvas.text({x, y + 443, w, 42}, validation, 12.5f, red, false, Align::left, true);
+        canvas.text({x, y + 379, w, 36}, validation, 12.5f, red, false, Align::left, true);
+    canvas.text({x, y + 416, w, 20}, runtime.profile.anonymous ? L"免登录协助已开启" : L"不登录，直接使用远程协助", 12.5f, muted, false, Align::center);
+    const float half = (w - 10) / 2;
+    button({x, y + 438, half, 38}, "assist_host", L"让别人控制本机", Style::normal, {}, !busy);
+    button({x + half + 10, y + 438, half, 38}, "assist_view", L"控制别人的电脑", Style::normal, {}, !busy);
 }
 
 void Window::draw_sidebar() {
@@ -276,10 +285,12 @@ void Window::paint(HDC dc) {
     hits.clear();
     tab_order.clear();
     canvas.begin(dc, area, 96 * scale);
+    dialog_backdrop = modal != Modal::none;
     if (!runtime.signed_in())
         draw_login();
     else
         draw_page();
+    dialog_backdrop = false;
     if (modal != Modal::none) {
         hits.clear();
         tab_order.clear();

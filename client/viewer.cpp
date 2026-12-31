@@ -49,7 +49,7 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     // assign its credentials to key messages from the previous grant.
     if (new_grant)
         keys.stop();
-    if (new_grant || hidden || offline || !state.empty() || stage != "direct")
+    if (new_grant || hidden || offline || !state.empty() || !streaming(stage))
         close_panel();
     const bool switched = desktop != state;
     if (new_grant || switched || !operate || hidden || offline || monitor != selected) {
@@ -69,7 +69,7 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
         curtain_key = 0;
     // Hide old pixels immediately. Only a live direct path can cross
     // between Windows surfaces without reporting a connection change.
-    if (offline || stage != "direct" || phase != "direct") {
+    if (offline || !streaming(stage) || !streaming(phase)) {
         handoff_hint = {};
         returning = false;
     } else if (switched) {
@@ -90,8 +90,12 @@ void Viewer::sync(bool operate, bool hidden, bool offline, const wstring& path, 
     if (switched)
         picture = {};
     desktop = state;
+    if (!streaming(stage) || phase != stage) {
+        weak_signal = {};
+        weak = false;
+    }
     phase = stage;
-    if (phase == "direct" && connected == Clock::time_point{})
+    if (streaming(phase) && connected == Clock::time_point{})
         connected = Clock::now();
     share = transfer;
     if (switched || new_grant)
@@ -434,10 +438,10 @@ void Viewer::paint(HDC dc) {
                                                           picture.height, picture.bgra.data()))
             canvas.rect({0, 0, width, height}, 0x161624);
     }
-    if (!picture.width && phase == "failed" && !recovering) {
+    if (!picture.width && failed_path() && !recovering) {
         const float cy = bounds.bottom / scale / 2;
         canvas.rect({0, 0, width, bounds.bottom / scale}, 0x161624);
-        canvas.text({0, cy - 44, width, 30}, L"暂时无法直连", 19, white, true, Align::center);
+        canvas.text({0, cy - 44, width, 30}, phase == "relay_failed" ? L"暂时无法中转" : L"暂时无法直连", 19, white, true, Align::center);
         canvas.text({12, cy - 6, width - 24, 24}, L"请检查两台电脑的网络，或换一个网络后重试。", 14,
                     0xc4c6da, false, Align::center);
         tools.retry = {width / 2 - 146, cy + 35, 140, 40};
@@ -468,6 +472,8 @@ void Viewer::paint(HDC dc) {
         canvas.text({0, 0, width, bounds.bottom / scale},
                     recovering                  ? L"网络暂时中断，正在恢复会话…"
                     : desktop == "negotiating"  ? (phase == "disabled" ? L"所选网卡不可用，请检查直连设置"
+                                                    : phase == "relaying" ? L"正在连接服务器中转…"
+                                                   : phase == "relay_off" ? L"管理员未开启中转，请在连接设置中选择自动或仅直连"
                                                    : phase == "retry"  ? L"正在恢复连接…"
                                                                        : L"正在建立直连…")
                     : desktop == "offline"      ? L"等待对方的 Windows 用户会话恢复"
@@ -501,8 +507,10 @@ void Viewer::paint(HDC dc) {
     }
     if (warning)
         draw_warning(width, height);
-    if (full)
+    if (full) {
         draw_ball();
+        draw_weak_badge(width);
+    }
     if (panel != Panel::none)
         draw_panel(width, height);
     const bool presented = canvas.end();
@@ -529,12 +537,29 @@ void Viewer::paint(HDC dc) {
     }
 }
 
+void Viewer::link(bool poor) {
+    poor = weak_signal.update(poor, Clock::now());
+    if (std::exchange(weak, poor) != poor && window)
+        InvalidateRect(window, nullptr, FALSE);
+}
+
+// Full screen has no toolbar. Call last when painting.
+void Viewer::draw_weak_badge(float width) {
+    if (!full || !weak || recovering || !streaming(phase))
+        return;
+    const Box box{width / 2 - 52, 10, 104, 26};
+    canvas.rect(box, 0x25263b, 8);
+    for (int i = 0; i < 3; ++i)
+        canvas.rect({box.x + 12 + 4.f * i, box.y + 13 - 3.f * i, 2, 5 + 3.f * i}, i ? mid : red);
+    canvas.text({box.x + 32, box.y, 66, 26}, L"网络较弱", 12, white);
+}
+
 void Viewer::draw_ball() {
     const Box b = ball.view();
     const float cx = b.x + b.w / 2, cy = b.y + b.h / 2, r = b.w / 2;
     const bool offer = share == L"待接收";
     const bool privacy = !options.cover.empty();
-    const bool attention = privacy || offer || recovering || phase != "direct";
+    const bool attention = privacy || offer || recovering || !streaming(phase);
     canvas.circle(cx, cy, r, ink, ball.hot() ? 1.f : .88f);
     canvas.ring(cx, cy, r - 1, privacy ? red : attention ? amber : white, attention ? 2.f : 1.f);
     if (ball.compact()) {

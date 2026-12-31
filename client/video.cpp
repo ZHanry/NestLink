@@ -319,82 +319,151 @@ std::optional<VideoFrame> VideoFrame::parse(string_view packet) {
 }
 
 void FramePacing::start(int network_ms, Clock::time_point now) {
-    // Use the handshake sample before queuing a large IDR. Don't put the
-    // first real ACK into a cooldown or assume missing telemetry means loss.
-    if (network_ms > 0) {
-        observe(network_ms, network_ms, now);
-        cap = baseline > 55 ? 30 : 144;
-    }
+    if (network_ms <= 0)
+        return;
+    baseline = minimum = std::clamp(network_ms, 1, 2500);
+    measured = now;
+    // An opening guess for the wire only. It is not evidence of a weak link.
+    rate = baseline > 400 ? 1600000u : baseline > 150 ? 3500000u : baseline > 55 ? 9000000u : max_rate;
 }
 
-void FramePacing::slow(Clock::time_point now) {
+// Another path (direct to relay) has its own propagation time and capacity.
+void FramePacing::reroute(int network_ms, Clock::time_point now) {
+    FramePacing fresh;
+    fresh.requested = requested;
+    fresh.mbps = mbps;
+    fresh.codec_limit = codec_limit;
+    *this = fresh;
+    start(network_ms, now);
+}
+
+void FramePacing::follow(unsigned value, bool network) {
+    rate = std::clamp(value, min_rate, max_rate);
+    constrained = network && limited();
+    full = 0;
+}
+
+void FramePacing::grow(unsigned value) {
+    rate = std::min(value, quality());
+    if (!limited())
+        constrained = false;
+}
+
+// No acknowledgement at all: nothing was measured, so halve and wait.
+void FramePacing::slow(Clock::time_point now, bool network) {
     stable_since = {};
     if (now < next_change)
         return;
-    bitrate = std::max(400000u, budget() / 2);
-    // Pace first. A new resolution also needs a new reference picture.
-    if (bitrate <= 2500000)
-        limit = std::max(800, limit - 240);
-    cap = bitrate <= 2000000 ? 20 : 30;
-    next_change = now + 2s;
-    congested_since = {};
+    follow(budget() / 2, network);
+    next_change = now + 1s;
 }
 
-void FramePacing::observe(int network_ms, int ack_ms, Clock::time_point now) {
-    if (network_ms <= 0 || ack_ms <= 0)
+void FramePacing::passed(Clock::time_point acked) {
+    freed = std::max<Clock::time_point>(freed, acked - std::chrono::milliseconds(baseline));
+}
+
+void FramePacing::observe(int network_ms, Clock::time_point sent, Clock::time_point acked,
+                          size_t bytes, bool viewer_bound) {
+    if (network_ms <= 0 || acked <= sent || !bytes)
         return;
-    // Estimate propagation from the minimum in a moving pair of windows.
-    // A heartbeat delayed by the same queue must not grow the ACK window.
-    const int sample = std::clamp(std::min(network_ms, ack_ms), 1, 2500);
-    if (!baseline || now - measured >= 5s) {
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(acked - sent).count();
+    const int sample = int(std::clamp<int64_t>(std::min<int64_t>(network_ms, took), 1, 2500));
+    if (!baseline || acked - measured >= 5s) {
         baseline = std::min(minimum, sample);
         minimum = sample;
-        measured = now;
+        measured = acked;
     }
     minimum = std::min(minimum, sample);
     baseline = std::min(baseline, sample);
-    const int ceiling = baseline > 400 ? 1280 : baseline > 150 ? 1600 : baseline > 55 ? 1920 : int(max_video_edge);
-    const unsigned max_rate = baseline > 400 ? 1600000 : baseline > 150 ? 3500000
-                                         : baseline > 55 ? 9000000 : 30000000;
-    limit = std::min(limit, ceiling);
-    bitrate = std::min(bitrate, max_rate);
-    const int extra = ack_ms - baseline;
-    if (now - last_sample > 1s)
+
+    // Model the ordered link as a queue. `wait` was spent behind earlier
+    // frames, `service` on this one. Only the first is congestion.
+    const auto begin = std::max(sent, freed);
+    const Clock::duration wait = begin - sent;
+    const Clock::duration service =
+        std::max<Clock::duration>(acked - std::chrono::milliseconds(baseline) - begin, 1ms);
+    passed(acked);
+    const auto bits = [](size_t size, Clock::duration time) {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(time).count();
+        return unsigned(std::min<uint64_t>(uint64_t(size) * 8000000 / uint64_t(us), 1000000000));
+    };
+    const auto carried = bits(bytes, service);
+    const bool sized = bytes >= 8192, network = !viewer_bound;
+
+    if (acked - last_sample > 1s)
         stable_since = {};
-    last_sample = now;
-    // Sustained pressure, including sparse bursts of delayed ACKs, counts
-    // in wall time. A single retransmission doesn't erase recovery progress.
-    if (extra >= 100) {
-        if (congested_since == Clock::time_point{})
-            congested_since = now;
-        if (now - congested_since >= 180ms)
-            slow(now);
+    if (acked - last_sample > 5s)
+        long_sample = 0;
+    last_sample = acked;
+
+    // A frame this slow measures the link by itself. Require two in a row,
+    // so one retransmission can't collapse the estimate.
+    if (sized && service >= 100ms) {
+        if (long_sample)
+            follow(std::max(long_sample, carried) / 10 * 9, network);
+        long_sample = carried;
+        congested_since = {};
+        stable_since = {};
+        return;
+    }
+    if (sized)
+        long_sample = 0;
+
+    // A standing queue: what left it meanwhile is the real capacity.
+    if (wait >= 100ms) {
+        stable_since = {};
+        if (congested_since == Clock::time_point{}) {
+            congested_since = acked;
+            congested_bytes = 0;
+            return;
+        }
+        congested_bytes += bytes;
+        if (acked - congested_since >= 180ms) {
+            follow(std::min(budget(), bits(congested_bytes, acked - congested_since) / 5 * 4), network);
+            congested_since = acked;
+            congested_bytes = 0;
+        }
         return;
     }
     congested_since = {};
-    if (extra <= 60 && stable_since == Clock::time_point{})
-        stable_since = now;
-    if (now < next_change || stable_since == Clock::time_point{} || now - stable_since < 3s)
+    if (stable_since == Clock::time_point{})
+        stable_since = acked;
+
+    // Grow only while the pace really holds frames back.
+    if (!limited() || wire(bytes) <= interval()) {
+        full = 0;
         return;
-    if (bitrate >= std::min(max_rate, unsigned(mbps) * 1000000u) / 3)
-        limit = std::min(ceiling, limit + 320);
-    bitrate = std::min(max_rate, bitrate * 3 / 2);
-    cap = bitrate >= 3500000 ? 144 : 30;
-    stable_since = {};
-    next_change = now + 1s;
+    }
+    if (wait > Clock::duration::zero() && carried < budget() / 10 * 9) {
+        // The pipe is full below the tier, without a long queue.
+        if (++full >= 3)
+            constrained = network;
+        return;
+    }
+    full = 0;
+    if (sized && wait == Clock::duration::zero() && carried / 2 > budget())
+        grow(budget() * 2);
+    else if (wait <= 60ms && acked >= next_change && acked - stable_since >= 1s &&
+             carried >= budget() / 10 * 9) {
+        grow(budget() / 4 * 5);
+        next_change = acked + std::max<Clock::duration>(250ms, std::chrono::milliseconds(baseline));
+    }
 }
 
 struct VideoEncoder::Impl : Transform {
     unsigned target;
     int fps;
-    bool hardware, peak_set{};
+    bool hardware, peak_set{}, bounded{};
+    unsigned ceiling{};
     UINT index{}, delivered{};
 
-    Impl(unsigned w, unsigned h, IMFActivate* candidate, bool gpu, unsigned bitrate, int rate)
+    Impl(unsigned w, unsigned h, IMFActivate* candidate, bool gpu, unsigned bitrate, int rate,
+         unsigned bound)
         : Transform(w, h)
         , target(bitrate)
         , fps(rate)
-        , hardware(gpu) {
+        , hardware(gpu)
+        , ceiling(bound) {
         duration = 10'000'000 / fps;
         activation = candidate;
         media(activation->ActivateObject(IID_PPV_ARGS(&codec)), "HEVC encoder");
@@ -408,6 +477,7 @@ struct VideoEncoder::Impl : Transform {
         set(CODECAPI_AVEncCommonRealTime, 1, true);
         set(CODECAPI_AVEncCommonQualityVsSpeed, 25);
         set(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+        bounded = bound && set(CODECAPI_AVEncVideoMaxQP, bound);
         // A large periodic IDR can block the ordered link for seconds on
         // a lossy path. Viewers request immediate repairs independently.
         if (!set(CODECAPI_AVEncMPVGOPSize, fps * 120))
@@ -486,7 +556,7 @@ bool VideoEncoder::sharpens() const {
 }
 
 string VideoEncoder::encode(const Picture& picture, int serial, int monitor, bool force, unsigned cap,
-                            int fps, bool detail) {
+                            int fps, bool detail, unsigned ceiling) {
     check(serial > 0 && monitor >= 0 && monitor < 16 && dimensions(picture.width, picture.height) &&
               (picture.nv12.empty() ? picture.bgra.size() == size_t(picture.width) * picture.height * 4
                                     : picture.nv12.size() == size_t(picture.width) * picture.height * 3 / 2)
@@ -503,7 +573,9 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
     const auto peak = std::min(unsigned(fps) * allowance, (w * h / 3u) * unsigned(std::max(60, fps)));
     boosted = detail && boost_available && !software_only && normal == 30000000u && peak > normal;
     constexpr size_t detail_limit = 1500000;
-    if (impl && (impl->width != w || impl->height != h || impl->fps != fps))
+    if (!ceiling_available)
+        ceiling = 0;
+    if (impl && (impl->width != w || impl->height != h || impl->fps != fps || impl->ceiling != ceiling))
         impl.reset();
     if (impl) {
         if (!impl->hardware)
@@ -526,7 +598,12 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
         } catch (const Failure&) {
             if (boosted)
                 boost_available = boosted = false;
-            else
+            else if (impl->bounded) {
+                // Retry at the same dimensions before treating an oversized
+                // picture or an unsupported QP control as a driver failure.
+                ceiling_available = false;
+                ceiling = 0;
+            } else
                 ++faults[impl->hardware][impl->index];
             impl.reset();
         }
@@ -548,20 +625,26 @@ string VideoEncoder::encode(const Picture& picture, int serial, int monitor, boo
             found = true;
             // A detailed IDR can exceed the message budget on noisy desktops.
             // Retry this driver at the normal rate before changing modes.
+            unsigned bound = ceiling;
             for (;;) {
                 boosted &= hardware;
                 try {
                     auto candidate = std::make_unique<Impl>(w, h, encoders.list[i], hardware,
-                                                            boosted ? peak : normal, fps);
+                                                            boosted ? peak : normal, fps, bound);
                     auto packet = candidate->encode(picture, serial, monitor, true);
                     check(!boosted || packet.size() <= detail_limit, "large detail frame");
                     candidate->index = i;
                     impl = std::move(candidate);
+                    if (bound != ceiling)
+                        ceiling_available = false;
                     return packet;
                 } catch (const Failure&) {
-                    if (!boosted)
+                    if (boosted)
+                        boost_available = boosted = false;
+                    else if (bound)
+                        bound = 0;
+                    else
                         break;
-                    boost_available = boosted = false;
                 }
             }
         }

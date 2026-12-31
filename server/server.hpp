@@ -22,6 +22,7 @@ using Clock = std::chrono::steady_clock;
 
 struct Bridge;
 struct Mapping;
+struct Pipe;
 
 struct Server {
     asio::io_context io{1};
@@ -33,6 +34,7 @@ struct Server {
     std::map<string, std::pair<string, string>> files;
     std::map<string, std::weak_ptr<Bridge>> streams;
     std::map<string, std::shared_ptr<Mapping>> mappings;
+    std::map<string, std::shared_ptr<Pipe>> pipes;
     bool start_mapping(const Route& route);
     std::map<string, std::deque<Clock::time_point>> limits;
     size_t connections{}, in_auth{};
@@ -46,9 +48,11 @@ struct Server {
     awaitable<Json> account_api(string path, Json body, string token);
     bool allowed(const string& source);
 
-    void control(Socket&& socket);
+    void control(Socket&& socket, std::optional<string> visitor = {});
     awaitable<void> public_http(Stream client, Request request, beast::flat_buffer buffer, Route route);
     awaitable<void> bridge(Socket link);
+    awaitable<void> relay(Socket link, string ticket);
+    void stop_pipe(const string& id);
     void cancel_routes(const string& id);
 };
 

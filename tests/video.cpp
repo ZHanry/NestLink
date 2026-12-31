@@ -332,7 +332,7 @@ int main(int argc, char** argv) {
         for (auto t = start; t < start + 12s; t += 1ms) {
             while (!in_flight.empty() && t >= in_flight.front()) {
                 in_flight.pop_front();
-                pacing.observe(760, 822, t);
+                pacing.observe(760, t - 822ms, t, 6000);
                 if (t >= start + 2s)
                     ++delivered;
             }
@@ -345,47 +345,37 @@ int main(int argc, char** argv) {
         check(delivered >= 140 && delivered <= 160, "long RTT stalled frame scheduling");
         FramePacing path;
         const auto now = Clock::now();
-        path.observe(760, 822, now);
-        check(path.window() == 13 && path.limit == 1280 && path.fps() == 15, "long RTT budget");
-        for (int i = 1; i <= 10; ++i)
-            path.observe(760, 1350, now + std::chrono::seconds(i));
-        check(path.window() == 11 && path.bitrate == 400000 && path.limit == 800, "queue pressure");
-        for (int i = 0; i < 1050; ++i)
-            path.observe(40, 60, now + 11s + i * 40ms);
-        check(path.window() == 5 && path.edge() == 2560 && path.bitrate > 1600000, "rate recovery");
-        path.observe(12000, 15000, now + 58s);
+        path.start(760, now);
+        check(path.window() == 13 && path.fps() == 15 && path.edge() == 2560 &&
+                  path.quality() == 14000000, "a long RTT changes the cadence only");
+        for (int i = 1; i <= 20; ++i)
+            path.slow(now + i * 1s, true);
+        check(path.rate == FramePacing::min_rate && path.edge() == 2560 &&
+                  path.quality() == 14000000, "pressure must not change the picture");
+        path.observe(12000, now + 43s, now + 58s, 6000);
         check(path.window() <= 16, "window limit");
         FramePacing wan;
         wan.start(74, now);
-        check(wan.limit == 1920 && wan.fps() == 30 && wan.bitrate == 9000000 &&
+        check(wan.edge() == 2560 && wan.fps() == 60 && wan.rate == 9000000 && !wan.constrained &&
                   wan.byte_window() < link_queue_bytes / 4, "WAN start");
-        for (int i = 1; i <= 4; ++i)
-            wan.observe(500, 1500, now + i * 1200ms);
-        check(wan.bitrate < 4500000 && wan.baseline == 74 && wan.window() <= 4,
-              "sparse slow ACKs must reduce the budget");
-        for(int i=0;i<240;++i)
-            wan.observe(74, i%20 ? 90 : 220, now + 5s + i*40ms);
-        check(wan.fps() == 60 && wan.limit == 1920, "recovery despite isolated loss");
         for (int rate : video_rates) {
             FramePacing high;
             high.requested = rate;
-            high.observe(6, 25, now);
-            check(high.fps() == rate && high.interval() == 1000000us / rate,
-                  "selected frame rate on a responsive path");
+            high.start(6, now);
+            check(high.fps() == rate && high.interval() == 1000000us / rate, "selected frame rate");
             check(high.window() >= 4 && high.window() <= 16, "bounded frame pipeline");
-            for (auto t = 1000us; t < 4s; t += high.interval())
-                high.observe(6, 280, now + t);
-            check(high.bitrate < 28000000, "congestion response");
         }
         for (const auto mbps : video_bitrates) {
             FramePacing quality;
             quality.mbps = mbps;
             quality.start(6, now);
+            for (int i = 0; i < 10; ++i)
+                quality.slow(now + i * 1s, true);
             check(quality.edge() == (mbps == 8 ? 1920 : mbps == 14 ? 2560 : 3840) &&
-                      quality.budget() == unsigned(mbps) * 1000000 && !video_tier(mbps).empty(), "video tier");
-            quality.slow(now);
-            check(quality.budget() <= unsigned(mbps) * 1000000, "quality ceiling");
+                      quality.quality() == unsigned(mbps) * 1000000 &&
+                      quality.budget() < quality.quality() && !video_tier(mbps).empty(), "video tier");
         }
+        check(video_ceiling(8) > video_ceiling(14) && video_ceiling(14) > video_ceiling(30), "QP order");
         check(!video_bitrate(-1) && !video_bitrate(16) && !video_bitrate(31), "invalid quality");
         check(!video_rate(0) && !video_rate(59) && !video_rate(145), "invalid video rate");
         for (auto [w,h] : {std::pair{3840,2160},{2160,3840},{3000,3000},{2560,1920},{1920,1200}}) {
@@ -403,7 +393,6 @@ int main(int argc, char** argv) {
                 const auto size = capture_size(w, h, before);
                 if (!modes.smaller_mode(size.cx, size.cy))
                     break;
-                modes.limit = max_video_edge; // simulated bandwidth recovery
                 check(++retries <= 3 && modes.edge() < before, "bounded HEVC mode retries");
             }
             check(modes.edge() <= 960, "smallest HEVC mode");

@@ -531,8 +531,10 @@ void run(const string& url, const string& password, bool measure_idle) {
         a.paired_udp = false;
     if (scenario == "host-only")
         b.paired_udp = false;
-    if (scenario == "files-blocked")
+    if (scenario == "files-blocked" || scenario.starts_with("relay-"))
         a.paired_udp = b.paired_udp = false;
+    if (scenario == "relay-only")
+        b.route = "relay";
     auto rebound = a;
     rebound.bind(b.id);
     check(rebound.paired_udp == a.paired_udp && rebound.ice_policy == a.ice_policy &&
@@ -544,7 +546,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     broker_ok = false;
 #endif
 #ifdef NL_DIRECT_LOOPBACK
-    const bool clipboard = scenario == "standard" || scenario == "motion-5ms-files";
+    const bool clipboard = scenario == "standard" || scenario == "motion-5ms-files" || scenario.starts_with("relay-");
 #else
     const bool clipboard = true;
 #endif
@@ -1083,17 +1085,169 @@ void run(const string& url, const string& password, bool measure_idle) {
                     check(value == L"—", "stale IP after session");
 #else
         send_video = true;
+        if (scenario == "guest-access") {
+            // Both servers are isolated lookalikes of the HTTPS gateway,
+            // each with a separate SQLite store and administrator.
+            wchar_t from[256]{}, credentials[256]{};
+            check(GetEnvironmentVariableW(L"NESTLINK_ORIGIN_URL", from, 256) &&
+                      GetEnvironmentVariableW(L"NESTLINK_ORIGIN_PASSWORD", credentials, 256) &&
+                      Endpoint::from(utf8(from)).host == L"127.0.0.1" && url != utf8(from),
+                  "second loopback server required");
+            h.tell({{"op", "relay_policy"}, {"enabled", true}});
+            wait("relay on B", [&] { return h.relay_allowed() && v.relay_allowed(); });
+            check(h.guest_listen(true, {}), "enable code");
+            auto ready = [&] { return h.assist.link == guest::Link::online && assistance_code(h.assist.code); };
+            wait("station ready", ready);
+            const auto code = h.assist.code;
+            auto set_password = [&](const string& password, int days) {
+                check(h.guest_password(password, days), "save control password");
+                wait("password saved", [&] { return !h.assist.saving; });
+                check(h.assist.password && h.assist.days == days &&
+                          (days ? h.assist.until > std::time(nullptr) : h.assist.until == 0),
+                      "password expiry");
+            };
+            const string pass = "TestGuest90A";
+            set_password(pass, 1);
+            auto attempt = [&](const string& password) {
+                viewer.error.clear();
+                check(v.guest_connect({url, code, password, "relay"}), "guest connect");
+            };
+            auto denied = [&](const string& password) {
+                const int prompts = host.invites;
+                attempt(password);
+                wait("password denied", idle);
+                check(viewer.error == "control_password" && host.invites == prompts && !h.controlling,
+                      "bad password opened an invitation");
+            };
+            auto accept = [&](const string& password) {
+                const int prompts = host.invites, frames = viewer.frames;
+                const auto before = applied;
+                seen_video = 0;
+                send_video = true;
+                attempt(password);
+                wait("password desktop", [&] {
+                    return idle() || (v.controlling && h.relayed() && v.relayed() &&
+                                      viewer.frames >= frames + 4 && seen_video == 6);
+                });
+                if (idle())
+                    std::cerr << "viewer error " << viewer.error << " host " << host.error << std::endl;
+                check(!idle() && host.invites == prompts && v.temporary && h.temporary && !v.same_account() &&
+                          !h.same_account() && v.password_call() && h.password_call(), "password control");
+                check(!v.sends_directly() && !v.sharing_clipboard() && !v.session_settings.allowed &&
+                          !h.session_settings.allowed, "guest got account privileges");
+                check(v.diagnostics_log().find(password) == string::npos &&
+                          h.diagnostics_log().find(code) == string::npos, "credentials in log");
+                v.input({{"kind", "key"}, {"key", 77}, {"down", true}});
+                wait("guest key", [&] { return applied > before; });
+                h.permission(false);
+                wait("guest revoke", [&] { return !v.controlling; });
+                v.end();
+                wait("guest end", idle);
+            };
+            denied("WrongPass01");
+            accept(pass);
+            // Re-enrollment and sign-out must not change the number.
+            h.tell({{"op", "revoke"}, {"id", b.id}});
+            wait("remove former viewer", [&] { return !v.signed_in(); });
+            h.tell({{"op", "revoke"}, {"id", a.id}});
+            wait("remove former host", [&] { return !h.signed_in(); });
+            check(h.guest_listen(true, url), "anonymous listener");
+            wait("signed-out host", ready);
+            check(!h.signed_in() && h.assist.code == code && h.assist.password, "host continuity");
+            v.sign_in(utf8(from), "admin", utf8(credentials));
+            wait("viewer signed in to A", [&] { return v.online() && v.signed_in(); });
+            check(!v.relay_allowed(), "relay should be off on A");
+            accept(pass);
+            check(v.signed_in() && v.online() && v.profile.address == utf8(from) && !v.relay_allowed(),
+                  "destination replaced source login or policy");
+            v.tell({{"op", "revoke"}, {"id", v.profile.id}});
+            wait("signed-out viewer", [&] { return !v.signed_in(); });
+            attempt("");
+            wait("manual invitation", [&] { return h.call == CallState::invited; });
+            check(!h.controlling && !h.same_account() && !v.connected(), "manual access before consent");
+            h.answer(false);
+            wait("manual declined", idle);
+            denied("WrongPass01");
+            accept(pass);
+            const string rotated = "NewControl01";
+            set_password(rotated, 0);
+            denied(pass);
+            accept(rotated);
+            check(h.guest_forget(), "disable password");
+            denied(rotated);
+            check(!v.signed_in() && !h.signed_in() && h.guest_listen(false, {}), "guest close");
+            std::cout << "PASS native guest-access on two servers, fixed code, manual, password and revoke\n";
+            return;
+        }
         const bool assist = scenario.starts_with("assist");
+        const bool relay = scenario.starts_with("relay-");
+        if (relay) {
+            h.tell({{"op", "relay_policy"}, {"enabled", true}});
+            wait("administrator enabled relay", [&] { return h.relay_allowed() && v.relay_allowed(); });
+        }
         if (assist) {
-            h.tell({{"op", "assist"}, {"enabled", true}});
-            wait("one-time code", [&] { return !h.assist_code.empty(); });
-            v.ask("", h.assist_code);
+            check(h.guest_listen(true, {}), "start assistance");
+            wait("fixed device code", [&] { return h.assist.link == guest::Link::online && assistance_code(h.assist.code); });
+            v.ask("", h.assist.code);
             wait("explicit acceptance", [&] { return h.call == CallState::invited; });
             check(!h.direct() && !h.same_account() && h.temporary && !viewer.frames, "premature assist");
             h.answer(scenario != "assist-denied", false);
         } else
             v.ask(a.id, {}, scenario == "files-blocked");
-        if (scenario == "files-blocked") {
+        if (relay) {
+            const auto first = Clock::now();
+            wait("relay desktop", [&] { return viewer.starts && viewer.frames == 4 && seen_video == 6; });
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - first);
+            std::cout << "desktop ms=" << elapsed.count() << std::endl;
+            if (scenario == "relay-lan") {
+                check(v.direct() && h.direct(), "auto bypassed direct path");
+                send_video = true;
+                v.switch_path(true);
+                wait("live switch to relay", [&] { return v.relayed() && h.relayed() && viewer.frames >= 8; });
+            }
+            check(h.relayed() && v.relayed() && !h.direct() && !v.direct() && v.controlling,
+                  "expected a relayed desktop");
+            check(v.diagnostics_log().find("服务器中转") != string::npos, "missing relay diagnostics");
+            v.input({{"kind", "key"}, {"key", 80}, {"down", true}});
+            wait("input over relay", [&] { return applied > 0; });
+            h.permission(false);
+            wait("revoke over relay", [&] { return !v.controlling; });
+            const auto before = applied;
+            v.input({{"kind", "key"}, {"key", 81}, {"down", true}});
+            if (scenario == "relay-lan") {
+                send_video = true;
+                v.switch_path(false);
+                wait("live return to direct", [&] { return v.direct() && h.direct() && viewer.frames >= 12; });
+                check(!v.controlling, "switch reinstated revoked input");
+            }
+            v.end();
+            wait("end relayed desktop", idle);
+            check(applied == before, "input after relay revoke");
+            check(v.set_ice(b.ice_policy, b.stun_server, false, "relay"), "save relay preference");
+            v.ask(a.id, {}, true);
+            wait("file-only relay", [&] { return v.relayed() && h.relayed() && !v.file_ticket().empty(); });
+            auto files = v.open_files();
+            check(files && files->automatic() && !v.controlling, "relayed file grant");
+            const string bytes(9 * chunk + 77, 'W');
+            std::ofstream(viewer.port->dir / L"relayed.bin", std::ios::binary).write(bytes.data(), bytes.size());
+            FileState state;
+            files->browse(true);
+            wait("relay directory", [&] {
+                files->snapshot(state);
+                return state.panes[1] && !state.panes[1]->loading && state.panes[1]->error.empty();
+            });
+            files->enqueue({{{}, false, viewer.port->dir.wstring(), L"", L"relayed.bin"}});
+            wait("relay file transfer", [&] {
+                files->snapshot(state);
+                return !state.jobs.empty() && state.jobs[0].status == FileStatus::done;
+            });
+            std::ifstream copied(host.port->dir / L"relayed.bin", std::ios::binary);
+            check(string(std::istreambuf_iterator<char>(copied), {}) == bytes, "relayed file bytes");
+            copied.close();
+            h.tell({{"op", "relay_policy"}, {"enabled", false}});
+            wait("relay disabled", [&] { return !v.relay_allowed() && !h.relay_allowed() && idle(); });
+            check(!files->alive() && v.file_ticket().empty(), "stale file grant");
+        } else if (scenario == "files-blocked") {
             wait("file-only direct failure", idle);
             const auto log = v.diagnostics_log();
             check(viewer.error == "direct" && !viewer.frames && !applied && !host.invites &&
@@ -1943,12 +2097,12 @@ void run(const string& url, const string& password, bool measure_idle) {
     unlocked = true;
     h.desktop_changed();
     h.allow(true);
-    h.tell({{"op", "assist"}, {"enabled", true}});
-    wait("assistance code", [&] { return !h.assist_code.empty(); });
-    auto code = h.assist_code;
+    check(h.guest_listen(true, {}), "start assistance");
+    wait("assistance code", [&] { return h.assist.link == guest::Link::online && assistance_code(h.assist.code); });
+    auto code = h.assist.code;
     v.ask("", code);
     wait("temporary consent", [&] { return h.call == CallState::invited; });
-    check(!h.same_account() && h.temporary && h.assist_code.empty(), "one time consent");
+    check(!h.same_account() && h.temporary && h.assist.code == code, "the device code changed on use");
     h.answer(true, false);
     wait("temporary view", [&] { return viewer.starts == 7; });
     check(!v.controlling && !h.same_account() && host.invites == 1, "temporary trust");
@@ -2022,12 +2176,15 @@ void run(const string& url, const string& password, bool measure_idle) {
     v.end();
     wait("cancel while offline", [&] { return v.online() && idle(); });
     check(viewer.resumes == vr + 2, "resurrected ended session");
+    check(h.guest_listen(false, {}), "disable assistance");
+    wait("assistance disabled", [&] { return h.assist.link == guest::Link::off; });
     v.ask("", code);
-    wait("spent code", idle);
-    check(viewer.error == "assist", "spent code reused");
-    h.tell({{"op", "assist"}, {"enabled", true}});
-    wait("fresh assistance code", [&] { return !h.assist_code.empty(); });
-    v.ask("", h.assist_code);
+    wait("disabled code", idle);
+    check(viewer.error == "assist", "disabled code reused");
+    check(h.guest_listen(true, {}), "start assistance");
+    wait("fresh assistance code", [&] { return h.assist.link == guest::Link::online && assistance_code(h.assist.code); });
+    check(h.assist.code == code, "assistance number changed on re-enable");
+    v.ask("", h.assist.code);
     wait("assistance requires consent", [&] { return h.call == CallState::invited; });
     h.answer(false);
     wait("declined", idle);
@@ -2119,7 +2276,7 @@ void run(const string& url, const string& password, bool measure_idle) {
     wait("cleanup", [&] { return !h.signed_in(); });
     check(!h.console_ready(), "permit survived sign out");
     std::cout << "PASS: two Windows runtimes, consent, input grants, recovery, automatic lock access, "
-                 "one-time assistance, history and removal\n";
+                 "reusable assistance, history and removal\n";
 }
 } // namespace
 

@@ -96,7 +96,7 @@ void motion() {
     const auto begin = Clock::now();
     p.mbps = 30;
     p.start(15, begin);
-    check(p.roomy() && p.detailed_key(), "good link");
+    check(p.detailed_key(), "good link");
     uint64_t bytes{};
     int frames{};
     for (auto t = begin; t < begin + 10s; ++frames) {
@@ -105,99 +105,33 @@ void motion() {
     }
     check(bytes * 8 <= uint64_t(budget) * 102 / 10, "motion exceeded its tier");
     check(frames >= 290, "frame rate collapsed");
-    p.slow(begin + 10s);
-    check(!p.roomy() && !p.detailed_key(), "congestion must lift the ceiling");
+    p.slow(begin + 10s, true);
+    check(p.limited() && p.detailed_key(), "one hiccup keeps the bonus");
+    p.slow(begin + 11s, true);
+    check(!p.detailed_key() && p.quality() == budget && p.edge() == 3840, "tier unchanged");
 }
 
-// Mirrors the send decision in Host::stream with a virtual clock.
-struct Idle {
-    FramePacing p;
-    Settle s;
-    int probes{}, keys{};
-    Clock::duration key_after{};
-
-    void run(bool caret, bool probing, int ack, bool twice = false) {
-        auto t = Clock::now();
-        p.mbps = 30;
-        p.start(15, t);
-        p.slow(t);
-        if (twice) {
-            t += 2s;
-            p.slow(t);
-        }
-        for (int i = 0; i < 70; ++i, t += 33ms) {
-            s.refill(p.budget(), t);
-            s.changed(page(i % 2 ? 140 : 60), false, false, t);
-            p.observe(15, 40, t);
-        }
-        const auto stop = t;
-        auto sent = t, blink = t;
-        Clock::time_point due{};
-        bool waiting{}, key{};
-        for (; t < stop + 20s; t += 16667us) {
-            if (waiting) {
-                if (t < due)
-                    continue;
-                waiting = false;
-                if (!key)
-                    p.observe(15, ack, t);
-            }
-            s.refill(p.budget(), t);
-            const bool blinked = caret && t < stop + 3s && t >= blink;
-            const bool captured = blinked || t - sent >= 4s;
-            const bool sharpen = !captured && p.detailed_key() && s.sharpen(t, false);
-            const bool pass = sharpen || (!captured && p.roomy() && s.ready(t, false));
-            const bool probe = probing && !captured && !pass && p.needs_probe(true, t) && s.probe(t, false);
-            if (!captured && !pass && !probe)
-                continue;
-            if (blinked)
-                blink = t + 250ms;
-            if (captured)
-                s.changed(page(140), false, false, t);
-            else if (probe) {
-                s.probed(406, t);
-                ++probes;
-            } else
-                s.refined(sharpen ? 1000000 : 500, sharpen, t);
-            if (sharpen && !keys++)
-                key_after = t - stop;
-            if (!probe)
-                sent = t;
-            key = sharpen;
-            waiting = true;
-            due = t + (sharpen ? 250ms : std::chrono::milliseconds(ack));
-        }
-    }
-};
-
 void recovery() {
-    for (bool caret : {false, true}) {
-        Idle before, after;
-        before.run(caret, false, 40);
-        check(before.keys == 0, "control must reproduce the stall");
-        after.run(caret, true, 40);
-        check(after.keys == 1 && after.key_after < 6s && after.probes <= 20, "idle recovery");
+    for (int mbps : video_bitrates) {
+        FramePacing p;
+        const auto t = Clock::now();
+        p.mbps = mbps;
+        p.start(15, t);
+        p.slow(t, true);
+        p.slow(t + 1s, true);
+        Settle s;
+        s.refill(p.quality(), t);
+        s.changed(page(60), false, false, t);
+        int passes{};
+        for (auto now = t; now < t + 5s; now += 100ms) {
+            s.refill(p.quality(), now);
+            if (s.ready(now, false)) {
+                s.refined(p.quality() / 8 / 60, false, now);
+                ++passes;
+            }
+        }
+        check(passes == 16, "every tier refines, also on a slow path");
     }
-    Idle twice;
-    twice.run(false, true, 40, true);
-    check(twice.keys == 1 && twice.key_after < 18s && twice.probes <= 40, "two rate drops");
-    Idle busy;
-    busy.run(false, true, 200);
-    check(busy.keys == 0 && busy.probes <= 8 && busy.p.budget() <= 15000000,
-          "probes must respect congestion");
-
-    FramePacing p;
-    const auto t = Clock::now();
-    p.mbps = 30;
-    p.start(15, t);
-    check(!p.needs_probe(true, t), "healthy link");
-    p.slow(t);
-    check(!p.needs_probe(true, t + 1s) && p.needs_probe(true, t + 2s), "back-off pause");
-    p.mbps = 14;
-    check(!p.needs_probe(true, t + 2s), "other tiers");
-    p.mbps = 30;
-    p.bitrate = 5000000;
-    check(!p.needs_probe(true, t + 2s), "resolution floor");
 }
 
 void large_desktop() {

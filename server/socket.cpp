@@ -9,7 +9,7 @@ class Session final : public Peer, public std::enable_shared_from_this<Session> 
     size_t bytes{};
     bool closing{};
     Clock::time_point window = Clock::now();
-    unsigned commands{}, events{};
+    unsigned commands{}, events{}, relay_requests{};
 
     // Allow one burst of trickled candidates. A call cannot consume the
     // mesh budget or send a sustained stream through the control socket.
@@ -78,21 +78,31 @@ public:
             bytes -= payload.size();
             pending.pop_front();
         }
+        if (guest && !station && !call)
+            close();
     }
 
-    awaitable<void> run() {
+    awaitable<void> run(std::optional<string> visitor) {
         beast::flat_buffer buffer;
         co_await socket.async_read(buffer, use_awaitable);
         auto auth = parse(beast::buffers_to_string(buffer.data()));
         buffer.consume(buffer.size());
         string error;
         try {
-            require(socket.got_text() && str(auth, "op") == "auth", "unauthorized");
+            const auto role = str(auth, "op");
+            require(socket.got_text() && (visitor ? (role == "guest" || role == "host") : role == "auth"),
+                    "unauthorized");
             require(supported_protocol(str(auth, "version")), "version");
-            auto d = server.db.authenticate(str(auth, "token"));
-            auto key = str(auth, "publicKey");
-            require(hex_id(key, 130) && key.starts_with("04") && d.public_key == key, "identity");
-            server.hub.attach(shared_from_this(), std::move(d));
+            if (visitor && role == "host")
+                server.hub.serve(shared_from_this(), auth, *visitor);
+            else if (visitor)
+                server.hub.visit(shared_from_this(), auth, *visitor);
+            else {
+                auto d = server.db.authenticate(str(auth, "token"));
+                auto key = str(auth, "publicKey");
+                require(hex_id(key, 130) && key.starts_with("04") && d.public_key == key, "identity");
+                server.hub.attach(shared_from_this(), std::move(d));
+            }
         } catch (const Rejected& e) {
             error = e.what();
         }
@@ -111,7 +121,7 @@ public:
                 break;
             if (Clock::now() - window >= 1s) {
                 window = Clock::now();
-                commands = events = 0;
+                commands = events = relay_requests = 0;
             }
             auto binary = socket.got_binary();
             auto data = beast::buffers_to_string(buffer.data());
@@ -126,7 +136,9 @@ public:
                 if (data.size() > 2048 || ++events > 1200)
                     break;
                 auto op = str(parse(data), "op");
-                if (op != "pair_ready" && ++commands > 40)
+                // A device can request one path per mesh peer at once.
+                if (op == "relay" ? ++relay_requests > 2 * max_devices
+                                  : op != "pair_ready" && ++commands > 40)
                     break;
             }
             server.hub.message(*this, std::move(data), binary);
@@ -135,14 +147,14 @@ public:
 };
 } // namespace
 
-void Server::control(Socket&& socket) {
+void Server::control(Socket&& socket, std::optional<string> visitor) {
     if (connections >= 2048) {
         nl::close(beast::get_lowest_layer(socket));
         return;
     }
     auto peer = std::make_shared<Session>(*this, std::move(socket));
     ++connections;
-    asio::co_spawn(io, peer->run(), [this, peer](std::exception_ptr) {
+    asio::co_spawn(io, peer->run(std::move(visitor)), [this, peer](std::exception_ptr) {
         --connections;
         peer->close();
         hub.detach(*peer);

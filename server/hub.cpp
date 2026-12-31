@@ -12,7 +12,10 @@ void Hub::update_stun(string address, bool v6) {
 
 Peer* Hub::online(const string& id) const {
     auto it = peers.find(id);
-    return it == peers.end() ? nullptr : it->second.get();
+    if (it != peers.end())
+        return it->second.get();
+    auto visitor = guests.find(id);
+    return visitor == guests.end() ? nullptr : visitor->second.get();
 }
 
 bool Hub::current(const Peer& peer) const {
@@ -56,6 +59,7 @@ void Hub::attach(const std::shared_ptr<Peer>& peer, Device d) {
     peer->tell({{"op", "welcome"},
                 {"id", peer->device.id},
                 {"version", version},
+                {"relayAllowed", relay_allowed},
                 {"stunServer", stun_endpoint_name()},
                 {"stunAddress", stun_address},
                 {"stunAddress6", stun_address6},
@@ -72,6 +76,11 @@ void Hub::detach(Peer& peer) {
     if (!current(peer))
         return;
     suspend(peer);
+    release_station(peer);
+    if (peer.guest) {
+        guests.erase(peer.device.id);
+        return;
+    }
     auto device = peer.device;
     for (auto it = routes.begin(); it != routes.end();) {
         auto entry = it++;
@@ -100,7 +109,7 @@ void Hub::sync(const string& user) {
         if ((c->host_user == user || c->viewer_user == user) &&
             number(db.one("SELECT count(*) AS n FROM devices WHERE id IN (?,?) AND expires>?",
                           {c->host, c->viewer, std::to_string(now())}),
-                   "n") != 2)
+                   "n") != (c->guest ? 1 : 2))
             end(c, "revoked");
     }
     std::vector<string> stale;
@@ -128,6 +137,8 @@ void Hub::arrived(const Route& route, bool allowed) {
 }
 
 void Hub::expire() {
+    relays.expire();
+    expire_assistance();
     auto t = route_clock();
     std::vector<string> changed;
     for (auto& [name, r] : routes) {
@@ -196,6 +207,7 @@ Json Hub::state(const Peer& peer) {
             {"user", d.user},
             {"me", d.id},
             {"admin", d.admin},
+            {"relayAllowed", relay_allowed},
             {"domain", domain},
             {"devices", std::move(list)},
             {"networks", std::move(groups)},
@@ -219,6 +231,8 @@ void Hub::message(Peer& p, string data, bool binary) {
         return;
     p.last_seen = now();
     if (binary) {
+        if (p.guest && (!p.call || !data.starts_with('R')))
+            return;
         if (!signal_packet(data))
             return;
         if (data.front() == 'R') {
@@ -240,6 +254,16 @@ void Hub::message(Peer& p, string data, bool binary) {
         return;
     }
     auto j = parse(data);
+    if (p.guest) {
+        const auto op = str(j, "op");
+        const bool shared = op == "ping" || op == "end" || op == "path" || op == "relay";
+        const bool host = p.station && (op == "allow" || op == "answer" || op == "challenge" ||
+                                        op == "permission");
+        if ((!p.station && !p.call) || (!shared && !host && (p.station || op != "prove"))) {
+            p.close();
+            return;
+        }
+    }
     try {
         action(p, j);
     } catch (const Rejected& e) {
@@ -255,6 +279,28 @@ void Hub::action(Peer& p, const Json& j) {
     const auto& d = p.device;
     if (op == "ping") {
         p.tell({{"op", "pong"}});
+        return;
+    }
+    if (op == "relay") {
+        relay(p, j);
+        return;
+    }
+    if (op == "relay_policy") {
+        require(d.admin, "forbidden");
+        require(j.contains("enabled") && j["enabled"].is_boolean());
+        const bool enabled = flag(j, "enabled");
+        if (enabled != relay_allowed) {
+            db.rows("INSERT OR REPLACE INTO relay_policy(id,enabled) VALUES(1,?)", {enabled ? "1" : "0"});
+            relay_allowed = enabled;
+            if (!enabled)
+                relays.stop_all();
+            for (const auto& [device, peer] : peers)
+                peer->tell({{"op", "relay_policy"}, {"enabled", enabled}});
+            for (const auto& [device, peer] : guests)
+                if (peer->call)
+                    peer->tell({{"op", "relay_policy"}, {"enabled", enabled}});
+        } else
+            p.tell({{"op", "relay_policy"}, {"enabled", enabled}});
         return;
     }
     if (op == "logout") {
@@ -273,7 +319,8 @@ void Hub::action(Peer& p, const Json& j) {
             if (auto account = str(row, "user"); account != d.user)
                 refresh(account);
     } else if (op == "allow" || op == "ask" || op == "answer" || op == "end" || op == "resume" ||
-               op == "permission" || op == "assist" || op == "history" || op == "path") {
+               op == "permission" || op == "assist" || op == "history" || op == "path" ||
+               op == "challenge" || op == "prove") {
         remote(p, j, op);
         return;
     } else if (op == "publish" || op == "unpublish" || op == "pause_route" || op == "enable" ||

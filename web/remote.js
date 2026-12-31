@@ -7,7 +7,7 @@ const qualityNames = new Map([[8, "高清"], [14, "超清"], [30, "原画"]]);
 let preferredFps = 60, preferredMbps = 14;
 $("frame-rate").onchange = $("video-quality").onchange = () => {
   const fps = Number($("frame-rate").value), mbps = Number($("video-quality").value);
-  if (channel?.direct && !recovering && !locked && !desktopState &&
+  if (channel?.connected && !recovering && !locked && !desktopState &&
       [30, 60, 90, 120, 144].includes(fps) && qualityNames.has(mbps)) {
     channel.targetFps = preferredFps = fps;
     channel.mbps = preferredMbps = mbps;
@@ -23,21 +23,6 @@ let firstFrame = false, moveHandle = 0, nextMove, control = false, locked = fals
 const screenCanvas = $("screen");
 const context = screenCanvas.getContext("2d", {alpha: false});
 
-function assistForm() {
-  const form = element("form");
-  const label = element("label", "输入对方提供的 12 位一次性协助码");
-  const code = element("input");
-  Object.assign(code, {minLength: 12, maxLength: 12, pattern: "[a-fA-F0-9]{12}", required: true, autocomplete: "off"});
-  label.append(code);
-  form.append(label, element("p", "邀请方仍需现场确认。无需向对方提供账号密码。"),
-    element("button", "发起协助", "primary wide"));
-  form.onsubmit = e => {
-    e.preventDefault();
-    ask({id: "", code: code.value.toLowerCase(), name: "邀请方"});
-  };
-  modal("临时协助", form, [button("取消", hideModal)]);
-}
-
 function showHistory(entries) {
   if (!Array.isArray(entries) || session) return;
   const box = element("div");
@@ -49,7 +34,7 @@ function showHistory(entries) {
   for (const row of entries) {
     const card = element("div", undefined, "audit");
     const mode = row.files_only ? " · 文件传输" : row.accepted ? (row.control ? " · 可操作" : " · 仅查看") : "";
-    const who = row.viewer_user + " · " + row.viewer_name + " → " + row.host_name;
+    const who = (row.viewer_user === "@guest" ? "免登录访客" : row.viewer_user + " · " + row.viewer_name) + " → " + row.host_name;
     card.append(element("b", who), element("small", time(row.requested) + " · " + (reasons[row.reason] || "已结束") + mode),
       element("small", (row.temporary ? "临时协助" : row.web ? "网页" : "Windows") +
         (row.ended ? " · 结束于 " + time(row.ended) : "")));
@@ -74,7 +59,8 @@ async function canDecodeVideo() {
 let filesOnly = false, filesReady = false;
 
 async function ask(d, files = false) {
-  if (!ready || session || waiting || checkingVideo || (files && d.code)) return;
+  const guest = !token && d.code && assistAttempt;
+  if ((!ready && !guest) || session || waiting || checkingVideo || (files && d.code)) return;
   if (!files) {
     const request = checkingVideo = {socket};
     modal("正在连接", "正在检查 H.265 解码支持…", [button("取消请求", end)], end);
@@ -82,11 +68,12 @@ async function ask(d, files = false) {
     if (checkingVideo !== request) return;
     checkingVideo = null;
     hideModal();
-    if (!ready || request.socket !== socket || session || waiting) return;
+    if ((!ready && !guest) || request.socket !== socket || session || waiting) return;
     if (!supported) { toast(message("hevc_decoder")); return; }
   }
   challenge = nonce();
-  if (!send("ask", {id: d.id, code: d.code, nonce: challenge, filesOnly: files})) return;
+  const accessMode = d.code ? assistAttempt?.requested ? "password" : "consent" : undefined;
+  if (!guest && !send("ask", {id: d.id, code: d.code, access: accessMode, nonce: challenge, filesOnly: files})) return;
   waiting = true;
   filesOnly = files;
   host = d;
@@ -99,11 +86,24 @@ async function ask(d, files = false) {
     code.id = "safety";
     note.append(code);
   }
-  modal(d.code ? "等待对方确认" : "正在连接", note, [button("取消请求", end)], end);
+  if (assistAttempt?.requested) note.textContent = "密码正确后会直接连接。";
+  modal(assistAttempt?.requested ? "正在验证控制密码" : d.code ? "等待对方确认" : "正在连接",
+    note, [button("取消请求", end)], end);
+  if (assistAttempt) {
+    const current = assistAttempt;
+    current.deadline = setTimeout(() => {
+      if (current === assistAttempt && waiting) failedAssist("timeout");
+    }, 45000);
+    if (guest) {
+      try { await openGuest(current); }
+      catch { if (current === assistAttempt) failedAssist("offline"); }
+    }
+  }
 }
 
 function waitingFor(j) {
-  if (!waiting || Boolean(j.filesOnly) !== filesOnly || (filesOnly && j.temporary) || (!j.temporary && j.user !== state.user) || (host.id && host.id !== j.id) || Boolean(host.code) !== j.temporary) {
+  if (!waiting || (j.temporary && j.access !== (assistAttempt?.requested ? "password" : "consent")) ||
+      (visiting && (!j.temporary || j.user !== "@remote")) || Boolean(j.filesOnly) !== filesOnly || (filesOnly && j.temporary) || (!j.temporary && j.user !== state.user) || (host.id && host.id !== j.id) || Boolean(host.code) !== j.temporary) {
     send("end", {sid: j.sid});
     if (waiting) closeViewer("identity");
     return;
@@ -128,7 +128,7 @@ function handoff(current, message) {
   cover("");
   const pending = switchingDesktop = {deadline};
   pending.timer = setTimeout(() => {
-    if (switchingDesktop === pending && current === channel && current.direct && !recovering && !firstFrame)
+    if (switchingDesktop === pending && current === channel && current.connected && !recovering && !firstFrame)
       $("cover").textContent = message;
   }, Math.max(0, deadline - performance.now()));
 }
@@ -163,8 +163,11 @@ function pathMessage() {
   const path = channel.lastPath;
   const noReply = path?.local.has("srflx") && channel.info.stun === "mapped" &&
     path.checks > 0 && path.responses === 0 && !path.paired;
-  const retry = filesOnly ? "可点「重试直连」。" : "可在「连接质量」中重试。";
+  const retry = filesOnly ? "可点「重新连接」。" : "可在「连接质量」中重试。";
   return !channel.authenticated ? "正在验证设备密钥…"
+    : channel.stage === "relay_off" ? "管理员未开启中转，请改用自动或仅直连。"
+    : channel.stage === "relay_failed" ? "中转连接失败，请检查网络。" + retry
+    : channel.stage === "relaying" ? "正在连接服务器中转…"
     : channel.stage === "disabled" ? (channel.unsupported ? "当前浏览器不支持直连" : "对方所选网卡不可用")
     : channel.stage === "failed" && noReply ? "直连失败。双方已获得映射，但浏览器未收到 UDP 回应。检查网络后" + retry
     : channel.stage === "failed" ? "直连失败。请检查双方网络是否允许 UDP。" + retry
@@ -172,9 +175,30 @@ function pathMessage() {
     : "正在直连 · " + (iceStages[channel.stage] || "协商中");
 }
 
+const linkSignal = new LinkSignal();
+const signalText = {off: "", waiting: "正在连接", good: "网络正常",
+  poor: "网络较弱，画质保持不变，画面可能卡顿"};
+let shownSignal = "";
+function drawSignal() {
+  const live = Boolean(channel?.connected);
+  const broken = Boolean(recovering) || ["retry", "failed", "disabled", "relay_failed", "relay_off"].includes(channel?.stage);
+  const state = linkSignal.update({key: filesOnly ? null : session || null, live, broken,
+    weak: channel?.info?.weak || channel?.info?.rtt >= 400 || channel?.info?.frameMs >= 600,
+    heardAt: channel?.relay?.last || channel?.active?.last}, performance.now());
+  const next = state + (broken ? "!" : "");
+  if (next === shownSignal) return;
+  shownSignal = next;
+  $("quality").dataset.signal = state;
+  $("quality").title = broken ? "连接中断" : signalText[state];
+  $("weak-badge").textContent = state === "poor" && !broken ? signalText.poor : "";
+}
+setInterval(drawSignal, 500);
+
 function access() {
-  const state = channel?.direct ? (channel.info.lan === true ? "直连 · 局域网" : "直连 · UDP P2P")
-    : channel?.stage === "disabled" ? "无法直连" : channel?.stage === "failed" ? "直连失败" :
+  drawSignal();
+  const state = channel?.relay?.active ? "中转 · 服务器" : channel?.connected ? (channel.info.lan === true ? "直连 · 局域网" : "直连 · UDP P2P")
+    : channel?.stage === "relaying" ? "正在中转" : channel?.stage === "relay_failed" ? "中转失败" :
+      channel?.stage === "relay_off" ? "中转未开启" : channel?.stage === "disabled" ? "无法直连" : channel?.stage === "failed" ? "直连失败" :
       channel?.stage === "retry" ? "等待重试" : "正在直连";
   if (channel?.authenticated) {
     clearTimeout(proofDeadline);
@@ -182,7 +206,7 @@ function access() {
       channel.lastPhase = channel.stage;
       mark(Object.hasOwn(iceStages, channel.stage) ? iceStages[channel.stage] : "协商",
            channel.generation);
-      if (["direct", "failed", "retry", "disabled"].includes(channel.stage)) {
+      if (["direct", "relay", "failed", "retry", "disabled"].includes(channel.stage)) {
         const paths = channel.pathStats();
         const sum = key => paths.reduce((total, p) => total + p[key], 0);
         send("path", {sid: session, stage: channel.stage, round: channel.generation,
@@ -194,7 +218,7 @@ function access() {
     }
   }
   if (filesOnly) {
-    if (channel && !channel.direct) {
+    if (channel && !channel.connected) {
       filesReady = false;
       pickedFor = null;
       if (exchange || downloadUrl) clearTransfer("连接中断，未完成");
@@ -202,7 +226,7 @@ function access() {
     drawFiles();
     return;
   }
-  if (channel && !channel.direct && !recovering) {
+  if (channel && !channel.connected && !recovering) {
     cancelAnimationFrame(moveHandle);
     moveHandle = inputSequence = lastFrame = shownFrame = monitor = 0;
     inputGrant = desktopState = "";
@@ -214,20 +238,26 @@ function access() {
     const text = pathMessage();
     if (firstFrame || $("cover").textContent !== text) cover(text);
   }
-  $("access").textContent = recovering ? "正在重连" : !channel?.direct ? state :
+  $("access").textContent = recovering ? "正在重连" : !channel?.connected ? state :
     desktopState === "console" ? "Windows 登录 · " + state :
     locked ? (desktopState === "secure" ? "等待系统确认" : desktopState === "display" ? "恢复显示" : "等待解锁") :
     (control ? "可操作" : "仅查看") + " · " + state;
   $("access").classList.toggle("direct", Boolean(channel?.direct));
+  $("access").classList.toggle("relay", Boolean(channel?.relay?.active));
   $("frame-rate").value = String(preferredFps);
   $("video-quality").value = String(preferredMbps);
-  $("video-quality").disabled = $("frame-rate").disabled = !channel?.direct || recovering || locked || Boolean(desktopState);
+  $("video-quality").disabled = $("frame-rate").disabled = !channel?.connected || recovering || locked || Boolean(desktopState);
   $("quality").disabled = !channel || recovering;
   if (!$("quality-panel").hidden) drawQuality();
   drawControls();
 }
 
 function suspendViewer(id) {
+  if (visiting || assistAttempt?.requested) {
+    closeViewer("disconnect");
+    toast(message("disconnect"));
+    return;
+  }
   if (session !== id || waiting) { send("end", {sid: id}); return; }
   if (filesOnly) { closeViewer("disconnect"); toast("网络中断，文件传输已结束。"); return; }
   desktopState = "";
@@ -250,7 +280,7 @@ function suspendViewer(id) {
   }
 }
 
-function startViewer(j) {
+async function startViewer(j) {
   if (j.role !== "viewer" || Boolean(j.filesOnly) !== filesOnly || (filesOnly && (j.control || j.temporary)) ||
       (!waiting && !recovering) || session !== j.sid || j.id !== host?.id ||
       host.publicKey !== j.publicKey || j.user !== host.user || j.temporary !== host.temporary || j.viewerNonce !== challenge) {
@@ -258,6 +288,20 @@ function startViewer(j) {
     closeViewer();
     return;
   }
+  if (assistAttempt?.requested) {
+    const proof = assistAttempt;
+    let valid = false;
+    try { valid = await proof.verify?.(j); } catch { /* closed or invalid */ }
+    if (proof !== assistAttempt || !waiting || session !== j.sid) return;
+    if (!valid) {
+      send("end", {sid: j.sid});
+      failedAssist("identity");
+      return;
+    }
+    proof.verify = null;
+  }
+  if (assistAttempt) clearTimeout(assistAttempt.deadline);
+  if (visiting) $("login").inert = true;
   clearTimeout(resumeDeadline);
   recovering = waiting = locked = control = false;
   desktopState = "";
@@ -285,7 +329,7 @@ function startViewer(j) {
     if (ready && channel === current && socket?.readyState === WebSocket.OPEN) socket.send(data);
   }, data => remoteData(current, data), fail, access);
   proofDeadline = setTimeout(fail, 12000);
-  current.start(identity, state.me, j, stun, stunHint, stun6).catch(fail);
+  current.start(identity, state.me, j, stun, stunHint, stun6, assistAttempt?.route || routePreference(), relayAllowed).catch(fail);
   current.targetFps = preferredFps;
   current.mbps = preferredMbps;
   access();
@@ -298,7 +342,7 @@ function receiveRemote(buffer) {
 }
 
 async function remoteData(current, data) {
-  if (current !== channel || !current.direct || recovering || $(filesOnly ? "file-session" : "viewer").hidden) return;
+  if (current !== channel || !current.connected || recovering || $(filesOnly ? "file-session" : "viewer").hidden) return;
   if (filesOnly) {
     if (data[0] === 66) { receiveBlock(data); return; }
     if (data[0] !== 74) return; // video is never decoded here
@@ -473,7 +517,7 @@ class RemoteVideo {
   }
 
   active() {
-    return this.owner === channel && this.owner.video === this && this.owner.direct && !locked && !recovering;
+    return this.owner === channel && this.owner.video === this && this.owner.connected && !locked && !recovering;
   }
 
   repair(failed = false) {
@@ -614,11 +658,12 @@ function closeViewer(reason = "") {
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
   firstFrame = waiting = recovering = control = false;
   session = "";
+  finishAssist();
   cancelAnimationFrame(moveHandle);
   moveHandle = 0;
 }
 function input(kind, args = {}, repeat = false) {
-  if (!channel?.direct || !control || locked || !session || waiting || !firstFrame || !inputGrant) return;
+  if (!channel?.connected || !control || locked || !session || waiting || !firstFrame || !inputGrant) return;
   if (desktopState !== "console" && displayInfo?.screen !== monitor) return;
   if (kind === "button") {
     if (!args.down && !heldButtons.delete(args.button)) return;
@@ -773,7 +818,7 @@ for (const type of ["keydown", "keyup"]) screenCanvas.addEventListener(type, (ev
   if (event.key === " " && clockRetry && locked) {
     if (event.isTrusted && !event.repeat && type === "keydown") clockRetry.down = true;
     if (type === "keyup" && event.isTrusted && clockRetry.down && clockRetry.current === channel &&
-        channel.direct && control && !recovering && desktopState === "locked" && !inputGrant &&
+        channel.connected && control && !recovering && desktopState === "locked" && !inputGrant &&
         host?.temporary === false && host.user === state.user && session) {
       channel.tell({kind:"showLogin", ticket:clockRetry.ticket});
       cover(waitingForLogin);
@@ -800,6 +845,7 @@ window.addEventListener("pagehide", () => { if (session) end(); });
 const iceStages = {
   waiting: "等待对端", signaling: "交换连接描述", gathering: "收集候选",
   checking: "ICE 连通性检查", channel: "建立数据通道", heartbeat: "验证双向心跳",
+  relay: "服务器中转已连接", relaying: "正在连接中转", relay_failed: "中转失败", relay_off: "中转未开启",
   direct: "双向心跳正常", retry: "等待重试", failed: "直连失败，已停止重试", disabled: "直连不可用"
 };
 const iceReasons = {
@@ -809,7 +855,7 @@ const iceReasons = {
   network: "网络或策略变更", policy: "对端未启用直连", unsupported: "浏览器不支持直连", pair: "选中候选对不可用",
   interface: "所选网卡不可用", family: "两端没有共用的地址类型", timeout: "协商超时", signaling: "等待应答超时"
 };
-const networkTypes = {wifi: "WLAN", ethernet: "有线", virtual: "虚拟网卡", tun: "TUN",
+const networkTypes = {relay: "服务器中转", wifi: "WLAN", ethernet: "有线", virtual: "虚拟网卡", tun: "TUN",
   vpn: "VPN", system: "系统路由", cellular: "蜂窝网络"};
 const stunResults = {off: "未探测", pending: "探测中", mapped: "已获映射", none: "未见映射"};
 const dnsResults = {off: "未探测", pending: "解析中", fake: "疑似 Fake-IP", resolved: "未发现常见 Fake-IP",
@@ -823,9 +869,11 @@ function connectionQuality(link) {
   const types = values => ["host", "srflx", "prflx"].filter(k =>
     Array.isArray(values) && values.includes(k)).join(" / ") || "—";
   const route = link.active || link.routes.values().next().value || link.lastPath;
-  const info = link.info, direct = link.direct;
-  const path = direct ? (info.lan === true ? "局域网直连" : "UDP P2P 直连") : link.stage === "failed" ? "直连失败" : "尚未直连";
-  const network = label(networkTypes, route?.network, "浏览器未提供");
+  const info = link.info, direct = link.direct, live = link.connected;
+  const path = link.relay?.active ? "服务器中转" : link.stage === "relaying" ? "正在连接中转" :
+    link.stage === "relay_failed" ? "中转失败" : link.stage === "relay_off" ? "中转未开启" :
+    direct ? (info.lan === true ? "局域网直连" : "UDP P2P 直连") : link.stage === "failed" ? "直连失败" : "尚未直连";
+  const network = link.relay ? "服务器中转" : label(networkTypes, route?.network, "浏览器未提供");
   const hostNetwork = label(networkTypes, info.interface);
   const selectedFamily = route?.family || info.family;
   const family = [4, 6].includes(selectedFamily) ? " · IPv" + selectedFamily : "";
@@ -833,7 +881,7 @@ function connectionQuality(link) {
     types([route?.pairRemote || info.pairLocal]) + family : "未选中";
   const local = route ? [...route.local] : Array.isArray(info.remote) ? info.remote : [];
   const host = info.local || (route ? [...route.remote] : []);
-  const browserStun = !link.stun || link.unsupported || link.stage === "disabled" ? "未探测" : local?.includes("srflx") ? "已获映射"
+  const browserStun = link.relay || !link.stun || link.unsupported || link.stage === "disabled" ? "未探测" : local?.includes("srflx") ? "已获映射"
     : route?.stunError ? "探测异常" : route?.pc?.iceGatheringState === "complete" || !route?.pc ? "未见映射" : "探测中";
   const hostStun = label(stunResults, info.stun);
   const mapping = (Array.isArray(info.paths) ? info.paths.slice(0, 3) : []).map(p => {
@@ -849,11 +897,11 @@ function connectionQuality(link) {
   const interruption = label(iceReasons, link.interruption, "");
   const failure = last && link.stage !== "disabled" && cause !== "无" ? last + " → " + cause : cause;
   const metrics = [
-    ["网络往返", direct ? number(info.rtt, " ms") : "—"], ["帧往返", direct ? number(info.frameMs, " ms") : "—"],
-    ["帧率", direct ? number(link.fps, " FPS") : "—"], ["接收带宽", !direct ? "—" : link.kbps >= 1000 ?
+    ["网络往返", live ? number(info.rtt, " ms") : "—"], ["帧往返", live ? number(info.frameMs, " ms") : "—"],
+    ["帧率", live ? number(link.fps, " FPS") : "—"], ["接收带宽", !live ? "—" : link.kbps >= 1000 ?
       number(link.kbps / 1000, " Mbps") : number(link.kbps, " Kbps")],
     ["心跳丢失率", direct && info.loss >= 0 ? number(info.loss / 10, "%", 100) : "—"],
-    ["抖动", direct ? number(info.jitter, " ms") : "—"]
+    ["抖动", live ? number(info.jitter, " ms") : "—"]
   ];
   const details = [
     ["协商进度", label(iceStages, link.stage)],
@@ -879,7 +927,7 @@ function connectionQuality(link) {
       "上限 " + number(link.targetFps, " FPS", 144)],
     ["视频编码", link.video?.hardware === undefined ? "—" : (link.video.hardware ? "H.265 · 硬件" : "H.265 · 软件")],
     ["视频解码", link.video?.decoder ? "H.265 · WebCodecs" : "—"],
-    ["屏幕采集", !direct ? "—" : info.capture === "duplication" ? "DXGI 桌面复制" :
+    ["屏幕采集", !live ? "—" : info.capture === "duplication" ? "DXGI 桌面复制" :
       info.capture === "dxgi" ? "GDI · DXGI 变化检测" : info.capture === "gdi" ? "GDI" : "—"]
   ];
   if (interruption) details.push(["上次直连中断", interruption]);
@@ -936,9 +984,18 @@ function drawQuality() {
   });
   $("quality-addresses").replaceChildren(...rows([["控制端 IP", mine || "—"], ["被控端 IP", route?.remoteIp || "—"]]));
   $("quality-details").replaceChildren(...rows(data.details));
-  $("quality-retry").hidden = channel.direct || channel.unsupported || channel.stage === "disabled";
+  $("quality-retry").hidden = channel.connected || channel.stage === "disabled" || channel.stage === "relay_off" ||
+    (channel.unsupported && channel.stage !== "relay_failed");
+  $("quality-route").hidden = !channel.authenticated || !relayAllowed ||
+    (!channel.connected && !["failed", "disabled", "relay_failed"].includes(channel.stage));
+  $("quality-route").textContent = channel.relay || channel.stage === "relay_failed" ? "尝试直连" : "改用中转";
   $("quality-retry").disabled = performance.now() - channel.lastRetry < 5000;
 }
+
+$("quality-route").onclick = () => {
+  if (channel && channel.authenticated && relayAllowed)
+    channel.route(channel.relay || channel.stage === "relay_failed" ? "auto" : "relay");
+};
 
 function toggleQuality(show) {
   $("quality-panel").hidden = !show;

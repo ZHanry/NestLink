@@ -12,7 +12,7 @@ void report_path(Call& call, const Device& device, const Json& message) {
     auto stage = str(message, "stage");
     int round = number(message, "round");
     if (!call.live || call.suspended || previous.count >= 12 || round < 0 || round > 9999 ||
-        (stage != "direct" && stage != "retry" && stage != "failed" && stage != "disabled") ||
+        (stage != "direct" && stage != "relay" && stage != "retry" && stage != "failed" && stage != "disabled") ||
         (previous.stage == stage && previous.round == round))
         return;
     previous = {previous.count + 1, stage, round};
@@ -83,6 +83,7 @@ std::shared_ptr<Call> Hub::pending(const string& device) const {
 void Hub::end(std::shared_ptr<Call> c, const string& reason) {
     if (!c || !calls.erase(c->sid))
         return;
+    relays.stop(c->sid);
     db.rows("UPDATE access_log SET ended=?,reason=? WHERE sid=? AND ended IS NULL",
             {std::to_string(now()), reason, c->sid});
     for (auto& id : {c->viewer, c->host}) {
@@ -92,7 +93,7 @@ void Hub::end(std::shared_ptr<Call> c, const string& reason) {
         }
     }
     refresh(c->host_user);
-    if (c->host_user != c->viewer_user)
+    if (c->viewer_user != "@guest" && c->host_user != c->viewer_user)
         refresh(c->viewer_user);
 }
 
@@ -100,12 +101,13 @@ void Hub::suspend(Peer& p) {
     auto c = p.call;
     if (!c)
         return;
-    if (!c->live || c->files_only) {
+    if (!c->live || c->files_only || c->guest || c->password) {
         end(c, "disconnect");
         return;
     }
     p.call.reset();
     if (!c->suspended) {
+        relays.stop(c->sid);
         c->suspended = true;
         c->deadline = now() + 90;
         c->host_nonce.clear();
@@ -136,13 +138,15 @@ void Hub::start(Call& c) {
                 {"control", c.control},
                 {"filesOnly", c.files_only},
                 {"temporary", c.temporary}};
+    if (c.password)
+        msg["hostProof"] = c.host_proof;
     // The host installs its keys first. The viewer initiates the encrypted proof of possession.
     for (auto p : {host, viewer}) {
         const auto& other = p == host ? viewer->device : host->device;
         msg.update({{"role", p == host ? "host" : "viewer"},
                     {"id", other.id},
-                    {"name", other.name},
-                    {"user", other.user},
+                    {"name", p->guest && !p->station ? "被协助设备" : other.name},
+                    {"user", p->guest && !p->station ? "@remote" : other.user},
                     {"web", other.web},
                     {"publicKey", other.public_key}});
         p->tell(msg);
@@ -182,7 +186,6 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         if (p.locked && p.call && p.call->files_only)
             end(p.call, "locked");
         if (!p.allow) {
-            p.assistance.clear();
             if (p.call && p.call->host == d.id)
                 end(p.call, "disabled");
         }
@@ -190,11 +193,7 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         return;
     }
     if (op == "assist") {
-        require(!d.web && p.allow, "disabled");
-        auto code = flag(j, "enabled") ? random_hex(6) : "";
-        p.assistance = code.empty() ? "" : digest(code);
-        p.assist_until = code.empty() ? 0 : now() + 300;
-        p.tell({{"op", "assist"}, {"code", code}, {"expires", p.assist_until}});
+        manage_assistance(p, j);
         return;
     }
     if (op == "ask") {
@@ -205,18 +204,35 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         require(!p.call, "busy");
         require(hex_id(str(j, "nonce"), 32), "identity");
         Peer* host = nullptr;
+        const auto access = str(j, "access");
+        const bool password = access == "password";
+        string guess;
+        require(access.empty() || (temporary && (access == "consent" || password)));
         if (temporary) {
-            require(hex_id(code, 12), "assist");
-            auto hash = digest(code);
-            for (const auto& [key, item] : peers)
-                if (item->assist_until > now() && equal(item->assistance, hash)) {
-                    host = item.get();
-                    break;
+            check_assistance(p);
+            require(assistance_code(code), "assist");
+            auto it = codes.find(code);
+            if (it != codes.end())
+                host = online(it->second);
+            require(host && host != &p && !host->device.web && host->allow && !host->locked &&
+                        !host->call && host->assist == code,
+                    "assist");
+            assist_pool[p.guest].pop_back();
+            guess = code + "/" + (p.guest ? "ip/" + p.guest_source : "user/" + d.user);
+            if (password) {
+                if (auto found = password_failures.find(guess); found != password_failures.end()) {
+                    auto& failures = found->second;
+                    while (!failures.empty() && failures.front() <= now() - 900)
+                        failures.pop_front();
+                    require(failures.size() < 5, "throttled");
                 }
-            require(host && host != &p, "assist");
+            }
         } else {
             host = online(id);
             require(host && host != &p && host->device.user == d.user && !host->device.web, "offline");
+            // An unaccepted visitor cannot monopolize the owner's machine.
+            if (auto old = host->call; old && old->temporary && !old->live && old->host == id)
+                end(old, "busy");
         }
         const auto& target = host->device;
         require(host->allow, "disabled");
@@ -240,17 +256,20 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         c->viewer_key = d.public_key;
         c->viewer_nonce = str(j, "nonce");
         c->temporary = temporary;
+        c->guest = p.guest || host->guest;
+        c->password = password;
+        c->guess_key = std::move(guess);
         c->files_only = files_only;
-        c->deadline = now() + 35;
+        c->deadline = now() + (password ? 20 : 35);
         db.rows(R"(INSERT INTO access_log(sid,host_user,viewer_user,host,viewer,host_name,viewer_name,web,
                  temporary,files_only,requested) VALUES(?,?,?,?,?,?,?,?,?,?,?))",
                 {c->sid, target.user, d.user, target.id, d.id, target.name, d.name, d.web ? "1" : "0",
                  temporary ? "1" : "0", files_only ? "1" : "0", std::to_string(now())});
-        if (temporary) {
-            host->assistance.clear();
-            host->tell({{"op", "assist"}, {"code", ""}, {"expires", 0}});
-        }
         calls[c->sid] = p.call = host->call = c;
+        if (p.guest)
+            p.tell({{"op", "welcome"}, {"id", d.id}, {"version", version}, {"guest", true},
+                    {"relayAllowed", relay_allowed}, {"stunServer", stun_endpoint_name()},
+                    {"stunAddress", stun_address}, {"stunAddress6", stun_address6}});
         host->tell({{"op", "invite"},
                     {"sid", c->sid},
                     {"name", d.name},
@@ -259,18 +278,20 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
                     {"web", d.web},
                     {"filesOnly", files_only},
                     {"temporary", temporary},
+                    {"access", password ? "password" : "consent"},
                     {"publicKey", d.public_key},
                     {"nonce", c->viewer_nonce}});
         p.tell({{"op", "waiting"},
                 {"sid", c->sid},
                 {"id", target.id},
-                {"name", target.name},
-                {"user", target.user},
+                {"name", p.guest ? "被协助设备" : target.name},
+                {"user", p.guest ? "@remote" : target.user},
                 {"publicKey", target.public_key},
                 {"filesOnly", files_only},
+                {"access", password ? "password" : "consent"},
                 {"temporary", temporary}});
         refresh(target.user);
-        if (d.user != target.user)
+        if (!p.guest && d.user != target.user)
             refresh(d.user);
         return;
     }
@@ -294,9 +315,42 @@ void Hub::remote(Peer& p, const Json& j, const string& op) {
         const bool media = c->live && !c->suspended &&
                            (d.id == c->host ? reason == "hevc_encoder" : reason == "hevc_decoder");
         end(c, media ? reason : "closed");
+    } else if (op == "challenge") {
+        require(c->password && c->host == d.id && !c->live && c->host_nonce.empty() &&
+                    c->deadline > now() && hex_id(str(j, "nonce"), 32) && hex_id(str(j, "salt"), 32),
+                "forbidden");
+        c->host_nonce = str(j, "nonce");
+        if (auto viewer = online(c->viewer))
+            viewer->tell({{"op", "challenge"}, {"sid", c->sid}, {"nonce", c->host_nonce},
+                          {"salt", str(j, "salt")}});
+    } else if (op == "prove") {
+        require(c->password && c->viewer == d.id && !c->live && !c->host_nonce.empty() &&
+                    c->deadline > now() && !c->proved && hex_id(str(j, "proof"), assist_proof_size),
+                "forbidden");
+        c->proved = true;
+        if (auto host = online(c->host))
+            host->tell({{"op", "prove"}, {"sid", c->sid}, {"proof", str(j, "proof")}});
     } else if (op == "answer") {
         require(c->host == d.id && !c->live, "forbidden");
+        if (c->password) {
+            // The host verifies the proof and the local password lifetime.
+            // Do not turn rejection into an invitation for manual approval.
+            if (!flag(j, "accept") || !c->proved || !flag(j, "control") || !p.allow || p.locked ||
+                flag(j, "filesOnly") || c->deadline <= now() || str(j, "nonce") != c->host_nonce ||
+                !hex_id(str(j, "proof"), assist_proof_size)) {
+                const bool throttled = str(j, "reason") == "throttled";
+                if (c->proved && !throttled && password_failures.size() < 4096)
+                    password_failures[c->guess_key].push_back(now());
+                end(c, throttled ? "throttled" : "control_password");
+                return;
+            }
+            c->control = true;
+            c->host_proof = str(j, "proof");
+            start(*c);
+            return;
+        }
         if (!flag(j, "accept") || !p.allow || c->deadline <= now() ||
+            (c->temporary && p.locked) ||
             c->files_only != flag(j, "filesOnly") || (c->files_only && p.locked))
             end(c, "denied");
         else {

@@ -52,7 +52,7 @@ struct Mesh::Member {
             bytes[0] = 'A';
             // The peer's first request can follow its nomination marker
             // before our next UI tick publishes the same selected channel.
-            if (!channel->direct()) {
+            if (!channel->connected()) {
                 std::lock_guard guard(lock);
                 pending_answer = std::move(bytes);
             } else
@@ -65,7 +65,7 @@ struct Mesh::Member {
             progress.checked = progress.reachable = true;
             auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sent);
             progress.latency = std::max(1, static_cast<int>(delay.count()));
-        } else if (bytes.starts_with('I') && channel->direct()) {
+        } else if (bytes.starts_with('I') && channel->connected()) {
             auto payload = string_view(bytes).substr(1);
             IP source{};
             if (packet(payload, local, false, &source) && source == address &&
@@ -98,26 +98,31 @@ struct Mesh::Member {
             // The other peer answers on its UI tick. Allow the same brief
             // scheduling stalls as a confirmed direct channel.
             if (!challenge.empty() && now - sent >= 7500ms) {
-                stalled = progress.direct;
+                stalled = progress.direct || progress.relayed;
                 progress.checked = true;
                 progress.reachable = false;
                 challenge.clear();
                 next = now;
             }
-            bool direct = channel->direct() && !stalled;
-            if (progress.direct != direct) {
-                progress.direct = direct;
+            bool connected = channel->connected() && !stalled;
+            progress.conflict = channel->phase() == "conflict";
+            if (progress.direct != (connected && channel->direct()) ||
+                progress.relayed != (connected && channel->relayed())) {
+                progress.direct = connected && channel->direct();
+                progress.relayed = connected && channel->relayed();
                 challenge.clear();
                 progress.checked = progress.reachable = false;
                 next = now;
             }
-            if (!direct)
-                progress.checked = channel->phase() == "failed" || channel->phase() == "disabled";
-            if (direct)
+            if (!connected)
+                progress.checked = channel->phase() == "failed" || channel->phase() == "disabled" ||
+                                   channel->phase() == "relay_failed" || channel->phase() == "relay_off" ||
+                                   progress.conflict;
+            if (connected)
                 answer.swap(pending_answer);
             else if (channel->phase() != "heartbeat")
                 pending_answer.clear();
-            if (direct && now >= next && challenge.empty()) {
+            if (connected && now >= next && challenge.empty()) {
                 challenge = utf8(random_name()).substr(0, 16);
                 ping = "Q" + challenge;
                 sent = now;
@@ -206,8 +211,23 @@ bool Mesh::begin(const Json& event) {
         m->channel->paired_retry(paired_udp::make_retry(*tasks,
                                                         std::make_shared<paired_udp::DirectSession>(),
                                                         identity, m->key, context, device, m->id));
+    if (gateway && tasks)
+        m->channel->set_relay([session = gateway, sid](const string& tag) {
+            return session->tell({{"op", "relay"}, {"sid", sid}, {"tag", tag}});
+        });
     m->channel->begin(first, ice);
     return true;
+}
+
+void Mesh::relay_ticket(const Json& event, const string& address) {
+    std::shared_ptr<Channel> channel;
+    {
+        std::lock_guard guard(lock);
+        if (auto it = members.find(str(event, "sid")); it != members.end())
+            channel = it->second->channel;
+    }
+    if (channel && tasks)
+        channel->relay_ticket(event, identity, address, *tasks);
 }
 
 void Mesh::configure(const IceOptions& options, IceChange change) {
@@ -223,6 +243,7 @@ void Mesh::configure(const IceOptions& options, IceChange change) {
     for (auto& channel : active) {
         if (disabled)
             channel->paired_retry(nullptr);
+        channel->set_route(ice.route, ice.relay_allowed);
         channel->configure(ice, change);
     }
 }
@@ -282,7 +303,7 @@ bool Mesh::send(string bytes) {
                 break;
             }
     }
-    if (!target || !target->channel->direct() || !target->policy.permit(bytes, true))
+    if (!target || !target->channel->connected() || !target->policy.permit(bytes, true))
         return false;
     target->observe(bytes, true);
     return target->channel->send("I" + bytes);
@@ -309,6 +330,8 @@ void Mesh::probe(const string& id) {
     if (auto m = peer(id)) {
         if (m->channel && m->channel->phase() == "failed")
             m->channel->configure(ice, IceChange::restart);
+        else if (m->channel && m->channel->phase() == "relay_failed")
+            m->channel->retry_route();
         std::lock_guard guard(m->lock);
         m->next = {};
         m->challenge.clear();

@@ -30,12 +30,13 @@ Server::Server(const Json& cfg)
         throw std::runtime_error("Invalid STUN endpoint (expected host:port)");
     auto web = str(cfg, "web");
     files["/"] = {read(web + "/index.html"), "text/html; charset=utf-8"};
-    for (auto name : {"app.js", "channel.js", "remote.js", "exchange.js", "controls.js"})
+    for (auto name : {"app.js", "channel.js", "remote.js", "exchange.js", "controls.js", "assist.js", "signal.js"})
         files[string("/") + name] = {read(web + "/" + name), "text/javascript; charset=utf-8"};
     files["/style.css"] = {read(web + "/style.css"), "text/css; charset=utf-8"};
     files["/icon.svg"] = {read(web + "/icon.svg"), "image/svg+xml"};
     hub.start_mapping = [this](const Route& r) { return start_mapping(r); };
     hub.stop_streams = [this](const string& route) { cancel_routes(route); };
+    hub.relays.stopped = [this](const string& id) { stop_pipe(id); };
 }
 
 void close(Stream& stream) {

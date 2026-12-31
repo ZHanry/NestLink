@@ -882,16 +882,39 @@ LRESULT FileWindow::notify(NMHDR* message) {
     auto& p = panes[side];
     if (!jobs && message->hwndFrom != p.list)
         return 0;
-    if (message->code == LVN_GETEMPTYMARKUP) {
+    if (message->code == LVN_GETEMPTYMARKUP && jobs) {
         auto empty = reinterpret_cast<NMLVEMPTYMARKUP*>(message);
         empty->dwFlags = EMF_CENTERED;
-        const wstring text = jobs                               ? L"勾选文件，或将本机文件拖入远控窗口"
-                             : side && !session->automatic()    ? hint
-                             : !p.listing || p.listing->loading ? L"正在读取…"
-                             : !p.listing->error.empty()        ? L"请返回上一级或刷新重试"
-                                                                : L"此文件夹为空";
-        wcsncpy_s(empty->szMarkup, text.c_str(), _TRUNCATE);
+        wcsncpy_s(empty->szMarkup, L"勾选文件，或将本机文件拖入远控窗口", _TRUNCATE);
         return TRUE;
+    }
+    // Explorer-themed ListViews cache LVN_GETEMPTYMARKUP across zero-to-zero
+    // updates. Paint the current snapshot, just as the status line does.
+    if (!jobs && message->code == NM_CUSTOMDRAW && !ListView_GetItemCount(p.list)) {
+        auto draw = reinterpret_cast<NMCUSTOMDRAW*>(message);
+        if (draw->dwDrawStage == CDDS_PREPAINT)
+            return CDRF_NOTIFYPOSTPAINT;
+        if (draw->dwDrawStage == CDDS_POSTPAINT) {
+            const bool manual = side && !session->automatic();
+            const wstring text = manual                             ? hint
+                                 : !p.listing || p.listing->loading ? L"正在读取…"
+                                 : !p.listing->error.empty()        ? L"请返回上一级或刷新重试"
+                                                                    : L"没有可显示的文件";
+            RECT area{}, header{};
+            GetClientRect(p.list, &area);
+            if (GetWindowRect(ListView_GetHeader(p.list), &header))
+                area.top += header.bottom - header.top;
+            InflateRect(&area, -px(8), 0);
+            const auto dc = draw->hdc;
+            const auto saved = SaveDC(dc);
+            SelectObject(dc, font);
+            SetTextColor(dc, RGB(82, 85, 112));
+            SetBkMode(dc, TRANSPARENT);
+            DrawTextW(dc, text.c_str(), -1, &area,
+                      DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
+            RestoreDC(dc, saved);
+        }
+        return CDRF_DODEFAULT;
     }
     if (!jobs && message->code == NM_DBLCLK) {
         auto item = reinterpret_cast<NMITEMACTIVATE*>(message);
@@ -974,6 +997,8 @@ LRESULT CALLBACK FileWindow::procedure(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 LRESULT FileWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
+    if (auto done = caption_press.handle(window, msg, wp, lp))
+        return *done;
     auto divider = [&](int y) { return dip(y) >= queue_top - 12 && dip(y) < queue_top; };
     switch (msg) {
         case WM_CREATE:

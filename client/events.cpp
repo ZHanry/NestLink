@@ -1,18 +1,32 @@
 #include "runtime.hpp"
 
 namespace nl::win {
-bool Runtime::set_ice(const string& policy, const string& server, std::optional<bool> extra) {
+bool Runtime::set_ice(const string& policy, const string& server, std::optional<bool> extra,
+                      const string& route) {
+    if (!route.empty() && !route_choice(route))
+        return false;
     if (policy.empty() || policy == "relay" || (!server.empty() && !stun_endpoint(server)))
         return false;
     auto previous = std::exchange(profile.ice_policy, policy);
     auto old_server = std::exchange(profile.stun_server, server);
     const bool paired = extra.value_or(profile.paired_udp);
     const auto old_paired = std::exchange(profile.paired_udp, paired);
+    const auto old_route = profile.route;
+    if (!route.empty())
+        profile.route = route;
     if (!profile.save()) {
         profile.ice_policy = std::move(previous);
         profile.stun_server = std::move(old_server);
         profile.paired_udp = old_paired;
+        profile.route = old_route;
         return false;
+    }
+    if (old_route != profile.route) {
+        ice.route = profile.route;
+        if (visit)
+            visit->route = ice.route;
+        if (auto channel = remote.load(); channel && !files_only && !as_host)
+            channel->set_route(ice.route, call_relay_allowed());
     }
     if (old_paired && (!paired || policy == "system")) {
         if (auto channel = remote.load())
@@ -22,7 +36,7 @@ bool Runtime::set_ice(const string& policy, const string& server, std::optional<
     // Stop optional measurements on opt-out without resetting a working link.
     if (previous == policy && old_server == server) {
         ice.smart = paired && policy != "system";
-        if (old_paired != paired)
+        if (old_paired != paired || old_route != profile.route)
             if (auto active = mesh.load())
                 active->configure(ice, IceChange::discovery);
         return true;
@@ -34,6 +48,7 @@ bool Runtime::set_ice(const string& policy, const string& server, std::optional<
 
 void Runtime::update_ice(IceChange change) {
     ice.policy = profile.ice_policy;
+    ice.route = profile.route;
     ice.smart = profile.paired_udp && ice.policy != "system";
     ice.recent = profile.recent;
     ice.server = profile.stun_server.empty() ? server_stun : profile.stun_server;
@@ -45,7 +60,7 @@ void Runtime::update_ice(IceChange change) {
         ice.dns = stun_resolution(ice.server);
     auto apply = [this](IceChange update) {
         if (auto call = remote.load())
-            call->configure(ice, update);
+            call->configure(call_options(), update);
         if (auto active = mesh.load())
             active->configure(ice, update);
     };
@@ -71,27 +86,55 @@ void Runtime::update_ice(IceChange change) {
 
 void Runtime::receive(Json j) {
     auto op = str(j, "op");
+    if (profile.anonymous && op != "welcome" && op != "invite" && op != "start" && op != "ended" &&
+        op != "prove" && op != "relay" && op != "relay_policy" && op != "error")
+        return;
     if (op == "welcome") {
-        if (str(j, "id") != profile.id) {
+        if (profile.anonymous && flag(j, "station") && hex_id(str(j, "id")) && assistance_code(str(j, "code")))
+            profile.id = str(j, "id");
+        if (str(j, "id") != profile.id || !hex_id(profile.id) ||
+            profile.anonymous != flag(j, "station")) {
             sign_out();
             error("unauthorized");
             return;
         }
         status = Status::online;
         record(L"服务端已连接");
-        if (call == CallState::recovering && str(j, "resume") != sid) {
+        if (!visit && call == CallState::recovering && str(j, "resume") != sid) {
             clear_call();
             error("expired_call");
         }
         problem.clear();
         retries = 0;
         restoring = true;
+        ice.relay_allowed = flag(j, "relayAllowed");
         server_stun = str(j, "stunServer");
         stun_hint = str(j, "stunAddress");
         ice.refresh_local();
         update_ice(IceChange::discovery);
         desktop_changed();
+        if (profile.anonymous)
+            assist_info(j);
+        else if (profile.listening && profile.allow)
+            guest_listen(true, {});
         notify(j);
+    } else if (op == "relay_policy") {
+        ice.relay_allowed = flag(j, "enabled");
+        if (state.is_object())
+            state["relayAllowed"] = ice.relay_allowed;
+        if (auto channel = remote.load(); channel && !visit)
+            channel->set_route(ice.route, ice.relay_allowed);
+        if (auto active = mesh.load())
+            active->configure(ice, IceChange::discovery);
+        notify(j);
+    } else if (op == "relay") {
+        if (!ice.relay_allowed)
+            return;
+        if (!visit && str(j, "sid") == sid) {
+            if (auto channel = remote.load())
+                channel->relay_ticket(j, profile.identity, profile.address, tasks);
+        } else if (auto active = mesh.load())
+            active->relay_ticket(j, profile.address);
     } else if (op == "stun") {
         auto hint = str(j, "stunAddress");
         if ((hint.empty() || public_stun_ip(hint)) && hint != stun_hint) {
@@ -120,8 +163,11 @@ void Runtime::receive(Json j) {
         restoring = false;
         notify({{"op", "state"}});
     } else if (op == "invite" || op == "waiting" || op == "start" || op == "ended" || op == "suspended" ||
-               op == "assist") {
-        remote_event(j);
+               op == "assist" || op == "challenge" || op == "prove") {
+        if (!visit || op == "assist")
+            remote_event(j);
+        else if (op == "invite" && link)
+            link->tell({{"op", "end"}, {"sid", str(j, "sid")}});
     } else if (op == "history") {
         notify(j);
     } else if (op == "published")
@@ -159,7 +205,11 @@ void Runtime::receive(Json j) {
         notify(j);
     } else if (op == "error") {
         auto action = str(j, "action");
-        if (action == "ask" || action == "answer" || action == "resume")
+        if (action == "assist") {
+            assist.link = guest::Link::failed;
+            assist.error = str(j, "code");
+        }
+        if (!visit && (action == "ask" || action == "answer" || action == "resume"))
             clear_call();
         if (action == "publish") {
             publication.reset();

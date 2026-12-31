@@ -22,7 +22,7 @@ inline constexpr bool supported_protocol(string_view requested) {
 inline constexpr size_t max_text = 64 * 1024;
 inline constexpr size_t max_snapshot = 512 * 1024;
 // Only small, explicitly marked, encrypted negotiation messages can cross
-// the control socket. Desktop and virtual network packets use WebRTC only.
+// the control socket. Media and mesh use WebRTC or a separate authenticated socket.
 inline constexpr size_t signal_limit = 1 + 16 + 2 + 24 + 32768;
 inline constexpr size_t max_frame = 2 * 1024 * 1024;
 inline constexpr size_t sid_size = 16;
@@ -33,6 +33,10 @@ inline bool signal_packet(string_view data) {
 }
 
 inline constexpr size_t mtu = 1380;
+// One sealed record per binary WebSocket message. The desktop limit already
+// includes the cipher header. Mesh carries one tagged packet or a heartbeat.
+inline constexpr size_t relay_limit(bool mesh) { return mesh ? mtu + 1 + 24 : max_frame; }
+
 inline constexpr size_t max_datagram = 65507;
 inline constexpr size_t chunk = 32 * 1024;
 // Limit each queue, reserving space for control messages during mesh pairing.
@@ -124,6 +128,12 @@ inline bool display_name(string_view s) {
     return !s.empty() && s.size() <= 64 && s.front() != ' ' && s.back() != ' ' &&
            std::none_of(s.begin(), s.end(), [](unsigned char c) { return c < 32 || c == 127; }) &&
            s.find("\xe2\x80") == string_view::npos && s.find("\xe2\x81") == string_view::npos;
+}
+
+inline constexpr size_t assist_proof_size = 2 * (32 + 24);
+
+inline bool assistance_code(string_view s) {
+    return s.size() == 9 && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
 inline bool hex_id(string_view s, size_t len = sid_size) {

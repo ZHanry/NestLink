@@ -42,11 +42,11 @@ Viewer::Tool Viewer::Toolbar::at(float x, float y) const {
 }
 
 bool Viewer::media_available() const {
-    return !locked && !recovering && desktop.empty() && phase == "direct";
+    return !locked && !recovering && desktop.empty() && streaming(phase);
 }
 
 bool Viewer::curtain() const {
-    return desktop == "lock_curtain" && locked && control && !recovering && phase == "direct";
+    return desktop == "lock_curtain" && locked && control && !recovering && streaming(phase);
 }
 
 wstring Viewer::status_text() const {
@@ -58,6 +58,8 @@ wstring Viewer::status_text() const {
         return L"Windows 登录";
     if (locked)
         return L"已暂停";
+    if (control && weak && streaming(phase))
+        return L"网络较弱";
     return control ? L"" : L"仅查看";
 }
 
@@ -82,7 +84,7 @@ Viewer::Toolbar Viewer::layout(float width) const {
     }
     // Reserve drag space even at the minimum width. Shrink the device name
     // and the resolution before removing the time or the access mode.
-    const auto status_width = status_text().empty() ? 0.f : desktop == "console" ? 90.f : 52.f;
+    const auto status_width = status_text().empty() ? 0.f : desktop == "console" ? 90.f : weak ? 68.f : 52.f;
     const auto core = 90 + 8 + status_width;
     float wanted = 0;
     for (auto ch : name)
@@ -142,8 +144,9 @@ LRESULT Viewer::hit_test(POINT screen) const {
 void Viewer::draw_toolbar(float width) {
     const auto& bar = tools;
     constexpr Color title = 0xe4e7ed, text = 0x242934, hover = 0xd3d8e2;
-    const bool failed = phase == "failed" || phase == "disabled";
-    const auto signal = failed ? red : recovering || phase != "direct" ? amber : green;
+    const bool failed = failed_path() || phase == "disabled" || phase == "relay_off";
+    const bool poor = failed || recovering || (weak && streaming(phase));
+    const auto signal = poor ? red : !streaming(phase) ? amber : green;
     canvas.rect({0, 0, width, caption_height}, title);
     canvas.brand(12, 10, 18);
     canvas.text(bar.peer, name, 12.5f, text, true);
@@ -180,7 +183,7 @@ void Viewer::draw_toolbar(float width) {
     highlight(bar.quality, Tool::quality);
     const auto x = bar.quality.x;
     for (int i = 0; i < 3; ++i)
-        canvas.rect({x + 8 + 4.f * i, 20 - 3.f * i, 2, 5 + 3.f * i}, signal);
+        canvas.rect({x + 8 + 4.f * i, 20 - 3.f * i, 2, 5 + 3.f * i}, poor && i ? Color(0xb9bfcc) : signal);
     if (bar.quality.w >= 90)
         canvas.text({x + 27, 0, 63, caption_height}, duration_label(elapsed), 12, mid);
     if (bar.status.w)
@@ -345,7 +348,7 @@ void Viewer::activate(Tool tool) {
         SendMessageW(window, WM_SYSCOMMAND, command, 0);
     } else if (tool == Tool::monitor || tool == Tool::safety)
         show_panel(tool == Tool::safety ? Panel::safety : Panel::displays);
-    else if (tool == Tool::retry && phase == "failed" && input)
+    else if (tool == Tool::retry && failed_path() && input)
         input({{"kind", "retry_direct"}});
     else if (tool == Tool::quality) {
         if (metrics.is_open())
@@ -363,7 +366,7 @@ void Viewer::activate(Tool tool) {
             control_center();
         else if (tool == Tool::transfer)
             menu_choice(menu_share);
-        else if (tool == Tool::logs && phase == "failed" && input) {
+        else if (tool == Tool::logs && failed_path() && input) {
             // Save As can dispatch a disconnect and destroy this viewer.
             const auto request = input;
             request({{"kind", "export_log"}});

@@ -70,7 +70,8 @@ async def run(password):
         await t.send(a, "check_route", id=site["id"])
         probe = await t.get(a, "check_route")
         await t.send(a, "route_health", id=site["id"], revision=probe["revision"], health="http", status=200)
-        await t.send(a, "assist", enabled=True)
+        station = secrets.token_hex(32)
+        await t.send(a, "assist", enabled=True, station=station)
         code = (await t.get(a, "assist"))["code"]
         began = time.monotonic()
         await t.send(b, "ask", id=host["id"], nonce=secrets.token_hex(16))
@@ -104,12 +105,15 @@ async def run(password):
         await t.send(a, "allow", enabled=True)
         route = (await t.get(a, "state"))["tunnels"][0]
         assert route["active"] and "health" not in route and "status" not in route
+        await t.send(a, "assist", enabled=False)
+        assert not (await t.get(a, "assist"))["code"]
         async with t.link() as c:
             await t.attach(c, helper)
             await t.send(c, "ask", code=code, nonce=secrets.token_hex(16))
             assert (await t.get(c, "error"))["code"] == "assist"
-            await t.send(a, "assist", enabled=True)
+            await t.send(a, "assist", enabled=True, station=station)
             fresh = (await t.get(a, "assist"))["code"]
+            assert fresh == code
             await t.send(c, "ask", code=fresh, nonce=secrets.token_hex(16))
             visit = await t.get(a, "invite")
             assert visit["temporary"] and visit["user"] == "helper"
@@ -118,7 +122,7 @@ async def run(password):
             await t.send(c, "history")
             rows = (await t.get(c, "history"))["entries"]
             assert len(rows) == 1 and rows[0]["viewer_user"] == "helper"
-        print("PASS: five-minute check and assistance expiry, fresh cross-account consent and history", flush=True)
+        print("PASS: five-minute check and assistance revocation, fresh cross-account consent and history", flush=True)
 
 
 if __name__ == "__main__":

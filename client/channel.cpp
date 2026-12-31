@@ -130,12 +130,13 @@ struct Channel::Inbox {
     Cipher cipher;
     std::mutex lock;
     Receiver consume;
+    const RelayStream* current_relay{};
     std::deque<string> signals;
     size_t bytes{};
     // Preserve the last 30 heartbeat results across ICE restarts.
     std::bitset<30> timeouts;
     int samples{};
-    std::atomic<Clock::time_point> progress{}, answered{};
+    std::atomic<Clock::time_point> progress{}, answered{}, heard{};
 
     void heartbeat(bool missed) {
         timeouts <<= 1;
@@ -225,6 +226,8 @@ struct Channel::Route {
         std::lock_guard guard(inbox->lock);
         if (retired || !inbox->consume)
             return;
+        if (confirmed)
+            inbox->heard = Clock::now();
         const char kind = part.front();
         part.remove_prefix(1);
         if (kind == 'h' && (!initiator || confirmed) && !part.empty() && part.size() <= 10) {
@@ -291,6 +294,10 @@ Channel::Channel(const Identity& local, const string& remote, const string& cont
     , forward_report(std::move(status))
     , inbox(std::make_shared<Inbox>(local, remote, context, me, peer, std::move(callback)))
     , peer_device(peer + "/" + remote)
+    , peer_key(remote)
+    , relay_context(context + "/relay/")
+    , local_id(me)
+    , remote_id(peer)
     , reporting(context.starts_with("call/")) {}
 
 Channel::~Channel() {
@@ -308,10 +315,20 @@ void Channel::retire(int keep) {
         viewer_video = false;
         if (smart_status == "selected")
             smart_status = "previous";
-        std::lock_guard lock(writer);
-        selected = -1;
-        live_round = 0;
-        stalled = nullptr;
+        {
+            std::lock_guard lock(writer);
+            live_round = 0;
+            selected = -1;
+            stalled = nullptr;
+            if (relay)
+                relay->stop();
+        }
+        if (relay) {
+            std::lock_guard guard(inbox->lock);
+            inbox->current_relay = nullptr;
+            relay.reset();
+        }
+        relay_tag.clear();
     }
     for (auto& r : routes) {
         if (!r)
@@ -336,6 +353,7 @@ void Channel::retire(int keep) {
     if (keep < 0) {
         inbox->progress = Clock::time_point{};
         inbox->answered = Clock::time_point{};
+        inbox->heard = Clock::time_point{};
     }
 }
 
@@ -387,6 +405,8 @@ void Channel::paired_retry(std::unique_ptr<paired_udp::Retry> retry) {
 
 void Channel::send_ready(const IceOptions& settings) {
     Json ready{{"op", "ready"}, {"family", settings.single_family()}};
+    if (request_ticket)
+        ready["route"] = settings.route;
     if (paired) {
         ready["pairedUdp"] = int(paired->mode(settings));
         ready["smart"] = paired_udp::wire_version;
@@ -399,16 +419,27 @@ void Channel::begin(bool initiator, const IceOptions& settings) {
         return;
     started = true;
     offer = initiator;
-    peer_ready = !reporting;
+    peer_ready = !reporting && !request_ticket;
     // The answerer proves it has the session keys before any offers are sent.
     // This also keeps offers from racing asynchronous Web Crypto setup.
-    if (reporting && !offer)
+    if (!peer_ready && !offer)
         send_ready(settings);
     configure(settings, IceChange::restart);
 }
 
 void Channel::configure(const IceOptions& updated, IceChange change) {
     auto settings = updated;
+    if (started && peer_ready && request_ticket) {
+        // Route preferences have a separate lifetime from adapter discovery.
+        // Re-enumerating a NIC must not tear down a working WSS stream.
+        settings.route = options.route;
+        settings.relay_allowed = options.relay_allowed;
+        if (!relay_tag.empty() || stage == "relay_failed" || stage == "relay_off" ||
+            stage == "conflict") {
+            options = std::move(settings);
+            return;
+        }
+    }
     preferred_udp = false;
     if (settings.recent) {
         try {
@@ -513,6 +544,260 @@ void Channel::configure(const IceOptions& updated, IceChange change) {
         reason.clear();
         next = {};
     }
+}
+
+// The controller chooses how to reach a desktop or a file session. Hosting
+// settings are irrelevant. A mesh edge has no controller, so respect explicit
+// route restrictions at both ends. Only the administrator can enable relay.
+string Channel::route_mode() const {
+    if (!request_ticket)
+        return "direct";
+    string mode = offer ? peer_mode : options.route;
+    if (!reporting) {
+        const bool forced = options.route == "relay" || peer_mode == "relay";
+        const bool local_only = options.route == "direct" || peer_mode == "direct";
+        if (forced && local_only)
+            return "conflict";
+        mode = forced ? "relay" : local_only ? "direct" : "auto";
+    }
+    if (!options.relay_allowed)
+        return mode == "relay" ? "relay_off" : "direct";
+    return mode;
+}
+
+void Channel::reset_paths() {
+    cancel_pairing(false);
+    retire();
+    healthy = began = choose = announce = {};
+    relay_due = {};
+    next = Clock::time_point::max();
+    measured_rtt = -1;
+    probed = peer_report = previous = {};
+    original_interfaces.clear();
+    tries = 0;
+    last_stage.clear();
+    reason.clear();
+}
+
+void Channel::choose_mode(bool retrying) {
+    if (!peer_ready || !request_ticket || stopped)
+        return;
+    const auto mode = route_mode();
+    if (mode == "conflict" || mode == "relay_off") {
+        reset_paths();
+        stage = mode;
+        return;
+    }
+    if (mode == "relay") {
+        if (!relay_tag.empty())
+            return;
+        if (offer) {
+            if (generation < INT_MAX)
+                start_relay(utf8(random_name()).substr(0, 16), generation + 1);
+        } else {
+            reset_paths();
+            stage = "relaying";
+        }
+        return;
+    }
+    if (mode == "auto" && !relay_tag.empty() && !retrying)
+        return;
+    const bool restart = retrying || !relay_tag.empty() || stage == "relay_off" ||
+                         stage == "conflict" || stage == "relay_failed" || stage == "relaying";
+    if (restart) {
+        reset_paths();
+        stage = options.paths().empty() || peer_disabled ? "disabled" : "waiting";
+        if (offer) {
+            signal({{"op", "direct"}});
+            if (stage == "waiting")
+                next = {};
+        }
+    }
+    if (mode == "auto" && offer && !connected())
+        relay_due = Clock::now() + 8s;
+    else
+        relay_due = {};
+}
+
+void Channel::set_route(const string& mode, bool allowed) {
+    if (stopped || !request_ticket || !route_choice(mode))
+        return;
+    const auto before = route_mode();
+    const auto changed = options.route != mode;
+    options.route = mode;
+    options.relay_allowed = allowed;
+    if (!peer_ready)
+        return;
+    if (changed && (!offer || !reporting))
+        signal({{"op", "route"}, {"route", mode}});
+    if (before != route_mode()) {
+        relay_failures = 0;
+        choose_mode();
+    }
+}
+
+void Channel::retry_route() {
+    if (stopped || !peer_ready)
+        return;
+    relay_failures = 0;
+    if (!offer)
+        signal({{"op", "route"}, {"route", options.route}, {"restart", true}});
+    choose_mode(true);
+}
+
+void Channel::start_relay(string tag, int round) {
+    reset_paths();
+    generation = round;
+    relay_tag = std::move(tag);
+    stage = "relaying";
+    relay_timeout = Clock::now() + 16s;
+    if ((offer && !signal({{"op", "relay"}, {"tag", relay_tag}})) || !request_ticket(relay_tag))
+        fail_relay();
+}
+
+void Channel::relay_ticket(const Json& event, const Identity& local, const string& address, Tasks& tasks) {
+    if (stopped || !peer_ready || relay || relay_tag.empty() || !options.relay_allowed ||
+        str(event, "tag") != relay_tag)
+        return;
+    const auto ticket = str(event, "ticket");
+    try {
+        check(hex_id(ticket, 32), "relay");
+        const auto endpoint = Endpoint::from(address);
+        auto stream = std::make_shared<RelayStream>(
+            local, peer_key, relay_context + relay_tag, local_id, remote_id, !reporting,
+            [box = inbox](const RelayStream& source, string plain) {
+                std::lock_guard guard(box->lock);
+                if (box->current_relay == &source && box->consume && !source.closed())
+                    box->consume(std::move(plain));
+            });
+        relay = stream;
+        tasks.start([stream, endpoint, ticket] {
+            Com com;
+            stream->run(endpoint, ticket);
+        });
+    } catch (const std::exception&) {
+        fail_relay();
+    }
+}
+
+void Channel::fail_relay() {
+    if (relay_tag.empty())
+        return;
+    const bool established = healthy != Clock::time_point{} && Clock::now() - healthy >= stable_period;
+    reset_paths();
+    if (established)
+        relay_failures = 0;
+    ++relay_failures;
+    reason = "relay";
+    if (!offer) {
+        signal({{"op", "relay_lost"}});
+        stage = "retry";
+        return;
+    }
+    if (route_mode() == "auto" && !peer_disabled && !options.paths().empty()) {
+        // A broken relay must not suppress the remaining direct attempts.
+        // Avoid alternating indefinitely when both routes are unavailable.
+        choose_mode(true);
+        if (relay_failures >= 2)
+            relay_due = Clock::time_point::max();
+    } else if (route_mode() == "relay" && relay_failures < 3) {
+        stage = "relaying";
+        relay_due = Clock::now() + 1s * relay_failures;
+    } else {
+        stage = "relay_failed";
+        signal({{"op", "relay_failed"}});
+    }
+}
+
+bool Channel::poll_relay(Clock::time_point now) {
+    if (!request_ticket)
+        return false;
+    if (!relay_tag.empty()) {
+        if (stalled || (relay && relay->closed()) || (!connected() && now >= relay_timeout)) {
+            fail_relay();
+            return true;
+        }
+        if (relay && relay->latency() > 0) {
+            measured_rtt = relay->latency();
+            if (!connected()) {
+                {
+                    std::lock_guard lock(inbox->lock);
+                    inbox->current_relay = relay.get();
+                }
+                {
+                    std::lock_guard lock(writer);
+                    live_round = generation;
+                }
+                healthy = now;
+                stage = "relay";
+                announce = {};
+                relay->activate();
+            }
+        }
+        return true;
+    }
+    if (stage == "relay_failed" || stage == "relay_off" || stage == "conflict")
+        return true;
+    if (!offer)
+        return stage == "relaying";
+    const auto mode = route_mode();
+    if (mode == "relay" && now < relay_due)
+        return true;
+    if (mode == "auto" && !direct() && relay_due == Clock::time_point{})
+        relay_due = now + 5s;
+    if (mode == "relay" ||
+        (mode == "auto" && !direct() && relay_failures < 2 &&
+         (now >= relay_due || stage == "disabled" || stage == "failed"))) {
+        if (generation < INT_MAX)
+            start_relay(utf8(random_name()).substr(0, 16), generation + 1);
+        return true;
+    }
+    return false;
+}
+
+bool Channel::accept_route(const Json& event, const string& op, int round) {
+    if (!request_ticket || !peer_ready)
+        return false;
+    if (op == "route" && (offer || !reporting)) {
+        const auto mode = str(event, "route");
+        if (route_choice(mode) && round >= 0 && round <= generation) {
+            const auto before = route_mode();
+            peer_mode = mode;
+            if (before != route_mode() || flag(event, "restart")) {
+                relay_failures = 0;
+                choose_mode(flag(event, "restart"));
+            }
+        }
+        return true;
+    }
+    if (op == "relay" && !offer && round > generation && hex_id(str(event, "tag"))) {
+        const auto mode = route_mode();
+        if (mode == "auto" || mode == "relay")
+            start_relay(str(event, "tag"), round);
+        return true;
+    }
+    if (op == "relay_lost" && offer && round == generation) {
+        fail_relay();
+        return true;
+    }
+    if (op == "relay_failed" && !offer && round == generation) {
+        reset_paths();
+        stage = "relay_failed";
+        reason = "relay";
+        return true;
+    }
+    if (op == "direct" && !offer && round >= generation) {
+        if (route_mode() == "auto" || route_mode() == "direct") {
+            reset_paths();
+            generation = round;
+            stage = options.paths().empty() || peer_disabled ? "disabled" : "waiting";
+        }
+        return true;
+    }
+    // Late candidates and controls cannot mutate an already selected relay.
+    // Status remains on the independently budgeted signaling socket.
+    return op != "status" && (!relay_tag.empty() || stage == "relaying" || stage == "relay_failed" ||
+                              stage == "relay_off" || stage == "conflict");
 }
 
 void Channel::create(int slot, const IcePath& path, std::shared_ptr<paired_udp::VerifiedSocket> held) {
@@ -924,7 +1209,9 @@ void Channel::accept(const Json& event) {
     auto offered_family = number(event, "family", 0);
     if (offered_family != 4 && offered_family != 6)
         offered_family = 0;
-    if (op == "ready" && reporting && !peer_ready && id == 0) {
+    if (op == "ready" && !peer_ready && id == 0) {
+        if (request_ticket && route_choice(str(event, "route")))
+            peer_mode = str(event, "route");
         peer_ready = true;
         peer_family = offered_family;
         const int mode = number(event, "pairedUdp");
@@ -933,6 +1220,10 @@ void Channel::accept(const Json& event) {
             smart_status = smart_peer ? "available" : "peer";
         if (offer) {
             send_ready(options);
+            if (request_ticket && route_mode() != "direct" && route_mode() != "auto") {
+                choose_mode();
+                return;
+            }
             if (options.paths().empty())
                 signal({{"op", "paths"}, {"count", 0}, {"reason", "interface"}});
             else if (smart_peer && mode == paired_udp::Retry::reuse &&
@@ -941,8 +1232,12 @@ void Channel::accept(const Json& event) {
                 // Try its known socket before repeating general discovery.
                 retry("network", true);
         }
+        if (request_ticket)
+            choose_mode();
         return;
     }
+    if (accept_route(event, op, id))
+        return;
     if (op == "pairedUdp") {
         if (id != generation)
             return;
@@ -1448,6 +1743,8 @@ void Channel::poll_routes(Clock::time_point now) {
             selected = r->dc;
         }
         healthy = now;
+        relay_due = {};
+        relay_failures = 0;
         stage = "direct";
         // An ordinary ICE failure during the parallel survey did not end
         // this connection. Never carry its cause into the next outage.
@@ -1505,12 +1802,16 @@ void Channel::tick() {
     auto now = Clock::now();
     if (!peer_ready)
         return;
-    if (!pairing_udp && offer && now >= next && !peer_disabled)
-        start_round();
-    if (began != Clock::time_point{} && stage != "disabled")
-        poll_routes(now);
-    if (pairing_udp)
-        poll_pairing();
+    if (!poll_relay(now)) {
+        if (!pairing_udp && offer && now >= next && !peer_disabled)
+            start_round();
+        if (began != Clock::time_point{} && stage != "disabled")
+            poll_routes(now);
+        if (pairing_udp)
+            poll_pairing();
+        if (stage == "failed" || stage == "disabled")
+            poll_relay(now);
+    }
     if (reporting && now >= announce) {
         announce = stage == "failed" || stage == "disabled"
                        ? Clock::time_point::max()
@@ -1520,9 +1821,11 @@ void Channel::tick() {
 }
 
 unsigned Channel::poll_ms() const {
+    if (stage == "relaying")
+        return 30;
     if (pairing_udp)
         return 15;
-    if (stopped || !peer_ready || direct() || stage == "retry" || stage == "failed" || stage == "disabled")
+    if (stopped || !peer_ready || connected() || stage == "retry" || stage == "failed" || stage == "disabled")
         return 500;
     // Keep a single UI timer. Only the last round's short coordination
     // window needs sub-ICE-check timing, including for a mesh peer.
@@ -1538,7 +1841,7 @@ bool Channel::direct() const {
 
 void Channel::interrupt(int round) {
     std::lock_guard lock(writer);
-    if (direct() && (!round || round == live_round))
+    if (connected() && (!round || round == live_round))
         stalled = round ? "ack" : "stalled";
 }
 
@@ -1550,6 +1853,17 @@ void Channel::delivery_progress(Clock::time_point transmitted, Clock::time_point
         // the ordered stream. Unrelated transfers cannot mask a stuck decoder.
         arrived = inbox->answered.load() >= transmitted;
     }
+}
+
+bool Channel::weak_link() const {
+    if (!connected())
+        return false;
+    const auto heard = inbox->heard.load();
+    const bool quiet = direct() && heard != Clock::time_point{} && Clock::now() - heard >= 3000ms;
+    if (offer)
+        return quiet || weak_round == live_round || transport_rtt() >= 400;
+    return quiet || flag(peer_report, "weak") || number(peer_report, "rtt") >= 400 ||
+           number(peer_report, "frameMs") >= 600;
 }
 
 void Channel::frame_time(int ms, CaptureMethod method) {
@@ -1590,6 +1904,7 @@ Json Channel::diagnostics() const {
                {"round", generation},
                {"attempt", tries},
                {"direct", direct()},
+               {"relay", relayed()},
                {"enhanced", held_round()},
                {"smart", smart_status},
                {"comparison", paired ? paired->comparison() : ""},
@@ -1603,6 +1918,14 @@ Json Channel::diagnostics() const {
                            : capture_method == CaptureMethod::duplication ? "duplication"
                            : capture_method == CaptureMethod::tracked     ? "dxgi"
                                                                           : "gdi"}};
+    if (relay) {
+        stats["rtt"] = relay->latency();
+        stats["jitter"] = relay->variation();
+        stats["stun"] = "off";
+        stats["interface"] = "relay";
+    }
+    if (offer)
+        stats["weak"] = weak_link();
     if (!offer && viewer_video)
         stats.update({{"fps", viewer_fps},
                       {"kbps", viewer_kbps},
@@ -1753,10 +2076,10 @@ bool Channel::transmit(int channel, string_view envelope) {
 }
 
 Channel::Delivery Channel::write(string_view data, bool required, int round) {
-    if (!direct() || data.empty())
+    if (!connected() || data.empty())
         return Delivery::lost;
     std::lock_guard lock(writer);
-    if (!direct() || (round && round != live_round))
+    if (!connected() || (round && round != live_round))
         return Delivery::lost;
     const auto dc = selected.load();
     const bool video = data.front() == 'V' && round;
@@ -1772,6 +2095,17 @@ Channel::Delivery Channel::write(string_view data, bool required, int round) {
     const auto limit = !required && (data.front() == 'C' || data.front() == 'F') ? link_queue_bytes / 8
                        : video || !required                                      ? media_limit
                                                                                  : link_queue_bytes;
+    if (dc < 0) {
+        if (!relay || relay->closed()) {
+            stalled = "send";
+            return Delivery::lost;
+        }
+        if (relay->enqueue(data, limit))
+            return Delivery::sent;
+        if (required && !video && reporting)
+            stalled = "queue";
+        return Delivery::busy;
+    }
     auto backlog = rtcGetBufferedAmount(dc);
 #ifdef NL_DIRECT_LOOPBACK
     if (GetEnvironmentVariableA("NESTLINK_FIXTURE_QUIET", nullptr, 0))

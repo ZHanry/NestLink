@@ -353,7 +353,15 @@ awaitable<void> Server::bridge(Socket link) {
     beast::flat_buffer buffer;
     co_await link.async_read(buffer, use_awaitable);
     auto auth = parse(beast::buffers_to_string(buffer.data()));
-    if (!link.got_text() || str(auth, "op") != "stream")
+    if (!link.got_text())
+        co_return;
+    const auto op = str(auth, "op");
+    if (op == "relay") {
+        if (supported_protocol(str(auth, "version")))
+            co_await relay(std::move(link), str(auth, "ticket"));
+        co_return;
+    }
+    if (op != "stream")
         co_return;
     auto found = streams.find(str(auth, "ticket"));
     if (found == streams.end())

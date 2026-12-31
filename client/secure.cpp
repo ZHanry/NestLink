@@ -92,6 +92,65 @@ bool transform(BCRYPT_KEY_HANDLE key, bool sending, string_view src, char* dest,
 }
 } // namespace
 
+void wipe_string(string& value) {
+    if (!value.empty())
+        SecureZeroMemory(value.data(), value.size());
+    value.clear();
+}
+
+string password_key(string_view password, const string& code, const string& salt) {
+    check(assistance_code(code) && hex_id(salt, 32) && !password.empty() && password.size() <= 32, "identity");
+    const auto context = "NestLink/assist/1/" + code + "/" + salt;
+    Buffer key{string(32, 0)};
+    check(BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA256_ALG_HANDLE, bytes(password),
+                                static_cast<ULONG>(password.size()), bytes(context),
+                                static_cast<ULONG>(context.size()), 600000, bytes(key.value), 32, 0) == 0,
+          "crypto");
+    return hex(key.value);
+}
+
+namespace {
+string password_tag(const AccessProof& e, const string& key, bool by_host) {
+    check(hex_id(key, 64) && hex_id(e.sid) && assistance_code(e.code) && hex_id(e.salt, 32) &&
+              hex_id(e.viewer) && hex_id(e.host) && hex_id(e.viewer_nonce, 32) && hex_id(e.host_nonce, 32) &&
+              hex_id(e.viewer_key, 130) && hex_id(e.host_key, 130), "identity");
+    string text = by_host ? "host\n" : "viewer\n";
+    text += "NestLink/assist/1";
+    for (const auto* part : {&e.sid, &e.code, &e.salt, &e.viewer, &e.host, &e.viewer_nonce, &e.host_nonce,
+                             &e.viewer_key, &e.host_key}) {
+        text += '\n';
+        text += *part;
+    }
+    Buffer secret{unhex(key)};
+    return mac(secret.value, text);
+}
+
+Cipher proof_cipher(const Identity& local, const AccessProof& e, bool host) {
+    const auto context = "assist/proof/" + e.sid + "/" + e.viewer_nonce + "/" + e.host_nonce;
+    return Cipher(local, host ? e.viewer_key : e.host_key, context, host ? e.host : e.viewer,
+                  host ? e.viewer : e.host);
+}
+} // namespace
+
+string seal_proof(const Identity& local, const AccessProof& e, const string& key, bool host) {
+    Buffer tag{password_tag(e, key, host)};
+    return hex(proof_cipher(local, e, host).seal(tag.value));
+}
+
+bool verify_proof(const Identity& local, const AccessProof& e, const string& key, bool host, const string& proof) {
+    if (!hex_id(proof, assist_proof_size))
+        return false;
+    auto opened = proof_cipher(local, e, host).open(unhex(proof));
+    if (!opened || opened->size() != 32)
+        return false;
+    Buffer tag{password_tag(e, key, !host)};
+    unsigned diff = 0;
+    for (size_t i = 0; i < 32; ++i)
+        diff |= static_cast<unsigned char>((*opened)[i] ^ tag.value[i]);
+    wipe_string(*opened);
+    return !diff;
+}
+
 string sha256(string_view value) {
     string out(32, 0);
     check(BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, bytes(value), static_cast<ULONG>(value.size()),

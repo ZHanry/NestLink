@@ -1,6 +1,6 @@
 #pragma once
 #include "ice.hpp"
-#include "secure.hpp"
+#include "relay_stream.hpp"
 #include "direct/retry.hpp"
 
 namespace nl::win {
@@ -28,6 +28,14 @@ public:
     Channel(const Channel&) = delete;
     Channel& operator=(const Channel&) = delete;
     void begin(bool offerer, const IceOptions& options);
+    // The runtime supplies only the ticket request for this authorized SID.
+    // Stream creation stays off the UI thread and uses a fresh key context.
+    void set_relay(Signaler request) { request_ticket = std::move(request); }
+    void relay_ticket(const Json&, const Identity&, const string& address, Tasks&);
+    void set_route(const string& mode, bool allowed);
+    void retry_route();
+    bool connected() const { return live_round != 0 && !stopped && !stalled; }
+    bool relayed() const { return connected() && selected < 0; }
     void paired_retry(std::unique_ptr<paired_udp::Retry> retry);
 
     bool pairing() const { return pairing_udp; }
@@ -79,6 +87,11 @@ public:
     int transport_rtt() const { return measured_rtt.load(); }
 
     void frame_time(int ms, CaptureMethod method);
+    void link_weak(bool value, int round) {
+        if (round == live_round)
+            weak_round = value ? round : 0;
+    }
+    bool weak_link() const;
 
 private:
     Signaler forward, forward_report;
@@ -87,7 +100,7 @@ private:
     std::atomic<int> selected{-1}, live_round{};
     std::atomic<bool> stopped{};
     std::atomic<const char*> stalled{};
-    std::atomic<int> frame_ms{-1}, measured_rtt{-1};
+    std::atomic<int> frame_ms{-1}, measured_rtt{-1}, weak_round{};
     std::atomic<CaptureMethod> capture_method{};
     IceOptions options;
     std::vector<Interface> original_interfaces;
@@ -95,7 +108,19 @@ private:
     std::array<std::shared_ptr<Route>, 3> routes;
     std::unique_ptr<paired_udp::Retry> paired;
     bool pairing_udp{}, first_mapped{}, renewable{};
-    const string peer_device;
+    const string peer_device, peer_key, relay_context, local_id, remote_id;
+    Signaler request_ticket;
+    std::shared_ptr<RelayStream> relay;
+    string relay_tag, peer_mode{"direct"};
+    Clock::time_point relay_due{}, relay_timeout{};
+    unsigned relay_failures{};
+    string route_mode() const;
+    void reset_paths();
+    void choose_mode(bool retry = false);
+    void start_relay(string tag, int round);
+    void fail_relay();
+    bool poll_relay(Clock::time_point now);
+    bool accept_route(const Json&, const string& op, int round);
     string smart_status{"off"};
     bool smart_peer{}, smart_tried{}, preferred_udp{}, restoring_ordinary{};
     int pairing_id{}, last_pairing_id{};

@@ -1,5 +1,6 @@
 """Run two native Windows runtimes against a disposable loopback gateway."""
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -53,7 +54,7 @@ def serve():
 
 def connect():
     # The only pipe into the isolated server is a fixture login or a WebSocket
-    # signaling session. No UDP, TCP tunnel, or remote desktop data endpoint.
+    # signaling or authenticated stream session. There is no external network.
     head = bytearray()
     while b"\r\n\r\n" not in head:
         piece = os.read(0, 8192)
@@ -62,7 +63,8 @@ def connect():
         head.extend(piece)
     head, body = head.split(b"\r\n\r\n", 1)
     lines = head.split(b"\r\n")
-    if lines[0] not in (b"POST /api/v1/login HTTP/1.1", b"GET /api/v1/link HTTP/1.1"):
+    if lines[0] not in (b"POST /api/v1/login HTTP/1.1", b"GET /api/v1/link HTTP/1.1",
+                        b"GET /api/v1/stream HTTP/1.1", b"GET /api/v1/assist HTTP/1.1"):
         return
     key = json.loads(Path("/lab/settings.json").read_bytes())["gateway"].encode("ascii")
     lines = [line for line in lines if not line.lower().startswith((b"host:", b"x-nestlink-"))]
@@ -133,7 +135,8 @@ class Link(socketserver.BaseRequestHandler):
                     child.kill()
 
 
-def exercise(root, args, cases):
+@contextlib.contextmanager
+def gateway(root, args):
     name = "nl-lab-" + secrets.token_hex(8)
     user = "65534:65534"
     run = ["docker", "run", "--rm", "-i", "--pull=never", "--network=none", "--name", name,
@@ -163,15 +166,7 @@ def exercise(root, args, cases):
                     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("NESTLINK_")}
                     env.update(NESTLINK_TEST_URL=f"http://127.0.0.1:{listener.server_address[1]}",
                                NESTLINK_TEST_PASSWORD=pwd, NESTLINK_TEST_SOFTWARE="1", PYTHONUTF8="1")
-                    for case in cases:
-                        subprocess.run([sys.executable, "-B", str(root / "tests/field/native_pair.py"),
-                                        str(args.exe), "--mode", case,
-                                        *(["--media-link"] if args.media_link else [])],
-                                       env=env, check=True, timeout=300)
-                        counts = subprocess.check_output([*console, "audit"], text=True).strip()
-                        print("Remaining devices, unfinished calls:", counts, flush=True)
-                        if counts != "0 0":
-                            raise RuntimeError("Temporary account cleanup failed")
+                    yield env, console
                 finally:
                     listener.shutdown()
                     thread.join(timeout=3)
@@ -184,6 +179,26 @@ def exercise(root, args, cases):
             if subprocess.check_output(["docker", "ps", "-aq", "--filter", f"name=^/{name}$"]).strip():
                 raise RuntimeError("Temporary service has not exited")
             print("Temporary test server exited", flush=True)
+
+
+def exercise(root, args, cases):
+    with contextlib.ExitStack() as stack:
+        env, console = stack.enter_context(gateway(root, args))
+        checks = [console]
+        if "guest-access" in cases:
+            second, origin = stack.enter_context(gateway(root, args))
+            env.update(NESTLINK_ORIGIN_URL=second["NESTLINK_TEST_URL"],
+                       NESTLINK_ORIGIN_PASSWORD=second["NESTLINK_TEST_PASSWORD"])
+            checks.append(origin)
+        for case in cases:
+            subprocess.run([sys.executable, "-B", str(root / "tests/field/native_pair.py"),
+                            str(args.exe), "--mode", case, *(["--media-link"] if args.media_link else [])],
+                           env=env, check=True, timeout=300)
+            for service in checks:
+                counts = subprocess.check_output([*service, "audit"], text=True).strip()
+                print("Remaining devices, unfinished calls:", counts, flush=True)
+                if counts != "0 0":
+                    raise RuntimeError("Temporary account cleanup failed")
 
 
 def main():

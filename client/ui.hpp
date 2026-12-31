@@ -1,4 +1,5 @@
 #pragma once
+#include "caption_press.hpp"
 #include "runtime.hpp"
 #include "pulse.hpp"
 #include "viewer.hpp"
@@ -43,10 +44,59 @@ struct Hit {
 
 class Window {
     friend struct ScreenTest;
+    CaptionPress caption_press;
     HWND window{}, strip{}, visitor{};
     Pulse pulse;
     unsigned timer_ms{500};
+    struct AssistLayout {
+        static constexpr float card_w = 520, card_h = 472;
+        std::array<Box, 2> tabs;
+        Box code, listen, copy, state, change, secret, random, secret_note, days_label, explain;
+        std::array<Box, 4> days;
+        Box server, server_card, server_switch, server_back, peer, pass, pass_note, route_label;
+        std::array<Box, 3> routes;
+        Box forget, close, primary;
+        AssistLayout(float x, float y);
+    };
+
+    struct AssistUi {
+        guest::Tab tab{guest::Tab::host};
+        std::array<bool, 2> other{};   // server field opened, per tab
+        std::array<wstring, 2> server; // its text while the other tab shows
+        wstring code;                  // kept for a retry; the password never is
+        string route{"auto"};
+        int days{1};
+        bool pending{}, secret{}, retry{};
+    } assist_ui;
+
+    struct GuestPort {
+        std::function<bool(bool, const string&)> listen;
+        std::function<bool(const string&, int)> password;
+        std::function<bool()> forget;
+        std::function<bool(const guest::Target&)> connect;
+    } guest_port;
+
+    std::optional<std::array<wstring, 2>> login_draft; // server and account, never the password
+    bool dialog_backdrop{};                                   // drawing the page behind a dialog
+    void choice(Box box, const string& key, wstring_view text, bool on, bool enabled = true);
+    void draw_assist(float x, float y);
+    void draw_assist_host(const AssistLayout& at);
+    void draw_assist_view(const AssistLayout& at);
+    bool assist_server_shown() const;
+    bool assist_relay();
+    void assist_open();
+    void assist_leave(Modal next);
+    void assist_focus(int index = -1);
+    void assist_tab(guest::Tab tab);
+    void assist_command(const string& key);
+    void assist_submit();
+    void assist_failed(const string& code);
+    void assist_shared();
+    void mask_secret(bool masked);
+
     bool show_diagnostics{};
+    bool desktop_shared{}, restore_main{};
+    void share_desktop(bool on);
     int visitor_down{}, history_offset{};
     enum class StripAction { none, fold, finish, permission, share, quality };
 
@@ -102,7 +152,10 @@ class Window {
     bool clipped{}, show_password{}, testing{}, exiting{}, tracking{}, tray_present{};
     string share_protocol = "https";
     std::vector<Interface> cards;
-    string ice_policy;
+    string ice_policy, route_draft{"auto"};
+    static constexpr float relay_block = 130;
+    wstring connection_mode() const;
+    std::pair<wstring, bool> relay_note() const;
     bool paired_connection{}, advanced_routes{}, restore_routes{};
     bool can_enhance() const;
     void draw_connection(float x, float y, float w);
@@ -174,11 +227,10 @@ class Window {
 
 public:
     bool translate(MSG& message) { return file_window.translate(message); }
-    bool can_hide() const { return tray_present && runtime.signed_in(); }
+    bool can_hide() const { return tray_present && (runtime.signed_in() || runtime.profile.anonymous); }
 
     HWND create(HINSTANCE app, bool preview = false);
 };
 
-bool local_input();
 wstring explain(const string& code);
 } // namespace nl::win

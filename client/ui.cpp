@@ -104,6 +104,10 @@ void Window::setup() {
     runtime.frame = [this](Picture&& p) { viewer.show(std::move(p)); };
     if (!testing) {
         runtime.wake = [this] { pulse.wake(); };
+        guest_port = {[this](bool on, const string& s) { return runtime.guest_listen(on, s); },
+                      [this](const string& p, int days) { return runtime.guest_password(p, days); },
+                      [this] { return runtime.guest_forget(); },
+                      [this](const guest::Target& t) { return runtime.guest_connect(t); }};
         runtime.init(window, system_clipboard(window));
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
@@ -130,7 +134,7 @@ void Window::reset_edits() {
         ShowWindow(e, SW_HIDE);
         SetWindowTextW(e, L"");
     }
-    if (!runtime.signed_in()) {
+    if (!runtime.signed_in() && modal == Modal::none) {
         set_edit(0, wide(runtime.profile.address));
         set_edit(1, wide(runtime.profile.user));
         SendMessageW(edits[2], EM_SETPASSWORDCHAR, L'\x25cf', 0);
@@ -138,7 +142,29 @@ void Window::reset_edits() {
     }
 }
 
+// Keep the account and authorization controls off the captured desktop.
+// The sharing card and tray remain available, including during recovery.
+void Window::share_desktop(bool on) {
+    if (desktop_shared == on)
+        return;
+    desktop_shared = on;
+    if (on) {
+        restore_main = IsWindowVisible(window) != FALSE;
+        pressed.clear();
+        if (GetCapture() == window)
+            ReleaseCapture();
+        ShowWindow(window, SW_HIDE);
+        assist_shared();
+    } else if (std::exchange(restore_main, false) && !exiting)
+        ShowWindow(window, IsIconic(window) ? SW_SHOWMINNOACTIVE : SW_SHOWNA);
+}
+
 void Window::show() {
+    if (desktop_shared) {
+        if (strip)
+            reveal_strip();
+        return;
+    }
     if (testing)
         return;
     ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
@@ -165,7 +191,7 @@ HMENU Window::make_tray_menu() const {
     HMENU menu = CreatePopupMenu();
     if (!menu)
         return nullptr;
-    AppendMenuW(menu, MF_STRING, 1, L"打开 NestLink");
+    AppendMenuW(menu, MF_STRING, 1, desktop_shared ? L"展开共享卡片" : L"打开 NestLink");
     if (runtime.call != CallState::idle)
         AppendMenuW(menu, MF_STRING, 2, L"结束远控");
     if (runtime.network)
@@ -239,6 +265,8 @@ LRESULT CALLBACK Window::procedure(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
+    if (auto done = caption_press.handle(window, msg, wp, lp))
+        return *done;
     if (taskbar_created && msg == taskbar_created) {
         tray(true);
         return 0;
@@ -413,7 +441,9 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 tray_menu();
             return 0;
         case WM_CLOSE:
-            if (!exiting && !testing && tray_present && runtime.signed_in()) {
+            if (desktop_shared && !exiting)
+                return 0;
+            if (!exiting && !testing && can_hide()) {
                 ShowWindow(window, SW_HIDE);
                 NOTIFYICONDATAW item{sizeof(item)};
                 item.hWnd = window;

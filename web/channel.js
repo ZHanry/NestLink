@@ -44,8 +44,7 @@ function stunAddress(value, endpoint) {
   return "stun:" + value + endpoint.slice(endpoint.lastIndexOf(":"));
 }
 
-// An optional AAAA hint is only an additional STUN target. All media
-// and file traffic still uses the selected peer-to-peer connection.
+// An optional AAAA hint is only an additional target for direct paths.
 function stunAddress6(value, endpoint) {
   if (typeof value !== "string" || value.length > 39 || !/^[0-9a-f:]+$/i.test(value) ||
       !/^stun:[a-z0-9.-]+:[1-9]\d{0,4}$/.test(endpoint) || /^stun:[0-9.]+:/.test(endpoint)) return "";
@@ -80,6 +79,132 @@ function displayIp(value) {
   return !a || a >= 224 || a === 198 && (b === 18 || b === 19) ? "" : value;
 }
 
+const hexBytes = value => Uint8Array.from(value.match(/../g), part => parseInt(part, 16));
+
+async function sessionKeys(identity, local, remote, point, scope) {
+  const peer = await crypto.subtle.importKey("raw", hexBytes(point), {name: "ECDH", namedCurve: "P-256"}, false, []);
+  const secret = await crypto.subtle.deriveBits({name: "ECDH", public: peer}, identity.privateKey, 256);
+  const material = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
+  new Uint8Array(secret).fill(0);
+  const key = (from, to, operation) => crypto.subtle.deriveKey({
+    name: "HKDF", hash: "SHA-256", salt: utf.encode(scope), info: utf.encode("NestLink/1/" + from + "/" + to)
+  }, material, {name: "AES-GCM", length: 256}, false, [operation]);
+  return Promise.all([key(local, remote, "encrypt"), key(remote, local, "decrypt")]);
+}
+
+async function sealRecord(key, sequence, bytes) {
+  const iv = new Uint8Array(12);
+  new DataView(iv.buffer).setBigUint64(4, sequence);
+  const encrypted = await crypto.subtle.encrypt({name: "AES-GCM", iv}, key, bytes);
+  return concat(iv.subarray(4), encrypted);
+}
+
+async function openRecord(key, sequence, packet) {
+  if (packet.byteLength <= 24 || new DataView(packet.buffer, packet.byteOffset).getBigUint64(0) !== sequence)
+    throw new Error("identity");
+  const iv = concat(new Uint8Array(4), packet.subarray(0, 8));
+  return new Uint8Array(await crypto.subtle.decrypt({name: "AES-GCM", iv}, key, packet.subarray(8)));
+}
+
+// One dedicated WebSocket per attempt. Only the owning session may consume
+// a decrypted record. The UI's main socket never carries desktop traffic.
+class RelayRoute {
+  constructor(owner, tag) {
+    this.owner = owner;
+    this.tag = tag;
+    this.outgoing = this.incoming = 0n;
+    this.writer = this.reader = Promise.resolve();
+    this.queued = this.receiving = 0;
+    this.created = performance.now();
+    this.next = 0;
+  }
+  current() { return !this.owner.closed && this.owner.relay === this; }
+
+  async connect(ticket, version) {
+    if (this.connecting || !this.current()) return;
+    this.connecting = true;
+    if (!/^[a-f0-9]{32}$/.test(ticket)) return this.fail();
+    try {
+      [this.tx, this.rx] = await this.owner.relayKeys(this.tag);
+      if (!this.current()) return;
+      const ws = this.ws = new WebSocket("wss://" + location.host + "/api/v1/stream");
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => {
+        if (!this.current()) return;
+        ws.send(JSON.stringify({op: "relay", ticket, version}));
+        this.ping();
+      };
+      ws.onmessage = ({data}) => {
+        if (!this.current()) return;
+        if (!(data instanceof ArrayBuffer) || data.byteLength <= 24 || data.byteLength > 2097152 ||
+            (this.receiving += data.byteLength) > 8388608) return this.fail();
+        this.reader = this.reader.then(async () => {
+          if (!this.current()) return;
+          const bytes = await openRecord(this.rx, ++this.incoming, new Uint8Array(data));
+          if (!this.current()) return;
+          this.last = performance.now();
+          if (bytes[0] === 104 || bytes[0] === 97) {
+            const value = decode.decode(bytes.subarray(1));
+            if (bytes.length !== 17 || !/^[0-9a-f]{16}$/.test(value)) return this.fail();
+            if (bytes[0] === 104) return this.send(utf.encode("a" + value));
+            if (value !== this.challenge) return this.fail();
+            this.challenge = null;
+            if (!this.active) {
+              this.active = true;
+              this.owner.reason = "";
+              this.owner.update("relay");
+              this.owner.helloAttempts = 0;
+              this.owner.sendHello();
+            }
+          } else if (this.active) {
+            this.owner.traffic += data.byteLength;
+            await this.owner.consume(bytes);
+          } else this.fail();
+        }).catch(() => this.fail()).finally(() => { this.receiving -= data.byteLength; });
+      };
+      ws.onerror = ws.onclose = () => this.fail();
+    } catch { this.fail(); }
+  }
+
+  send(data) {
+    if (!this.current() || !data.byteLength || data.byteLength + 24 > 2097152) return;
+    if (this.ws.readyState !== WebSocket.OPEN || (this.queued += data.byteLength + 24) + this.ws.bufferedAmount > 2097152)
+      return this.fail();
+    this.writer = this.writer.then(async () => {
+      if (!this.current()) return;
+      const packet = await sealRecord(this.tx, ++this.outgoing, data);
+      if (this.current()) this.ws.send(packet);
+    }).catch(() => this.fail()).finally(() => { this.queued -= data.byteLength + 24; });
+  }
+
+  ping() {
+    this.challenge = nonce().slice(0, 16);
+    this.sent = performance.now();
+    this.send(utf.encode("h" + this.challenge));
+  }
+
+  tick(now) {
+    if ((!this.active && now - this.created > 16000) || (this.challenge && now - this.sent > 12000))
+      return this.fail();
+    if (this.active && !this.challenge && now - this.sent >= 900) this.ping();
+  }
+
+  fail() {
+    if (!this.current()) return;
+    this.owner.closeDirect();
+    this.owner.signal({op: "relay_lost"});
+    this.owner.update("retry");
+  }
+  close() {
+    if (this.ws) {
+      this.ws.onmessage = this.ws.onerror = this.ws.onclose = this.ws.onopen = null;
+      this.ws.close();
+    }
+    this.active = false;
+    this.tx = this.rx = null;
+  }
+}
+
 // The current page holds its own private key. No private key or content key is sent
 // to the server. The transcript includes fresh challenges on every reconnection.
 class SecureChannel {
@@ -105,25 +230,23 @@ class SecureChannel {
     this.direct = this.closed = false;
   }
 
-  async start(identity, me, j, stun, hint = "", hint6 = "") {
+  get connected() { return this.direct || Boolean(this.relay?.active); }
+
+  async start(identity, me, j, stun, hint = "", hint6 = "", mode = "direct", allowed = false) {
     if (!/^04[a-f0-9]{128}$/.test(j.publicKey) || !/^[a-f0-9]{32}$/.test(j.hostNonce))
       throw new Error("identity");
-    const raw = Uint8Array.from(j.publicKey.match(/../g), value => parseInt(value, 16));
-    const peer = await crypto.subtle.importKey("raw", raw, {name: "ECDH", namedCurve: "P-256"}, false, []);
-    const secret = await crypto.subtle.deriveBits({name: "ECDH", public: peer}, identity.privateKey, 256);
-    const material = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
-    const salt = utf.encode((j.filesOnly ? "call/files/" : "call/") + j.sid + "/" + j.viewerNonce + "/" + j.hostNonce);
-    const key = (from, to, operation) => crypto.subtle.deriveKey({
-      name: "HKDF", hash: "SHA-256", salt, info: utf.encode("NestLink/1/" + from + "/" + to)
-    }, material, {name: "AES-GCM", length: 256}, false, [operation]);
-    [this.tx, this.rx] = await Promise.all([key(me, j.id, "encrypt"), key(j.id, me, "decrypt")]);
+    const scope = (j.filesOnly ? "call/files/" : "call/") + j.sid + "/" + j.viewerNonce + "/" + j.hostNonce;
+    this.mode = mode;
+    this.allowed = allowed;
+    this.relayKeys = tag => sessionKeys(identity, me, j.id, j.publicKey, scope + "/relay/" + tag);
+    [this.tx, this.rx] = await sessionKeys(identity, me, j.id, j.publicKey, scope);
     if (this.closed) return;
     this.filesOnly = j.filesOnly === true;
     this.stun = stun;
     this.stunHint = hint;
     this.stun6 = hint6;
     this.retired = 0;
-    this.signal({op: "ready"});
+    this.signal({op: "ready", route: this.mode});
     this.unsupported = !window.RTCPeerConnection;
     if (this.unsupported) {
       this.reason = "unsupported";
@@ -146,14 +269,13 @@ class SecureChannel {
   encrypt(data, deliver) {
     this.writer = this.writer.then(async () => {
       if (this.closed) return;
-      const iv = new Uint8Array(12);
-      new DataView(iv.buffer).setBigUint64(4, ++this.outgoing);
-      const ciphertext = await crypto.subtle.encrypt({name: "AES-GCM", iv}, this.tx, data);
-      if (!this.closed) deliver(concat(iv.subarray(4), ciphertext));
+      const packet = await sealRecord(this.tx, ++this.outgoing, data);
+      if (!this.closed) deliver(packet);
     }).catch(() => { if (!this.closed) this.fail(); });
   }
 
   send(data) {
+    if (this.relay?.active) return this.relay.send(data);
     const dc = this.dc;
     if (!dc || this.closed || !this.direct || !data.byteLength || data.byteLength > 2097100) return;
     this.encrypt(data, packet => {
@@ -224,6 +346,28 @@ class SecureChannel {
     return [...reports.values()].sort((a, b) => a.slot - b.slot);
   }
 
+  relayPolicy(enabled) {
+    this.allowed = enabled;
+    if (!enabled && (this.relay || this.mode === "relay")) {
+      this.closeDirect();
+      this.update(this.mode === "relay" ? "relay_off" : "retry");
+    }
+    if (enabled && this.stage === "relay_off") this.route("relay");
+  }
+
+  route(mode) {
+    if (this.closed || !this.authenticated || (mode === "relay" && !this.allowed)) return;
+    this.mode = mode;
+    this.closeDirect();
+    this.signal({op: "route", route: mode, restart: true});
+    this.update(mode === "relay" ? "relaying" : "retry");
+  }
+
+  relayTicket(j) {
+    if (this.allowed && j.sid === this.sid && this.relay && this.relay.tag === j.tag)
+      this.relay.connect(j.ticket, version);
+  }
+
   negotiate(event) {
     if (!event || !Number.isSafeInteger(event.g) || event.g < this.generation || event.g > 2147483647) return;
     const {op, k, g} = event;
@@ -232,22 +376,47 @@ class SecureChannel {
       this.onPath();
       return;
     }
+    if (op === "relay") {
+      if (g <= this.generation || !this.authenticated || !this.allowed || this.mode === "direct" ||
+          typeof event.tag !== "string" || !/^[a-f0-9]{16}$/.test(event.tag)) return;
+      this.closeDirect();
+      this.generation = g;
+      this.info = {};
+      this.completedPaths.clear();
+      this.lastPath = null;
+      this.relay = new RelayRoute(this, event.tag);
+      this.update("relaying");
+      if (!send("relay", {sid: this.sid, tag: event.tag})) this.relay.fail();
+      return;
+    }
+    if (op === "relay_failed" && g === this.generation) {
+      this.closeDirect();
+      this.update("relay_failed");
+      return;
+    }
+    if (op === "direct" && this.mode !== "relay") {
+      this.closeDirect();
+      this.generation = g;
+      this.update("retry");
+      return;
+    }
+    if (op !== "status" && (this.relay || this.mode === "relay")) return;
     if (op === "status" && event.info && typeof event.info === "object") {
       if (g !== this.generation || (g > 0 && g <= this.retired && event.info.stage === "direct")) return;
       this.info = event.info;
       const route = this.active || this.routes.values().next().value || this.lastPath;
       const network = ["wifi", "ethernet", "vpn", "cellular"].includes(route?.network) ? route.network : "browser";
       this.signal({op: "status", info: {
-        interface: network, hardware: this.video?.hardware,
+        interface: this.relay ? "relay" : network, hardware: this.video?.hardware,
         fps: Math.round(this.fps || 0), targetFps: this.targetFps, mbps: this.mbps,
         width: this.video?.width, height: this.video?.height,
         kbps: this.kbps || 0, local: [...(route?.local || [])].filter(Boolean),
         paths: this.pathStats(),
-        stun: !this.stun || this.unsupported || this.stage === "disabled" ? "off"
+        stun: this.relay || !this.stun || this.unsupported || this.stage === "disabled" ? "off"
           : route?.local.has("srflx") ? "mapped" : route?.stunError ? "error"
           : route?.pc?.iceGatheringState === "complete" || !route?.pc ? "none" : "pending"
       }});
-      if (!this.direct && !this.unsupported && event.info.stage === "disabled") {
+      if (!this.connected && !this.unsupported && !this.relay && event.info.stage === "disabled") {
         this.reason = event.info.reason;
         this.update("disabled");
       }
@@ -315,13 +484,14 @@ class SecureChannel {
 
   sendHello() {
     this.tell(this.filesOnly ? {kind: "hello", filesOnly: true}
-      : {kind: "hello", pointerShapes: true, fps: this.targetFps, mbps: this.mbps, peerIp: this.active.remoteIp || ""});
+      : {kind: "hello", pointerShapes: true, fps: this.targetFps, mbps: this.mbps, peerIp: this.active?.remoteIp || ""});
     this.helloAttempts++;
     this.helloDue = performance.now() + (this.helloAttempts === 1 ? 1000 : 3000);
   }
 
   retry() {
-    if (this.closed || this.unsupported || this.direct || performance.now() - this.lastRetry < 5000) return;
+    if (this.stage === "relay_failed") return this.route(this.mode);
+    if (this.closed || this.unsupported || this.connected || performance.now() - this.lastRetry < 5000) return;
     this.lastRetry = performance.now();
     this.lastStage = "";
     this.reason = "network";
@@ -331,6 +501,7 @@ class SecureChannel {
 
   interrupt(reason, request = true, final = false) {
     if (this.closed) return;
+    if (this.relay) return this.relay.fail();
     // Keep the direct interruption distinct from failed recovery attempts.
     if (this.direct || (!request && this.retired === this.generation && this.stage === "retry" &&
         this.lastStage === "direct" && ["channel", "ice"].includes(this.interruption)))
@@ -346,7 +517,13 @@ class SecureChannel {
   tick() {
     if (this.closed) return;
     const now = performance.now();
-    if (this.direct) {
+    if (this.relay) {
+      this.relay.tick(now);
+      if (this.relay?.active && this.helloAttempts && now >= this.helloDue) {
+        if (this.helloAttempts < 4) this.sendHello();
+        else this.relay.fail();
+      }
+    } else if (this.direct) {
       // The native offerer can wait 6 s for an echo before the next tick.
       if (now - this.active.last > 7500) this.interrupt("heartbeat");
       else {
@@ -393,6 +570,8 @@ class SecureChannel {
   }
 
   closeDirect() {
+    this.relay?.close();
+    this.relay = null;
     this.direct = false;
     this.observedIp = "";
     this.frames = this.traffic = 0;
@@ -412,7 +591,7 @@ class SecureChannel {
     window.removeEventListener("online", this.changed);
     navigator.connection?.removeEventListener("change", this.changed);
     this.closeDirect();
-    this.tx = this.rx = null;
+    this.tx = this.rx = this.relayKeys = null;
   }
 }
 

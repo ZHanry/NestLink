@@ -114,6 +114,15 @@ Store::Store(const string& path, bool initialize) {
     )sql",
                                        nullptr, nullptr, nullptr) != SQLITE_OK)
             throw std::runtime_error("Database setup failed");
+        // An absent row means disabled. Keep existing accounts, device grants
+        // and access history intact on databases of the supported format.
+        rows("CREATE TABLE IF NOT EXISTS relay_policy(id INTEGER PRIMARY KEY CHECK(id=1),"
+             "enabled INTEGER NOT NULL CHECK(enabled IN(0,1)))");
+        // A station is an installation on this server, independent of account
+        // membership. Its public number is permanent. No password lives here.
+        rows("CREATE TABLE IF NOT EXISTS stations("
+             "code TEXT PRIMARY KEY CHECK(length(code)=9 AND code NOT GLOB '*[^0-9]*'),"
+             "secret TEXT UNIQUE NOT NULL, created INTEGER NOT NULL)");
     } catch (...) {
         sqlite3_close(db);
         throw;
